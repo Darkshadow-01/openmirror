@@ -40,4 +40,25 @@ pub enum ProtocolError {
 
     #[error("frame too large: {0} bytes")]
     FrameTooLarge(usize),
+
+    #[error("unexpected frame type: {0}")]
+    UnexpectedFrame(u8),
+}
+
+#[derive(Error, Debug)]
+pub enum TransportError {
+    #[error("connection failed: {0}")]
+    Connection(String),
+
+    #[error("protocol error: {0}")]
+    Protocol(#[from] ProtocolError),
+
+    #[error("crypto error: {0}")]
+    Crypto(#[from] CryptoError),
+
+    #[error("timeout")]
+    Timeout,
+
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
 }

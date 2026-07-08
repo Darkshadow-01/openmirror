@@ -5,7 +5,6 @@ use openmirror_core::crypto::aead::{
     encrypt, decrypt,
     Nonce, Ciphertext, TAG_LEN,
 };
-use openmirror_core::crypto::kdf::EncryptionKey;
 use openmirror_core::crypto::fingerprint::{
     compute_fingerprint, compute_combined_fingerprint,
     fingerprint_to_sas_string,
@@ -23,7 +22,6 @@ use openmirror_core::protocol::control::{
     ControlEvent, TouchEvent, KeyEvent, ScrollEvent,
     TouchAction, KeyAction,
 };
-use openmirror_core::error::ProtocolError;
 
 #[test]
 fn test_keypair_generation() {

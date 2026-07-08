@@ -1,0 +1,19 @@
+{
+  "track_id": "usb-transport_20260708",
+  "name": "USB Transport Layer",
+  "description": "Framed USB transport bridging ADB socket with protocol frame codec",
+  "status": "completed",
+  "started_at": "2026-07-08T00:00:00Z",
+  "completed_at": "2026-07-08T00:00:00Z",
+  "phase": 1,
+  "priority": "high",
+  "dependencies": ["foundation-crypto-protocol_20260708"],
+  "acceptance_criteria": [
+    "UsbTransport struct wraps ADB socket with frame encode/decode",
+    "Handshake exchange over USB",
+    "Video frame streaming with flow control",
+    "Heartbeat keepalive mechanism",
+    "Graceful disconnect and error recovery",
+    "Unit tests for transport framing logic"
+  ]
+}
