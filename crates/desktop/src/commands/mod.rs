@@ -230,18 +230,35 @@ pub async fn start_raw_session(
     use std::time::Duration;
     use tokio::time::timeout;
 
+    tracing::info!("[diag] start_raw_session called, port={port}");
     // Retry loop: connect and probe until we get a valid frame or timeout out
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let mut attempt = 0;
     let mut r: Arc<Renderer>;
     loop {
-        let mut stream = RawVideoStream::connect(port).await
-            .map_err(|e| format!("raw connect: {e}"))?;
+        attempt += 1;
+        tracing::info!("[diag] attempt {attempt}: trying to connect to port {port}");
+        let mut stream = match RawVideoStream::connect(port).await {
+            Ok(s) => {
+                tracing::info!("[diag] attempt {attempt}: TCP connection established");
+                s
+            }
+            Err(e) => {
+                tracing::warn!("[diag] attempt {attempt}: TCP connect failed: {e}");
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(format!("timed out waiting for video stream (60s), last error: {e}"));
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+        };
         r = renderer.inner().clone();
 
+        tracing::info!("[diag] attempt {attempt}: waiting for first frame (5s timeout)");
         match timeout(Duration::from_secs(5), stream.read_frame()).await {
             Ok(Ok(frame)) => {
                 let capture_us = frame.timestamp_us;
-                tracing::info!("[diag] first frame received, seq={} ts={}", frame.seq, capture_us);
+                tracing::info!("[diag] attempt {attempt}: first frame received, seq={} ts={}", frame.seq, capture_us);
                 if let FramePayload::Video(vf) = frame.payload {
                     r.feed_nal(&vf.data.data, vf.width, vf.height, vf.timestamp_us)
                         .map_err(|e| format!("feed_nal: {e}"))?;
@@ -276,14 +293,15 @@ pub async fn start_raw_session(
                 return Ok(());
             }
             Ok(Err(e)) => {
-                tracing::warn!("[diag] probe read failed (socket not ready?): {e}");
+                tracing::warn!("[diag] attempt {attempt}: probe read failed (socket not ready?): {e}");
             }
             Err(_) => {
-                tracing::warn!("[diag] probe timed out (no frame in 5s)");
+                tracing::warn!("[diag] attempt {attempt}: probe timed out (no frame in 5s)");
             }
         }
 
         if tokio::time::Instant::now() >= deadline {
+            tracing::error!("[diag] timed out after {attempt} attempts");
             return Err("timed out waiting for video stream (60s)".into());
         }
         tokio::time::sleep(Duration::from_secs(2)).await;

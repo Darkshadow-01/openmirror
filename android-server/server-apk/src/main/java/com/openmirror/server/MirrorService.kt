@@ -33,6 +33,8 @@ class MirrorService : Service() {
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, -999) ?: -999
         val data = intent?.getParcelableExtra(EXTRA_RESULT_DATA) as? Intent
 
+        Log.i(TAG, "onStartCommand: resultCode=$resultCode, data=${data != null}")
+
         if (resultCode == -999 || data == null) {
             Log.w(TAG, "onStartCommand: no permission data, stopping")
             stopSelf()
@@ -42,36 +44,43 @@ class MirrorService : Service() {
         Log.i(TAG, "onStartCommand: starting pipeline")
         val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val mediaProjection = mpm.getMediaProjection(resultCode, data)
+        Log.i(TAG, "onStartCommand: mediaProjection=${mediaProjection != null}")
 
         val displayMetrics = resources.displayMetrics
         val width = displayMetrics.widthPixels
         val height = displayMetrics.heightPixels
+        Log.i(TAG, "onStartCommand: display ${width}x${height}")
 
         val enc = H264Encoder(width, height)
         val sock = SocketServer(port = 7100)
         val cap = ScreenCapture(application as Application, mediaProjection, enc)
 
         enc.onEncodedFrame = { seq, ts, w, h, keyframe, data ->
+            Log.d(TAG, "onEncodedFrame: seq=$seq, ts=$ts, ${w}x${h}, keyframe=$keyframe, size=${data.size}")
             sock.sendFrame(seq, ts, w, h, keyframe, data)
         }
         enc.onEncoderError = { e ->
-            android.util.Log.e(TAG, "encoder error", e)
+            Log.e(TAG, "encoder error", e)
         }
         sock.onError = { e ->
-            android.util.Log.e(TAG, "socket error", e)
+            Log.e(TAG, "socket error", e)
             stopSelf()
         }
         sock.onConnected = {
-            android.util.Log.i(TAG, "desktop connected")
+            Log.i(TAG, "desktop connected")
         }
         sock.onDisconnected = {
-            android.util.Log.i(TAG, "desktop disconnected")
+            Log.i(TAG, "desktop disconnected")
             stopSelf()
         }
 
+        Log.i(TAG, "onStartCommand: starting SocketServer")
         sock.start()
+        Log.i(TAG, "onStartCommand: SocketServer started, starting encoder")
         enc.start()
+        Log.i(TAG, "onStartCommand: encoder started, starting capture")
         cap.start()
+        Log.i(TAG, "onStartCommand: all components started")
 
         encoder = enc
         socket = sock

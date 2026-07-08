@@ -8,7 +8,7 @@ This file tracks all major tracks for the project. Each track has its own detail
 
 | Track | Status | Started |
 |-------|--------|---------|
-| (none) | | |
+| [fix-usb-connection_20260708](./tracks/fix-usb-connection_20260708/index.md) | 🔄 In Progress | 2026-07-08 |
 
 ---
 
