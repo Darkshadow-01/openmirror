@@ -1,0 +1,61 @@
+mod commands;
+mod controls;
+mod render;
+
+use commands::*;
+use render::Renderer;
+use specta_typescript::Typescript;
+use tauri::Manager;
+use tauri_specta::{Builder, collect_commands};
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "openmirror=debug".into()),
+        )
+        .init();
+
+    let builder = Builder::<tauri::Wry>::new()
+        .commands(collect_commands![
+            list_devices,
+            deploy_and_launch,
+            forward_port,
+            get_app_info,
+            start_raw_session,
+            stop_session,
+            send_touch,
+            send_key,
+            send_scroll,
+        ]);
+
+    #[cfg(debug_assertions)]
+    if let Err(e) = builder.export(Typescript::default(), "../src/bindings.ts") {
+        tracing::warn!("specta export failed: {e}");
+    }
+
+    tauri::Builder::default()
+        .manage(SessionState::new())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                match Renderer::new(handle.clone()).await {
+                    Ok(renderer) => {
+                        handle.manage(renderer.clone());
+                        loop {
+                            let _ = renderer.render_frame().await;
+                            tokio::time::sleep(tokio::time::Duration::from_millis(1)).await;
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!("Failed to initialize renderer: {e}");
+                    }
+                }
+            });
+            Ok(())
+        })
+        .invoke_handler(builder.invoke_handler())
+        .run(tauri::generate_context!())
+        .expect("error while running OpenMirror");
+}

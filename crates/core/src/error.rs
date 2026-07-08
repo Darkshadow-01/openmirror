@@ -1,0 +1,43 @@
+use thiserror::Error;
+
+#[derive(Error, Debug)]
+pub enum CryptoError {
+    #[error("key derivation failed")]
+    KeyDerivationFailed,
+
+    #[error("encryption failed")]
+    EncryptionFailed,
+
+    #[error("decryption failed")]
+    DecryptionFailed,
+
+    #[error("replay detected: seq {0}")]
+    ReplayDetected(u64),
+
+    #[error("invalid key length")]
+    InvalidKeyLength,
+
+    #[error("invalid base64 encoding")]
+    InvalidBase64,
+
+    #[error("invalid frame type: {0}")]
+    InvalidFrameType(u8),
+
+    #[error("serialization failed: {0}")]
+    Serialization(String),
+
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Error, Debug)]
+pub enum ProtocolError {
+    #[error("invalid frame: {0}")]
+    InvalidFrame(String),
+
+    #[error("incomplete frame: need {needed} bytes, have {available}")]
+    IncompleteFrame { needed: usize, available: usize },
+
+    #[error("frame too large: {0} bytes")]
+    FrameTooLarge(usize),
+}

@@ -1,0 +1,50 @@
+# Rust
+target/
+Cargo.lock
+**/*.rs.bk
+
+# Node / frontend
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Tauri
+crates/desktop/src-tauri/target/
+
+# IDE
+.vscode/settings.json
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# OS
+.DS_Store
+Thumbs.db
+*.~
+
+# Build artifacts
+*.dmg
+*.msi
+*.AppImage
+*.deb
+*.rpm
+*.tar.gz
+*.zip
+android-server/**/build/
+android-server/**/.gradle/
+android-server/local.properties
+ios-app/**/*.xcworkspace/
+ios-app/**/Pods/
+
+# Generated
+crates/desktop/src-tauri/gen/
+crates/desktop/src/**/*.js
+
+# Secrets
+.env
+*.pem
+*.key
+*.cert

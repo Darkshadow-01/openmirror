@@ -1,0 +1,20 @@
+# Global owners
+* @openmirror/maintainers
+
+# Crypto module
+/crates/core/src/crypto/ @openmirror/security
+
+# Protocol
+/crates/core/src/protocol/ @openmirror/protocol
+
+# Transport
+/crates/core/src/transport/ @openmirror/network
+
+# Desktop app
+/crates/desktop/ @openmirror/desktop
+
+# Android
+/android-server/ @openmirror/android
+
+# iOS
+/ios-app/ @openmirror/ios

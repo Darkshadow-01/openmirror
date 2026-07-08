@@ -1,0 +1,307 @@
+import { useEffect, useRef, useCallback, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { listen } from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
+import { useSessionStore, type RenderMetrics } from "@/stores/sessionStore";
+import { Toolbar } from "@/components/Toolbar";
+import { SecurityPanel } from "@/components/SecurityPanel";
+import type { TouchInput } from "@/types/device";
+
+interface RenderFramePayload {
+  width: number;
+  height: number;
+  jpeg: string;
+}
+
+let touchPointerId = 0;
+
+export default function SessionView() {
+  const navigate = useNavigate();
+  const {
+    activeSession,
+    updateSession,
+    addRecentSession,
+    updateMetrics,
+    showSecurityPanel,
+    toggleSecurityPanel,
+  } = useSessionStore();
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [canvasSize, setCanvasSize] = useState({ w: 0, h: 0 });
+  const [frameSize, setFrameSize] = useState({ w: 0, h: 0 });
+  const [connStatus, setConnStatus] = useState<string>("connecting");
+
+  const session = activeSession;
+  const [toolbarVisible, setToolbarVisible] = useState(true);
+  const toolbarTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showToolbar = useCallback(() => {
+    setToolbarVisible(true);
+    if (toolbarTimer.current) clearTimeout(toolbarTimer.current);
+    toolbarTimer.current = setTimeout(() => setToolbarVisible(false), 3000);
+  }, []);
+
+  useEffect(() => {
+    const serial = session?.deviceSerial;
+    if (!serial) return;
+    let cancelled = false;
+    async function tryConnect() {
+      while (!cancelled) {
+        try {
+          setConnStatus("connecting");
+          await invoke("start_raw_session", { serial, port: 7100 });
+          setConnStatus("connected");
+          return;
+        } catch (e) {
+          console.error("start_raw_session:", e);
+          setConnStatus("error");
+          await new Promise((r) => setTimeout(r, 2000));
+        }
+      }
+    }
+    tryConnect();
+    return () => {
+      cancelled = true;
+      invoke("stop_session", { serial }).catch(() => {});
+    };
+  }, [session]);
+
+  // Listen for decoded JPEG frames and render to canvas
+  useEffect(() => {
+    const unlisten = listen<RenderFramePayload>("render:frame", (e) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      const { width, height, jpeg } = e.payload;
+
+      // Track frame size for input coordinate mapping
+      setFrameSize({ w: width, h: height });
+
+      const img = new Image();
+      img.onload = () => {
+        // Letterbox: fit frame into canvas maintaining aspect ratio
+        const scale = Math.min(canvas.width / width, canvas.height / height);
+        const dw = width * scale;
+        const dh = height * scale;
+        const dx = (canvas.width - dw) / 2;
+        const dy = (canvas.height - dh) / 2;
+
+        ctx.fillStyle = "black";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, dx, dy, dw, dh);
+      };
+      img.src = `data:image/jpeg;base64,${jpeg}`;
+    });
+    return () => {
+      unlisten.then((f) => f());
+    };
+  }, []);
+
+  // Listen for render metrics
+  useEffect(() => {
+    const unlisten = listen("render:metrics", (e) => {
+      updateMetrics(e.payload as RenderMetrics);
+    });
+    return () => {
+      unlisten.then((f) => f());
+    };
+  }, [updateMetrics]);
+
+  // Sync canvas resolution with CSS size and emit metrics
+  const syncCanvasSize = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const parent = canvas.parentElement;
+    if (!parent) return;
+    const rect = parent.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.floor(rect.width * dpr);
+    const h = Math.floor(rect.height * dpr);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    setCanvasSize({ w: rect.width, h: rect.height });
+  }, []);
+
+  useEffect(() => {
+    syncCanvasSize();
+    window.addEventListener("resize", syncCanvasSize);
+    return () => window.removeEventListener("resize", syncCanvasSize);
+  }, [syncCanvasSize]);
+
+  useEffect(() => {
+    if (canvasRef.current) {
+      canvasRef.current.focus();
+      canvasRef.current.tabIndex = 0;
+    }
+  }, []);
+
+  const handleDisconnect = () => {
+    if (session) {
+      invoke("stop_session", { serial: session.deviceSerial });
+      updateSession({ state: "disconnected" });
+      addRecentSession({ ...session, state: "disconnected" });
+    }
+    navigate("/dashboard");
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "F11") {
+        e.preventDefault();
+        if (document.fullscreenElement) {
+          document.exitFullscreen();
+        } else {
+          document.documentElement.requestFullscreen();
+        }
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === "w") {
+        e.preventDefault();
+        if (confirm("Disconnect?")) handleDisconnect();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [session]);
+
+  // ── Input Handlers ──────────────────────────────────────────────────────
+
+  const sendTouch = useCallback(
+    (action: string, x: number, y: number, pointerId: number) => {
+      if (!session || !canvasSize.w || !frameSize.w) return;
+      const input: TouchInput = {
+        action,
+        x,
+        y,
+        pointer_id: pointerId,
+        width: canvasSize.w,
+        height: canvasSize.h,
+        frame_w: frameSize.w,
+        frame_h: frameSize.h,
+      };
+      invoke("send_touch", { serial: session.deviceSerial, input }).catch(
+        (e) => console.error("touch:", e),
+      );
+    },
+    [session, canvasSize, frameSize],
+  );
+
+  const handleMouseDown = useCallback(
+    (e: React.MouseEvent) => {
+      if (session?.platform === "ios") return;
+      touchPointerId++;
+      sendTouch("down", e.nativeEvent.offsetX, e.nativeEvent.offsetY, touchPointerId);
+    },
+    [session, sendTouch],
+  );
+
+  const handleMouseMove = useCallback(
+    (e: React.MouseEvent) => {
+      if (session?.platform === "ios" || !e.buttons) return;
+      sendTouch("move", e.nativeEvent.offsetX, e.nativeEvent.offsetY, touchPointerId);
+    },
+    [session, sendTouch],
+  );
+
+  const handleMouseUp = useCallback(
+    (e: React.MouseEvent) => {
+      if (session?.platform === "ios") return;
+      sendTouch("up", e.nativeEvent.offsetX, e.nativeEvent.offsetY, touchPointerId);
+    },
+    [session, sendTouch],
+  );
+
+  const handleKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      if (session?.platform === "ios") return;
+      e.preventDefault();
+      invoke("send_key", {
+        serial: session!.deviceSerial,
+        code: e.code,
+        action: "down",
+      }).catch((err) => console.error("key:", err));
+    },
+    [session],
+  );
+
+  const handleKeyUp = useCallback(
+    (e: React.KeyboardEvent) => {
+      if (session?.platform === "ios") return;
+      e.preventDefault();
+      invoke("send_key", {
+        serial: session!.deviceSerial,
+        code: e.code,
+        action: "up",
+      }).catch((err) => console.error("key:", err));
+    },
+    [session],
+  );
+
+  const handleWheel = useCallback(
+    (e: React.WheelEvent) => {
+      if (session?.platform === "ios") return;
+      invoke("send_scroll", {
+        serial: session!.deviceSerial,
+        hscroll: e.deltaX,
+        vscroll: e.deltaY,
+      }).catch((err) => console.error("scroll:", err));
+    },
+    [session],
+  );
+
+  if (!session) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <p className="text-sm text-[rgb(var(--color-text-secondary))]">
+          No active session
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="relative flex h-full flex-col"
+      onMouseMove={showToolbar}
+    >
+      <Toolbar
+        session={session}
+        visible={toolbarVisible}
+        onDisconnect={handleDisconnect}
+        onSecurity={toggleSecurityPanel}
+      />
+
+      <div className="relative flex-1 overflow-hidden bg-black">
+        {connStatus !== "connected" && (
+          <div className="absolute inset-0 z-10 flex items-center justify-center">
+            <div className="text-center text-sm text-[rgb(var(--color-text-secondary))]">
+              <p className="mb-2">
+                {connStatus === "connecting"
+                  ? "Connecting to device…"
+                  : "Connection failed, retrying…"}
+              </p>
+              <p className="text-xs opacity-60">
+                Grant the screen recording permission on your phone if prompted
+              </p>
+            </div>
+          </div>
+        )}
+        <canvas
+          ref={canvasRef}
+          id="mirror-canvas"
+          className="h-full w-full outline-none"
+          onMouseDown={handleMouseDown}
+          onMouseMove={handleMouseMove}
+          onMouseUp={handleMouseUp}
+          onKeyDown={handleKeyDown}
+          onKeyUp={handleKeyUp}
+          onWheel={handleWheel}
+        />
+      </div>
+
+      {showSecurityPanel && <SecurityPanel />}
+    </div>
+  );
+}

@@ -1,0 +1,287 @@
+1.1 Problem Statement
+
+Screen mirroring in 2025 is broken for anyone who cares about privacy, cross-platform support, or open-source principles:
+
+No unified solution exists. scrcpy handles Android with no iOS support. Apple's iPhone Mirroring is Mac-only. AirPlay-based tools (Reflector, LonelyScreen) are iOS-only and mirror-only. No single tool handles both platforms across all major desktop operating systems.
+
+Privacy is an afterthought. ApowerMirror, Vysor, and TeamViewer route device traffic through vendor cloud servers with no verifiable encryption. Enterprises cannot audit this. Healthcare and finance verticals cannot accept it.
+
+iOS on Windows and Linux is a dead end. Apple's iPhone Mirroring works only between iPhone and Mac with Apple ID Handoff. The 300M+ iOS users who work primarily on Windows or Linux have no comparable experience — they are completely stranded.
+
+Latency and quality regress under load. AirPlay-based tools buffer aggressively, adding 200–500ms of latency. USB solutions exist for Android but lack WiFi fallback, audio, and encryption.
+
+Developer tooling gaps. QA engineers need a scriptable, headless API to automate device interactions across test pipelines. No open-source tool provides this for both Android and iOS simultaneously.
+
+1.2 Product Vision
+
+
+OpenMirror is the definitive open-source, end-to-end encrypted, cross-platform screen mirroring and control platform — one tool that connects any mobile device to any desktop with the quality of Apple's native experience, the trust of zero-knowledge encryption, and the openness of a community-first project.
+
+
+
+1.3 Target Users & Personas
+
+Persona A — Alex, Mobile Developer (Primary)
+
+
+Role: Android/iOS developer at a mid-size startup
+Stack: macOS + Linux CI, Android Studio, Xcode
+Need: Mirror physical Android and iOS devices to desktop without picking them up during code review and demo sessions
+Current tool: scrcpy for Android, nothing for iOS on Linux
+Frustration: Two tools, no iOS support on Linux, no encryption, no WiFi mode
+
+
+Persona B — Sofia, QA / Automation Engineer (Primary)
+
+
+Role: QA lead at an enterprise mobile team
+Stack: Windows, Appium, physical device farm
+Need: Scriptable interface to mirror and control devices in test pipelines without TeamViewer licensing costs
+Current tool: TeamViewer ($2,000/seat/year), ADB scripts
+Frustration: Cost, cloud routing, no iOS control, no headless mode
+
+
+Persona C — Marcus, IT Support Engineer (Secondary)
+
+
+Role: Enterprise helpdesk supporting BYOD employees
+Stack: Windows workstation, MDM for Android/iOS
+Need: See employee device screen to diagnose issues remotely without installing heavyweight agents
+Frustration: Every solution requires cloud infrastructure; can't self-host; audit logs are vendor-controlled
+
+
+Persona D — Yuki, Content Creator / Educator (Secondary)
+
+
+Role: YouTube creator recording iOS/Android app walkthroughs
+Stack: Windows + OBS + Elgato capture cards
+Need: Low-latency, high-quality screen capture of both iOS and Android for recording
+Current tool: Elgato capture card ($150), QuickTime for iOS (Mac only)
+Frustration: $150 hardware, Mac-only iOS option, no interactive control during recording
+
+
+Persona E — Priya, Privacy-Conscious Power User (Tertiary)
+
+
+Role: Security researcher, self-hoster
+Stack: Linux, Tailscale, self-hosted everything
+Need: Mirror device without ANY traffic leaving local network; verifiable encryption
+Frustration: Every tool either requires internet or doesn't document what data it sends
+
+
+1.4 User Pain Points
+
+Pain PointSeverityAffected PersonasCurrent WorkaroundNo single tool for both Android and iOSCriticalA, B, DTwo separate toolsiOS mirroring unavailable on Windows/LinuxCriticalA, B, C, DNone existsCloud-routed traffic, no E2E encryptionCriticalB, C, EAccept risk or avoid tool200–500ms AirPlay latencyHighA, DUse capture hardwareNo scriptable/headless APIHighBCustom ADB scriptsManual USB setup required every sessionMediumA, DAccept frictionNo session audit logsMediumB, CExport vendor logsNo audio forwardingMediumDCapture card with audioProprietary binary, no source auditMediumENo solutionNo multi-device tilingLowB, DMultiple tool windows
+
+1.5 Core Features
+
+Feature Group 1: Android Mirroring & Control
+
+
+F1.1 USB-connected Android screen mirroring (sub-20ms latency)
+F1.2 WiFi-connected Android screen mirroring (sub-60ms LAN latency)
+F1.3 Full interactive control: tap, drag, scroll, pinch, keyboard input
+F1.4 Hardware-accelerated H.264 encoding on device (MediaCodec)
+F1.5 Adaptive bitrate (1–20 Mbps based on link quality)
+F1.6 Automatic ADB server APK deployment (zero manual steps)
+
+
+Feature Group 2: iOS Mirroring (Year 1: Read-Only)
+
+
+F2.1 USB-connected iOS screen mirroring via companion app + iproxy tunnel
+F2.2 WiFi iOS mirroring via companion app + Bonjour discovery
+F2.3 ReplayKit-based capture (H.264 via VideoToolbox, 30fps)
+F2.4 Clear "read-only" mode indicator in UI
+F2.5 iOS interactive control via WebDriverAgent (Year 2, developer-mode only)
+
+
+Feature Group 3: End-to-End Encryption
+
+
+F3.1 X25519 ECDH key exchange on every session
+F3.2 ChaCha20-Poly1305 AEAD frame-level encryption
+F3.3 HKDF-SHA256 session key derivation
+F3.4 Replay-attack protection (sequence number monotonicity)
+F3.5 Key fingerprint display (SAS verification) in UI
+F3.6 No encryption = no connection; cannot be disabled
+
+
+Feature Group 4: Desktop Application
+
+
+F4.1 Unified Tauri desktop app (macOS, Windows 10/11, Linux)
+F4.2 Device discovery panel (USB + mDNS WiFi devices)
+F4.3 Real-time mirror view (wgpu GPU-rendered, YUV→RGB shader)
+F4.4 Fit/native/integer-scale view modes
+F4.5 Keyboard and mouse input forwarding
+F4.6 Portrait/landscape rotation toggle
+F4.7 Latency counter overlay
+F4.8 Key fingerprint verification panel
+
+
+Feature Group 5: Device Management
+
+
+F5.1 Persistent device registry (remembered paired devices)
+F5.2 Custom device nicknames
+F5.3 Per-device connection preferences (resolution, bitrate, codec)
+F5.4 Connection history log (local SQLite)
+F5.5 Multi-device support (multiple phones simultaneously — Year 2)
+
+
+Feature Group 6: Headless CLI & Automation
+
+
+F6.1 openmirror connect <device-id> — start session
+F6.2 openmirror input tap <x> <y> — inject tap event
+F6.3 openmirror screenshot — capture frame as PNG
+F6.4 openmirror record <output.mp4> — record session
+F6.5 --json flag on all commands for machine-readable output
+F6.6 gRPC API server mode for programmatic control
+
+
+Feature Group 7: Security & Privacy
+
+
+F7.1 Zero cloud dependency for USB/LAN operation
+F7.2 No telemetry without explicit opt-in
+F7.3 Local-only SQLite for all persistent data (no cloud sync default)
+F7.4 Optional self-hostable QUIC relay for WAN sessions
+F7.5 Reproducible builds with published SHA256 checksums
+
+
+1.6 User Stories
+
+Android Developer (Alex)
+
+IDStoryAcceptance CriteriaPriorityUS-001As Alex, I want to plug in my Android phone and immediately see its screen on my desktop without any setup.USB detection auto-triggers, server APK deploys silently, mirror opens within 5sP0US-002As Alex, I want to type on my laptop keyboard and have text appear in the Android app I'm testing.All printable chars, backspace, enter forwarded correctlyP0US-003As Alex, I want to mirror my Android phone over WiFi without a USB cable during meetings.Pairing completes in <30s via QR code; stream starts within 3sP1US-004As Alex, I want to see a latency indicator so I know if my demo will be smooth.Persistent latency readout in corner of mirror viewP2US-005As Alex, I want to open the mirror view full-screen during screen sharing on Zoom.Full-screen mode with no chrome; ESC to exitP1
+
+QA Engineer (Sofia)
+
+IDStoryAcceptance CriteriaPriorityUS-006As Sofia, I want to automate taps and swipes on an Android device from my CI pipeline.openmirror input tap X Y returns exit code 0 on success; --json outputP0US-007As Sofia, I want to take screenshots of device screens during automated tests.openmirror screenshot --output test.png saves file to specified pathP0US-008As Sofia, I want to verify that device screen traffic is encrypted so I can use the tool on sensitive test data.Key fingerprint shown in UI; matches on both device and desktopP1US-009As Sofia, I want to connect to multiple Android devices simultaneously and mirror each in a separate window.Multiple device windows supported (Year 2); each is independently managedP3US-010As Sofia, I want session logs exported to JSON for audit purposes.openmirror sessions export --format json --since 2025-01-01P2
+
+IT Support (Marcus)
+
+IDStoryAcceptance CriteriaPriorityUS-011As Marcus, I want to view an employee's Android screen to diagnose a configuration issue, with the employee's consent.Employee approves a pairing request on their device; session is consent-gatedP1US-012As Marcus, I want all session traffic to stay within our corporate network.USB and LAN modes work with zero internet connectivityP0US-013As Marcus, I want to self-host the relay server so WAN sessions never touch third-party infrastructure.Relay server Docker image available; config documentedP2
+
+Content Creator (Yuki)
+
+IDStoryAcceptance CriteriaPriorityUS-014As Yuki, I want to mirror my iPhone to my Windows PC for recording app tutorials.iOS companion app + USB tunnel; mirror visible in Windows appP0US-015As Yuki, I want the mirror view to show the phone at its native aspect ratio with no distortion.Aspect ratio preserved; letterboxing if window doesn't matchP0US-016As Yuki, I want to record the mirrored session to a local MP4 file for editing.openmirror record saves H.264 MP4 with accurate timestampsP2US-017As Yuki, I want audio from the iOS app to be forwarded to my PC.Audio capture via ReplayKit (Year 2); mono 44.1kHz PCM to desktopP3
+
+Privacy Power User (Priya)
+
+IDStoryAcceptance CriteriaPriorityUS-018As Priya, I want to inspect the source code to verify my device traffic is actually encrypted.Full source on GitHub; reproducible builds; crypto primitives documentedP0US-019As Priya, I want to use OpenMirror with zero internet access on an air-gapped network.USB and mDNS WiFi modes work with no internet; no license server callsP0US-020As Priya, I want explicit opt-in for any telemetry, with clear documentation of what is sent.Telemetry off by default; docs list every event type; self-hostable endpointP1
+
+1.7 Goals
+
+Business Goals (Year 1)
+
+
+G1: Ship v1.0 by Q1 2027 with Android full-feature support and iOS read-only mirror.
+G2: Reach 5,000 GitHub stars within 60 days of public launch.
+G3: Establish three enterprise design partners willing to test and provide feedback.
+G4: Generate first $10K MRR from relay subscriptions within 6 months of launch.
+G5: Build a contributor community of 20+ active GitHub contributors.
+
+
+Product Goals (Year 1)
+
+
+G6: USB latency ≤15ms on Android; WiFi latency ≤55ms on clean LAN.
+G7: iOS mirroring functional on all three desktop platforms via companion app.
+G8: All streams encrypted with audited crypto primitives; no plaintext device data.
+G9: Zero-step Android USB connection (plug in = mirror starts automatically).
+G10: CLI headless mode functional for basic QA automation workflows.
+
+
+Engineering Goals (Year 1)
+
+
+G11: 95% unit test coverage on core encryption and transport modules.
+G12: Reproducible builds for all three platforms via GitHub Actions.
+G13: Binary size under 30MB on all platforms (critical for community adoption).
+G14: < 1% session crash rate at v1.0 release.
+
+
+1.8 Success Metrics
+
+Acquisition
+
+MetricTarget (6 months post-launch)Target (12 months post-launch)GitHub Stars5,00015,000GitHub Forks5002,000Monthly active installs2,00010,000HN Show HN front page1 post3 posts
+
+Engagement
+
+MetricTargetD7 retention (return within 7 days)> 40%Avg sessions per week per active user> 5CLI usage (% of users)> 15%iOS mirroring adoption (among active users)> 30%
+
+Quality
+
+MetricTargetUSB latency P50 (Android)≤ 15msWiFi latency P50 (Android, clean LAN)≤ 55msSession crash rate< 1%Connection success rate on first attempt> 90%NPS (from Discord / GitHub survey)> 50
+
+Business
+
+MetricTarget (12 months post-launch)Relay subscription MRR$10,000Enterprise design partner pilots5GitHub Sponsors / Open Collective MRR$2,000
+
+1.9 Feature Map
+
+FeatureMVP (M1–M5)v1.0 (M6–M12)v2.0 (Year 2)FutureAndroid USB mirror✅✅✅—Android interactive control✅✅✅—Android WiFi mirror✅✅✅—E2E encryption✅✅✅—Tauri desktop app (all 3 OS)✅✅✅—Device discovery (USB + mDNS)✅✅✅—iOS mirror (companion, USB + WiFi)❌✅✅—iOS read-only display❌✅✅—iOS interactive control (WDA)❌❌✅—CLI headless mode❌✅✅—gRPC automation API❌✅✅—Session recording (MP4)❌✅✅—Android audio forwarding❌✅✅—iOS audio forwarding❌❌✅—WAN relay (self-hosted)❌❌✅—OpenMirror Cloud relay❌❌✅—Multi-device tiling❌❌✅—Enterprise fleet dashboard❌❌❌✅SSO / SAML integration❌❌❌✅AI-assisted diagnostics❌❌❌✅Hardware capture card support❌❌❌✅
+
+1.10 MVP vs v1.0 vs Future
+
+MVP (Months 1–5) — Internal Alpha
+
+Scope: Android USB mirroring + interactive control + E2E encryption + Tauri desktop shell.
+Who uses it: Core team + 20 invited alpha testers.
+Definition of done: Plug in Android phone → mirror appears → type on laptop → text appears on phone → stream is ChaCha20-Poly1305 encrypted.
+
+v1.0 (Months 6–12) — Public Launch
+
+Scope: Full Android (USB + WiFi), iOS read-only (USB + WiFi), CLI, session recording, audio (Android), desktop app polished for all 3 platforms.
+Who uses it: Public, GitHub community.
+Definition of done: All P0 user stories pass acceptance criteria. NPS > 50 from 30-user survey. Installation instructions work without support for 90% of testers.
+
+v2.0 (Year 2) — Monetization
+
+Scope: iOS control (WDA path), WAN relay (self-hosted + cloud), multi-device, audio (iOS), enterprise dashboard preview.
+Definition of done: First paying relay subscribers. Enterprise design partner deployments.
+
+1.11 Non-Goals & Out-of-Scope (Year 1)
+
+
+AirPlay receiver (different protocol, different market segment)
+Android TV or tablet-specific features (addressed in v2.0)
+Remote access over WAN without self-hosted relay
+Miracast / Google Cast / Chromecast
+iOS interactive control via App Store (blocked by Apple sandboxing)
+Screen recording with cloud sync / sharing
+Android emulator support (physical devices only)
+Bluetooth transport (latency characteristics incompatible with goals)
+Multi-user collaboration features
+Enterprise MDM policy enforcement
+AI-generated captions or screen analysis
+
+
+1.12 Assumptions & Dependencies
+
+Assumptions
+
+
+A1: Android devices supporting API 21+ (Android 5.0) will work; this covers >99% of active Android devices.
+A2: iOS companion app will be accepted by App Store using standard ReplayKit broadcast extension patterns.
+A3: Users on Windows will tolerate the Apple Mobile Device Support driver installation required for iOS USB mode.
+A4: WiFi latency on modern home/office networks averages 30–50ms RTT on LAN.
+A5: The open-source community will provide compatibility patches for long-tail Android OEM devices.
+A6: Tauri 2.x will remain stable; Tauri 1.x → 2.x migration complete before Month 2.
+
+
+Dependencies
+
+
+D1: libimobiledevice (LGPL 2.1) for iOS USB tunneling on desktop — or a native Rust re-implementation of the usbmuxd protocol.
+D2: ffmpeg (LGPL 2.1) for hardware-accelerated video decode on desktop. Dynamic linking required for license compliance.
+D3: Apple App Store acceptance of the iOS companion app. If rejected, fallback is AltStore distribution.
+D4: quinn Rust crate for QUIC transport; track quinn v0.11+ API stability.
+D5: Android's MediaProjection API behavior; must monitor Android 15+ permission changes in beta.
+D6: wgpu Rust crate for GPU rendering; Vulkan/Metal/D3D12 availability on target platforms.
+D7: GitHub Actions for CI/CD; all builds must be reproducible.
+D8: ADB installation on host desktop for USB Android mode; must handle platforms where ADB is not pre-installed.

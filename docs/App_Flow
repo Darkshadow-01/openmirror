@@ -1,0 +1,256 @@
+Part 3: App Flow
+
+3.1 User Journey
+
+First-Time User (Android Developer)
+
+Install OpenMirror → Launch app → Welcome screen (no device connected)
+→ Plug in Android phone via USB
+→ Auto-detection notification appears → ADB trust dialog on phone
+→ Server APK deploys silently (progress indicator)
+→ Mirror view opens automatically
+→ Phone screen visible on desktop
+→ Type on keyboard → text appears on phone (control active)
+→ Notice latency counter: "12ms"
+→ [Optional] Settings → Encryption → View key fingerprint
+→ End session → phone disconnects from view → back to device list
+→ Second launch: phone remembered → auto-connects when plugged in
+
+First-Time User (iOS / Windows)
+
+Install OpenMirror → Launch app → Welcome screen
+→ "Add iOS Device" button → iOS setup guide opens
+→ Step 1: Install iTunes / Apple Mobile Device Support (Windows only — link provided)
+→ Step 2: Download OpenMirror iOS companion app from App Store (QR code shown)
+→ Plug in iPhone via USB → "Trust This Computer" on phone
+→ Open iOS companion app → Tap "Enable Mirroring"
+→ Control Center → Screen Recording → Long press → Select "OpenMirror"
+→ iPhone screen appears in desktop app (read-only badge shown)
+→ Recording indicator visible on phone (iOS system requirement)
+
+3.2 Navigation Map
+
+OpenMirror Desktop App
+│
+├── /dashboard (Device Hub)
+│   ├── USB Devices panel
+│   ├── WiFi Devices panel (mDNS)
+│   └── Recent Sessions list
+│
+├── /session/:deviceId (Mirror View)
+│   ├── Mirror Canvas (native wgpu render)
+│   ├── Toolbar (top bar, auto-hide)
+│   │   ├── Device name + OS badge
+│   │   ├── Latency counter
+│   │   ├── Bitrate selector
+│   │   ├── Rotation toggle
+│   │   ├── Scale selector (Fit/1x/2x)
+│   │   ├── Record toggle
+│   │   └── Disconnect button
+│   └── Security panel (slide-in)
+│       ├── Key fingerprint
+│       └── SAS verification words
+│
+├── /settings
+│   ├── /settings/general
+│   │   ├── Theme (auto/light/dark)
+│   │   ├── Launch behavior
+│   │   └── Update channel
+│   ├── /settings/devices
+│   │   ├── Device list with nicknames
+│   │   ├── Per-device resolution/bitrate
+│   │   └── Remove device
+│   ├── /settings/security
+│   │   ├── Key fingerprint display
+│   │   ├── Require SAS verification toggle
+│   │   └── Session history (view/export/clear)
+│   ├── /settings/network
+│   │   ├── WiFi discovery toggle
+│   │   ├── Relay server config (Year 2)
+│   │   └── Port configuration
+│   └── /settings/about
+│       ├── Version + changelog
+│       ├── Open source licenses
+│       └── Telemetry opt-in
+│
+└── /onboarding (first launch only)
+    ├── /onboarding/welcome
+    ├── /onboarding/android-setup
+    ├── /onboarding/ios-setup
+    └── /onboarding/done
+
+3.3 Core Screens & Flow Diagrams
+
+Screen 1: Welcome / Onboarding
+
+Shown: First launch only. Skippable.
+Content:
+
+
+OpenMirror logo + tagline
+Two-path selection: "Set up Android" | "Set up iPhone"
+"Skip for now" link
+Each path shows a 3-step visual guide
+
+
+Primary actions:
+
+
+Begin Android setup
+Begin iOS setup
+Skip onboarding
+
+
+Edge cases:
+
+
+User has ADB not installed → Link to ADB installation guide
+User is on Windows + iOS path → Prompt for iTunes/AMDS installation
+
+
+Screen 2: Device Hub (Dashboard)
+
+Shown: Every launch after onboarding, or when no session is active.
+Content:
+
+
+Header: "Devices" with search/filter
+Section: "Connected USB" (device cards — auto-refresh every 500ms)
+Section: "On This Network" (mDNS discovered — auto-refresh every 5s)
+Section: "Recent" (last 5 connected devices with timestamp)
+Footer: Settings icon, version badge
+
+
+Device Card:
+
+
+Device icon (Android/iOS)
+Device name (nickname or ADB serial)
+OS version badge
+Connection type badge (USB / WiFi)
+Status dot: green=available, yellow=connecting, red=error
+"Connect" button (primary)
+"..." context menu: Rename, Forget, Diagnostics
+
+
+Primary actions:
+
+
+Click "Connect" → start mirror session
+Click device name → device detail drawer (metadata, history)
+Click Settings icon → Settings panel
+Add device manually (IP entry for WiFi)
+
+
+User States on this screen:
+
+StateUI BehaviorNo device detectedEmpty state illustration + "Plug in a device" + "Enable WiFi discovery"USB device detectedCard appears with USB badge, "Connect" button enabledWiFi device discoveredCard appears with WiFi badgeConnectingCard shows spinner + "Connecting..."Connection failedCard shows red dot + inline error message + Retry buttonDevice already connected"View" button instead of "Connect"
+
+Screen 3: Mirror View (Session)
+
+Shown: During active mirror session.
+Content:
+
+
+Mirror canvas: Full native window, phone screen rendered GPU-accelerated.
+Session toolbar (top, auto-hides after 3s on inactivity, reappears on mouse move):
+
+Left: Device name + OS badge + read-only badge (iOS)
+Center: Session timer, latency badge, bitrate badge
+Right: Rotation, Scale, Record, Security, Disconnect
+
+
+
+iOS read-only overlay: Semi-transparent banner at bottom: "iPhone screen — view only | Control requires companion setup →"
+
+
+Input behavior:
+
+
+Mouse click → touch tap (coordinate-mapped)
+Mouse drag → touch drag
+Scroll wheel → scroll event
+Keyboard input → key events (when canvas has focus)
+Escape → exit full-screen (not disconnect)
+Cmd/Ctrl+W → disconnect confirmation dialog
+
+
+Primary actions:
+
+
+Interact with device (mouse/keyboard — Android only)
+Toggle full-screen (F11 or double-click canvas)
+Open Security panel (see key fingerprint)
+Start/stop recording
+Disconnect (confirm dialog)
+
+
+Edge cases:
+
+
+Device rotates → canvas re-renders with new aspect ratio, smooth transition
+Connection drops → overlay banner "Connection lost — Reconnecting…" with spinner; auto-reconnect up to 3 attempts
+High latency (>100ms) → latency badge turns amber; tooltip "Check WiFi signal"
+iOS companion app backgrounded → overlay "iPhone screen recording paused. Open OpenMirror on iPhone to resume."
+Window resized smaller than phone resolution → fit-to-window mode activates
+
+
+Screen 4: Settings
+
+Shown: When user opens Settings from any page.
+Content: Sidebar navigation (sections: General, Devices, Security, Network, About) + content area.
+
+General settings:
+
+
+Theme: Auto / Light / Dark (segmented control)
+Launch at login: toggle
+Show in menu bar / system tray: toggle (macOS/Windows)
+Auto-connect to known USB devices: toggle
+Default scale mode: Fit / 1x / 2x (select)
+Default codec: H.264 / H.265 (select)
+
+
+Security settings:
+
+
+Current desktop key fingerprint (BIP39 words, copy button)
+Require SAS verification for new devices: toggle
+Session history: table of past sessions (device, timestamp, duration, bytes)
+Export history (JSON/CSV)
+Clear history button (confirmation dialog)
+
+
+Screen 5: iOS Setup Guide
+
+Shown: From onboarding or Settings → Add iOS Device.
+Steps:
+
+
+"Install iTunes" (Windows only) — button links to Apple download
+"Install OpenMirror on iPhone" — QR code to App Store
+"Connect via USB" — plug illustration + Trust prompt
+"Start mirroring" — Control Center → Screen Recording instructions
+
+
+3.4 Navigation Rules
+
+
+Persistent state: Mirror session continues if user navigates to Settings (session in background).
+Back navigation: Settings → Dashboard (always). Mirror View → Dashboard requires confirmation.
+Keyboard shortcuts:
+
+Cmd/Ctrl+, → Settings
+Cmd/Ctrl+W → Disconnect (with confirm) or close Settings
+F11 → Toggle full-screen mirror
+Cmd/Ctrl+Shift+R → Rotate device
+Cmd/Ctrl+R → Toggle recording
+
+
+
+Deep linking: openmirror://device/<serial> opens connection to specific device (for CLI integration).
+
+
+3.5 User States
+
+StateDescriptionUI TreatmentNo deviceNo USB or WiFi devices foundEmpty state on dashboard with setup CTAsDiscoveringmDNS scan in progressSpinner in WiFi section headerDevice availableDevice detected, not connectedGreen device card with "Connect" CTAConnectingHandshake in progressDevice card spinner; progress bar in status barConnected (Android RW)Full mirror + control activeActive mirror view; all controls enabledConnected (iOS RO)Mirror active, no controlMirror view; read-only badge; control disabledReconnectingConnection dropped, retryingBanner overlay "Reconnecting..." + spinnerErrorConnection failedRed status badge + error message + Retry/DiagnosticsRecordingSession being recordedRed REC indicator in toolbar cornerOffline (app)App open but no internet (LAN only mode)No UI change; USB/LAN work normallyFirst launchFresh install, never pairedOnboarding flow shown
