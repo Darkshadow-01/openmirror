@@ -46,6 +46,7 @@ pub struct VideoReader {
     read_half: OwnedReadHalf,
     buf: BytesMut,
     rx_key: EncryptionKey,
+    last_seq: u64,
 }
 
 impl VideoReader {
@@ -58,6 +59,12 @@ impl VideoReader {
                 }
                 if self.buf.len() >= total_len {
                     let seq = (&self.buf[4..8]).get_u32_le() as u64;
+                    
+                    // Replay protection: reject non-monotonic sequence numbers
+                    if seq <= self.last_seq && self.last_seq != 0 {
+                        return Err(EncryptedVideoError(format!("replay detected: seq {seq} <= last {self.last_seq}")));
+                    }
+                    self.last_seq = seq;
                     let timestamp_us = (&self.buf[8..16]).get_u64_le();
                     let width = (&self.buf[16..20]).get_u32_le();
                     let height = (&self.buf[20..24]).get_u32_le();
@@ -187,6 +194,7 @@ pub async fn connect_and_split(
         read_half,
         buf: BytesMut::with_capacity(8192),
         rx_key: s2d,
+        last_seq: 0,
     };
 
     let writer = Arc::new(ControlWriter {

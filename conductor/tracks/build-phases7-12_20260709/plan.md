@@ -37,7 +37,7 @@
 - [x] Derive session keys via HKDF-SHA256
 - [x] Implement ChaCha20-Poly1305 frame encryption
 - [x] Add SAS fingerprint display (SHA256 → BIP39)
-- [ ] Implement replay protection (sequence number monotonicity)
+- [x] Implement replay protection (sequence number monotonicity)
 
 ### Task: UI Screens
 - [x] Design onboarding flow (Screen Recording explanation + animation)
