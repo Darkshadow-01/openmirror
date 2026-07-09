@@ -31,11 +31,21 @@ export function DeviceCard({
   onForget,
 }: DeviceCardProps) {
   const Icon = device.platform === "ios" ? Tablet : Smartphone;
+  const isIOS = device.platform === "ios";
 
   return (
-    <div className="card flex items-center gap-4">
-      <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[rgb(var(--color-bg-tertiary))]">
-        <Icon className="h-5 w-5 text-[rgb(var(--color-brand))]" />
+    <div className={clsx(
+      "card flex items-center gap-4",
+      isIOS && device.status === "connected" && "border-blue-500/30"
+    )}>
+      <div className={clsx(
+        "flex h-10 w-10 items-center justify-center rounded-lg",
+        isIOS ? "bg-blue-500/10" : "bg-[rgb(var(--color-bg-tertiary))]"
+      )}>
+        <Icon className={clsx(
+          "h-5 w-5",
+          isIOS ? "text-blue-500" : "text-[rgb(var(--color-brand))]"
+        )} />
       </div>
 
       <div className="flex-1 min-w-0">
@@ -62,12 +72,20 @@ export function DeviceCard({
             )}
             {device.transport.toUpperCase()}
           </span>
-          <span className="badge-green text-[10px]">
-            {device.platform === "android" ? "Android" : "iOS"}
+          <span className={clsx(
+            "badge text-[10px]",
+            isIOS ? "bg-blue-500/20 text-blue-400" : "bg-green-500/20 text-green-400"
+          )}>
+            {isIOS ? "iOS" : "Android"}
           </span>
-          {device.platform === "ios" && (
-            <span className="badge-yellow text-[10px]">
+          {isIOS && (
+            <span className="badge bg-yellow-500/20 text-yellow-400 text-[10px]">
               Read-only
+            </span>
+          )}
+          {isIOS && device.status === "connected" && (
+            <span className="badge bg-purple-500/20 text-purple-400 text-[10px]">
+              Mirror only
             </span>
           )}
         </div>
@@ -77,9 +95,12 @@ export function DeviceCard({
         {device.status === "available" && (
           <button
             onClick={() => onConnect(device.serial)}
-            className="btn-primary text-xs px-3 py-1.5"
+            className={clsx(
+              "text-xs px-3 py-1.5",
+              isIOS ? "btn-secondary" : "btn-primary"
+            )}
           >
-            Connect
+            {isIOS ? "Mirror" : "Connect"}
           </button>
         )}
         {device.status === "connected" && (

@@ -51,7 +51,7 @@
 - [x] Display "Read-only" badge for iOS devices in dashboard
 - [x] Show distinct iOS device icon
 - [x] Disable keyboard/mouse capture for iOS devices
-- [ ] Add iOS-specific device card states
+- [x] Add iOS-specific device card states
 
 ### Task: Cross-Platform Testing
 - [ ] Test iOS companion ↔ macOS desktop connection
@@ -155,7 +155,7 @@
 - [x] Implement openmirror sessions list [--since] [--format json]
 - [x] Implement openmirror sessions export
 - [x] Add --json flag to all commands
-- [ ] Add --device flag for multi-device targeting
+- [x] Add --device flag for multi-device targeting
 
 ### Task: gRPC API
 - [x] Define proto/openmirror.proto service
