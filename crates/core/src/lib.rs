@@ -10,3 +10,5 @@ pub mod session;
 pub mod control;
 
 pub mod discovery;
+
+pub mod perf;

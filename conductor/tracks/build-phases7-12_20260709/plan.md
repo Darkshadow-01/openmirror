@@ -144,15 +144,15 @@
 - [ ] Handle audio device changes
 
 ### Task: CLI Commands
-- [ ] Implement openmirror devices (list USB + mDNS)
-- [ ] Implement openmirror connect <serial> [--transport usb|wifi]
-- [ ] Implement openmirror input tap <x> <y>
-- [ ] Implement openmirror input swipe <x1> <y1> <x2> <y2> [--duration-ms]
-- [ ] Implement openmirror input key <keycode>
-- [ ] Implement openmirror input text "hello world"
-- [ ] Implement openmirror screenshot [--output path.png]
-- [ ] Implement openmirror record [--output path.mp4] [--duration-secs]
-- [ ] Implement openmirror sessions list [--since] [--format json]
+- [x] Implement openmirror devices (list USB + mDNS)
+- [x] Implement openmirror connect <serial> [--transport usb|wifi]
+- [x] Implement openmirror input tap <x> <y>
+- [x] Implement openmirror input swipe <x1> <y1> <x2> <y2> [--duration-ms]
+- [x] Implement openmirror input key <keycode>
+- [x] Implement openmirror input text "hello world"
+- [x] Implement openmirror screenshot [--output path.png]
+- [x] Implement openmirror record [--output path.mp4] [--duration-secs]
+- [x] Implement openmirror sessions list [--since] [--format json]
 - [ ] Implement openmirror sessions export
 - [ ] Add --json flag to all commands
 - [ ] Add --device flag for multi-device targeting
