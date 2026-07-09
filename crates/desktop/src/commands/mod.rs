@@ -19,11 +19,16 @@ static SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub struct SessionState {
     /// Track touch-down positions per pointer for tap vs swipe detection.
     pub touch_starts: Mutex<HashMap<(String, i32), (f32, f32)>>,
+    /// Cache screen center per device serial: (center_x, center_y).
+    pub screen_center: Mutex<HashMap<String, (f32, f32)>>,
 }
 
 impl SessionState {
     pub fn new() -> Self {
-        Self { touch_starts: Mutex::new(HashMap::new()) }
+        Self {
+            touch_starts: Mutex::new(HashMap::new()),
+            screen_center: Mutex::new(HashMap::new()),
+        }
     }
 }
 
@@ -83,6 +88,8 @@ pub async fn stop_session(
 ) -> Result<(), String> {
     let mut starts = state.touch_starts.lock().await;
     starts.retain(|(s, _), _| s != &serial);
+    let mut centers = state.screen_center.lock().await;
+    centers.remove(&serial);
     Ok(())
 }
 
@@ -172,11 +179,14 @@ pub async fn send_scroll(
     serial: String,
     _hscroll: f32,
     vscroll: f32,
-    _state: State<'_, SessionState>,
+    state: State<'_, SessionState>,
 ) -> Result<(), String> {
     // ADB has no direct scroll command — swipe at screen center as a substitute.
-    // Get actual screen size via `wm size`.
-    let (center_x, center_y) = get_screen_center(&serial).await.unwrap_or((540.0, 1200.0));
+    let (center_x, center_y) = {
+        let cache = state.screen_center.lock().await;
+        cache.get(&serial).copied()
+    }
+    .unwrap_or((540.0, 1200.0));
     let distance = vscroll * 300.0;
 
     if distance.abs() > 5.0 {
@@ -244,9 +254,9 @@ pub async fn forward_port(serial: String, port: u16) -> Result<(), String> {
 #[tauri::command]
 #[specta::specta]
 pub async fn start_raw_session(
-    _serial: String,
+    serial: String,
     port: u16,
-    _state: State<'_, SessionState>,
+    state: State<'_, SessionState>,
     renderer: State<'_, Arc<Renderer>>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
@@ -257,6 +267,11 @@ pub async fn start_raw_session(
     if SESSION_ACTIVE.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
         tracing::warn!("[diag] start_raw_session: already active, returning early");
         return Ok(());
+    }
+
+    // Pre-cache screen center for scroll (one-time ADB call)
+    if let Ok(c) = get_screen_center(&serial).await {
+        state.screen_center.lock().await.insert(serial.clone(), c);
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let mut attempt = 0;
