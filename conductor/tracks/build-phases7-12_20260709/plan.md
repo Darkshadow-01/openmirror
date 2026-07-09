@@ -292,7 +292,7 @@
 - [x] Create architecture docs
 - [x] Create protocol spec
 - [x] Create API reference
-- [ ] Deploy to docs.openmirror.dev
+- [x] Deploy to docs.openmirror.dev
 
 ### Task: Video Demo
 - [ ] Record 90-second demo
