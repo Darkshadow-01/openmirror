@@ -3,47 +3,47 @@
 ## Phase 7: iOS Companion App
 
 ### Task: Xcode Project Setup
-- [ ] Create OpenMirrorApp Xcode project with SwiftUI
-- [ ] Add BroadcastExtension target
-- [ ] Configure app groups for extension ↔ app IPC
-- [ ] Add CryptoKit framework dependency
-- [ ] Add Network.framework dependency
-- [ ] Set up entitlements (App Groups, Background Modes)
+- [x] Create OpenMirrorApp Xcode project with SwiftUI
+- [x] Add BroadcastExtension target
+- [x] Configure app groups for extension ↔ app IPC
+- [x] Add CryptoKit framework dependency
+- [x] Add Network.framework dependency
+- [x] Set up entitlements (App Groups, Background Modes)
 
 ### Task: Broadcast Extension
-- [ ] Implement BroadcastUploadHandler extending RPBroadcastSampleHandler
-- [ ] Set up sample buffer processing pipeline
-- [ ] Implement Darwin socket IPC (extension → main app)
-- [ ] Handle extension lifecycle (start, pause, finish)
-- [ ] Add error handling for denied permissions
+- [x] Implement BroadcastUploadHandler extending RPBroadcastSampleHandler
+- [x] Set up sample buffer processing pipeline
+- [x] Implement Darwin socket IPC (extension → main app)
+- [x] Handle extension lifecycle (start, pause, finish)
+- [x] Add error handling for denied permissions
 
 ### Task: Video Encoding
-- [ ] Create VTCompressionSession with kVTCompressionPropertyKey_RealTime = true
-- [ ] Configure H.264 encoding (CBR, keyframe interval 500ms)
-- [ ] Implement CMSampleBuffer → H.264 frame extraction
+- [x] Create VTCompressionSession with kVTCompressionPropertyKey_RealTime = true
+- [x] Configure H.264 encoding (CBR, keyframe interval 500ms)
+- [x] Implement CMSampleBuffer → H.264 frame extraction
 - [ ] Add bitrate adaptation based on network conditions
 - [ ] Handle encoder reset on resolution change
 
 ### Task: QUIC Server
-- [ ] Implement NWListener on port 7200
-- [ ] Set up Bonjour advertisement (_openmirror._tcp.local)
+- [x] Implement NWListener on port 7200
+- [x] Set up Bonjour advertisement (_openmirror._tcp.local)
 - [ ] Implement TLS certificate generation (self-signed)
-- [ ] Add connection acceptance and management
-- [ ] Implement stream multiplexing (video, control, heartbeat)
+- [x] Add connection acceptance and management
+- [x] Implement stream multiplexing (video, control, heartbeat)
 
 ### Task: Encryption Handshake
-- [ ] Generate X25519 keypair using CryptoKit
-- [ ] Implement ECDH shared secret computation
-- [ ] Derive session keys via HKDF-SHA256
-- [ ] Implement ChaCha20-Poly1305 frame encryption
-- [ ] Add SAS fingerprint display (SHA256 → BIP39)
+- [x] Generate X25519 keypair using CryptoKit
+- [x] Implement ECDH shared secret computation
+- [x] Derive session keys via HKDF-SHA256
+- [x] Implement ChaCha20-Poly1305 frame encryption
+- [x] Add SAS fingerprint display (SHA256 → BIP39)
 - [ ] Implement replay protection (sequence number monotonicity)
 
 ### Task: UI Screens
-- [ ] Design onboarding flow (Screen Recording explanation + animation)
-- [ ] Implement onboarding screen with step-by-step guide
-- [ ] Design status screen layout (connection, fingerprint, bytes)
-- [ ] Implement status screen with real-time updates
+- [x] Design onboarding flow (Screen Recording explanation + animation)
+- [x] Implement onboarding screen with step-by-step guide
+- [x] Design status screen layout (connection, fingerprint, bytes)
+- [x] Implement status screen with real-time updates
 - [ ] Add "How to start" help drawer
 
 ### Task: Desktop Integration

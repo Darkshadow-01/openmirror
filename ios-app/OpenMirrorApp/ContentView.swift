@@ -1,13 +1,13 @@
 import SwiftUI
 
 struct ContentView: View {
+    @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
+    
     var body: some View {
-        VStack {
-            Text("OpenMirror")
-                .font(.largeTitle)
-            Text("iOS Companion App")
-                .font(.caption)
+        if hasCompletedOnboarding {
+            StatusView()
+        } else {
+            OnboardingView()
         }
-        .padding()
     }
 }
