@@ -10,6 +10,9 @@ mod stream;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+    /// Output in JSON format
+    #[arg(long, global = true)]
+    json: bool,
 }
 
 #[derive(clap::Subcommand)]
@@ -133,11 +136,15 @@ async fn main() -> anyhow::Result<()> {
     match cli.command {
         Command::Devices => {
             let devices = adb::list_devices().await?;
-            if devices.is_empty() {
-                println!("no devices connected");
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&devices)?);
             } else {
-                for d in &devices {
-                    println!("{} ({})", d.serial, d.state);
+                if devices.is_empty() {
+                    println!("no devices connected");
+                } else {
+                    for d in &devices {
+                        println!("{} ({})", d.serial, d.state);
+                    }
                 }
             }
         }

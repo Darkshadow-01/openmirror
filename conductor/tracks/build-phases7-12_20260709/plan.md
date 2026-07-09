@@ -154,7 +154,7 @@
 - [x] Implement openmirror record [--output path.mp4] [--duration-secs]
 - [x] Implement openmirror sessions list [--since] [--format json]
 - [x] Implement openmirror sessions export
-- [ ] Add --json flag to all commands
+- [x] Add --json flag to all commands
 - [ ] Add --device flag for multi-device targeting
 
 ### Task: gRPC API
