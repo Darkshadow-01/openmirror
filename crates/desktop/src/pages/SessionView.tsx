@@ -209,9 +209,16 @@ export default function SessionView() {
     [session, canvasSize, frameSize],
   );
 
+  // Track whether a scroll (wheel) happened since last mousedown.
+  // On laptop touchpads: mousedown → wheel → mouseup. Without this,
+  // the mousedown+mouseup at the same position triggers input_tap on Android.
+  const scrolledSinceDown = useRef(false);
+
   const handleMouseDown = useCallback(
     (e: React.MouseEvent) => {
       if (session?.platform === "ios") return;
+      if (e.button !== 0) return; // only primary button
+      scrolledSinceDown.current = false;
       touchPointerId++;
       sendTouch("down", e.nativeEvent.offsetX, e.nativeEvent.offsetY, touchPointerId);
     },
@@ -229,7 +236,67 @@ export default function SessionView() {
   const handleMouseUp = useCallback(
     (e: React.MouseEvent) => {
       if (session?.platform === "ios") return;
-      sendTouch("up", e.nativeEvent.offsetX, e.nativeEvent.offsetY, touchPointerId);
+      if (scrolledSinceDown.current) {
+        // Scroll happened — cancel the pending touch, don't tap
+        sendTouch("cancel", e.nativeEvent.offsetX, e.nativeEvent.offsetY, touchPointerId);
+      } else {
+        sendTouch("up", e.nativeEvent.offsetX, e.nativeEvent.offsetY, touchPointerId);
+      }
+    },
+    [session, sendTouch],
+  );
+
+  // ── Touch handlers (for touchscreen laptops) ────────────────────────────
+  const activeTouches = useRef<Map<number, { x: number; y: number }>>(new Map());
+
+  const handleTouchStart = useCallback(
+    (e: React.TouchEvent) => {
+      if (session?.platform === "ios") return;
+      e.preventDefault();
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      for (const touch of Array.from(e.changedTouches)) {
+        const x = touch.clientX - rect.left;
+        const y = touch.clientY - rect.top;
+        activeTouches.current.set(touch.identifier, { x, y });
+        sendTouch("down", x, y, touch.identifier);
+      }
+    },
+    [session, sendTouch],
+  );
+
+  const handleTouchMove = useCallback(
+    (e: React.TouchEvent) => {
+      if (session?.platform === "ios") return;
+      e.preventDefault();
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      for (const touch of Array.from(e.changedTouches)) {
+        const x = touch.clientX - rect.left;
+        const y = touch.clientY - rect.top;
+        activeTouches.current.set(touch.identifier, { x, y });
+        sendTouch("move", x, y, touch.identifier);
+      }
+    },
+    [session, sendTouch],
+  );
+
+  const handleTouchEnd = useCallback(
+    (e: React.TouchEvent) => {
+      if (session?.platform === "ios") return;
+      e.preventDefault();
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      for (const touch of Array.from(e.changedTouches)) {
+        const prev = activeTouches.current.get(touch.identifier);
+        const x = prev?.x ?? (touch.clientX - rect.left);
+        const y = prev?.y ?? (touch.clientY - rect.top);
+        activeTouches.current.delete(touch.identifier);
+        sendTouch("up", x, y, touch.identifier);
+      }
     },
     [session, sendTouch],
   );
@@ -263,6 +330,8 @@ export default function SessionView() {
   const handleWheel = useCallback(
     (e: React.WheelEvent) => {
       if (session?.platform === "ios") return;
+      // Mark that a scroll happened — prevents tap on mouseup
+      scrolledSinceDown.current = true;
       invoke("send_scroll", {
         serial: session!.deviceSerial,
         hscroll: e.deltaX,
@@ -312,13 +381,16 @@ export default function SessionView() {
         <canvas
           ref={canvasRef}
           id="mirror-canvas"
-          className="h-full w-full outline-none"
+          className="h-full w-full outline-none touch-none"
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
           onWheel={handleWheel}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
         />
       </div>
 

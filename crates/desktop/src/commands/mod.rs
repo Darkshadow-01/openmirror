@@ -147,7 +147,11 @@ pub async fn send_touch(
                 Ok(())
             }
         }
-        TouchAction::Move | TouchAction::Cancel => Ok(()),
+        TouchAction::Move => Ok(()),
+        TouchAction::Cancel => {
+            starts.remove(&key);
+            Ok(())
+        }
     }
 }
 
@@ -172,21 +176,28 @@ pub async fn send_key(
 #[specta::specta]
 pub async fn send_scroll(
     serial: String,
-    _hscroll: f32,
+    hscroll: f32,
     vscroll: f32,
     _state: State<'_, SessionState>,
 ) -> Result<(), String> {
     // ADB has no direct scroll command — swipe at screen center as a substitute.
     let center_x = 540.0;
     let center_y = 1200.0;
-    let distance = vscroll * 8.0;
 
-    if distance.abs() > 5.0 {
-        let start_y = center_y;
-        let end_y = center_y - distance;
-        adb::input_swipe(&serial, center_x, start_y, center_x, end_y, 200)
+    // Vertical scroll
+    let vdist = vscroll * 3.0;
+    if vdist.abs() > 5.0 {
+        adb::input_swipe(&serial, center_x, center_y, center_x, center_y - vdist, 200)
             .await.map_err(|e| e.to_string())?;
     }
+
+    // Horizontal scroll (two-finger swipe left/right → back/forward)
+    let hdist = hscroll * 3.0;
+    if hdist.abs() > 5.0 {
+        adb::input_swipe(&serial, center_x, center_y, center_x - hdist, center_y, 200)
+            .await.map_err(|e| e.to_string())?;
+    }
+
     Ok(())
 }
 
