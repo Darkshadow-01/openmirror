@@ -54,6 +54,15 @@ export default function Settings() {
                 <Switch.Thumb className="block h-4 w-4 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-[18px]" />
               </Switch.Root>
             </SettingRow>
+            <SettingRow label="Dark mode">
+              <Switch.Root
+                checked={settings.theme === "dark"}
+                onCheckedChange={(checked) => settings.setTheme(checked ? "dark" : "light")}
+                className="h-5 w-9 rounded-full bg-[rgb(var(--color-border))] data-[state=checked]:bg-[rgb(var(--color-brand))]"
+              >
+                <Switch.Thumb className="block h-4 w-4 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-[18px]" />
+              </Switch.Root>
+            </SettingRow>
           </Tabs.Content>
 
           <Tabs.Content value="devices" className="space-y-4">

@@ -252,9 +252,9 @@
 - [x] Add clear CTAs for each state
 
 ### Task: Animations
-- [ ] Add 150ms ease-out transitions
-- [ ] Implement state change animations
-- [ ] Add loading indicators
+- [x] Add 150ms ease-out transitions
+- [x] Implement state change animations
+- [x] Add loading indicators
 - [ ] Test on all platforms
 
 ### Task: Accessibility
