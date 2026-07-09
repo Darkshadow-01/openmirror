@@ -47,9 +47,9 @@
 - [ ] Add "How to start" help drawer
 
 ### Task: Desktop Integration
-- [ ] Parse mDNS caps=ios-ro TXT record on desktop
-- [ ] Display "Read-only" badge for iOS devices in dashboard
-- [ ] Show distinct iOS device icon
+- [x] Parse mDNS caps=ios-ro TXT record on desktop
+- [x] Display "Read-only" badge for iOS devices in dashboard
+- [x] Show distinct iOS device icon
 - [ ] Disable keyboard/mouse capture for iOS devices
 - [ ] Add iOS-specific device card states
 

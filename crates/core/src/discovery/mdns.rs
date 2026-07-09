@@ -87,6 +87,21 @@ pub enum DiscoveryEvent {
     DeviceLost(String),
 }
 
+impl DiscoveredDevice {
+    /// Check if this device is iOS (read-only mode).
+    pub fn is_ios_readonly(&self) -> bool {
+        self.properties
+            .get("caps")
+            .map(|caps| caps.contains("ios-ro"))
+            .unwrap_or(false)
+    }
+    
+    /// Get the device capabilities.
+    pub fn capabilities(&self) -> &str {
+        self.properties.get("caps").map(|s| s.as_str()).unwrap_or("")
+    }
+}
+
 fn service_info_to_device(info: &ServiceInfo) -> DiscoveredDevice {
     let properties: HashMap<String, String> = info
         .get_properties()

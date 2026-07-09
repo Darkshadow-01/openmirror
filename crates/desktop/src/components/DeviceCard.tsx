@@ -65,6 +65,11 @@ export function DeviceCard({
           <span className="badge-green text-[10px]">
             {device.platform === "android" ? "Android" : "iOS"}
           </span>
+          {device.platform === "ios" && (
+            <span className="badge-yellow text-[10px]">
+              Read-only
+            </span>
+          )}
         </div>
       </div>
 

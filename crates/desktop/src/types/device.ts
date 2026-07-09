@@ -32,4 +32,5 @@ export interface Device {
   status: DeviceStatus;
   lastSeenAt: number | null;
   trusted: boolean;
+  capabilities?: string;
 }
