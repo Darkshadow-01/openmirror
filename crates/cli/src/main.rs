@@ -23,14 +23,107 @@ enum Command {
         #[arg(short, long, default_value = "7100")]
         port: u16,
     },
+    /// Connect to a device and start mirroring
+    Connect {
+        /// Device serial number
+        serial: Option<String>,
+        /// Transport type (usb or wifi)
+        #[arg(short, long, default_value = "usb")]
+        transport: String,
+        /// Port for connection
+        #[arg(short, long, default_value = "7100")]
+        port: u16,
+    },
+    /// Send input events to the device
+    Input {
+        #[command(subcommand)]
+        action: InputAction,
+    },
+    /// Capture a screenshot from the device
+    Screenshot {
+        /// Device serial number
+        #[arg(short, long)]
+        serial: Option<String>,
+        /// Output file path
+        #[arg(short, long, default_value = "screenshot.png")]
+        output: String,
+    },
+    /// Record the mirrored session
+    Record {
+        /// Device serial number
+        #[arg(short, long)]
+        serial: Option<String>,
+        /// Output file path
+        #[arg(short, long, default_value = "session.mp4")]
+        output: String,
+        /// Duration in seconds
+        #[arg(short, long, default_value = "30")]
+        duration: u32,
+    },
     /// Stream live H.264 to ffplay (install ffmpeg first)
     Stream {
         serial: Option<String>,
         #[arg(short, long, default_value = "7100")]
         port: u16,
     },
+    /// List session history
+    Sessions {
+        /// Filter by date (YYYY-MM-DD)
+        #[arg(short, long)]
+        since: Option<String>,
+        /// Output format (json or text)
+        #[arg(short, long, default_value = "text")]
+        format: String,
+    },
     /// Print system and device diagnostics as JSON
     Diagnostics,
+}
+
+#[derive(clap::Subcommand)]
+enum InputAction {
+    /// Send a tap event
+    Tap {
+        /// X coordinate
+        x: f32,
+        /// Y coordinate
+        y: f32,
+        /// Device serial number
+        #[arg(short, long)]
+        serial: Option<String>,
+    },
+    /// Send a swipe event
+    Swipe {
+        /// Start X coordinate
+        x1: f32,
+        /// Start Y coordinate
+        y1: f32,
+        /// End X coordinate
+        x2: f32,
+        /// End Y coordinate
+        y2: f32,
+        /// Duration in milliseconds
+        #[arg(short, long, default_value = "300")]
+        duration_ms: u32,
+        /// Device serial number
+        #[arg(short, long)]
+        serial: Option<String>,
+    },
+    /// Send a key event
+    Key {
+        /// Android keycode
+        keycode: u32,
+        /// Device serial number
+        #[arg(short, long)]
+        serial: Option<String>,
+    },
+    /// Send text input
+    Text {
+        /// Text to send
+        text: String,
+        /// Device serial number
+        #[arg(short, long)]
+        serial: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -53,10 +146,61 @@ async fn main() -> anyhow::Result<()> {
             let out = adb::deploy_and_launch(&serial, &apk, port).await?;
             println!("ok: {out}");
         }
+        Command::Connect { serial, transport, port } => {
+            let serial = resolve_serial(serial).await?;
+            println!("connecting to {serial} via {transport} on port {port}...");
+            // TODO: Implement connect command
+            println!("connect command not yet implemented");
+        }
+        Command::Input { action } => {
+            match action {
+                InputAction::Tap { x, y, serial } => {
+                    let serial = resolve_serial(serial).await?;
+                    println!("sending tap ({x}, {y}) to {serial}...");
+                    adb::shell(&serial, &format!("input tap {x} {y}")).await?;
+                    println!("ok");
+                }
+                InputAction::Swipe { x1, y1, x2, y2, duration_ms, serial } => {
+                    let serial = resolve_serial(serial).await?;
+                    println!("sending swipe ({x1},{y1}) → ({x2},{y2}) to {serial}...");
+                    adb::shell(&serial, &format!("input swipe {x1} {y1} {x2} {y2} {duration_ms}")).await?;
+                    println!("ok");
+                }
+                InputAction::Key { keycode, serial } => {
+                    let serial = resolve_serial(serial).await?;
+                    println!("sending key {keycode} to {serial}...");
+                    adb::shell(&serial, &format!("input keyevent {keycode}")).await?;
+                    println!("ok");
+                }
+                InputAction::Text { text, serial } => {
+                    let serial = resolve_serial(serial).await?;
+                    println!("sending text to {serial}...");
+                    adb::shell(&serial, &format!("input text '{text}'")).await?;
+                    println!("ok");
+                }
+            }
+        }
+        Command::Screenshot { serial, output } => {
+            let serial = resolve_serial(serial).await?;
+            println!("capturing screenshot from {serial}...");
+            // TODO: Implement screenshot command
+            println!("screenshot command not yet implemented");
+        }
+        Command::Record { serial, output, duration } => {
+            let serial = resolve_serial(serial).await?;
+            println!("recording {duration}s from {serial} to {output}...");
+            // TODO: Implement record command
+            println!("record command not yet implemented");
+        }
         Command::Stream { serial, port } => {
             let serial = resolve_serial(serial).await?;
             println!("streaming from {serial} on port {port}...");
             stream::start(&serial, port)?;
+        }
+        Command::Sessions { since, format } => {
+            println!("listing sessions (format: {format})...");
+            // TODO: Implement sessions command
+            println!("sessions command not yet implemented");
         }
         Command::Diagnostics => {
             let diag = collect_diagnostics().await?;

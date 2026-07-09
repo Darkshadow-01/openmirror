@@ -124,11 +124,11 @@
 - [x] Add audio metadata (sample rate, channels)
 
 ### Task: Desktop Audio Playback
-- [ ] Add opus-rs dependency for decoding
-- [ ] Implement Opus → PCM decoding
-- [ ] Add cpal dependency for cross-platform playback
-- [ ] Configure audio output (44.1kHz, mono)
-- [ ] Implement audio buffer queue
+- [x] Add opus-rs dependency for decoding
+- [x] Implement Opus → PCM decoding
+- [x] Add cpal dependency for cross-platform playback
+- [x] Configure audio output (44.1kHz, mono)
+- [x] Implement audio buffer queue
 
 ### Task: Audio/Video Sync
 - [ ] Align presentation timestamps
