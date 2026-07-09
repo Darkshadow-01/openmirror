@@ -23,6 +23,13 @@ bytes = { workspace = true }
 base64 = { workspace = true }
 hex = { workspace = true }
 x25519-dalek = { workspace = true }
+tracing = { workspace = true }
+async-trait = { workspace = true }
+quinn = { workspace = true }
+rustls = { workspace = true, default-features = false }
+rcgen = { workspace = true }
+rustls-pemfile = { workspace = true }
+mdns-sd = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

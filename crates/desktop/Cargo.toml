@@ -28,6 +28,8 @@ specta = { workspace = true }
 tauri-specta = { workspace = true }
 specta-typescript = { workspace = true }
 ffmpeg-next = "8"
+uuid = { version = "1", features = ["v4"] }
+sentry = { workspace = true, optional = true }
 
 [build-dependencies]
 tauri-build = { version = "2.0", features = [] }
@@ -35,3 +37,4 @@ tauri-build = { version = "2.0", features = [] }
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+crash-report = ["sentry"]

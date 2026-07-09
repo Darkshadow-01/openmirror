@@ -208,6 +208,55 @@ pub async fn deploy_and_launch(serial: &str, apk_path: &str, port: u16) -> Resul
 // Frontend polls `list_devices` every 500ms (useDeviceDiscovery.ts), which is sufficient for Phase 2/3.
 // Upgrade to platform hotplug when polling latency or CPU usage becomes an issue.
 
+/// Inject a touch event via `adb shell input tap`.
+pub async fn input_tap(serial: &str, x: f32, y: f32) -> Result<(), AdbError> {
+    let out = Command::new("adb")
+        .args(["-s", serial, "shell", "input", "tap", &format!("{}", x as i32), &format!("{}", y as i32)])
+        .output()
+        .await
+        .map_err(AdbError::Io)?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(AdbError::Protocol(format!("input tap failed: {stderr}")));
+    }
+    Ok(())
+}
+
+/// Inject a key event via `adb shell input keyevent`.
+pub async fn input_keyevent(serial: &str, keycode: u32) -> Result<(), AdbError> {
+    let out = Command::new("adb")
+        .args(["-s", serial, "shell", "input", "keyevent", &keycode.to_string()])
+        .output()
+        .await
+        .map_err(AdbError::Io)?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(AdbError::Protocol(format!("input keyevent failed: {stderr}")));
+    }
+    Ok(())
+}
+
+/// Inject a swipe (scroll) event via `adb shell input swipe`.
+pub async fn input_swipe(
+    serial: &str, x1: f32, y1: f32, x2: f32, y2: f32, duration_ms: u32,
+) -> Result<(), AdbError> {
+    let out = Command::new("adb")
+        .args([
+            "-s", serial, "shell", "input", "swipe",
+            &format!("{}", x1 as i32), &format!("{}", y1 as i32),
+            &format!("{}", x2 as i32), &format!("{}", y2 as i32),
+            &duration_ms.to_string(),
+        ])
+        .output()
+        .await
+        .map_err(AdbError::Io)?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(AdbError::Protocol(format!("input swipe failed: {stderr}")));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     // ponytail: requires running ADB server + device — skip in CI

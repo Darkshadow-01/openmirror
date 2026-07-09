@@ -1,0 +1,314 @@
+--------- beginning of main
+07-08 12:06:15.746 16855 16855 D OpenMirrorPerm: onCreate: serviceRunning=false
+07-08 12:06:16.848 16855 16855 D OpenMirrorPerm: onActivityResult: resultCode=-1 data=true
+07-08 12:06:16.855 16855 16855 D OpenMirrorPerm: startForegroundService called, delaying finish
+07-08 12:06:16.877 16855 16855 I OpenMirrorService: onCreate
+07-08 12:06:16.879 16855 16855 I OpenMirrorService: onCreate: foreground started
+07-08 12:06:16.880 16855 16855 I OpenMirrorService: onStartCommand: extras=Bundle[mParcelledData.dataSize=352]
+07-08 12:06:16.880 16855 16855 I OpenMirrorService: onStartCommand: starting pipeline
+07-08 12:06:16.883 16855 16855 I OpenMirrorSocket: ServerSocket listening on port 7100
+07-08 12:06:16.883 16855 16887 I OpenMirrorSocket: Waiting for accept...
+07-08 12:06:17.063 16855 16855 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:06:17.066 16855 16855 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:06:17.066 16855 16855 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:06:17.068 16855 16855 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:06:17.080 16855 16855 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:06:17.089 16855 16855 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:06:17.120 16855 16855 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:06:17.137 16855 16855 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:06:17.155 16855 16855 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:06:17.173 16855 16855 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:06:17.183 16855 16855 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:06:17.207 16855 16855 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:06:17.217 16855 16855 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:06:17.581 16855 16887 I OpenMirrorSocket: Client connected: /127.0.0.1:54137
+07-08 12:06:17.581 16855 16887 I OpenMirrorService: desktop connected
+07-08 12:06:24.580 16855 16887 I OpenMirrorSocket: Client disconnected (EOF)
+07-08 12:06:24.581 16855 16887 I OpenMirrorSocket: Accept thread exiting, calling stop()
+07-08 12:06:24.588 16855 16887 I OpenMirrorSocket: stop() called, frames sent=0
+07-08 12:06:24.588 16855 16887 I OpenMirrorService: desktop disconnected
+07-08 12:11:00.106 19087 19087 D OpenMirrorPerm: onCreate: serviceRunning=false
+07-08 12:11:01.419 19087 19087 D OpenMirrorPerm: onActivityResult: resultCode=-1 data=true
+07-08 12:11:01.430 19087 19087 D OpenMirrorPerm: startForegroundService called, delaying finish
+07-08 12:11:01.433 19087 19087 I OpenMirrorService: onCreate
+07-08 12:11:01.436 19087 19087 I OpenMirrorService: onCreate: foreground started
+07-08 12:11:01.436 19087 19087 I OpenMirrorService: onStartCommand: extras=Bundle[mParcelledData.dataSize=352]
+07-08 12:11:01.437 19087 19087 I OpenMirrorService: onStartCommand: starting pipeline
+07-08 12:11:01.441 19087 19087 I OpenMirrorSocket: ServerSocket listening on port 7100
+07-08 12:11:01.442 19087 19131 I OpenMirrorSocket: Waiting for accept...
+07-08 12:11:01.618 19087 19087 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:11:01.622 19087 19087 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:11:01.623 19087 19087 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:11:01.634 19087 19087 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:11:01.643 19087 19087 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:11:01.660 19087 19087 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:11:01.689 19087 19087 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:11:01.703 19087 19087 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:11:01.720 19087 19087 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:11:01.736 19087 19087 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:11:01.755 19087 19087 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:11:01.770 19087 19087 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:11:01.779 19087 19087 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:11:01.944 19087 19131 I OpenMirrorSocket: Client connected: /127.0.0.1:42689
+07-08 12:11:01.944 19087 19131 I OpenMirrorService: desktop connected
+07-08 12:11:05.886 19198 19198 I OpenMirrorService: onCreate
+07-08 12:11:05.888 19198 19198 I OpenMirrorService: onCreate: foreground started
+07-08 12:11:05.888 19198 19198 I OpenMirrorService: onStartCommand: extras=null
+07-08 12:11:05.888 19198 19198 W OpenMirrorService: onStartCommand: no permission data, stopping
+07-08 12:12:55.975 19310 19310 D OpenMirrorPerm: onCreate: serviceRunning=false
+07-08 12:12:57.028 19310 19310 D OpenMirrorPerm: onActivityResult: resultCode=-1 data=true
+07-08 12:12:57.036 19310 19310 D OpenMirrorPerm: startForegroundService called, delaying finish
+07-08 12:12:57.039 19310 19310 I OpenMirrorService: onCreate
+07-08 12:12:57.041 19310 19310 I OpenMirrorService: onCreate: foreground started
+07-08 12:12:57.041 19310 19310 I OpenMirrorService: onStartCommand: extras=Bundle[mParcelledData.dataSize=352]
+07-08 12:12:57.041 19310 19310 I OpenMirrorService: onStartCommand: starting pipeline
+07-08 12:12:57.045 19310 19310 I OpenMirrorSocket: ServerSocket listening on port 7100
+07-08 12:12:57.045 19310 19347 I OpenMirrorSocket: Waiting for accept...
+07-08 12:12:57.214 19310 19310 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:12:57.216 19310 19310 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:12:57.216 19310 19310 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:12:57.216 19310 19310 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:12:57.226 19310 19310 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:12:57.236 19310 19310 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:12:57.252 19310 19310 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:12:57.269 19310 19310 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:12:57.286 19310 19310 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:12:57.321 19310 19310 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:12:57.334 19310 19310 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:12:57.347 19310 19310 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:12:57.364 19310 19310 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:12:57.381 19310 19310 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:12:57.390 19310 19310 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:12:57.790 19310 19347 I OpenMirrorSocket: Client connected: /127.0.0.1:55477
+07-08 12:12:57.790 19310 19347 I OpenMirrorService: desktop connected
+07-08 12:14:11.426 19702 19702 D OpenMirrorPerm: onCreate: serviceRunning=false
+07-08 12:14:12.877 19702 19702 D OpenMirrorPerm: onActivityResult: resultCode=-1 data=true
+07-08 12:14:12.882 19702 19702 D OpenMirrorPerm: startForegroundService called, delaying finish
+07-08 12:14:12.886 19702 19702 I OpenMirrorService: onCreate
+07-08 12:14:12.889 19702 19702 I OpenMirrorService: onCreate: foreground started
+07-08 12:14:12.904 19702 19702 I OpenMirrorService: onStartCommand: extras=Bundle[mParcelledData.dataSize=352]
+07-08 12:14:12.905 19702 19702 I OpenMirrorService: onStartCommand: starting pipeline
+07-08 12:14:12.907 19702 19702 I OpenMirrorSocket: ServerSocket listening on port 7100
+07-08 12:14:12.908 19702 19779 I OpenMirrorSocket: Waiting for accept...
+07-08 12:14:13.087 19702 19702 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:14:13.090 19702 19702 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:14:13.092 19702 19702 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:14:13.105 19702 19702 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:14:13.105 19702 19702 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:14:13.115 19702 19702 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:14:13.131 19702 19702 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:14:13.148 19702 19702 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:14:13.167 19702 19702 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:14:13.191 19702 19702 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:14:13.207 19702 19702 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:14:13.219 19702 19702 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:14:13.232 19702 19702 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:14:13.242 19702 19702 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:14:13.257 19702 19779 I OpenMirrorSocket: Client connected: /127.0.0.1:45707
+07-08 12:14:13.257 19702 19779 I OpenMirrorService: desktop connected
+07-08 12:14:15.014 19814 19814 I OpenMirrorService: onCreate
+07-08 12:14:15.016 19814 19814 I OpenMirrorService: onCreate: foreground started
+07-08 12:14:15.016 19814 19814 I OpenMirrorService: onStartCommand: extras=null
+07-08 12:14:15.016 19814 19814 W OpenMirrorService: onStartCommand: no permission data, stopping
+07-08 12:21:25.796 20559 20559 D OpenMirrorPerm: onCreate: serviceRunning=false
+07-08 12:21:26.995 20559 20559 D OpenMirrorPerm: onActivityResult: resultCode=-1 data=true
+07-08 12:21:27.002 20559 20559 D OpenMirrorPerm: startForegroundService called, delaying finish
+07-08 12:21:27.011 20559 20559 I OpenMirrorService: onCreate
+07-08 12:21:27.013 20559 20559 I OpenMirrorService: onCreate: foreground started
+07-08 12:21:27.023 20559 20559 I OpenMirrorService: onStartCommand: extras=Bundle[mParcelledData.dataSize=352]
+07-08 12:21:27.023 20559 20559 I OpenMirrorService: onStartCommand: starting pipeline
+07-08 12:21:27.026 20559 20559 I OpenMirrorSocket: ServerSocket listening on port 7100
+07-08 12:21:27.026 20559 20600 I OpenMirrorSocket: Waiting for accept...
+07-08 12:21:27.191 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:27.194 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:27.198 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:27.199 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:27.209 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:27.226 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:27.242 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:27.257 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:27.280 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:27.296 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:27.315 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:27.329 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:27.343 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:27.352 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:27.649 20559 20600 I OpenMirrorSocket: Client connected: /127.0.0.1:34355
+07-08 12:21:27.649 20559 20600 I OpenMirrorService: desktop connected
+07-08 12:21:29.406 20559 20559 E OpenMirrorSocket: sendFrame failed: null
+07-08 12:21:29.589 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:29.656 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.107 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.115 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.135 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.154 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.180 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.198 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.220 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.241 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.257 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.272 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.286 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.302 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.359 20559 20559 D OpenMirrorPerm: onDestroy
+07-08 12:21:30.369 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.371 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.372 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.383 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.386 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.408 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.433 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.456 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:30.478 20559 20559 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:21:34.649 20559 20600 I OpenMirrorSocket: Client disconnected (EOF)
+07-08 12:21:34.649 20559 20600 I OpenMirrorSocket: Accept thread exiting, calling stop()
+07-08 12:21:34.653 20559 20600 I OpenMirrorSocket: stop() called, frames sent=0
+07-08 12:21:34.653 20559 20600 I OpenMirrorService: desktop disconnected
+07-08 12:23:17.385 20674 20674 D OpenMirrorPerm: onCreate: serviceRunning=false
+07-08 12:23:18.459 20674 20674 D OpenMirrorPerm: onActivityResult: resultCode=-1 data=true
+07-08 12:23:18.465 20674 20674 D OpenMirrorPerm: startForegroundService called, delaying finish
+07-08 12:23:18.468 20674 20674 I OpenMirrorService: onCreate
+07-08 12:23:18.471 20674 20674 I OpenMirrorService: onCreate: foreground started
+07-08 12:23:18.471 20674 20674 I OpenMirrorService: onStartCommand: extras=Bundle[mParcelledData.dataSize=352]
+07-08 12:23:18.471 20674 20674 I OpenMirrorService: onStartCommand: starting pipeline
+07-08 12:23:18.474 20674 20674 I OpenMirrorSocket: ServerSocket listening on port 7100
+07-08 12:23:18.475 20674 20715 I OpenMirrorSocket: Waiting for accept...
+07-08 12:23:18.635 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:18.638 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:18.642 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:18.652 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:18.664 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:18.682 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:18.701 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:18.720 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:18.733 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:18.749 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:18.766 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:18.786 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:18.798 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:18.814 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:18.824 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:19.222 20674 20715 I OpenMirrorSocket: Client connected: /127.0.0.1:43537
+07-08 12:23:19.222 20674 20715 I OpenMirrorService: desktop connected
+07-08 12:23:21.572 20674 20674 E OpenMirrorSocket: sendFrame failed: null
+07-08 12:23:21.611 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:21.639 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:21.660 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:21.679 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:21.712 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:21.728 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:21.747 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:21.764 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:21.776 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:21.794 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:21.813 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:21.829 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:21.850 20674 20674 D OpenMirrorPerm: onDestroy
+07-08 12:23:21.863 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:21.865 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:21.888 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:21.903 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:21.916 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:21.938 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:21.957 20674 20674 W OpenMirrorSocket: sendFrame: no clientSocket
+07-08 12:23:26.221 20674 20715 I OpenMirrorSocket: Client disconnected (EOF)
+07-08 12:23:26.221 20674 20715 I OpenMirrorSocket: Accept thread exiting, calling stop()
+07-08 12:23:26.225 20674 20715 I OpenMirrorSocket: stop() called, frames sent=0
+07-08 12:23:26.225 20674 20715 I OpenMirrorService: desktop disconnected
+07-08 12:37:38.382 22034 22034 D OpenMirrorPerm: onCreate: serviceRunning=false
+07-08 12:39:01.346 22266 22266 D OpenMirrorPerm: onCreate: serviceRunning=false
+07-08 12:39:03.374 22266 22266 D OpenMirrorPerm: onActivityResult: resultCode=-1 data=true
+07-08 12:39:03.382 22266 22266 D OpenMirrorPerm: startForegroundService called, delaying finish
+07-08 12:39:03.392 22266 22266 I OpenMirrorService: onCreate
+07-08 12:39:03.399 22266 22266 I OpenMirrorService: onCreate: foreground started
+07-08 12:39:03.400 22266 22266 I OpenMirrorService: onStartCommand: extras=Bundle[mParcelledData.dataSize=352]
+07-08 12:39:03.400 22266 22266 I OpenMirrorService: onStartCommand: starting pipeline
+07-08 12:39:03.404 22266 22266 I OpenMirrorSocket: ServerSocket listening on port 7100
+07-08 12:39:03.404 22266 22313 I OpenMirrorSocket: Waiting for accept...
+07-08 12:39:06.760 22266 22266 D OpenMirrorPerm: onDestroy
+07-08 12:39:41.828 22372 22372 D OpenMirrorPerm: onCreate: serviceRunning=false
+07-08 12:39:43.139 22372 22372 D OpenMirrorPerm: onActivityResult: resultCode=-1 data=true
+07-08 12:39:43.148 22372 22372 D OpenMirrorPerm: startForegroundService called, delaying finish
+07-08 12:39:43.159 22372 22372 I OpenMirrorService: onCreate
+07-08 12:39:43.161 22372 22372 I OpenMirrorService: onCreate: foreground started
+07-08 12:39:43.162 22372 22372 I OpenMirrorService: onStartCommand: extras=Bundle[mParcelledData.dataSize=352]
+07-08 12:39:43.162 22372 22372 I OpenMirrorService: onStartCommand: starting pipeline
+07-08 12:39:43.166 22372 22372 I OpenMirrorSocket: ServerSocket listening on port 7100
+07-08 12:39:43.166 22372 22406 I OpenMirrorSocket: Waiting for accept...
+07-08 12:39:43.669 22372 22406 I OpenMirrorSocket: Client connected: /127.0.0.1:59863
+07-08 12:39:43.669 22372 22406 I OpenMirrorService: desktop connected
+07-08 12:39:46.251 22372 22405 I OpenMirrorSocket: sendFrame: sent 1 frames
+07-08 12:39:46.285 22372 22406 I OpenMirrorSocket: Client disconnected (EOF)
+07-08 12:39:46.285 22372 22406 I OpenMirrorSocket: Accept thread exiting, calling stop()
+07-08 12:39:46.286 22372 22406 I OpenMirrorSocket: stop() called, frames sent=1
+07-08 12:39:46.286 22372 22406 I OpenMirrorService: desktop disconnected
+07-08 12:39:46.558 22372 22372 D OpenMirrorPerm: onDestroy
+07-08 12:43:10.943 22907 22907 D OpenMirrorPerm: onCreate: serviceRunning=false
+07-08 12:43:12.758 22907 22907 D OpenMirrorPerm: onActivityResult: resultCode=-1 data=true
+07-08 12:43:12.765 22907 22907 D OpenMirrorPerm: startForegroundService called, delaying finish
+07-08 12:43:12.768 22907 22907 I OpenMirrorService: onCreate
+07-08 12:43:12.771 22907 22907 I OpenMirrorService: onCreate: foreground started
+07-08 12:43:12.772 22907 22907 I OpenMirrorService: onStartCommand: extras=Bundle[mParcelledData.dataSize=352]
+07-08 12:43:12.772 22907 22907 I OpenMirrorService: onStartCommand: starting pipeline
+07-08 12:43:12.775 22907 22907 I OpenMirrorSocket: ServerSocket listening on port 7100
+07-08 12:43:12.776 22907 22964 I OpenMirrorSocket: Waiting for accept...
+07-08 12:43:13.455 22907 22964 I OpenMirrorSocket: Client connected: /127.0.0.1:37779
+07-08 12:43:13.455 22907 22964 I OpenMirrorService: desktop connected
+07-08 12:43:15.896 22907 22963 I OpenMirrorSocket: sendFrame: sent 1 frames
+07-08 12:43:15.908 22907 22964 I OpenMirrorSocket: Client disconnected (EOF)
+07-08 12:43:15.908 22907 22964 I OpenMirrorSocket: Accept thread exiting, calling stop()
+07-08 12:43:15.911 22907 22964 I OpenMirrorSocket: stop() called, frames sent=2
+07-08 12:43:15.911 22907 22964 I OpenMirrorService: desktop disconnected
+07-08 12:43:16.172 22907 22907 D OpenMirrorPerm: onDestroy
+07-08 12:43:46.399 23024 23024 D OpenMirrorPerm: onCreate: serviceRunning=false
+07-08 12:43:47.250 23024 23024 D OpenMirrorPerm: onActivityResult: resultCode=-1 data=true
+07-08 12:43:47.260 23024 23024 D OpenMirrorPerm: startForegroundService called, delaying finish
+07-08 12:43:47.263 23024 23024 I OpenMirrorService: onCreate
+07-08 12:43:47.266 23024 23024 I OpenMirrorService: onCreate: foreground started
+07-08 12:43:47.266 23024 23024 I OpenMirrorService: onStartCommand: extras=Bundle[mParcelledData.dataSize=352]
+07-08 12:43:47.267 23024 23024 I OpenMirrorService: onStartCommand: starting pipeline
+07-08 12:43:47.271 23024 23024 I OpenMirrorSocket: ServerSocket listening on port 7100
+07-08 12:43:47.272 23024 23071 I OpenMirrorSocket: Waiting for accept...
+07-08 12:43:48.236 23024 23071 I OpenMirrorSocket: Client connected: /127.0.0.1:48595
+07-08 12:43:48.236 23024 23071 I OpenMirrorService: desktop connected
+07-08 12:43:49.484 23024 23070 I OpenMirrorSocket: sendFrame: sent 1 frames
+07-08 12:43:49.510 23024 23071 I OpenMirrorSocket: Client disconnected (EOF)
+07-08 12:43:49.510 23024 23071 I OpenMirrorSocket: Accept thread exiting, calling stop()
+07-08 12:43:49.512 23024 23071 I OpenMirrorSocket: stop() called, frames sent=1
+07-08 12:43:49.512 23024 23071 I OpenMirrorService: desktop disconnected
+07-08 12:43:50.615 23024 23024 D OpenMirrorPerm: onDestroy
+07-08 15:32:01.015  3208  3208 D OpenMirrorPerm: onCreate: serviceRunning=false
+07-08 15:32:02.179  3208  3208 D OpenMirrorPerm: onActivityResult: resultCode=-1 data=true
+07-08 15:32:02.186  3208  3208 D OpenMirrorPerm: startForegroundService called, delaying finish
+07-08 15:32:02.188  3208  3208 I OpenMirrorService: onCreate
+07-08 15:32:02.192  3208  3208 I OpenMirrorService: onCreate: foreground started
+07-08 15:32:02.199  3208  3208 I OpenMirrorService: onStartCommand: extras=Bundle[mParcelledData.dataSize=352]
+07-08 15:32:02.199  3208  3208 I OpenMirrorService: onStartCommand: starting pipeline
+07-08 15:32:02.203  3208  3208 I OpenMirrorSocket: ServerSocket listening on port 7100
+07-08 15:32:02.204  3208  3254 I OpenMirrorSocket: Waiting for accept...
+07-08 15:32:02.812  3208  3254 I OpenMirrorSocket: Client connected: /127.0.0.1:56199
+07-08 15:32:02.812  3208  3254 I OpenMirrorService: desktop connected
+07-08 15:32:05.299  3208  3253 I OpenMirrorSocket: sendFrame: sent 1 frames
+07-08 15:32:05.342  3208  3254 I OpenMirrorSocket: Client disconnected (EOF)
+07-08 15:32:05.342  3208  3254 I OpenMirrorSocket: Accept thread exiting, calling stop()
+07-08 15:32:05.359  3208  3253 I OpenMirrorSocket: Writer thread exiting
+07-08 15:32:05.379  3208  3254 I OpenMirrorSocket: stop() called, frames sent=2
+07-08 15:32:05.379  3208  3254 I OpenMirrorService: desktop disconnected
+07-08 15:32:05.584  3208  3208 D OpenMirrorPerm: onDestroy
+07-08 15:32:15.182  3208  3208 D OpenMirrorPerm: onCreate: serviceRunning=false
+07-08 15:32:15.981  3208  3208 D OpenMirrorPerm: onActivityResult: resultCode=-1 data=true
+07-08 15:32:15.987  3208  3208 D OpenMirrorPerm: startForegroundService called, delaying finish
+07-08 15:32:15.989  3208  3208 I OpenMirrorService: onCreate
+07-08 15:32:15.990  3208  3208 I OpenMirrorService: onCreate: foreground started
+07-08 15:32:15.991  3208  3208 I OpenMirrorService: onStartCommand: extras=Bundle[mParcelledData.dataSize=352]
+07-08 15:32:15.991  3208  3208 I OpenMirrorService: onStartCommand: starting pipeline
+07-08 15:32:15.992  3208  3208 I OpenMirrorSocket: ServerSocket listening on port 7100
+07-08 15:32:15.992  3208  3446 I OpenMirrorSocket: Waiting for accept...
+07-08 15:32:17.414  3208  3446 I OpenMirrorSocket: Client connected: /127.0.0.1:43141
+07-08 15:32:17.414  3208  3446 I OpenMirrorService: desktop connected
+07-08 15:32:19.108  3208  3445 I OpenMirrorSocket: sendFrame: sent 1 frames
+07-08 15:32:19.114  3208  3446 I OpenMirrorSocket: Client disconnected (EOF)
+07-08 15:32:19.114  3208  3446 I OpenMirrorSocket: Accept thread exiting, calling stop()
+07-08 15:32:19.115  3208  3446 I OpenMirrorSocket: stop() called, frames sent=1
+07-08 15:32:19.115  3208  3446 I OpenMirrorService: desktop disconnected
+07-08 15:32:19.411  3208  3208 D OpenMirrorPerm: onDestroy

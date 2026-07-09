@@ -26,6 +26,7 @@ use tauri::{AppHandle, Emitter};
 const FRAME_QUEUE_CAPACITY: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum ScaleMode {
     Fit,
     Native,
@@ -33,6 +34,7 @@ pub enum ScaleMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum Rotation {
     Deg0,
     Deg90,
@@ -93,7 +95,7 @@ pub struct Renderer {
     app_handle: AppHandle,
     dropped_frames: std::sync::atomic::AtomicU64,
     frame_count: std::sync::atomic::AtomicU64,
-    last_frame_arrival_ms: std::sync::atomic::AtomicU64,
+    last_feed_ms: std::sync::atomic::AtomicU64,
 }
 
 impl Renderer {
@@ -105,7 +107,7 @@ impl Renderer {
             app_handle,
             dropped_frames: std::sync::atomic::AtomicU64::new(0),
             frame_count: std::sync::atomic::AtomicU64::new(0),
-            last_frame_arrival_ms: std::sync::atomic::AtomicU64::new(0),
+            last_feed_ms: std::sync::atomic::AtomicU64::new(0),
         });
 
         Ok(renderer)
@@ -113,7 +115,7 @@ impl Renderer {
 
     pub fn feed_nal(&self, nal: &[u8], width: u32, height: u32, pts: u64) -> Result<(), String> {
         tracing::debug!("[diag] feed_nal {}×{} pts={} len={}", width, height, pts, nal.len());
-        self.last_frame_arrival_ms.store(
+        self.last_feed_ms.store(
             std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64,
             std::sync::atomic::Ordering::Relaxed,
         );
@@ -123,7 +125,7 @@ impl Renderer {
             *dec = Some(FfmpegDecoder::new(width, height)?);
         }
         let decoder = dec.as_mut().unwrap();
-        let decoded = decoder.decode(nal)?;
+        let decoded = decoder.decode(nal, pts)?;
 
         let frame_count = self.frame_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(dropped) = self.frame_queue.push(decoded) {
@@ -182,10 +184,10 @@ impl Renderer {
         );
 
         // Emit metrics
-        let arrival_ms = self.last_frame_arrival_ms.load(std::sync::atomic::Ordering::Relaxed);
-        let latency_ms = if arrival_ms > 0 {
-            let now_ms = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
-            Some(now_ms.saturating_sub(arrival_ms))
+        let now_ms = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
+        let last_feed = self.last_feed_ms.load(std::sync::atomic::Ordering::Relaxed);
+        let latency_ms = if last_feed > 0 {
+            Some(now_ms.saturating_sub(last_feed))
         } else {
             None
         };
@@ -205,6 +207,7 @@ impl Renderer {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub fn frame_queue(&self) -> Arc<FrameQueue> {
         self.frame_queue.clone()
     }

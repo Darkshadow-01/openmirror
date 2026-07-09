@@ -1,5 +1,6 @@
 use clap::Parser;
 use openmirror_core::transport::adb;
+use serde::Serialize;
 
 mod stream;
 
@@ -28,6 +29,8 @@ enum Command {
         #[arg(short, long, default_value = "7100")]
         port: u16,
     },
+    /// Print system and device diagnostics as JSON
+    Diagnostics,
 }
 
 #[tokio::main]
@@ -40,7 +43,7 @@ async fn main() -> anyhow::Result<()> {
                 println!("no devices connected");
             } else {
                 for d in &devices {
-                    println!("{d}");
+                    println!("{} ({})", d.serial, d.state);
                 }
             }
         }
@@ -54,6 +57,10 @@ async fn main() -> anyhow::Result<()> {
             let serial = resolve_serial(serial).await?;
             println!("streaming from {serial} on port {port}...");
             stream::start(&serial, port)?;
+        }
+        Command::Diagnostics => {
+            let diag = collect_diagnostics().await?;
+            println!("{}", serde_json::to_string_pretty(&diag)?);
         }
     }
     Ok(())
@@ -69,4 +76,34 @@ async fn resolve_serial(serial: Option<String>) -> anyhow::Result<String> {
                 .ok_or_else(|| anyhow::anyhow!("no devices connected"))
         }
     }
+}
+
+#[derive(Serialize)]
+struct Diagnostics {
+    version: String,
+    platform: String,
+    devices: Vec<DeviceDiagnostics>,
+}
+
+#[derive(Serialize)]
+struct DeviceDiagnostics {
+    serial: String,
+    state: String,
+}
+
+async fn collect_diagnostics() -> anyhow::Result<Diagnostics> {
+    let devices = adb::list_devices().await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|d| DeviceDiagnostics {
+            serial: d.serial,
+            state: d.state,
+        })
+        .collect();
+
+    Ok(Diagnostics {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        platform: std::env::consts::OS.to_string(),
+        devices,
+    })
 }

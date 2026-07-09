@@ -14,13 +14,14 @@ impl JpegEncoder {
         let codec = ffmpeg_next::codec::encoder::find_by_name("mjpeg")
             .ok_or("MJPEG encoder not found")?;
 
-        let mut ctx = ffmpeg_next::codec::Context::new_with_codec(codec);
+        let ctx = ffmpeg_next::codec::Context::new_with_codec(codec);
         let mut encoder = ctx.encoder().video().map_err(|e| format!("video encoder: {e}"))?;
 
         encoder.set_width(width);
         encoder.set_height(height);
         encoder.set_format(Pixel::YUVJ420P);
         encoder.set_bit_rate(0);
+        encoder.set_time_base(ffmpeg_next::Rational::new(1, 1));
         let q = 100 - quality.min(100);
         encoder.set_qmin((q as f64 * 0.24).max(1.0) as i32);
         encoder.set_qmax((q as f64 * 0.40).max(2.0) as i32);
@@ -51,10 +52,11 @@ impl JpegEncoder {
             }
         }
 
+        let uv_stride = nv12_frame.stride(1) as usize;
         let uv_data = nv12_frame.data_mut(1);
         for row in 0..height as usize / 2 {
             let src_start = y_size + row * width as usize;
-            let dst_start = row * width as usize;
+            let dst_start = row * uv_stride;
             let copy_len = width as usize;
             if src_start + copy_len <= nv12_data.len() && dst_start + copy_len <= uv_data.len() {
                 uv_data[dst_start..dst_start + copy_len]
@@ -81,6 +83,7 @@ impl JpegEncoder {
             }
         }
 
+        tracing::debug!("[diag] jpeg encode: {}x{} → {} bytes", width, height, encoded.len());
         Ok(encoded)
     }
 }

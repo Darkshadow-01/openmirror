@@ -2,42 +2,59 @@
 
 Open-source, end-to-end encrypted, cross-platform screen mirroring and control.
 
-**Android USB & WiFi** · **iOS read-only** · **CLI automation**
+**Android USB + WiFi** · **E2E encrypted** · **Touch + keyboard control**
 
 ---
 
 ## Status
 
-Phase 1 complete: crypto primitives (X25519, ChaCha20-Poly1305, HKDF-SHA256)
-and wire protocol implemented in Rust. 36 tests, 0 warnings.
-See [docs/Implementation_Plan](./docs/Implementation_Plan) for roadmap.
+v0.2.0-alpha: USB and WiFi mirroring with E2E encryption and interactive control.
 
-## License
+- Encrypted video streaming (X25519 + ChaCha20-Poly1305)
+- WiFi mirroring via QUIC transport with mDNS discovery
+- Adaptive bitrate (1-20 Mbps)
+- Touch input injection (tap, swipe)
+- Keyboard input injection
+- Dashboard with device discovery and session management
 
-- Core crates (`crates/core`, `crates/cli`): **Apache 2.0**
-- Relay server (`crates/relay`): **AGPL-3.0**
+## Requirements
 
-## Repository Map
-
-| Path | Purpose |
-|------|---------|
-| `crates/core` | Shared Rust library: crypto (X25519, HKDF, AEAD) + wire protocol |
-| `crates/cli` | Headless CLI stub for automation |
-| `crates/relay` | Optional relay server stub (AGPL) |
-| `crates/desktop` | Tauri desktop app — deferred to Phase 2 |
-| `android-server/` | Kotlin Gradle project (server APK + companion APK) |
-| `ios-app/` | Swift Xcode project (companion app + broadcast extension) |
-| `docs/` | Architecture, protocol, and deployment documentation |
+- **Desktop**: Linux (X11/Wayland), macOS, or Windows
+- **Android**: Device with USB debugging enabled
+- **ADB**: Must be installed and in PATH
+- **Rust**: nightly-2026-07-07 toolchain (for Specta compatibility)
 
 ## Quick Start
 
 ```bash
-# Build all Rust crates
-cargo build --workspace
+# Build the desktop app
+cargo build -p openmirror-desktop
 
-# Run tests
-cargo test -p openmirror-core
+# Build the Android APK
+cd android-server && ./gradlew assembleDebug
+
+# Run the desktop app
+RUST_LOG=openmirror=debug cargo run -p openmirror-desktop
 ```
+
+1. Connect your Android device via USB
+2. Click "Deploy & Launch" in the dashboard
+3. Grant screen capture permission on the device
+4. Click "Connect" to start mirroring
+
+## Architecture
+
+| Path | Purpose |
+|------|---------|
+| `crates/core` | Shared Rust library: crypto, protocol, transport |
+| `crates/desktop` | Tauri desktop app (video render + input injection) |
+| `android-server/` | Kotlin server APK (capture + encode + stream) |
+| `docs/` | Architecture and protocol documentation |
+
+## License
+
+- Core crates (`crates/core`, `crates/desktop`): **Apache 2.0**
+- Relay server (`crates/relay`): **AGPL-3.0**
 
 ## Architecture
 

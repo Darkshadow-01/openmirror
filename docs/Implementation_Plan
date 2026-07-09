@@ -3,7 +3,7 @@ Part 6: Implementation Plan
 6.1 Build Sequence Overview
 
 PHASE 1 (Weeks 1–4):   Foundation — Monorepo, CI, crypto primitives, wire protocol
-PHASE 2 (Weeks 5–8):   Android Core — ADB server APK, MediaProjection, H.264 encode
+op/cnPHASE 2 (Weeks 5–8):   Android Core — ADB server APK, MediaProjection, H.264 encode
 PHASE 3 (Weeks 9–12):  Desktop Render — Tauri shell, wgpu, FFmpeg decode pipeline
 PHASE 4 (Weeks 13–16): Control & Crypto — E2E encryption integrated, input injection
 PHASE 5 (Weeks 17–20): WiFi Transport — QUIC, mDNS, adaptive bitrate, companion APK

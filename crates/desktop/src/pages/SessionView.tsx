@@ -29,6 +29,7 @@ export default function SessionView() {
   const [canvasSize, setCanvasSize] = useState({ w: 0, h: 0 });
   const [frameSize, setFrameSize] = useState({ w: 0, h: 0 });
   const [connStatus, setConnStatus] = useState<string>("connecting");
+  const [hasReceivedFrame, setHasReceivedFrame] = useState(false);
 
   const session = activeSession;
   const [toolbarVisible, setToolbarVisible] = useState(true);
@@ -40,18 +41,21 @@ export default function SessionView() {
     toolbarTimer.current = setTimeout(() => setToolbarVisible(false), 3000);
   }, []);
 
+  const serial = session?.deviceSerial;
+  const connectingRef = useRef(false);
   useEffect(() => {
-    const serial = session?.deviceSerial;
-    if (!serial) return;
+    if (!serial || connectingRef.current) return;
+    connectingRef.current = true;
     let cancelled = false;
     async function tryConnect() {
       while (!cancelled) {
         try {
           setConnStatus("connecting");
           await invoke("start_raw_session", { serial, port: 7100 });
-          setConnStatus("connected");
+          if (!cancelled) setConnStatus("connected");
           return;
         } catch (e) {
+          if (cancelled) return;
           console.error("start_raw_session:", e);
           setConnStatus("error");
           await new Promise((r) => setTimeout(r, 2000));
@@ -61,9 +65,10 @@ export default function SessionView() {
     tryConnect();
     return () => {
       cancelled = true;
+      connectingRef.current = false;
       invoke("stop_session", { serial }).catch(() => {});
     };
-  }, [session]);
+  }, [serial]);
 
   // Listen for decoded JPEG frames and render to canvas
   useEffect(() => {
@@ -80,6 +85,7 @@ export default function SessionView() {
 
       const img = new Image();
       img.onload = () => {
+        if (!hasReceivedFrame) setHasReceivedFrame(true);
         // Letterbox: fit frame into canvas maintaining aspect ratio
         const scale = Math.min(canvas.width / width, canvas.height / height);
         const dw = width * scale;
@@ -90,6 +96,9 @@ export default function SessionView() {
         ctx.fillStyle = "black";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, dx, dy, dw, dh);
+      };
+      img.onerror = () => {
+        console.error("[render] JPEG decode failed, size:", jpeg.length);
       };
       img.src = `data:image/jpeg;base64,${jpeg}`;
     });
@@ -106,7 +115,18 @@ export default function SessionView() {
     return () => {
       unlisten.then((f) => f());
     };
-  }, [updateMetrics]);
+  }, []);
+
+  // Listen for SAS fingerprint after handshake
+  useEffect(() => {
+    const unlisten = listen<string>("session:fingerprint", (e) => {
+      const { setFingerprint } = useSessionStore.getState();
+      setFingerprint(e.payload);
+    });
+    return () => {
+      unlisten.then((f) => f());
+    };
+  }, []);
 
   // Sync canvas resolution with CSS size and emit metrics
   const syncCanvasSize = useCallback(() => {
@@ -274,7 +294,7 @@ export default function SessionView() {
       />
 
       <div className="relative flex-1 overflow-hidden bg-black">
-        {connStatus !== "connected" && (
+        {!hasReceivedFrame && connStatus !== "connected" && (
           <div className="absolute inset-0 z-10 flex items-center justify-center">
             <div className="text-center text-sm text-[rgb(var(--color-text-secondary))]">
               <p className="mb-2">

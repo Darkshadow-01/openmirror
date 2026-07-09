@@ -50,7 +50,7 @@ impl FfmpegDecoder {
         Ok(Self { decoder, _hw_accel: hw_accel })
     }
 
-    pub fn decode(&mut self, nal: &[u8]) -> Result<DecodedFrame, String> {
+    pub fn decode(&mut self, nal: &[u8], pts: u64) -> Result<DecodedFrame, String> {
         let packet = Packet::copy(nal);
         self.decoder
             .send_packet(&packet)
@@ -63,7 +63,6 @@ impl FfmpegDecoder {
 
         let width = frame.width();
         let height = frame.height();
-        let pts = frame.pts().unwrap_or(0);
         let is_keyframe = frame.is_key();
 
         let format = frame.format();
@@ -102,12 +101,12 @@ impl FfmpegDecoder {
         let uv_stride = nv12_frame.stride(1) as usize;
         let uv_data = nv12_frame.data(1);
         for row in 0..(height as usize / 2) {
-            let src = &uv_data[row * uv_stride..row * uv_stride + (width * 2) as usize];
+            let src = &uv_data[row * uv_stride..row * uv_stride + width as usize];
             nv12_data.extend_from_slice(src);
         }
 
         Ok(DecodedFrame {
-            pts: pts.max(0) as u64,
+            pts,
             width,
             height,
             nv12_data,

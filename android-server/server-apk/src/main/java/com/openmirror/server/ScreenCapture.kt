@@ -33,9 +33,7 @@ class ScreenCapture(
         virtualDisplay = mediaProjection.createVirtualDisplay(
             "OpenMirrorCapture",
             width, height, densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
-                    or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-                    or DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             encoder.encoderSurface,
             null, // callback
             Handler(Looper.getMainLooper()),

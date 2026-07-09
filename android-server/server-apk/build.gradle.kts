@@ -35,4 +35,5 @@ android {
 dependencies {
     implementation(libs.kotlin.stdlib)
     implementation(libs.androidx.activity)
+    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
 }

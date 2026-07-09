@@ -3,6 +3,7 @@ package com.openmirror.server
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import android.util.Log
 import android.view.Surface
 import java.util.concurrent.atomic.AtomicLong
 
@@ -16,6 +17,7 @@ class H264Encoder(
     private var codec: MediaCodec? = null
     private var _encoderSurface: Surface? = null
     private val seqNum = AtomicLong(0)
+    private var codecConfig: ByteArray? = null
 
     val encoderSurface: Surface
         get() = checkNotNull(_encoderSurface) { "encoder not configured" }
@@ -47,13 +49,29 @@ class H264Encoder(
                     // blocking the MediaCodec thread on socket writes.
                     val output = codec.getOutputBuffer(index) ?: return
                     if (info.size > 0) {
+                        val isConfig =
+                            info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
                         val isKeyframe =
                             info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
                         val data = ByteArray(info.size).also { output.get(it) }
+                        codec.releaseOutputBuffer(index, false)
+                        // Capture codec config (SPS/PPS) sent as separate buffer
+                        if (isConfig) {
+                            codecConfig = data
+                            Log.i(TAG, "Captured codec config from buffer: ${data.size} bytes")
+                            return  // Don't send config-only buffer to desktop
+                        }
                         val seq = seqNum.incrementAndGet()
                         val ts = info.presentationTimeUs
-                        codec.releaseOutputBuffer(index, false)
-                        onEncodedFrame?.invoke(seq, ts, width, height, isKeyframe, data)
+                        // Prepend codec config (SPS/PPS) to keyframes so decoder
+                        // can initialize — many devices send SPS/PPS separately.
+                        val finalData = if (isKeyframe) {
+                            val cfg = codecConfig
+                            if (cfg != null) cfg + data else data
+                        } else {
+                            data
+                        }
+                        onEncodedFrame?.invoke(seq, ts, width, height, isKeyframe, finalData)
                     } else {
                         codec.releaseOutputBuffer(index, false)
                     }
@@ -68,7 +86,20 @@ class H264Encoder(
                     onEncoderError?.invoke(e)
                 }
 
-                override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {}
+                override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
+                    // Capture SPS/PPS from codec-specific data
+                    val csd0 = format.getByteBuffer("csd-0")  // SPS
+                    val csd1 = format.getByteBuffer("csd-1")  // PPS
+                    if (csd0 != null && csd1 != null) {
+                        val spsLen = csd0.remaining()
+                        val ppsLen = csd1.remaining()
+                        val cfg = ByteArray(spsLen + ppsLen)
+                        csd0.get(cfg, 0, spsLen)
+                        csd1.get(cfg, spsLen, ppsLen)
+                        codecConfig = cfg
+                        Log.i(TAG, "Captured codec config (SPS+PPS): ${cfg.size} bytes")
+                    }
+                }
             })
             c.start()
         }
@@ -91,4 +122,8 @@ class H264Encoder(
 
     var onEncodedFrame: ((seq: Long, ts: Long, w: Int, h: Int, keyframe: Boolean, data: ByteArray) -> Unit)? = null
     var onEncoderError: ((Exception) -> Unit)? = null
+
+    companion object {
+        private const val TAG = "OpenMirrorEncoder"
+    }
 }

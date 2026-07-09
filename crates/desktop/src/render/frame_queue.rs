@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub struct DecodedFrame {
     pub pts: u64,
     pub width: u32,
@@ -46,6 +47,7 @@ impl FrameQueue {
         self.inner.lock().unwrap().len()
     }
 
+    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

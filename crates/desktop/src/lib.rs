@@ -4,12 +4,23 @@ mod render;
 
 use commands::*;
 use render::Renderer;
-use specta_typescript::Typescript;
 use tauri::Manager;
 use tauri_specta::{Builder, collect_commands};
+#[cfg(debug_assertions)]
+use specta_typescript::Typescript;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Initialize crash reporter if feature is enabled
+    #[cfg(feature = "crash-report")]
+    let _sentry_guard = sentry::init((
+        "https://examplePublicKey@o0.ingest.sentry.io/0", // placeholder DSN
+        sentry::ClientOptions {
+            release: sentry::release_name!(),
+            ..Default::default()
+        },
+    ));
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -28,6 +39,8 @@ pub fn run() {
             send_touch,
             send_key,
             send_scroll,
+            start_wifi_discovery,
+            connect_wifi,
         ]);
 
     #[cfg(debug_assertions)]

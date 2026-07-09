@@ -1,29 +1,29 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use openmirror_core::protocol::control::{
-    ControlEvent, KeyAction, KeyEvent, ScrollEvent, TouchAction, TouchEvent,
-};
-use openmirror_core::protocol::frame::FramePayload;
+use openmirror_core::protocol::control::TouchAction;
 use openmirror_core::transport::adb;
-use openmirror_core::transport::raw_video::RawVideoStream;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use tauri::Emitter;
 use tokio::sync::Mutex;
 use tauri::State;
 
 use crate::controls::input::{map_keycode, map_touch_coords};
 use crate::render::{Renderer, ScaleMode};
 
-use openmirror_core::control::SessionController;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub struct SessionState {
-    pub sessions: Mutex<HashMap<String, Arc<SessionController>>>,
+    /// Track touch-down positions per pointer for tap vs swipe detection.
+    pub touch_starts: Mutex<HashMap<(String, i32), (f32, f32)>>,
 }
 
 impl SessionState {
     pub fn new() -> Self {
-        Self { sessions: Mutex::new(HashMap::new()) }
+        Self { touch_starts: Mutex::new(HashMap::new()) }
     }
 }
 
@@ -81,8 +81,8 @@ pub async fn stop_session(
     serial: String,
     state: State<'_, SessionState>,
 ) -> Result<(), String> {
-    let mut sessions = state.sessions.lock().await;
-    sessions.remove(&serial);
+    let mut starts = state.touch_starts.lock().await;
+    starts.retain(|(s, _), _| s != &serial);
     Ok(())
 }
 
@@ -105,9 +105,6 @@ pub async fn send_touch(
     input: TouchInput,
     state: State<'_, SessionState>,
 ) -> Result<(), String> {
-    let sessions = state.sessions.lock().await;
-    let controller = sessions.get(&serial).ok_or("session not found")?;
-
     let action = match input.action.as_str() {
         "down" => TouchAction::Down,
         "up" => TouchAction::Up,
@@ -123,16 +120,33 @@ pub async fn send_touch(
         ScaleMode::Fit,
     );
 
-    let event = ControlEvent::Touch(TouchEvent {
-        pointer_id: input.pointer_id,
-        action,
-        x: dev_x,
-        y: dev_y,
-        pressure: 1.0,
-        timestamp_us: 0,
-    });
+    let key = (serial.clone(), input.pointer_id);
+    let mut starts = state.touch_starts.lock().await;
 
-    controller.send_control(event).await
+    match action {
+        TouchAction::Down => {
+            starts.insert(key, (dev_x, dev_y));
+            // Don't inject yet — wait for up to decide tap vs swipe
+            Ok(())
+        }
+        TouchAction::Up => {
+            if let Some((start_x, start_y)) = starts.remove(&key) {
+                let dx = (dev_x - start_x).abs();
+                let dy = (dev_y - start_y).abs();
+                if dx < 10.0 && dy < 10.0 {
+                    // Small movement → tap
+                    adb::input_tap(&serial, dev_x, dev_y).await.map_err(|e| e.to_string())
+                } else {
+                    // Significant movement → swipe
+                    adb::input_swipe(&serial, start_x, start_y, dev_x, dev_y, 200)
+                        .await.map_err(|e| e.to_string())
+                }
+            } else {
+                Ok(())
+            }
+        }
+        TouchAction::Move | TouchAction::Cancel => Ok(()),
+    }
 }
 
 #[tauri::command]
@@ -141,48 +155,39 @@ pub async fn send_key(
     serial: String,
     code: String,
     action: String,
-    state: State<'_, SessionState>,
+    _state: State<'_, SessionState>,
 ) -> Result<(), String> {
-    let sessions = state.sessions.lock().await;
-    let controller = sessions.get(&serial).ok_or("session not found")?;
-
-    let key_action = match action.as_str() {
-        "down" => KeyAction::Down,
-        "up" => KeyAction::Up,
-        _ => return Err("invalid key action".into()),
-    };
-
     let keycode = map_keycode(&code).ok_or_else(|| format!("unmapped key: {code}"))?;
 
-    let event = ControlEvent::Key(KeyEvent {
-        keycode,
-        action: key_action,
-        character: None,
-        modifiers: 0,
-        timestamp_us: 0,
-    });
-
-    controller.send_control(event).await
+    // Only inject on key-down to avoid double-firing
+    if action == "down" {
+        adb::input_keyevent(&serial, keycode).await.map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn send_scroll(
     serial: String,
-    hscroll: f32,
+    _hscroll: f32,
     vscroll: f32,
-    state: State<'_, SessionState>,
+    _state: State<'_, SessionState>,
 ) -> Result<(), String> {
-    let sessions = state.sessions.lock().await;
-    let controller = sessions.get(&serial).ok_or("session not found")?;
+    // ponytail: ADB doesn't have a direct scroll command.
+    // Use swipe in the center of screen as a scroll substitute.
+    // vscroll > 0 = scroll down (swipe up), vscroll < 0 = scroll up (swipe down)
+    let center_x = 540.0; // approximate center
+    let center_y = 1200.0;
+    let distance = vscroll * 300.0; // scale scroll amount to pixel distance
 
-    let event = ControlEvent::Scroll(ScrollEvent {
-        hscroll,
-        vscroll,
-        timestamp_us: 0,
-    });
-
-    controller.send_control(event).await
+    if distance.abs() > 5.0 {
+        let start_y = center_y;
+        let end_y = center_y - distance; // negative distance = swipe down = scroll up
+        adb::input_swipe(&serial, center_x, start_y, center_x, end_y, 200)
+            .await.map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 // ponytail: text event command omitted — add when frontend needs it
@@ -214,8 +219,8 @@ pub async fn forward_port(serial: String, port: u16) -> Result<(), String> {
 }
 
 
-/// Unencrypted raw video session for testing the APK (Phase 2 + 3 integration).
-/// Reads H.264 frames directly from the ADB-forwarded port (no handshake, no encryption).
+/// Encrypted video session with E2E encryption and control support.
+/// Reads H.264 frames from the ADB-forwarded port via the encrypted transport.
 /// Probes the connection first — the ADB TCP forward can succeed even when the
 /// Android socket isn't ready (user hasn't granted permission yet). Only returns
 /// `Ok` after receiving the first frame, so the frontend retry loop works correctly.
@@ -226,60 +231,68 @@ pub async fn start_raw_session(
     port: u16,
     _state: State<'_, SessionState>,
     renderer: State<'_, Arc<Renderer>>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
     use std::time::Duration;
     use tokio::time::timeout;
 
     tracing::info!("[diag] start_raw_session called, port={port}");
-    // Retry loop: connect and probe until we get a valid frame or timeout out
+    if SESSION_ACTIVE.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        tracing::warn!("[diag] start_raw_session: already active, returning early");
+        return Ok(());
+    }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let mut attempt = 0;
     let mut r: Arc<Renderer>;
+    let session_id = uuid::Uuid::new_v4().to_string();
+    macro_rules! release_guard {
+        () => { SESSION_ACTIVE.store(false, Ordering::SeqCst); };
+    }
     loop {
         attempt += 1;
         tracing::info!("[diag] attempt {attempt}: trying to connect to port {port}");
-        let mut stream = match RawVideoStream::connect(port).await {
+        let (mut reader, _writer, sas) = match openmirror_core::transport::encrypted_video::connect_and_split(port, &session_id).await {
             Ok(s) => {
-                tracing::info!("[diag] attempt {attempt}: TCP connection established");
+                tracing::info!("[diag] attempt {attempt}: TCP connection established with encryption");
                 s
             }
             Err(e) => {
                 tracing::warn!("[diag] attempt {attempt}: TCP connect failed: {e}");
                 if tokio::time::Instant::now() >= deadline {
+                    release_guard!();
                     return Err(format!("timed out waiting for video stream (60s), last error: {e}"));
                 }
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 continue;
             }
         };
+
         r = renderer.inner().clone();
 
+        // Emit SAS fingerprint to frontend for verification
+        let _ = app.emit("session:fingerprint", &sas);
+
         tracing::info!("[diag] attempt {attempt}: waiting for first frame (5s timeout)");
-        match timeout(Duration::from_secs(5), stream.read_frame()).await {
-            Ok(Ok(frame)) => {
-                let capture_us = frame.timestamp_us;
-                tracing::info!("[diag] attempt {attempt}: first frame received, seq={} ts={}", frame.seq, capture_us);
-                if let FramePayload::Video(vf) = frame.payload {
-                    r.feed_nal(&vf.data.data, vf.width, vf.height, vf.timestamp_us)
-                        .map_err(|e| format!("feed_nal: {e}"))?;
-                }
-                // Stream consumed the first frame; spawn reader with remaining data
+        match timeout(Duration::from_secs(5), reader.read_frame()).await {
+            Ok(Ok((seq, ts, width, height, _is_keyframe, data))) => {
+                tracing::info!("[diag] attempt {attempt}: first frame received, seq={} ts={}", seq, ts);
+                r.feed_nal(&data, width, height, ts)
+                    .map_err(|e| { release_guard!(); format!("feed_nal: {e}") })?;
+                // Keep writer alive to prevent TCP write-half from closing
+                let _keep_writer_alive = _writer;
+                // Reader consumed the first frame; spawn reader task with remaining data
                 tauri::async_runtime::spawn(async move {
+                    let _keep_writer = _keep_writer_alive; // move into task to keep alive
                     tracing::info!("[diag] reader task started");
                     loop {
-                        let arrival = std::time::Instant::now();
-                        match stream.read_frame().await {
-                            Ok(frame) => {
-                                let capture_us = frame.timestamp_us;
-                                let arrival_us = arrival.elapsed().as_micros() as u64;
-                                let capture_to_arrival_ms = arrival_us.saturating_sub(capture_us) / 1000;
-                                tracing::trace!("[diag] frame seq={} ts={} capture_to_arrival={}ms", frame.seq, frame.timestamp_us, capture_to_arrival_ms);
-                                if let FramePayload::Video(vf) = frame.payload {
-                                    if let Err(e) = r.feed_nal(
-                                        &vf.data.data, vf.width, vf.height, vf.timestamp_us,
-                                    ) {
-                                        tracing::error!("[diag] feed_nal error: {e}");
-                                    }
+                        let arrival_ms = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
+                        match reader.read_frame().await {
+                            Ok((seq, ts, width, height, _is_keyframe, data)) => {
+                                let capture_ms = ts / 1000;
+                                let capture_to_arrival_ms = arrival_ms.saturating_sub(capture_ms);
+                                tracing::trace!("[diag] frame seq={} ts={} capture_to_arrival={}ms", seq, ts, capture_to_arrival_ms);
+                                if let Err(e) = r.feed_nal(&data, width, height, ts) {
+                                    tracing::error!("[diag] feed_nal error: {e}");
                                 }
                             }
                             Err(e) => {
@@ -289,6 +302,7 @@ pub async fn start_raw_session(
                         }
                     }
                     tracing::warn!("[diag] reader task ended");
+                    release_guard!();
                 });
                 return Ok(());
             }
@@ -302,8 +316,107 @@ pub async fn start_raw_session(
 
         if tokio::time::Instant::now() >= deadline {
             tracing::error!("[diag] timed out after {attempt} attempts");
+            release_guard!();
             return Err("timed out waiting for video stream (60s)".into());
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+// ── WiFi Discovery ──────────────────────────────────────────────────────
+
+/// WiFi device info returned to frontend.
+#[derive(Serialize, Type, Clone)]
+pub struct WifiDevice {
+    pub name: String,
+    pub hostname: String,
+    pub port: u16,
+    pub addresses: Vec<String>,
+}
+
+/// Start mDNS discovery for WiFi devices.
+/// Emits "wifi:device-found" and "wifi:device-lost" events.
+#[tauri::command]
+#[specta::specta]
+pub async fn start_wifi_discovery(app: tauri::AppHandle) -> Result<(), String> {
+    let daemon = openmirror_core::discovery::mdns::DiscoveryDaemon::new()
+        .map_err(|e| e.to_string())?;
+
+    let mut events = daemon.events();
+
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = events.recv().await {
+            match event {
+                openmirror_core::discovery::mdns::DiscoveryEvent::DeviceFound(device) => {
+                    let wifi_device = WifiDevice {
+                        name: device.name,
+                        hostname: device.hostname,
+                        port: device.port,
+                        addresses: device.addresses,
+                    };
+                    let _ = app.emit("wifi:device-found", &wifi_device);
+                }
+                openmirror_core::discovery::mdns::DiscoveryEvent::DeviceLost(name) => {
+                    let _ = app.emit("wifi:device-lost", &name);
+                }
+            }
+        }
+    });
+
+    tracing::info!("[wifi] discovery started");
+    Ok(())
+}
+
+/// Connect to a WiFi device via QUIC.
+#[tauri::command]
+#[specta::specta]
+pub async fn connect_wifi(
+    addr: String,
+    _state: State<'_, SessionState>,
+    renderer: State<'_, Arc<Renderer>>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    use openmirror_core::transport::Transport;
+
+    tracing::info!("[wifi] connecting to {addr}");
+    let mut transport = openmirror_core::transport::quic::QuicTransport::connect(&addr)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    tracing::info!("[wifi] connected, waiting for first frame");
+
+    // Read first frame
+    match timeout(Duration::from_secs(5), transport.read_video_frame()).await {
+        Ok(Ok((_seq, _ts, width, height, _is_keyframe, data))) => {
+            tracing::info!("[wifi] first frame: {width}x{height}");
+            let r = renderer.inner().clone();
+            r.feed_nal(&data, width, height, 0)
+                .map_err(|e| e.to_string())?;
+
+            // Spawn frame reader task
+            let app_handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    match transport.read_video_frame().await {
+                        Ok((_seq, _ts, width, height, _is_keyframe, data)) => {
+                            if let Err(e) = r.feed_nal(&data, width, height, _ts) {
+                                tracing::error!("[wifi] feed_nal error: {e}");
+                            }
+                        }
+                        Err(e) => {
+                            tracing::error!("[wifi] read error: {e}");
+                            let _ = app_handle.emit("wifi:disconnected", &e.to_string());
+                            break;
+                        }
+                    }
+                }
+            });
+
+            Ok(())
+        }
+        Ok(Err(e)) => Err(format!("first frame error: {e}")),
+        Err(_) => Err("timeout waiting for first frame".into()),
     }
 }

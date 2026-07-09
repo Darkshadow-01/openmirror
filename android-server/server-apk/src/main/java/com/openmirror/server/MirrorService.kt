@@ -46,10 +46,13 @@ class MirrorService : Service() {
         val mediaProjection = mpm.getMediaProjection(resultCode, data)
         Log.i(TAG, "onStartCommand: mediaProjection=${mediaProjection != null}")
 
-        val displayMetrics = resources.displayMetrics
-        val width = displayMetrics.widthPixels
-        val height = displayMetrics.heightPixels
-        Log.i(TAG, "onStartCommand: display ${width}x${height}")
+        // Use getRealMetrics to capture full screen including status/nav bars
+        val wm = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
+        val metrics = android.util.DisplayMetrics()
+        wm.defaultDisplay.getRealMetrics(metrics)
+        val width = metrics.widthPixels
+        val height = metrics.heightPixels
+        Log.i(TAG, "onStartCommand: display ${width}x${height} (real metrics)")
 
         val enc = H264Encoder(width, height)
         val sock = SocketServer(port = 7100)
@@ -67,7 +70,8 @@ class MirrorService : Service() {
             stopSelf()
         }
         sock.onConnected = {
-            Log.i(TAG, "desktop connected")
+            Log.i(TAG, "desktop connected, requesting keyframe")
+            enc.requestKeyFrame()
         }
         sock.onDisconnected = {
             Log.i(TAG, "desktop disconnected")
