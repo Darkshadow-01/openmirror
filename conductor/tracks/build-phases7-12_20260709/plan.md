@@ -245,11 +245,11 @@
 - [ ] Store completion state
 
 ### Task: Empty States
-- [ ] Design empty state illustrations
-- [ ] Implement for "No devices" state
-- [ ] Implement for "No sessions" state
-- [ ] Implement for "Connection failed" state
-- [ ] Add clear CTAs for each state
+- [x] Design empty state illustrations
+- [x] Implement for "No devices" state
+- [x] Implement for "No sessions" state
+- [x] Implement for "Connection failed" state
+- [x] Add clear CTAs for each state
 
 ### Task: Animations
 - [ ] Add 150ms ease-out transitions
