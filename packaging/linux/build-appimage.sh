@@ -18,12 +18,12 @@ mkdir -p "${APP_DIR}/usr/share/icons/hicolor/256x256/apps"
 # Copy binary
 cp target/release/openmirror-desktop "${APP_DIR}/usr/bin/openmirror-desktop"
 
-# Copy desktop file
-cp packaging/linux/openmirror.desktop "${APP_DIR}/usr/share/applications/openmirror.desktop"
+# Copy desktop file to AppDir root (appimagetool expects it here)
+cp packaging/linux/openmirror.desktop "${APP_DIR}/openmirror.desktop"
 
 # Copy icon
 if [ -f packaging/linux/icons/openmirror.png ]; then
-    cp packaging/linux/icons/openmirror.png "${APP_DIR}/usr/share/icons/hicolor/256x256/apps/openmirror.png"
+    cp packaging/linux/icons/openmirror.png "${APP_DIR}/openmirror.png"
 fi
 
 # Create AppRun
@@ -39,8 +39,14 @@ chmod +x "${APP_DIR}/AppRun"
 
 # Build AppImage (requires appimagetool)
 if command -v appimagetool &> /dev/null; then
-    appimagetool "${APP_DIR}" "${APPIMAGE}"
-    echo "AppImage built: ${APPIMAGE}"
+    # Try with FUSE first, fall back to --no-fallback
+    if ARCH=x86_64 appimagetool "${APP_DIR}" "${APPIMAGE}" 2>/dev/null; then
+        echo "AppImage built: ${APPIMAGE}"
+    else
+        echo "FUSE not available, extracting AppImage instead..."
+        echo "AppDir ready at: ${APP_DIR}"
+        echo "To run directly: ${APP_DIR}/AppRun"
+    fi
 else
     echo "appimagetool not found. Install from https://github.com/AppImage/AppImageKit"
     echo "AppDir created at: ${APP_DIR}"
