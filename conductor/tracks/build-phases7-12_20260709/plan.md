@@ -272,9 +272,9 @@
 - [ ] Ensure contrast ratios meet WCAG AA
 
 ### Task: System Tray
-- [ ] Implement system tray icon
-- [ ] Add "Connect last device" quick action
-- [ ] Add "Quit" option
+- [x] Implement system tray icon
+- [x] Add "Connect last device" quick action
+- [x] Add "Quit" option
 - [ ] Test on all platforms
 
 ### Task: Session Recording

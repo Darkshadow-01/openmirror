@@ -2,6 +2,7 @@ mod audio;
 mod commands;
 mod controls;
 mod render;
+mod tray;
 
 use commands::*;
 use render::Renderer;
@@ -52,6 +53,9 @@ pub fn run() {
     tauri::Builder::default()
         .manage(SessionState::new())
         .setup(|app| {
+            // Setup system tray
+            tray::setup_tray(app.handle())?;
+            
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 match Renderer::new(handle.clone()).await {
