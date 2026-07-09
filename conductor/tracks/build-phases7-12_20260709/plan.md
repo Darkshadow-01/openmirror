@@ -50,7 +50,7 @@
 - [x] Parse mDNS caps=ios-ro TXT record on desktop
 - [x] Display "Read-only" badge for iOS devices in dashboard
 - [x] Show distinct iOS device icon
-- [ ] Disable keyboard/mouse capture for iOS devices
+- [x] Disable keyboard/mouse capture for iOS devices
 - [ ] Add iOS-specific device card states
 
 ### Task: Cross-Platform Testing
@@ -153,7 +153,7 @@
 - [x] Implement openmirror screenshot [--output path.png]
 - [x] Implement openmirror record [--output path.mp4] [--duration-secs]
 - [x] Implement openmirror sessions list [--since] [--format json]
-- [ ] Implement openmirror sessions export
+- [x] Implement openmirror sessions export
 - [ ] Add --json flag to all commands
 - [ ] Add --device flag for multi-device targeting
 

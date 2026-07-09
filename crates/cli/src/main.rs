@@ -1,6 +1,7 @@
 use clap::Parser;
 use openmirror_core::transport::adb;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 mod stream;
 
@@ -198,9 +199,18 @@ async fn main() -> anyhow::Result<()> {
             stream::start(&serial, port)?;
         }
         Command::Sessions { since, format } => {
-            println!("listing sessions (format: {format})...");
-            // TODO: Implement sessions command
-            println!("sessions command not yet implemented");
+            let sessions = load_sessions(&since)?;
+            if format == "json" {
+                println!("{}", serde_json::to_string_pretty(&sessions)?);
+            } else {
+                if sessions.is_empty() {
+                    println!("no sessions found");
+                } else {
+                    for s in &sessions {
+                        println!("{} | {} | {}s", s.device_serial, s.started, s.duration_secs);
+                    }
+                }
+            }
         }
         Command::Diagnostics => {
             let diag = collect_diagnostics().await?;
@@ -227,6 +237,34 @@ struct Diagnostics {
     version: String,
     platform: String,
     devices: Vec<DeviceDiagnostics>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Session {
+    device_serial: String,
+    started: String,
+    duration_secs: u64,
+}
+
+fn load_sessions(since: &Option<String>) -> anyhow::Result<Vec<Session>> {
+    let path = dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("openmirror")
+        .join("sessions.json");
+    
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    
+    let data = std::fs::read_to_string(&path)?;
+    let mut sessions: Vec<Session> = serde_json::from_str(&data)?;
+    
+    if let Some(since_date) = since {
+        sessions.retain(|s| s.started >= *since_date);
+    }
+    
+    sessions.sort_by(|a, b| b.started.cmp(&a.started));
+    Ok(sessions)
 }
 
 #[derive(Serialize)]
