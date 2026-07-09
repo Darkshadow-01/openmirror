@@ -117,11 +117,11 @@
 - [x] Add frame header with timestamp
 
 ### Task: Wire Protocol Extension
-- [ ] Add AudioFrame type to protocol/frame.rs
-- [ ] Implement audio frame serialization
-- [ ] Add audio frame to encryption pipeline
-- [ ] Update frame codec for audio support
-- [ ] Add audio metadata (sample rate, channels)
+- [x] Add AudioFrame type to protocol/frame.rs
+- [x] Implement audio frame serialization
+- [x] Add audio frame to encryption pipeline
+- [x] Update frame codec for audio support
+- [x] Add audio metadata (sample rate, channels)
 
 ### Task: Desktop Audio Playback
 - [ ] Add opus-rs dependency for decoding
