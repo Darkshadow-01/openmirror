@@ -1,0 +1,262 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+
+use crate::error::TransportError;
+
+/// usbmuxd protocol constants
+const USBMUXD_HEADER_SIZE: usize = 16;
+const USBMUXD_VERSION: u32 = 1;
+const RESULT_OK: u32 = 0;
+
+/// usbmuxd message types
+#[repr(u32)]
+enum MessageType {
+    Result = 1,
+    Connect = 2,
+    Listen = 3,
+    DeviceAdd = 4,
+    DeviceRemove = 5,
+    PlistRequest = 8,
+    PlistResponse = 9,
+}
+
+/// usbmuxd device info
+#[derive(Debug, Clone)]
+pub struct UsbmuxDevice {
+    pub device_id: u32,
+    pub product_id: u32,
+    pub usb_device_address: u32,
+    pub serial: String,
+    pub padding: u16,
+    pub location: u32,
+}
+
+/// usbmuxd protocol client for iOS device discovery and connection
+pub struct UsbmuxdClient {
+    socket_path: PathBuf,
+    stream: Option<UnixStream>,
+}
+
+impl UsbmuxdClient {
+    /// Create a new usbmuxd client
+    pub fn new() -> Self {
+        let socket_path = if cfg!(target_os = "macos") {
+            PathBuf::from("/var/run/usbmuxd")
+        } else if cfg!(target_os = "linux") {
+            PathBuf::from("/var/run/usbmuxd")
+        } else {
+            PathBuf::from("/var/run/usbmuxd")
+        };
+        
+        Self {
+            socket_path,
+            stream: None,
+        }
+    }
+    
+    /// Connect to usbmuxd daemon
+    pub async fn connect(&mut self) -> Result<(), TransportError> {
+        let stream = UnixStream::connect(&self.socket_path)
+            .await
+            .map_err(|e| TransportError::Connection(format!("usbmuxd connect: {e}")))?;
+        
+        self.stream = Some(stream);
+        Ok(())
+    }
+    
+    /// List connected iOS devices
+    pub async fn list_devices(&mut self) -> Result<Vec<UsbmuxDevice>, TransportError> {
+        let stream = self.stream.as_mut()
+            .ok_or_else(|| TransportError::Connection("Not connected".into()))?;
+        
+        // Send LISTEN message
+        let header = UsbmuxdHeader {
+            version: USBMUXD_VERSION,
+            message_type: MessageType::Listen as u32,
+            tag: 1,
+            body_length: 0,
+        };
+        
+        stream.write_all(&header.to_bytes()).await
+            .map_err(|e| TransportError::Connection(format!("usbmuxd write: {e}")))?;
+        
+        let mut devices = Vec::new();
+        
+        // Read responses
+        loop {
+            let mut header_buf = [0u8; USBMUXD_HEADER_SIZE];
+            match stream.read_exact(&mut header_buf).await {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                Err(e) => return Err(TransportError::Connection(format!("usbmuxd read: {e}"))),
+            }
+            
+            let header = UsbmuxdHeader::from_bytes(&header_buf);
+            
+            match header.message_type {
+                t if t == MessageType::DeviceAdd as u32 => {
+                    let mut body = vec![0u8; header.body_length as usize];
+                    stream.read_exact(&mut body).await
+                        .map_err(|e| TransportError::Connection(format!("usbmuxd body: {e}")))?;
+                    
+                    if let Some(device) = parse_device_add(&body) {
+                        devices.push(device);
+                    }
+                }
+                t if t == MessageType::DeviceRemove as u32 => {
+                    // Skip device remove messages for now
+                    let mut body = vec![0u8; header.body_length as usize];
+                    stream.read_exact(&mut body).await
+                        .map_err(|e| TransportError::Connection(format!("usbmuxd body: {e}")))?;
+                }
+                t if t == MessageType::Result as u32 => {
+                    let mut body = vec![0u8; header.body_length as usize];
+                    stream.read_exact(&mut body).await
+                        .map_err(|e| TransportError::Connection(format!("usbmuxd body: {e}")))?;
+                    
+                    if body.len() >= 4 {
+                        let result = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+                        if result != RESULT_OK {
+                            return Err(TransportError::Connection(format!("usbmuxd error: {result}")));
+                        }
+                    }
+                }
+                _ => {
+                    // Skip unknown messages
+                    let mut body = vec![0u8; header.body_length as usize];
+                    stream.read_exact(&mut body).await
+                        .map_err(|e| TransportError::Connection(format!("usbmuxd body: {e}")))?;
+                }
+            }
+        }
+        
+        Ok(devices)
+    }
+    
+    /// Connect to a specific device's service
+    pub async fn connect_to_device(
+        &mut self,
+        device_id: u32,
+        port: u16,
+    ) -> Result<UnixStream, TransportError> {
+        let stream = self.stream.as_mut()
+            .ok_or_else(|| TransportError::Connection("Not connected".into()))?;
+        
+        let header = UsbmuxdHeader {
+            version: USBMUXD_VERSION,
+            message_type: MessageType::Connect as u32,
+            tag: 2,
+            body_length: std::mem::size_of::<UsbmuxdConnectBody>() as u32,
+        };
+        
+        let body = UsbmuxdConnectBody {
+            device_id,
+            port: port.to_le(),
+            reserved: 0,
+        };
+        
+        stream.write_all(&header.to_bytes()).await
+            .map_err(|e| TransportError::Connection(format!("usbmuxd write: {e}")))?;
+        stream.write_all(&body.to_bytes()).await
+            .map_err(|e| TransportError::Connection(format!("usbmuxd body: {e}")))?;
+        
+        // Read response
+        let mut header_buf = [0u8; USBMUXD_HEADER_SIZE];
+        stream.read_exact(&mut header_buf).await
+            .map_err(|e| TransportError::Connection(format!("usbmuxd read: {e}")))?;
+        
+        let header = UsbmuxdHeader::from_bytes(&header_buf);
+        let mut body_buf = vec![0u8; header.body_length as usize];
+        stream.read_exact(&mut body_buf).await
+            .map_err(|e| TransportError::Connection(format!("usbmuxd body: {e}")))?;
+        
+        if header.message_type == MessageType::Result as u32 && body_buf.len() >= 4 {
+            let result = u32::from_le_bytes([body_buf[0], body_buf[1], body_buf[2], body_buf[3]]);
+            if result != RESULT_OK {
+                return Err(TransportError::Connection(format!("usbmuxd connect failed: {result}")));
+            }
+        }
+        
+        // Clone the stream for the connection
+        let stream_ref = self.stream.as_ref()
+            .ok_or_else(|| TransportError::Connection("Stream lost".into()))?;
+        
+        // For now, return a new connection
+        UnixStream::connect(&self.socket_path)
+            .await
+            .map_err(|e| TransportError::Connection(format!("usbmuxd reconnect: {e}")))
+    }
+}
+
+#[repr(C, packed)]
+struct UsbmuxdHeader {
+    version: u32,
+    message_type: u32,
+    tag: u32,
+    body_length: u32,
+}
+
+impl UsbmuxdHeader {
+    fn to_bytes(&self) -> [u8; USBMUXD_HEADER_SIZE] {
+        let mut buf = [0u8; USBMUXD_HEADER_SIZE];
+        buf[0..4].copy_from_slice(&self.version.to_le_bytes());
+        buf[4..8].copy_from_slice(&self.message_type.to_le_bytes());
+        buf[8..12].copy_from_slice(&self.tag.to_le_bytes());
+        buf[12..16].copy_from_slice(&self.body_length.to_le_bytes());
+        buf
+    }
+    
+    fn from_bytes(buf: &[u8; USBMUXD_HEADER_SIZE]) -> Self {
+        Self {
+            version: u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
+            message_type: u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]),
+            tag: u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]),
+            body_length: u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]),
+        }
+    }
+}
+
+#[repr(C, packed)]
+struct UsbmuxdConnectBody {
+    device_id: u32,
+    port: u16,
+    reserved: u16,
+}
+
+impl UsbmuxdConnectBody {
+    fn to_bytes(&self) -> [u8; 8] {
+        let mut buf = [0u8; 8];
+        buf[0..4].copy_from_slice(&self.device_id.to_le_bytes());
+        buf[4..6].copy_from_slice(&self.port.to_le_bytes());
+        buf[6..8].copy_from_slice(&self.reserved.to_le_bytes());
+        buf
+    }
+}
+
+fn parse_device_add(body: &[u8]) -> Option<UsbmuxDevice> {
+    if body.len() < 28 {
+        return None;
+    }
+    
+    let device_id = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+    let product_id = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
+    let usb_device_address = u32::from_le_bytes([body[8], body[9], body[10], body[11]]);
+    let padding = u16::from_le_bytes([body[12], body[13]]);
+    let location = u32::from_le_bytes([body[14], body[15], body[16], body[17]]);
+    
+    // Parse serial number (null-terminated string)
+    let serial_start = 18;
+    let serial_end = body[serial_start..].iter().position(|&b| b == 0).unwrap_or(256);
+    let serial = String::from_utf8_lossy(&body[serial_start..serial_start + serial_end]).to_string();
+    
+    Some(UsbmuxDevice {
+        device_id,
+        product_id,
+        usb_device_address,
+        serial,
+        padding,
+        location,
+    })
+}

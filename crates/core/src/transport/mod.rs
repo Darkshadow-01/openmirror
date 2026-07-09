@@ -4,6 +4,7 @@ pub mod encrypted_video;
 pub mod quic;
 pub mod raw_video;
 pub mod usb;
+pub mod usbmuxd;
 
 use async_trait::async_trait;
 use crate::error::TransportError;
