@@ -1,0 +1,372 @@
+# Implementation Plan: Build Phases 7–12
+
+## Phase 7: iOS Companion App
+
+### Task: Xcode Project Setup
+- [ ] Create OpenMirrorApp Xcode project with SwiftUI
+- [ ] Add BroadcastExtension target
+- [ ] Configure app groups for extension ↔ app IPC
+- [ ] Add CryptoKit framework dependency
+- [ ] Add Network.framework dependency
+- [ ] Set up entitlements (App Groups, Background Modes)
+
+### Task: Broadcast Extension
+- [ ] Implement BroadcastUploadHandler extending RPBroadcastSampleHandler
+- [ ] Set up sample buffer processing pipeline
+- [ ] Implement Darwin socket IPC (extension → main app)
+- [ ] Handle extension lifecycle (start, pause, finish)
+- [ ] Add error handling for denied permissions
+
+### Task: Video Encoding
+- [ ] Create VTCompressionSession with kVTCompressionPropertyKey_RealTime = true
+- [ ] Configure H.264 encoding (CBR, keyframe interval 500ms)
+- [ ] Implement CMSampleBuffer → H.264 frame extraction
+- [ ] Add bitrate adaptation based on network conditions
+- [ ] Handle encoder reset on resolution change
+
+### Task: QUIC Server
+- [ ] Implement NWListener on port 7200
+- [ ] Set up Bonjour advertisement (_openmirror._tcp.local)
+- [ ] Implement TLS certificate generation (self-signed)
+- [ ] Add connection acceptance and management
+- [ ] Implement stream multiplexing (video, control, heartbeat)
+
+### Task: Encryption Handshake
+- [ ] Generate X25519 keypair using CryptoKit
+- [ ] Implement ECDH shared secret computation
+- [ ] Derive session keys via HKDF-SHA256
+- [ ] Implement ChaCha20-Poly1305 frame encryption
+- [ ] Add SAS fingerprint display (SHA256 → BIP39)
+- [ ] Implement replay protection (sequence number monotonicity)
+
+### Task: UI Screens
+- [ ] Design onboarding flow (Screen Recording explanation + animation)
+- [ ] Implement onboarding screen with step-by-step guide
+- [ ] Design status screen layout (connection, fingerprint, bytes)
+- [ ] Implement status screen with real-time updates
+- [ ] Add "How to start" help drawer
+
+### Task: Desktop Integration
+- [ ] Parse mDNS caps=ios-ro TXT record on desktop
+- [ ] Display "Read-only" badge for iOS devices in dashboard
+- [ ] Show distinct iOS device icon
+- [ ] Disable keyboard/mouse capture for iOS devices
+- [ ] Add iOS-specific device card states
+
+### Task: Cross-Platform Testing
+- [ ] Test iOS companion ↔ macOS desktop connection
+- [ ] Test iOS companion ↔ Windows desktop connection
+- [ ] Test iOS companion ↔ Linux desktop connection
+- [ ] Verify encryption handshake on all platforms
+- [ ] Test WiFi discovery and connection flow
+
+---
+
+## Phase 8: iOS USB Transport
+
+### Task: usbmuxd Protocol Client
+- [ ] Implement usbmuxd protocol in Rust (core/src/transport/usbmuxd.rs)
+- [ ] Add iOS device enumeration via usbmuxd
+- [ ] Implement device change notification listener
+- [ ] Add connection management (connect/disconnect)
+
+### Task: Trust Pairing
+- [ ] Implement plistd/lockdownd handshake
+- [ ] Add trust dialog handling (pair record)
+- [ ] Store pair records in keychain
+- [ ] Handle pairing errors and retry logic
+
+### Task: Port Forwarding
+- [ ] Implement iproxy-equivalent in Rust
+- [ ] Forward desktop port → device port over USB
+- [ ] Handle connection cleanup on disconnect
+- [ ] Add timeout and keepalive mechanisms
+
+### Task: Platform-Specific Integration
+- [ ] macOS: Use system usbmuxd (ships with Xcode)
+- [ ] macOS: Add fallback to libimobiledevice binaries
+- [ ] Windows: Bundle iproxy.exe
+- [ ] Windows: Detect Apple Mobile Device Support driver
+- [ ] Windows: Show install prompt if missing
+- [ ] Linux: Depend on usbmuxd system package
+- [ ] Linux: Add install instructions to docs
+
+### Task: USB↔WiFi Handoff
+- [ ] Detect when same device is both USB and WiFi discovered
+- [ ] Prefer USB over WiFi for same device
+- [ ] Implement seamless handoff (no session interruption)
+- [ ] Auto-fallback: USB disconnect → WiFi if available
+- [ ] Handle edge cases (WiFi unavailable, both disconnect)
+
+---
+
+## Phase 9: Audio + CLI
+
+### Task: Android Audio Capture
+- [ ] Add AudioRecord with REMOTE_SUBMIX source
+- [ ] Configure 16-bit, 44.1kHz mono capture
+- [ ] Implement PCM buffer management
+- [ ] Add error handling for permission denied
+- [ ] Test on Android 5.0+ devices
+
+### Task: Opus Encoding (Android)
+- [ ] Add libopus dependency (JNI/Kotlin FFI)
+- [ ] Implement Opus encoder initialization
+- [ ] Configure encoder (44.1kHz, mono, 128kbps)
+- [ ] Implement PCM → Opus frame encoding
+- [ ] Add frame header with timestamp
+
+### Task: Wire Protocol Extension
+- [ ] Add AudioFrame type to protocol/frame.rs
+- [ ] Implement audio frame serialization
+- [ ] Add audio frame to encryption pipeline
+- [ ] Update frame codec for audio support
+- [ ] Add audio metadata (sample rate, channels)
+
+### Task: Desktop Audio Playback
+- [ ] Add opus-rs dependency for decoding
+- [ ] Implement Opus → PCM decoding
+- [ ] Add cpal dependency for cross-platform playback
+- [ ] Configure audio output (44.1kHz, mono)
+- [ ] Implement audio buffer queue
+
+### Task: Audio/Video Sync
+- [ ] Align presentation timestamps
+- [ ] Implement 20ms audio buffer
+- [ ] Add sync algorithm (video drives, audio follows)
+- [ ] Handle network jitter
+- [ ] Test sync accuracy
+
+### Task: Audio UI
+- [ ] Add mute toggle to session toolbar
+- [ ] Implement volume control
+- [ ] Show audio level indicator
+- [ ] Handle audio device changes
+
+### Task: CLI Commands
+- [ ] Implement openmirror devices (list USB + mDNS)
+- [ ] Implement openmirror connect <serial> [--transport usb|wifi]
+- [ ] Implement openmirror input tap <x> <y>
+- [ ] Implement openmirror input swipe <x1> <y1> <x2> <y2> [--duration-ms]
+- [ ] Implement openmirror input key <keycode>
+- [ ] Implement openmirror input text "hello world"
+- [ ] Implement openmirror screenshot [--output path.png]
+- [ ] Implement openmirror record [--output path.mp4] [--duration-secs]
+- [ ] Implement openmirror sessions list [--since] [--format json]
+- [ ] Implement openmirror sessions export
+- [ ] Add --json flag to all commands
+- [ ] Add --device flag for multi-device targeting
+
+### Task: gRPC API
+- [ ] Define proto/openmirror.proto service
+- [ ] Implement tonic gRPC server (localhost:50051)
+- [ ] Add server mode flag
+- [ ] Create Python client example
+- [ ] Create JavaScript/Node.js client example
+- [ ] Write gRPC API documentation
+
+---
+
+## Phase 10: Performance Optimization
+
+### Task: Latency Measurement
+- [ ] Add timestamp injection at capture stage
+- [ ] Add timestamp at encode stage
+- [ ] Add timestamp at transport write
+- [ ] Add timestamp at decrypt stage
+- [ ] Add timestamp at decode stage
+- [ ] Add timestamp at render stage
+- [ ] Calculate end-to-end latency
+- [ ] Store latency data for profiling
+
+### Task: Pipeline Profiling
+- [ ] Implement profiling infrastructure
+- [ ] Identify top 3 latency sources (USB)
+- [ ] Identify top 3 latency sources (WiFi)
+- [ ] Create profiling report format
+- [ ] Add profiling to benchmark suite
+
+### Task: Android Tuning
+- [ ] Set MediaCodec KEY_PRIORITY = realtime
+- [ ] Set MediaCodec KEY_LATENCY = 0
+- [ ] Disable B-frames
+- [ ] Optimize keyframe interval
+- [ ] Test on multiple devices
+
+### Task: Desktop Decoder Tuning
+- [ ] Set AV_CODEC_FLAG2_FAST on FFmpeg decoder
+- [ ] Set thread_count = 1
+- [ ] Enable hwaccel (VideoToolbox/D3D11VA/VAAPI)
+- [ ] Optimize frame buffer size
+- [ ] Add software fallback
+
+### Task: QUIC Tuning
+- [ ] Disable pacing for real-time mode
+- [ ] Set initial cwnd = 10
+- [ ] Optimize stream priorities
+- [ ] Test on various network conditions
+- [ ] Add congestion control tuning
+
+### Task: wgpu Optimization
+- [ ] Set PresentMode::Mailbox or Immediate
+- [ ] Optimize texture upload
+- [ ] Reduce GPU memory allocations
+- [ ] Test on Vulkan/Metal/D3D12
+
+### Task: Frame Queue Optimization
+- [ ] Implement backpressure (drop old frames)
+- [ ] Never block encode pipeline
+- [ ] Optimize queue size
+- [ ] Add frame drop metrics
+
+### Task: Benchmark Suite
+- [ ] Create automated latency test suite
+- [ ] Test on emulator
+- [ ] Test on real device
+- [ ] Generate performance report
+- [ ] Add to CI pipeline
+
+### Task: Target Verification
+- [ ] Verify USB P50 ≤ 15ms
+- [ ] Verify WiFi P50 ≤ 55ms
+- [ ] Document performance results
+- [ ] Create performance dashboard
+
+---
+
+## Phase 11: Polish + Enterprise Preview
+
+### Task: Onboarding Flow
+- [ ] Design 5-step onboarding for Android
+- [ ] Design 5-step onboarding for iOS
+- [ ] Implement step-by-step guide component
+- [ ] Add progress indicator
+- [ ] Add skip option
+- [ ] Store completion state
+
+### Task: Empty States
+- [ ] Design empty state illustrations
+- [ ] Implement for "No devices" state
+- [ ] Implement for "No sessions" state
+- [ ] Implement for "Connection failed" state
+- [ ] Add clear CTAs for each state
+
+### Task: Animations
+- [ ] Add 150ms ease-out transitions
+- [ ] Implement state change animations
+- [ ] Add loading indicators
+- [ ] Test on all platforms
+
+### Task: Accessibility
+- [ ] Audit keyboard navigation
+- [ ] Add screen reader support
+- [ ] Implement focus management
+- [ ] Test with VoiceOver (macOS)
+- [ ] Test with NVDA (Windows)
+- [ ] Test with Orca (Linux)
+
+### Task: Light Mode
+- [ ] Design light mode color palette
+- [ ] Implement light mode toggle
+- [ ] Test all components in light mode
+- [ ] Ensure contrast ratios meet WCAG AA
+
+### Task: System Tray
+- [ ] Implement system tray icon
+- [ ] Add "Connect last device" quick action
+- [ ] Add "Quit" option
+- [ ] Test on all platforms
+
+### Task: Session Recording
+- [ ] Implement openmirror record CLI command
+- [ ] Add UI toggle for recording
+- [ ] Implement FFmpeg muxer (H.264 MP4)
+- [ ] Use session timestamps for accurate playback
+- [ ] Add configurable output directory
+- [ ] Implement file naming (openmirror-<device>-<timestamp>.mp4)
+- [ ] Add recording indicator in UI
+
+### Task: Documentation Site
+- [ ] Set up GitHub Pages / Vercel
+- [ ] Create quickstart guide
+- [ ] Create architecture docs
+- [ ] Create protocol spec
+- [ ] Create API reference
+- [ ] Deploy to docs.openmirror.dev
+
+### Task: Video Demo
+- [ ] Record 90-second demo
+- [ ] Show Android USB mirror + control
+- [ ] Show iOS WiFi mirror
+- [ ] Edit and publish
+- [ ] Add to README
+
+### Task: Protocol Specification
+- [ ] Finalize Wire Protocol v1.0
+- [ ] Document all frame types
+- [ ] Document encryption scheme
+- [ ] Add versioning
+- [ ] Publish as stable spec
+
+---
+
+## Phase 12: v1.0 Release
+
+### Task: Code Freeze (Week 45)
+- [ ] Announce code freeze
+- [ ] Stop feature development
+- [ ] Begin regression testing
+- [ ] Fix critical bugs only
+
+### Task: Regression Testing
+- [ ] Run full test suite on macOS
+- [ ] Run full test suite on Windows
+- [ ] Run full test suite on Linux
+- [ ] Test Android USB mirroring
+- [ ] Test Android WiFi mirroring
+- [ ] Test iOS USB mirroring
+- [ ] Test iOS WiFi mirroring
+- [ ] Test audio forwarding
+- [ ] Test CLI commands
+- [ ] Test gRPC API
+- [ ] Document test results
+
+### Task: Release Binaries
+- [ ] Build macOS .dmg
+- [ ] Sign macOS with Developer ID
+- [ ] Notarize macOS
+- [ ] Build Windows .msi
+- [ ] Sign Windows with EV certificate
+- [ ] Build Linux .AppImage
+- [ ] Build Linux .deb
+- [ ] Build Linux .rpm
+
+### Task: Security & Compliance
+- [ ] Generate SHA256 checksums
+- [ ] Generate SBOM (Software Bill of Materials)
+- [ ] Update SECURITY.md with disclosure process
+- [ ] Run cargo audit
+- [ ] Run npm audit
+
+### Task: Documentation
+- [ ] Update CHANGELOG.md for v1.0
+- [ ] Update README with install instructions
+- [ ] Add known issues section
+- [ ] Add troubleshooting guide
+
+### Task: Release Process
+- [ ] Create v1.0.0 tag
+- [ ] Create GitHub Release
+- [ ] Upload all binaries
+- [ ] Attach checksums
+- [ ] Attach SBOM
+- [ ] Publish release notes
+
+### Task: Launch Activities
+- [ ] Write blog post "Introducing OpenMirror v1.0"
+- [ ] Submit to Show HN
+- [ ] Post to r/selfhosted
+- [ ] Post to r/androiddev
+- [ ] Post to r/Privacy
+- [ ] Launch relay waitlist page
+- [ ] Launch sponsorship page (GitHub Sponsors + Open Collective)
