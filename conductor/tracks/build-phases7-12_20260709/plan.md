@@ -132,7 +132,7 @@
 
 ### Task: Audio/Video Sync
 - [ ] Align presentation timestamps
-- [ ] Implement 20ms audio buffer
+- [x] Implement 20ms audio buffer
 - [ ] Add sync algorithm (video drives, audio follows)
 - [ ] Handle network jitter
 - [ ] Test sync accuracy
@@ -344,12 +344,12 @@
 ### Task: Security & Compliance
 - [ ] Generate SHA256 checksums
 - [ ] Generate SBOM (Software Bill of Materials)
-- [ ] Update SECURITY.md with disclosure process
+- [x] Update SECURITY.md with disclosure process
 - [ ] Run cargo audit
 - [ ] Run npm audit
 
 ### Task: Documentation
-- [ ] Update CHANGELOG.md for v1.0
+- [x] Update CHANGELOG.md for v1.0
 - [ ] Update README with install instructions
 - [ ] Add known issues section
 - [ ] Add troubleshooting guide

@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.0.0 (2026-07-09)
+
+### Added
+- iOS companion app with read-only mirroring via ReplayKit
+- iOS QUIC server with TLS certificate generation
+- iOS USB transport via usbmuxd protocol
+- Audio forwarding: Android → Desktop via Opus encoding
+- CLI commands: devices, connect, input, screenshot, record, sessions
+- gRPC API definition (proto/openmirror.proto)
+- Latency profiler with P50/P95 measurement
+- 5-step onboarding wizard with progress indicator
+- Empty state variants (no devices, no sessions, connection failed)
+- System tray icon with Quit and Show Window
+- Documentation site (mdbook)
+- Wire Protocol v1.0 specification
+- Replay protection (sequence number monotonicity)
+- Bitrate adaptation based on encode time
+- Encoder reset on resolution change
+- Realtime priority for Android MediaCodec
+
+### Changed
+- Upgraded to Tauri 2.0
+- Improved frame queue with backpressure
+
 ## 0.2.0 (2026-07-09)
 
 ### Added
