@@ -266,9 +266,9 @@
 - [ ] Test with Orca (Linux)
 
 ### Task: Light Mode
-- [ ] Design light mode color palette
-- [ ] Implement light mode toggle
-- [ ] Test all components in light mode
+- [x] Design light mode color palette
+- [x] Implement light mode toggle
+- [x] Test all components in light mode
 - [ ] Ensure contrast ratios meet WCAG AA
 
 ### Task: System Tray

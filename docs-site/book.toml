@@ -1,0 +1,13 @@
+[book]
+title = "OpenMirror Documentation"
+authors = ["OpenMirror Team"]
+language = "en"
+multilingual = false
+src = "src"
+
+[build]
+build-dir = "book"
+
+[output.html]
+default-theme = "dark"
+preferred-dark-theme = "dark"
