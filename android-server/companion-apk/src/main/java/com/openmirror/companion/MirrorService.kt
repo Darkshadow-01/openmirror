@@ -54,14 +54,15 @@ class MirrorService : Service() {
         val screenW = metrics.widthPixels
         val screenH = metrics.heightPixels
 
-        // Scale down to 720p max while preserving aspect ratio
+        // Scale down to 720p max while preserving device aspect ratio.
+        // H.264 requires even dimensions — round to nearest even number.
         val maxDim = 1280
         val (encW, encH) = if (screenW > screenH) {
             val scale = maxDim.toFloat() / screenW
-            Pair(maxDim, (screenH * scale).toInt())
+            Pair(maxDim, ((screenH * scale).toInt() / 2) * 2)
         } else {
             val scale = maxDim.toFloat() / screenH
-            Pair((screenW * scale).toInt(), maxDim)
+            Pair(((screenW * scale).toInt() / 2) * 2, maxDim)
         }
 
         encoder = H264Encoder(
