@@ -103,18 +103,18 @@
 ## Phase 9: Audio + CLI
 
 ### Task: Android Audio Capture
-- [ ] Add AudioRecord with REMOTE_SUBMIX source
-- [ ] Configure 16-bit, 44.1kHz mono capture
-- [ ] Implement PCM buffer management
-- [ ] Add error handling for permission denied
+- [x] Add AudioRecord with REMOTE_SUBMIX source
+- [x] Configure 16-bit, 44.1kHz mono capture
+- [x] Implement PCM buffer management
+- [x] Add error handling for permission denied
 - [ ] Test on Android 5.0+ devices
 
 ### Task: Opus Encoding (Android)
-- [ ] Add libopus dependency (JNI/Kotlin FFI)
-- [ ] Implement Opus encoder initialization
-- [ ] Configure encoder (44.1kHz, mono, 128kbps)
-- [ ] Implement PCM → Opus frame encoding
-- [ ] Add frame header with timestamp
+- [x] Add libopus dependency (JNI/Kotlin FFI)
+- [x] Implement Opus encoder initialization
+- [x] Configure encoder (44.1kHz, mono, 128kbps)
+- [x] Implement PCM → Opus frame encoding
+- [x] Add frame header with timestamp
 
 ### Task: Wire Protocol Extension
 - [ ] Add AudioFrame type to protocol/frame.rs

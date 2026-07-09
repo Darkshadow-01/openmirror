@@ -1,4 +1,4 @@
-// Frame types: VideoFrame, ControlEvent, Heartbeat, Error, Handshake.
+// Frame types: VideoFrame, AudioFrame, ControlEvent, Heartbeat, Error, Handshake.
 
 use serde::{Serialize, Deserialize};
 use crate::crypto::aead::Ciphertext;
@@ -14,6 +14,7 @@ pub enum FrameType {
     ControlEvent = 0x03,
     Heartbeat = 0x04,
     Error = 0x05,
+    AudioFrame = 0x06,
 }
 
 impl TryFrom<u8> for FrameType {
@@ -26,6 +27,7 @@ impl TryFrom<u8> for FrameType {
             0x03 => Ok(FrameType::ControlEvent),
             0x04 => Ok(FrameType::Heartbeat),
             0x05 => Ok(FrameType::Error),
+            0x06 => Ok(FrameType::AudioFrame),
             _ => Err(CryptoError::InvalidFrameType(value)),
         }
     }
@@ -34,6 +36,7 @@ impl TryFrom<u8> for FrameType {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Codec {
     H264 = 0,
+    Opus = 1,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -44,6 +47,16 @@ pub struct VideoFrame {
     pub is_keyframe: bool,
     pub width: u32,
     pub height: u32,
+    pub data: Ciphertext,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioFrame {
+    pub seq: u64,
+    pub timestamp_us: u64,
+    pub codec: Codec,
+    pub sample_rate: u32,
+    pub channels: u16,
     pub data: Ciphertext,
 }
 
@@ -70,6 +83,7 @@ pub struct Frame {
 pub enum FramePayload {
     Handshake(HandshakePayload),
     Video(VideoFrame),
+    Audio(AudioFrame),
     Control(ControlEvent),
     Heartbeat(Heartbeat),
     Error(ErrorFrame),
