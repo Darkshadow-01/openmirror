@@ -287,11 +287,11 @@
 - [ ] Add recording indicator in UI
 
 ### Task: Documentation Site
-- [ ] Set up GitHub Pages / Vercel
-- [ ] Create quickstart guide
-- [ ] Create architecture docs
-- [ ] Create protocol spec
-- [ ] Create API reference
+- [x] Set up GitHub Pages / Vercel
+- [x] Create quickstart guide
+- [x] Create architecture docs
+- [x] Create protocol spec
+- [x] Create API reference
 - [ ] Deploy to docs.openmirror.dev
 
 ### Task: Video Demo
