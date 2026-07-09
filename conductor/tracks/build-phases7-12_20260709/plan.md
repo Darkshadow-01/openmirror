@@ -65,10 +65,10 @@
 ## Phase 8: iOS USB Transport
 
 ### Task: usbmuxd Protocol Client
-- [ ] Implement usbmuxd protocol in Rust (core/src/transport/usbmuxd.rs)
-- [ ] Add iOS device enumeration via usbmuxd
-- [ ] Implement device change notification listener
-- [ ] Add connection management (connect/disconnect)
+- [x] Implement usbmuxd protocol in Rust (core/src/transport/usbmuxd.rs)
+- [x] Add iOS device enumeration via usbmuxd
+- [x] Implement device change notification listener
+- [x] Add connection management (connect/disconnect)
 
 ### Task: Trust Pairing
 - [ ] Implement plistd/lockdownd handshake
