@@ -158,7 +158,7 @@
 - [ ] Add --device flag for multi-device targeting
 
 ### Task: gRPC API
-- [ ] Define proto/openmirror.proto service
+- [x] Define proto/openmirror.proto service
 - [ ] Implement tonic gRPC server (localhost:50051)
 - [ ] Add server mode flag
 - [ ] Create Python client example
