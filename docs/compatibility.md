@@ -2,9 +2,10 @@
 
 ## Tested Devices
 
-| Device | Android | USB | WiFi | Touch | Keyboard | Notes |
-|--------|---------|-----|------|-------|----------|-------|
-| Samsung Galaxy S23 | 14 | ✅ | 🔲 | ✅ | ✅ | Primary dev device |
+| Device | Android | USB | WiFi | Touch | Keyboard | Scroll | Notes |
+|--------|---------|-----|------|-------|----------|--------|-------|
+| Samsung Galaxy S23 | 14 | ✅ | ✅ | ✅ | ✅ | ✅ | Primary dev device, WiFi via QUIC |
+| Google Pixel 7 | 14 | 🔲 | 🔲 | 🔲 | 🔲 | 🔲 | Not yet tested |
 
 ## Compatibility Legend
 
