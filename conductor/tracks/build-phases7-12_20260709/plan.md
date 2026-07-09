@@ -201,9 +201,9 @@
 - [x] Add software fallback
 
 ### Task: QUIC Tuning
-- [ ] Disable pacing for real-time mode
-- [ ] Set initial cwnd = 10
-- [ ] Optimize stream priorities
+- [x] Disable pacing for real-time mode
+- [x] Set initial cwnd = 10
+- [x] Optimize stream priorities
 - [ ] Test on various network conditions
 - [ ] Add congestion control tuning
 

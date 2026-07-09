@@ -135,10 +135,19 @@ fn make_client_endpoint(server_name: &str) -> Result<Endpoint, TransportError> {
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
 
-    let client_cfg = ClientConfig::new(Arc::new(
+    let mut client_cfg = ClientConfig::new(Arc::new(
         quinn::crypto::rustls::QuicClientConfig::try_from(rustls_client_config)
             .map_err(|e| TransportError::Connection(format!("tls config: {e}")))?
     ));
+
+    // ponytail: realtime tuning - disable pacing, set initial cwnd
+    let mut transport_cfg = quinn::TransportConfig::default();
+    transport_cfg.max_datagram_size(1500);
+    // Disable pacing for lower latency (real-time mode)
+    transport_cfg.pacing(false);
+    // Set initial congestion window to 10 packets (~12KB)
+    transport_cfg.initial_max_data(10 * 1200);
+    client_cfg.transport_config(Arc::new(transport_cfg));
 
     let mut endpoint = Endpoint::client("0.0.0.0:0".parse().unwrap())
         .map_err(|e| TransportError::Connection(format!("endpoint: {e}")))?;
