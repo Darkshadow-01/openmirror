@@ -214,13 +214,13 @@
 - [ ] Test on Vulkan/Metal/D3D12
 
 ### Task: Frame Queue Optimization
-- [ ] Implement backpressure (drop old frames)
-- [ ] Never block encode pipeline
-- [ ] Optimize queue size
-- [ ] Add frame drop metrics
+- [x] Implement backpressure (drop old frames)
+- [x] Never block encode pipeline
+- [x] Optimize queue size
+- [x] Add frame drop metrics
 
 ### Task: Benchmark Suite
-- [ ] Create automated latency test suite
+- [x] Create automated latency test suite
 - [ ] Test on emulator
 - [ ] Test on real device
 - [ ] Generate performance report
