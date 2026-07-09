@@ -21,8 +21,8 @@
 - [x] Create VTCompressionSession with kVTCompressionPropertyKey_RealTime = true
 - [x] Configure H.264 encoding (CBR, keyframe interval 500ms)
 - [x] Implement CMSampleBuffer → H.264 frame extraction
-- [ ] Add bitrate adaptation based on network conditions
-- [ ] Handle encoder reset on resolution change
+- [x] Add bitrate adaptation based on network conditions
+- [x] Handle encoder reset on resolution change
 
 ### Task: QUIC Server
 - [x] Implement NWListener on port 7200
