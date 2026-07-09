@@ -1,18 +1,21 @@
 import Foundation
 import Network
+import Security
 
 class QUICServer {
     private var listener: NWListener?
     private let port: UInt16 = 7200
     private var connections: [NWConnection] = []
     private let encryptionKey: SymmetricKey?
+    private var tlsIdentity: SecIdentity?
     
     init(encryptionKey: SymmetricKey? = nil) {
         self.encryptionKey = encryptionKey
+        self.tlsIdentity = generateSelfSignedCertificate()
     }
     
     func start() throws {
-        let parameters = NWParameters()
+        let parameters = NWParameters(tls: tlsIdentity.map { NWProtocolTLS.Options(identity: $0) })
         parameters.defaultProtocolStack.mirrorProtocolOptions!.createEndpoint = true
         
         let descriptor = NWProtocolTCP.Options()
@@ -39,6 +42,49 @@ class QUICServer {
         
         listener?.start(queue: .global(qos: .userInitiated))
         startBonjour()
+    }
+    
+    private func generateSelfSignedCertificate() -> SecIdentity? {
+        let attributes: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeySizeInBits as String: 2048
+        ]
+        
+        var error: Unmanaged<CFError>?
+        guard let privateKey = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
+            print("Failed to generate private key: \(error?.takeRetainedValue().localizedDescription ?? "unknown")")
+            return nil
+        }
+        
+        let subject: [String: Any] = [
+            kSecAttrCommonName as String: "OpenMirror iOS",
+            kSecAttrOrganization as String: "OpenMirror"
+        ]
+        
+        let certParams: [String: Any] = [
+            kSecCertificateKeyType as String: kSecAttrKeyTypeRSA,
+            kSecCertificateKeyUsage as String: 5, // digitalSignature + keyEncipherment
+            kSecCertificateSubjectAltName as String: ["localhost": ""],
+            kSecCertificateSerialNumber as String: Data(UUID().uuidString.utf8),
+            kSecCertificateValidityStartDate as String: Date(),
+            kSecCertificateValidityEndDate as String: Date().addingTimeInterval(365 * 24 * 60 * 60),
+            kSecCertificateSubjectPublicKey as String: privateKey,
+            kSecCertificateExtensions as String: []
+        ]
+        
+        guard let certificate = SecCertificateCreateWithParameters(certParams as CFDictionary, &error) else {
+            print("Failed to create certificate: \(error?.takeRetainedValue().localizedDescription ?? "unknown")")
+            return nil
+        }
+        
+        var identity: SecIdentity?
+        let status = SecIdentityCreateWithCertificate(nil, certificate, privateKey, &identity)
+        guard status == errSecSuccess else {
+            print("Failed to create identity: \(status)")
+            return nil
+        }
+        
+        return identity
     }
     
     func stop() {

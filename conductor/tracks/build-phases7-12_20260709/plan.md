@@ -27,7 +27,7 @@
 ### Task: QUIC Server
 - [x] Implement NWListener on port 7200
 - [x] Set up Bonjour advertisement (_openmirror._tcp.local)
-- [ ] Implement TLS certificate generation (self-signed)
+- [x] Implement TLS certificate generation (self-signed)
 - [x] Add connection acceptance and management
 - [x] Implement stream multiplexing (video, control, heartbeat)
 
