@@ -382,6 +382,9 @@ export default function SessionView() {
           ref={canvasRef}
           id="mirror-canvas"
           className="h-full w-full outline-none touch-none"
+          tabIndex={0}
+          role="img"
+          aria-label={`Screen mirror from ${session.deviceName}`}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}

@@ -258,9 +258,9 @@
 - [ ] Test on all platforms
 
 ### Task: Accessibility
-- [ ] Audit keyboard navigation
-- [ ] Add screen reader support
-- [ ] Implement focus management
+- [x] Audit keyboard navigation
+- [x] Add screen reader support
+- [x] Implement focus management
 - [ ] Test with VoiceOver (macOS)
 - [ ] Test with NVDA (Windows)
 - [ ] Test with Orca (Linux)
