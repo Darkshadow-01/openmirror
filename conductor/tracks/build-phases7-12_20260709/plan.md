@@ -187,9 +187,9 @@
 - [ ] Add profiling to benchmark suite
 
 ### Task: Android Tuning
-- [ ] Set MediaCodec KEY_PRIORITY = realtime
-- [ ] Set MediaCodec KEY_LATENCY = 0
-- [ ] Disable B-frames
+- [x] Set MediaCodec KEY_PRIORITY = realtime
+- [x] Set MediaCodec KEY_LATENCY = 0
+- [x] Disable B-frames
 - [ ] Optimize keyframe interval
 - [ ] Test on multiple devices
 

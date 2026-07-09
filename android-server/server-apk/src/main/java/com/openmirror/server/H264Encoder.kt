@@ -32,6 +32,9 @@ class H264Encoder(
             setInteger(MediaFormat.KEY_BITRATE_MODE,
                 MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
             setInteger("max-bframes", 0)
+            // ponytail: realtime priority for low latency
+            setInteger(MediaFormat.KEY_PRIORITY, 0)  // REALTIME_PRIORITY
+            setInteger("low-latency", 1)
         }
 
         codec = MediaCodec.createEncoderByType("video/avc").also { c ->
