@@ -9,6 +9,7 @@ pub struct AudioPlayback {
     stream: Option<Stream>,
     decoder: Option<Decoder>,
     buffer: Arc<Mutex<Vec<i16>>>,
+    volume: Arc<Mutex<f32>>,
 }
 
 impl AudioPlayback {
@@ -18,7 +19,17 @@ impl AudioPlayback {
             stream: None,
             decoder: None,
             buffer: Arc::new(Mutex::new(Vec::new())),
+            volume: Arc::new(Mutex::new(1.0)),
         }
+    }
+    
+    pub fn set_volume(&self, volume: f32) {
+        let mut vol = self.volume.lock().unwrap();
+        *vol = volume.clamp(0.0, 2.0);
+    }
+    
+    pub fn volume(&self) -> f32 {
+        *self.volume.lock().unwrap()
     }
     
     pub fn start(&mut self, sample_rate: u32, channels: u16) -> Result<(), String> {
@@ -37,13 +48,17 @@ impl AudioPlayback {
             .map_err(|e| format!("Failed to create Opus decoder: {e}"))?;
         
         let buffer = self.buffer.clone();
+        let volume = self.volume.clone();
         
         let stream = device.build_output_stream(
             &config,
             move |data: &mut [i16], _: &cpal::OutputCallbackInfo| {
                 let mut buf = buffer.lock().unwrap();
+                let vol = *volume.lock().unwrap();
                 let len = std::cmp::min(data.len(), buf.len());
-                data[..len].copy_from_slice(&buf[..len]);
+                for i in 0..len {
+                    data[i] = (buf[i] as f32 * vol) as i16;
+                }
                 buf.drain(..len);
             },
             |err| eprintln!("Audio stream error: {err}"),

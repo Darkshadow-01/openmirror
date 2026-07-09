@@ -139,7 +139,7 @@
 
 ### Task: Audio UI
 - [x] Add mute toggle to session toolbar
-- [ ] Implement volume control
+- [x] Implement volume control
 - [ ] Show audio level indicator
 - [ ] Handle audio device changes
 
