@@ -170,14 +170,14 @@
 ## Phase 10: Performance Optimization
 
 ### Task: Latency Measurement
-- [ ] Add timestamp injection at capture stage
-- [ ] Add timestamp at encode stage
-- [ ] Add timestamp at transport write
-- [ ] Add timestamp at decrypt stage
-- [ ] Add timestamp at decode stage
-- [ ] Add timestamp at render stage
-- [ ] Calculate end-to-end latency
-- [ ] Store latency data for profiling
+- [x] Add timestamp injection at capture stage
+- [x] Add timestamp at encode stage
+- [x] Add timestamp at transport write
+- [x] Add timestamp at decrypt stage
+- [x] Add timestamp at decode stage
+- [x] Add timestamp at render stage
+- [x] Calculate end-to-end latency
+- [x] Store latency data for profiling
 
 ### Task: Pipeline Profiling
 - [ ] Implement profiling infrastructure

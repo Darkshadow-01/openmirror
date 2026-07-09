@@ -1,47 +1,118 @@
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Smartphone, Tablet, ArrowRight } from "lucide-react";
+import { Smartphone, Tablet, ArrowRight, ArrowLeft, Check, Shield, Monitor, Zap } from "lucide-react";
+
+const steps = [
+  {
+    title: "Welcome to OpenMirror",
+    description: "End-to-end encrypted screen mirroring for Android and iOS devices.",
+    icon: Shield,
+    color: "text-green-500",
+  },
+  {
+    title: "Connect Your Device",
+    description: "Plug in your Android phone via USB or connect over WiFi. iOS devices use the companion app.",
+    icon: Smartphone,
+    color: "text-blue-500",
+  },
+  {
+    title: "Mirror Your Screen",
+    description: "Your device screen appears in real-time with sub-20ms latency.",
+    icon: Monitor,
+    color: "text-purple-500",
+  },
+  {
+    title: "Full Control",
+    description: "Tap, swipe, and type directly from your desktop. All input is encrypted end-to-end.",
+    icon: Zap,
+    color: "text-yellow-500",
+  },
+  {
+    title: "You're Ready!",
+    description: "Start mirroring by connecting your device. All traffic stays on your local network.",
+    icon: Check,
+    color: "text-green-500",
+  },
+];
 
 export default function Onboarding() {
+  const [currentStep, setCurrentStep] = useState(0);
   const navigate = useNavigate();
+
+  const handleNext = () => {
+    if (currentStep < steps.length - 1) {
+      setCurrentStep(currentStep + 1);
+    } else {
+      navigate("/dashboard");
+    }
+  };
+
+  const handleBack = () => {
+    if (currentStep > 0) {
+      setCurrentStep(currentStep - 1);
+    }
+  };
+
+  const handleSkip = () => {
+    navigate("/dashboard");
+  };
+
+  const step = steps[currentStep];
+  const Icon = step.icon;
 
   return (
     <div className="flex h-full items-center justify-center p-8">
       <div className="max-w-md text-center">
-        <h1 className="mb-2 text-2xl font-bold">OpenMirror</h1>
-        <p className="mb-8 text-sm text-[rgb(var(--color-text-secondary))]">
-          End-to-end encrypted screen mirroring
-        </p>
-
-        <div className="grid grid-cols-2 gap-4 mb-8">
-          <button
-            onClick={() => navigate("/dashboard")}
-            className="card flex flex-col items-center gap-3 py-8 hover:border-[rgb(var(--color-brand))] transition-colors"
-          >
-            <Smartphone className="h-8 w-8 text-[rgb(var(--color-brand))]" />
-            <span className="text-sm font-medium">Set up Android</span>
-            <span className="text-xs text-[rgb(var(--color-text-secondary))]">
-              USB or WiFi
-            </span>
-          </button>
-
-          <button
-            onClick={() => navigate("/dashboard")}
-            className="card flex flex-col items-center gap-3 py-8 hover:border-[rgb(var(--color-brand))] transition-colors"
-          >
-            <Tablet className="h-8 w-8 text-[rgb(var(--color-brand))]" />
-            <span className="text-sm font-medium">Set up iPhone</span>
-            <span className="text-xs text-[rgb(var(--color-text-secondary))]">
-              Companion app
-            </span>
-          </button>
+        {/* Progress indicator */}
+        <div className="flex justify-center gap-2 mb-8">
+          {steps.map((_, index) => (
+            <div
+              key={index}
+              className={`h-1.5 w-8 rounded-full transition-colors ${
+                index <= currentStep
+                  ? "bg-[rgb(var(--color-brand))]"
+                  : "bg-[rgb(var(--color-bg-tertiary))]"
+              }`}
+            />
+          ))}
         </div>
 
-        <button
-          onClick={() => navigate("/dashboard")}
-          className="btn-ghost text-sm inline-flex items-center gap-1"
-        >
-          Skip for now <ArrowRight className="h-3 w-3" />
-        </button>
+        {/* Icon */}
+        <div className="flex justify-center mb-6">
+          <div className="flex h-16 w-16 items-center justify-center rounded-full bg-[rgb(var(--color-bg-tertiary))]">
+            <Icon className={`h-8 w-8 ${step.color}`} />
+          </div>
+        </div>
+
+        {/* Content */}
+        <h1 className="mb-2 text-2xl font-bold">{step.title}</h1>
+        <p className="mb-8 text-sm text-[rgb(var(--color-text-secondary))]">
+          {step.description}
+        </p>
+
+        {/* Navigation */}
+        <div className="flex items-center justify-between">
+          {currentStep > 0 ? (
+            <button
+              onClick={handleBack}
+              className="btn-ghost text-sm inline-flex items-center gap-1"
+            >
+              <ArrowLeft className="h-3 w-3" /> Back
+            </button>
+          ) : (
+            <button
+              onClick={handleSkip}
+              className="btn-ghost text-sm inline-flex items-center gap-1"
+            >
+              Skip for now
+            </button>
+          )}
+
+          <button onClick={handleNext} className="btn-primary text-sm inline-flex items-center gap-1">
+            {currentStep === steps.length - 1 ? "Get Started" : "Next"}
+            <ArrowRight className="h-3 w-3" />
+          </button>
+        </div>
       </div>
     </div>
   );
