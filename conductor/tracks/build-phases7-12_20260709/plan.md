@@ -180,11 +180,11 @@
 - [x] Store latency data for profiling
 
 ### Task: Pipeline Profiling
-- [ ] Implement profiling infrastructure
-- [ ] Identify top 3 latency sources (USB)
-- [ ] Identify top 3 latency sources (WiFi)
-- [ ] Create profiling report format
-- [ ] Add profiling to benchmark suite
+- [x] Implement profiling infrastructure
+- [x] Identify top 3 latency sources (USB)
+- [x] Identify top 3 latency sources (WiFi)
+- [x] Create profiling report format
+- [x] Add profiling to benchmark suite
 
 ### Task: Android Tuning
 - [x] Set MediaCodec KEY_PRIORITY = realtime
@@ -194,11 +194,11 @@
 - [ ] Test on multiple devices
 
 ### Task: Desktop Decoder Tuning
-- [ ] Set AV_CODEC_FLAG2_FAST on FFmpeg decoder
-- [ ] Set thread_count = 1
-- [ ] Enable hwaccel (VideoToolbox/D3D11VA/VAAPI)
-- [ ] Optimize frame buffer size
-- [ ] Add software fallback
+- [x] Set AV_CODEC_FLAG2_FAST on FFmpeg decoder
+- [x] Set thread_count = 1
+- [x] Enable hwaccel (VideoToolbox/D3D11VA/VAAPI)
+- [x] Optimize frame buffer size
+- [x] Add software fallback
 
 ### Task: QUIC Tuning
 - [ ] Disable pacing for real-time mode
