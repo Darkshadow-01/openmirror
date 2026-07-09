@@ -174,20 +174,37 @@ pub async fn send_scroll(
     vscroll: f32,
     _state: State<'_, SessionState>,
 ) -> Result<(), String> {
-    // ponytail: ADB doesn't have a direct scroll command.
-    // Use swipe in the center of screen as a scroll substitute.
-    // vscroll > 0 = scroll down (swipe up), vscroll < 0 = scroll up (swipe down)
-    let center_x = 540.0; // approximate center
-    let center_y = 1200.0;
-    let distance = vscroll * 300.0; // scale scroll amount to pixel distance
+    // ADB has no direct scroll command — swipe at screen center as a substitute.
+    // Get actual screen size via `wm size`.
+    let (center_x, center_y) = get_screen_center(&serial).await.unwrap_or((540.0, 1200.0));
+    let distance = vscroll * 300.0;
 
     if distance.abs() > 5.0 {
         let start_y = center_y;
-        let end_y = center_y - distance; // negative distance = swipe down = scroll up
+        let end_y = center_y - distance;
         adb::input_swipe(&serial, center_x, start_y, center_x, end_y, 200)
             .await.map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Query device screen resolution via `wm size`, return (center_x, center_y).
+async fn get_screen_center(serial: &str) -> Result<(f32, f32), String> {
+    let output = adb::shell(serial, "wm size")
+        .await
+        .map_err(|e| e.to_string())?;
+    // Output looks like: "Physical size: 1080x2340"
+    for line in output.lines() {
+        if let Some(size) = line.strip_prefix("Physical size: ") {
+            let parts: Vec<&str> = size.split('x').collect();
+            if parts.len() == 2 {
+                let w: f32 = parts[0].parse().map_err(|_| "bad width")?;
+                let h: f32 = parts[1].parse().map_err(|_| "bad height")?;
+                return Ok((w / 2.0, h / 2.0));
+            }
+        }
+    }
+    Err("could not parse screen size".into())
 }
 
 // ponytail: text event command omitted — add when frontend needs it

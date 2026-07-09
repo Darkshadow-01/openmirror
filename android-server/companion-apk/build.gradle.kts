@@ -12,7 +12,7 @@ android {
         minSdk = 26
         targetSdk = 34
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "0.2.0"
     }
 
     buildTypes {
@@ -35,6 +35,7 @@ dependencies {
     implementation(libs.kotlin.stdlib)
     implementation(libs.androidx.activity)
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
     implementation("net.luminis.quic:quic-jvm:0.8.1")
     implementation("org.slf4j:slf4j-android:2.0.12")
 }

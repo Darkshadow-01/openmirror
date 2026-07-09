@@ -17,12 +17,21 @@ import android.view.Surface
 /**
  * H.264 encoder using MediaCodec.
  * Captures screen via MediaProjection and encodes to H.264.
+ *
+ * @param width  Capture resolution width (default 720p)
+ * @param height Capture resolution height (default 720p)
+ * @param bitrate Initial bitrate in bps (default 8 Mbps, adjust via [updateBitrate])
+ * @param fps    Target frames per second
  */
 class H264Encoder(
     private val context: Context,
     private val resultCode: Int,
     private val data: Intent,
-    private val onFrame: (ByteArray) -> Unit
+    private val onFrame: (ByteArray) -> Unit,
+    private val width: Int = 1280,
+    private val height: Int = 720,
+    private val bitrate: Int = 8_000_000,
+    private val fps: Int = 30,
 ) {
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -30,21 +39,14 @@ class H264Encoder(
     private var inputSurface: Surface? = null
     private var encodeThread: HandlerThread? = null
     private var encodeHandler: Handler? = null
-    private var running = false
-
-    private val width = 1280
-    private val height = 720
-    private val bitrate = 8_000_000 // 8 Mbps
-    private val fps = 30
+    @Volatile private var running = false
 
     fun start() {
         running = true
 
-        // Set up MediaProjection
         val projectionManager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         mediaProjection = projectionManager.getMediaProjection(resultCode, data)
 
-        // Set up encoder
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
@@ -58,7 +60,6 @@ class H264Encoder(
         inputSurface = encoder?.createInputSurface()
         encoder?.start()
 
-        // Set up virtual display
         virtualDisplay = mediaProjection?.createVirtualDisplay(
             "OpenMirror",
             width, height,
@@ -68,40 +69,37 @@ class H264Encoder(
             null, null
         )
 
-        // Start encoding loop
         encodeThread = HandlerThread("EncodeThread").apply { start() }
         encodeHandler = Handler(encodeThread!!.looper)
-
         encodeHandler?.post { encodingLoop() }
 
-        Log.i(TAG, "Encoder started: ${width}x${height} @ ${bitrate/1000}kbps")
+        Log.i(TAG, "Encoder started: ${width}x${height} @ ${bitrate / 1000}kbps")
     }
 
     private fun encodingLoop() {
         val bufferInfo = MediaCodec.BufferInfo()
 
         while (running) {
-            val encoder = encoder ?: break
-            val outputIndex = encoder.dequeueOutputBuffer(bufferInfo, 10_000)
+            val enc = encoder ?: break
+            val outputIndex = enc.dequeueOutputBuffer(bufferInfo, 10_000)
 
             when {
                 outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                    Log.d(TAG, "Output format changed: ${encoder.outputFormat}")
+                    Log.d(TAG, "Output format changed: ${enc.outputFormat}")
                 }
                 outputIndex >= 0 -> {
-                    val outputBuffer = encoder.getOutputBuffer(outputIndex)
+                    val outputBuffer = enc.getOutputBuffer(outputIndex)
                     if (outputBuffer != null && bufferInfo.size > 0) {
                         val data = ByteArray(bufferInfo.size)
                         outputBuffer.position(bufferInfo.offset)
                         outputBuffer.limit(bufferInfo.offset + bufferInfo.size)
                         outputBuffer.get(data)
 
-                        // Only send keyframes and P-frames (skip config data)
                         if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
                             onFrame(data)
                         }
                     }
-                    encoder.releaseOutputBuffer(outputIndex, false)
+                    enc.releaseOutputBuffer(outputIndex, false)
                 }
             }
         }
@@ -113,14 +111,14 @@ class H264Encoder(
                 putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, newBitrate)
             }
             enc.setParameters(params)
-            Log.d(TAG, "Bitrate updated to ${newBitrate/1000}kbps")
+            Log.d(TAG, "Bitrate updated to ${newBitrate / 1000}kbps")
         }
     }
 
     fun stop() {
         running = false
         encodeThread?.quitSafely()
-        encodeThread?.join()
+        try { encodeThread?.join(1000) } catch (_: InterruptedException) {}
         virtualDisplay?.release()
         encoder?.stop()
         encoder?.release()

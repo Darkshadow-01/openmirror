@@ -6,8 +6,9 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import android.util.DisplayMetrics
 import android.util.Log
-import java.net.InetSocketAddress
+import android.view.WindowManager
 
 class MirrorService : Service() {
     private var quicServer: QuicServer? = null
@@ -24,6 +25,7 @@ class MirrorService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val resultCode = intent?.getIntExtra("resultCode", 0) ?: 0
+        @Suppress("DEPRECATION")
         val data = intent?.getParcelableExtra<Intent>("data")
 
         if (resultCode == 0 || data == null) {
@@ -38,21 +40,41 @@ class MirrorService : Service() {
     private fun startMirror(resultCode: Int, data: Intent) {
         val port = 7200
 
-        // Start QUIC server
         quicServer = QuicServer(port)
         quicServer?.start()
 
-        // Start mDNS advertisement
         mdnsAdvertiser = MdnsAdvertiser(this)
         mdnsAdvertiser?.advertise(port)
 
-        // Start H.264 encoding + streaming
-        encoder = H264Encoder(this, resultCode, data) { frame ->
-            quicServer?.sendVideoFrame(frame)
+        // Get screen resolution for encoder
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealMetrics(metrics)
+        val screenW = metrics.widthPixels
+        val screenH = metrics.heightPixels
+
+        // Scale down to 720p max while preserving aspect ratio
+        val maxDim = 1280
+        val (encW, encH) = if (screenW > screenH) {
+            val scale = maxDim.toFloat() / screenW
+            Pair(maxDim, (screenH * scale).toInt())
+        } else {
+            val scale = maxDim.toFloat() / screenH
+            Pair((screenW * scale).toInt(), maxDim)
         }
+
+        encoder = H264Encoder(
+            context = this,
+            resultCode = resultCode,
+            data = data,
+            onFrame = { frame -> quicServer?.sendVideoFrame(frame) },
+            width = encW,
+            height = encH,
+        )
         encoder?.start()
 
-        Log.i(TAG, "Mirror service started on port $port")
+        Log.i(TAG, "Mirror service started on port $port, encoder ${encW}x${encH}")
     }
 
     override fun onDestroy() {

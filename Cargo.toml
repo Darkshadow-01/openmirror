@@ -46,6 +46,7 @@ rcgen = "0.13"
 rustls-pemfile = "2"
 mdns-sd = "0.11"
 async-trait = "0.1"
+sha2 = "0.10"
 sentry = "0.34"
 
 [workspace.lints]

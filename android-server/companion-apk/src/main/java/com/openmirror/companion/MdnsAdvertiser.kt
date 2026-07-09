@@ -21,7 +21,7 @@ class MdnsAdvertiser(private val context: Context) {
             setPort(port)
 
             // TXT records
-            setAttribute("version", "0.1.0")
+            setAttribute("version", "0.2.0")
             setAttribute("caps", "android-rw")
             setAttribute("model", android.os.Build.MODEL)
             setAttribute("sdk", android.os.Build.VERSION.SDK_INT.toString())

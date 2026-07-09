@@ -30,6 +30,8 @@ rustls = { workspace = true, default-features = false }
 rcgen = { workspace = true }
 rustls-pemfile = { workspace = true }
 mdns-sd = { workspace = true }
+sha2 = { workspace = true }
+dirs = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

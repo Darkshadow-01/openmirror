@@ -42,10 +42,11 @@ export default function SessionView() {
   }, []);
 
   const serial = session?.deviceSerial;
-  const connectingRef = useRef(false);
+  const cancelledRef = useRef(false);
   useEffect(() => {
-    if (!serial || connectingRef.current) return;
-    connectingRef.current = true;
+    if (!serial) return;
+    cancelledRef.current = false;
+    setHasReceivedFrame(false);
     let cancelled = false;
     async function tryConnect() {
       while (!cancelled) {
@@ -65,7 +66,7 @@ export default function SessionView() {
     tryConnect();
     return () => {
       cancelled = true;
-      connectingRef.current = false;
+      cancelledRef.current = true;
       invoke("stop_session", { serial }).catch(() => {});
     };
   }, [serial]);

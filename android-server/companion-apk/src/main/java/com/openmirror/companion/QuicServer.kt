@@ -2,19 +2,16 @@ package com.openmirror.companion
 
 import android.util.Log
 import net.luminis.quic.QuicServer
-import net.luminis.quic.stream.StreamManager
 import java.net.InetSocketAddress
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
-import java.time.Duration
-import javax.net.ssl.KeyManagerFactory
-import javax.net.ssl.SSLContext
 import java.security.KeyPairGenerator
-import java.security.spec.ECGenParameterSpec
-import java.io.ByteArrayInputStream
 import java.security.KeyStore
 import java.security.PrivateKey
-import java.security.cert.CertificateFactory
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.security.spec.ECGenParameterSpec
+import java.util.Date
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
 
 /**
  * QUIC server for WiFi mirroring.
@@ -22,7 +19,8 @@ import java.security.cert.CertificateFactory
  */
 class QuicServer(private val port: Int) {
     private var server: QuicServer? = null
-    private var running = false
+    @Volatile private var running = false
+    private var acceptThread: Thread? = null
 
     fun start() {
         try {
@@ -30,15 +28,14 @@ class QuicServer(private val port: Int) {
             keyPairGen.initialize(ECGenParameterSpec("secp256r1"))
             val keyPair = keyPairGen.generateKeyPair()
 
-            // Generate self-signed certificate
             val cert = generateSelfSignedCert(keyPair.public, keyPair.private)
 
             val keyStore = KeyStore.getInstance(KeyStore.getDefaultType())
             keyStore.load(null, null)
-            keyStore.setKeyEntry("server", keyPair.private, "".toCharArray(), arrayOf(cert))
+            keyStore.setKeyEntry("server", keyPair.private, charArrayOf(), arrayOf(cert))
 
             val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
-            kmf.init(keyStore, "".toCharArray())
+            kmf.init(keyStore, charArrayOf())
 
             val sslContext = SSLContext.getInstance("TLS")
             sslContext.init(kmf.keyManagers, null, SecureRandom())
@@ -46,19 +43,18 @@ class QuicServer(private val port: Int) {
             server = QuicServer.create(InetSocketAddress("0.0.0.0", port))
             running = true
 
-            // Accept connections and handle streams
-            Thread {
+            acceptThread = Thread({
                 try {
                     while (running) {
-                        val connection = server?.acceptConnection()?.get()
-                        if (connection != null) {
-                            handleConnection(connection)
-                        }
+                        val connection = server?.acceptConnection()?.get() ?: continue
+                        handleConnection(connection)
                     }
+                } catch (e: InterruptedException) {
+                    // Normal shutdown
                 } catch (e: Exception) {
-                    Log.e(TAG, "Connection accept error", e)
+                    if (running) Log.e(TAG, "Connection accept error", e)
                 }
-            }.start()
+            }, "quic-accept").apply { isDaemon = true; start() }
 
             Log.i(TAG, "QUIC server started on port $port")
         } catch (e: Exception) {
@@ -67,21 +63,13 @@ class QuicServer(private val port: Int) {
     }
 
     private fun handleConnection(connection: net.luminis.quic.QuicConnection) {
-        Thread {
+        Thread({
             try {
-                // Wait for client to open streams
                 val streamManager = connection.streamManager
-
-                // Accept control stream (client → server)
                 val controlStream = streamManager.acceptUniStream().get()
-
-                // Open video stream (server → client)
                 val videoStream = streamManager.createUniStream().get()
-
-                // Store video stream for sending frames
                 currentVideoStream = videoStream
 
-                // Read control events from client
                 while (running) {
                     val data = ByteArray(4096)
                     val read = controlStream.read(data).get()
@@ -89,10 +77,12 @@ class QuicServer(private val port: Int) {
                         handleControlEvent(data.copyOf(read))
                     }
                 }
+            } catch (e: InterruptedException) {
+                // Normal shutdown
             } catch (e: Exception) {
-                Log.e(TAG, "Stream handling error", e)
+                if (running) Log.e(TAG, "Stream handling error", e)
             }
-        }.start()
+        }, "quic-stream").apply { isDaemon = true; start() }
     }
 
     @Volatile
@@ -101,7 +91,6 @@ class QuicServer(private val port: Int) {
     fun sendVideoFrame(frame: ByteArray) {
         currentVideoStream?.let { stream ->
             try {
-                // Write frame with 4-byte length prefix
                 val lenBytes = ByteArray(4)
                 lenBytes[0] = (frame.size shr 24).toByte()
                 lenBytes[1] = (frame.size shr 16).toByte()
@@ -118,13 +107,22 @@ class QuicServer(private val port: Int) {
     }
 
     private fun handleControlEvent(data: ByteArray) {
-        // Parse control event and dispatch (tap, key, scroll)
         Log.d(TAG, "Control event received: ${data.size} bytes")
     }
 
     fun stop() {
         running = false
-        server?.close()
+        acceptThread?.interrupt()
+        acceptThread = null
+        try {
+            // quic-jvm: close() is the correct API, suppress deprecation warning
+            @Suppress("DEPRECATION")
+            server?.close()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error closing QUIC server", e)
+        }
+        server = null
+        currentVideoStream = null
         Log.i(TAG, "QUIC server stopped")
     }
 
@@ -132,20 +130,38 @@ class QuicServer(private val port: Int) {
         publicKey: java.security.PublicKey,
         privateKey: PrivateKey
     ): X509Certificate {
-        // Use BouncyCastle for self-signed cert generation
         val bcProvider = org.bouncycastle.jce.provider.BouncyCastleProvider()
-        val certInfo = org.bouncycastle.x509.X509V3CertificateGenerator()
-        val serial = java.math.BigInteger.valueOf(System.currentTimeMillis())
+        val builder = org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder(
+            javax.security.auth.x500.X500Principal("CN=openmirror.local"),
+            java.math.BigInteger.valueOf(System.currentTimeMillis()),
+            Date(),
+            Date(System.currentTimeMillis() + 365L * 24 * 60 * 60 * 1000),
+            org.bouncycastle.cert.jcajce.JcaX509CertificateHolderBuilder(
+                org.bouncycastle.asn1.x500.X500Name("CN=openmirror.local"),
+                java.math.BigInteger.valueOf(System.currentTimeMillis())
+            ).apply {
+                setPublicKey(publicKey)
+                setNotBefore(Date())
+                setNotAfter(Date(System.currentTimeMillis() + 365L * 24 * 60 * 60 * 1000))
+            }
+        )
 
-        certInfo.setSerialNumber(serial)
-        certInfo.setIssuerDN(javax.security.auth.x500.X500Principal("CN=openmirror.local"))
-        certInfo.setSubjectDN(javax.security.auth.x500.X500Principal("CN=openmirror.local"))
-        certInfo.setPublicKey(publicKey)
-        certInfo.setNotBefore(java.util.Date())
-        certInfo.setNotAfter(java.util.Date(System.currentTimeMillis() + 365L * 24 * 60 * 60 * 1000))
-        certInfo.setSignatureAlgorithm("SHA256withECDSA")
+        val signer = org.bouncycastle.operator.jcajce.JcaContentSignerBuilder("SHA256withECDSA")
+            .setProvider(bcProvider)
+            .build(privateKey)
 
-        return certInfo.generate(privateKey, bcProvider)
+        val holder = org.bouncycastle.cert.jcajce.JcaX509CertificateHolderBuilder(
+            org.bouncycastle.asn1.x500.X500Name("CN=openmirror.local"),
+            java.math.BigInteger.valueOf(System.currentTimeMillis())
+        ).apply {
+            setPublicKey(publicKey)
+            setNotBefore(Date())
+            setNotAfter(Date(System.currentTimeMillis() + 365L * 24 * 60 * 60 * 1000))
+        }.build(signer)
+
+        return org.bouncycastle.cert.jcajce.JcaX509CertificateConverter()
+            .setProvider(bcProvider)
+            .getCertificate(holder)
     }
 
     companion object {

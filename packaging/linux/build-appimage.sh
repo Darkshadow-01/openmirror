@@ -39,13 +39,20 @@ chmod +x "${APP_DIR}/AppRun"
 
 # Build AppImage (requires appimagetool)
 if command -v appimagetool &> /dev/null; then
-    # Try with FUSE first, fall back to --no-fallback
+    # Try with FUSE first; fall back to --appimage-extract-and-run for rootless/CI
     if ARCH=x86_64 appimagetool "${APP_DIR}" "${APPIMAGE}" 2>/dev/null; then
         echo "AppImage built: ${APPIMAGE}"
     else
-        echo "FUSE not available, extracting AppImage instead..."
-        echo "AppDir ready at: ${APP_DIR}"
-        echo "To run directly: ${APP_DIR}/AppRun"
+        echo "FUSE not available, building without FUSE..."
+        ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 appimagetool --no-fallback "${APP_DIR}" "${APPIMAGE}" 2>/dev/null \
+            || ARCH=x86_64 appimagetool "${APP_DIR}" "${APPIMAGE}" --appimage-extract-and-run 2>/dev/null \
+            || true
+        if [ -f "${APPIMAGE}" ]; then
+            echo "AppImage built (no-FUSE): ${APPIMAGE}"
+        else
+            echo "AppDir ready at: ${APP_DIR}"
+            echo "To run directly: ${APP_DIR}/AppRun"
+        fi
     fi
 else
     echo "appimagetool not found. Install from https://github.com/AppImage/AppImageKit"
