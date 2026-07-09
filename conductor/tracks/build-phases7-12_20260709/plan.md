@@ -138,7 +138,7 @@
 - [ ] Test sync accuracy
 
 ### Task: Audio UI
-- [ ] Add mute toggle to session toolbar
+- [x] Add mute toggle to session toolbar
 - [ ] Implement volume control
 - [ ] Show audio level indicator
 - [ ] Handle audio device changes

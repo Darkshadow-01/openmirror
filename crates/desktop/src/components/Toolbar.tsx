@@ -6,6 +6,8 @@ import {
   Shield,
   LogOut,
   Timer,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import type { Session } from "@/types/session";
 
@@ -16,6 +18,8 @@ interface ToolbarProps {
   onScale?: () => void;
   onSecurity?: () => void;
   onDisconnect: () => void;
+  onMuteToggle?: () => void;
+  isMuted?: boolean;
 }
 
 function formatElapsed(start: number): string {
@@ -32,6 +36,8 @@ export function Toolbar({
   onScale,
   onSecurity,
   onDisconnect,
+  onMuteToggle,
+  isMuted = false,
 }: ToolbarProps) {
   const [elapsed, setElapsed] = useState("0:00");
 
@@ -73,6 +79,15 @@ export function Toolbar({
       </div>
 
       <div className="flex items-center gap-1">
+        {onMuteToggle && (
+          <button
+            onClick={onMuteToggle}
+            className="btn-ghost p-1.5 text-white/80 hover:text-white hover:bg-white/10"
+            title={isMuted ? "Unmute" : "Mute"}
+          >
+            {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+          </button>
+        )}
         {onRotate && (
           <button
             onClick={onRotate}
