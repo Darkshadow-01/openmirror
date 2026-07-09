@@ -2,45 +2,143 @@
 
 Open-source, end-to-end encrypted, cross-platform screen mirroring and control.
 
-**Android USB + WiFi** · **E2E encrypted** · **Touch + keyboard control**
+**Android USB + WiFi** · **iOS Read-only** · **E2E encrypted** · **Touch + keyboard control**
 
 ---
 
 ## Status
 
-v0.2.0-alpha: USB and WiFi mirroring with E2E encryption and interactive control.
+v1.0.0: Full-featured screen mirroring with iOS support.
 
 - Encrypted video streaming (X25519 + ChaCha20-Poly1305)
 - WiFi mirroring via QUIC transport with mDNS discovery
+- iOS companion app (read-only mirroring via ReplayKit)
+- Audio forwarding (Opus codec)
 - Adaptive bitrate (1-20 Mbps)
 - Touch input injection (tap, swipe)
 - Keyboard input injection
 - Dashboard with device discovery and session management
+- CLI automation interface
+- gRPC API for integrations
 
 ## Requirements
 
-- **Desktop**: Linux (X11/Wayland), macOS, or Windows
-- **Android**: Device with USB debugging enabled
-- **ADB**: Must be installed and in PATH
-- **Rust**: nightly-2026-07-07 toolchain (for Specta compatibility)
+### Desktop
+- **OS**: Linux (X11/Wayland), macOS 12+, or Windows 10+
+- **ADB**: Must be installed and in PATH (for Android)
+- **Rust**: nightly-2026-07-07 toolchain
 
-## Quick Start
+### Android
+- Device with USB debugging enabled
+- Android 5.0+ (API 21+)
+
+### iOS
+- iOS 14+ device
+- Companion app installed via Xcode
+
+## Installation
+
+### Pre-built Binaries
+
+Download the latest release from [GitHub Releases](https://github.com/openmirror/openmirror/releases).
+
+| Platform | Package |
+|----------|---------|
+| macOS | `.dmg` |
+| Windows | `.msi` |
+| Linux | `.AppImage`, `.deb`, `.rpm` |
+
+### Build from Source
 
 ```bash
+# Clone the repository
+git clone https://github.com/openmirror/openmirror.git
+cd openmirror
+
 # Build the desktop app
-cargo build -p openmirror-desktop
+cargo build --release -p openmirror-desktop
 
 # Build the Android APK
 cd android-server && ./gradlew assembleDebug
 
-# Run the desktop app
-RUST_LOG=openmirror=debug cargo run -p openmirror-desktop
+# Build the iOS app (requires Xcode)
+cd ios-app && xcodebuild -scheme OpenMirrorApp
 ```
 
+## Quick Start
+
+### Android
+
 1. Connect your Android device via USB
-2. Click "Deploy & Launch" in the dashboard
-3. Grant screen capture permission on the device
-4. Click "Connect" to start mirroring
+2. Run `openmirror devices` to verify connection
+3. Run `openmirror deploy` to install the server APK
+4. Run `openmirror connect` to start mirroring
+5. Grant screen capture permission on the device
+
+### iOS
+
+1. Open `ios-app/OpenMirrorApp.xcodeproj` in Xcode
+2. Build and install on your iOS device
+3. Open OpenMirror on your desktop
+4. Your iOS device will appear automatically via WiFi
+5. Click "Mirror" to start mirroring
+
+### CLI
+
+```bash
+# List connected devices
+openmirror devices
+
+# Connect to a device
+openmirror connect <serial>
+
+# Send input events
+openmirror input tap 500 500
+openmirror input swipe 100 500 500 500
+openmirror input key 4  # Back key
+openmirror input text "Hello World"
+
+# Capture screenshot
+openmirror screenshot --output screenshot.png
+
+# Record session
+openmirror record --output session.mp4 --duration 30
+```
+
+## Known Issues
+
+- Touch injection via ADB adds ~50-100ms latency vs native injection
+- INJECT_EVENTS permission requires system signature (not available on stock devices)
+- Scroll injection is approximate (swipe-based, not pixel-precise)
+- iOS mirroring is read-only (control coming in future release)
+- WiFi mirroring requires both devices on the same network
+- Some Android devices may require additional configuration for audio forwarding
+
+## Troubleshooting
+
+### Device Not Detected
+
+1. Ensure USB debugging is enabled on your Android device
+2. Run `adb devices` to verify ADB connection
+3. Try `adb kill-server && adb start-server` to restart ADB
+
+### Connection Fails
+
+1. Check that the OpenMirror server is running on the device
+2. Ensure port 7100 is not blocked by firewall
+3. Try connecting via WiFi instead of USB
+
+### No Audio
+
+1. Ensure audio forwarding is enabled in settings
+2. Check that the device is not muted
+3. Verify audio permissions are granted
+
+### Low Frame Rate
+
+1. Reduce bitrate in settings
+2. Ensure USB 3.0 connection (for USB mirroring)
+3. Check network congestion (for WiFi mirroring)
 
 ## Architecture
 
@@ -48,14 +146,21 @@ RUST_LOG=openmirror=debug cargo run -p openmirror-desktop
 |------|---------|
 | `crates/core` | Shared Rust library: crypto, protocol, transport |
 | `crates/desktop` | Tauri desktop app (video render + input injection) |
+| `crates/cli` | CLI automation interface |
 | `android-server/` | Kotlin server APK (capture + encode + stream) |
-| `docs/` | Architecture and protocol documentation |
+| `ios-app/` | iOS companion app (ReplayKit capture) |
+| `docs-site/` | Documentation website |
 
 ## License
 
-- Core crates (`crates/core`, `crates/desktop`): **Apache 2.0**
+- Core crates (`crates/core`, `crates/desktop`, `crates/cli`): **Apache 2.0**
 - Relay server (`crates/relay`): **AGPL-3.0**
+- Android server (`android-server/`): **Apache 2.0**
+- iOS app (`ios-app/`): **Apache 2.0**
 
-## Architecture
+## Documentation
 
-See [PROTOCOL.md](./PROTOCOL.md) for wire protocol specification.
+- [Wire Protocol v1.0](./docs-site/src/protocol.md)
+- [Architecture](./docs-site/src/architecture.md)
+- [API Reference](./docs-site/src/api.md)
+- [Troubleshooting Guide](./docs-site/src/troubleshooting.md)

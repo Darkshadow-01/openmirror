@@ -350,9 +350,9 @@
 
 ### Task: Documentation
 - [x] Update CHANGELOG.md for v1.0
-- [ ] Update README with install instructions
-- [ ] Add known issues section
-- [ ] Add troubleshooting guide
+- [x] Update README with install instructions
+- [x] Add known issues section
+- [x] Add troubleshooting guide
 
 ### Task: Release Process
 - [ ] Create v1.0.0 tag
