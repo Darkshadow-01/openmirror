@@ -19,15 +19,12 @@ static SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub struct SessionState {
     /// Track touch-down positions per pointer for tap vs swipe detection.
     pub touch_starts: Mutex<HashMap<(String, i32), (f32, f32)>>,
-    /// Cache screen center per device serial: (center_x, center_y).
-    pub screen_center: Mutex<HashMap<String, (f32, f32)>>,
 }
 
 impl SessionState {
     pub fn new() -> Self {
         Self {
             touch_starts: Mutex::new(HashMap::new()),
-            screen_center: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -88,8 +85,6 @@ pub async fn stop_session(
 ) -> Result<(), String> {
     let mut starts = state.touch_starts.lock().await;
     starts.retain(|(s, _), _| s != &serial);
-    let mut centers = state.screen_center.lock().await;
-    centers.remove(&serial);
     Ok(())
 }
 
@@ -179,15 +174,12 @@ pub async fn send_scroll(
     serial: String,
     _hscroll: f32,
     vscroll: f32,
-    state: State<'_, SessionState>,
+    _state: State<'_, SessionState>,
 ) -> Result<(), String> {
     // ADB has no direct scroll command — swipe at screen center as a substitute.
-    let (center_x, center_y) = {
-        let cache = state.screen_center.lock().await;
-        cache.get(&serial).copied()
-    }
-    .unwrap_or((540.0, 1200.0));
-    let distance = vscroll * 300.0;
+    let center_x = 540.0;
+    let center_y = 1200.0;
+    let distance = vscroll * 8.0;
 
     if distance.abs() > 5.0 {
         let start_y = center_y;
@@ -196,25 +188,6 @@ pub async fn send_scroll(
             .await.map_err(|e| e.to_string())?;
     }
     Ok(())
-}
-
-/// Query device screen resolution via `wm size`, return (center_x, center_y).
-async fn get_screen_center(serial: &str) -> Result<(f32, f32), String> {
-    let output = adb::shell(serial, "wm size")
-        .await
-        .map_err(|e| e.to_string())?;
-    // Output looks like: "Physical size: 1080x2340"
-    for line in output.lines() {
-        if let Some(size) = line.strip_prefix("Physical size: ") {
-            let parts: Vec<&str> = size.split('x').collect();
-            if parts.len() == 2 {
-                let w: f32 = parts[0].parse().map_err(|_| "bad width")?;
-                let h: f32 = parts[1].parse().map_err(|_| "bad height")?;
-                return Ok((w / 2.0, h / 2.0));
-            }
-        }
-    }
-    Err("could not parse screen size".into())
 }
 
 // ponytail: text event command omitted — add when frontend needs it
@@ -254,9 +227,9 @@ pub async fn forward_port(serial: String, port: u16) -> Result<(), String> {
 #[tauri::command]
 #[specta::specta]
 pub async fn start_raw_session(
-    serial: String,
+    _serial: String,
     port: u16,
-    state: State<'_, SessionState>,
+    _state: State<'_, SessionState>,
     renderer: State<'_, Arc<Renderer>>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
@@ -267,11 +240,6 @@ pub async fn start_raw_session(
     if SESSION_ACTIVE.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
         tracing::warn!("[diag] start_raw_session: already active, returning early");
         return Ok(());
-    }
-
-    // Pre-cache screen center for scroll (one-time ADB call)
-    if let Ok(c) = get_screen_center(&serial).await {
-        state.screen_center.lock().await.insert(serial.clone(), c);
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let mut attempt = 0;
