@@ -5,6 +5,7 @@ struct StatusView: View {
     @State private var fingerprint: String = ""
     @State private var bytesSent: UInt64 = 0
     @State private var connectionType: String = "WiFi"
+    @State private var showHelp = false
     
     var body: some View {
         NavigationView {
@@ -54,6 +55,10 @@ struct StatusView: View {
                 }
                 
                 Section {
+                    Button("How to Start") {
+                        showHelp = true
+                    }
+                    
                     Button("Disconnect") {
                         disconnect()
                     }
@@ -61,6 +66,9 @@ struct StatusView: View {
                 }
             }
             .navigationTitle("OpenMirror")
+            .sheet(isPresented: $showHelp) {
+                HelpDrawer(isPresented: $showHelp)
+            }
         }
     }
     
@@ -68,6 +76,59 @@ struct StatusView: View {
         isConnected = false
         bytesSent = 0
         fingerprint = ""
+    }
+}
+
+struct HelpDrawer: View {
+    @Binding var isPresented: Bool
+    
+    var body: some View {
+        NavigationView {
+            List {
+                Section("Getting Started") {
+                    StepRow(number: 1, title: "Enable Screen Recording", description: "Go to Settings > Control Center > Customize Controls. Add Screen Recording.")
+                    StepRow(number: 2, title: "Start Mirroring", description: "Open Control Center, long-press Screen Recording, select OpenMirror.")
+                    StepRow(number: 3, title: "Connect Desktop", description: "Open OpenMirror on your desktop. Your iOS device will appear automatically.")
+                    StepRow(number: 4, title: "Verify Fingerprint", description: "Compare the 6-word fingerprint on both devices to ensure secure connection.")
+                }
+                
+                Section("Troubleshooting") {
+                    Text("If your device doesn't appear, ensure both devices are on the same WiFi network.")
+                    Text("For USB connection, connect via Lightning/USB-C cable and trust the computer.")
+                }
+                
+                Section {
+                    Button("Done") {
+                        isPresented = false
+                    }
+                }
+            }
+            .navigationTitle("How to Start")
+        }
+    }
+}
+
+struct StepRow: View {
+    let number: Int
+    let title: String
+    let description: String
+    
+    var body: some View {
+        HStack(alignment: .top) {
+            Text("\(number)")
+                .font(.title2)
+                .fontWeight(.bold)
+                .foregroundColor(.blue)
+                .frame(width: 30)
+            
+            VStack(alignment: .leading) {
+                Text(title)
+                    .font(.headline)
+                Text(description)
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+            }
+        }
     }
 }
 

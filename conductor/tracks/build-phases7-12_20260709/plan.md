@@ -44,7 +44,7 @@
 - [x] Implement onboarding screen with step-by-step guide
 - [x] Design status screen layout (connection, fingerprint, bytes)
 - [x] Implement status screen with real-time updates
-- [ ] Add "How to start" help drawer
+- [x] Add "How to start" help drawer
 
 ### Task: Desktop Integration
 - [x] Parse mDNS caps=ios-ro TXT record on desktop
