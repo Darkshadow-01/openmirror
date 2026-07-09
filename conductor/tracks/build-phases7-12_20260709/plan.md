@@ -242,7 +242,7 @@
 - [x] Implement step-by-step guide component
 - [x] Add progress indicator
 - [x] Add skip option
-- [ ] Store completion state
+- [x] Store completion state
 
 ### Task: Empty States
 - [x] Design empty state illustrations

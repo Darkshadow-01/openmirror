@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { Smartphone, Tablet, ArrowRight, ArrowLeft, Check, Shield, Monitor, Zap } from "lucide-react";
+
+const ONBOARDING_KEY = "openmirror_onboarding_complete";
 
 const steps = [
   {
@@ -35,15 +37,30 @@ const steps = [
   },
 ];
 
+export function hasCompletedOnboarding(): boolean {
+  return localStorage.getItem(ONBOARDING_KEY) === "true";
+}
+
 export default function Onboarding() {
   const [currentStep, setCurrentStep] = useState(0);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    if (hasCompletedOnboarding()) {
+      navigate("/dashboard", { replace: true });
+    }
+  }, [navigate]);
+
+  const completeOnboarding = () => {
+    localStorage.setItem(ONBOARDING_KEY, "true");
+    navigate("/dashboard");
+  };
 
   const handleNext = () => {
     if (currentStep < steps.length - 1) {
       setCurrentStep(currentStep + 1);
     } else {
-      navigate("/dashboard");
+      completeOnboarding();
     }
   };
 
@@ -54,7 +71,7 @@ export default function Onboarding() {
   };
 
   const handleSkip = () => {
-    navigate("/dashboard");
+    completeOnboarding();
   };
 
   const step = steps[currentStep];
