@@ -302,11 +302,11 @@
 - [ ] Add to README
 
 ### Task: Protocol Specification
-- [ ] Finalize Wire Protocol v1.0
-- [ ] Document all frame types
-- [ ] Document encryption scheme
-- [ ] Add versioning
-- [ ] Publish as stable spec
+- [x] Finalize Wire Protocol v1.0
+- [x] Document all frame types
+- [x] Document encryption scheme
+- [x] Add versioning
+- [x] Publish as stable spec
 
 ---
 
