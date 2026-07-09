@@ -140,7 +140,7 @@
 ### Task: Audio UI
 - [x] Add mute toggle to session toolbar
 - [x] Implement volume control
-- [ ] Show audio level indicator
+- [x] Show audio level indicator
 - [ ] Handle audio device changes
 
 ### Task: CLI Commands

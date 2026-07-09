@@ -20,6 +20,8 @@ interface ToolbarProps {
   onDisconnect: () => void;
   onMuteToggle?: () => void;
   isMuted?: boolean;
+  volume?: number;
+  onVolumeChange?: (volume: number) => void;
 }
 
 function formatElapsed(start: number): string {
@@ -38,6 +40,8 @@ export function Toolbar({
   onDisconnect,
   onMuteToggle,
   isMuted = false,
+  volume = 1.0,
+  onVolumeChange,
 }: ToolbarProps) {
   const [elapsed, setElapsed] = useState("0:00");
 
@@ -87,6 +91,18 @@ export function Toolbar({
           >
             {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
           </button>
+        )}
+        {onVolumeChange && (
+          <input
+            type="range"
+            min="0"
+            max="2"
+            step="0.1"
+            value={volume}
+            onChange={(e) => onVolumeChange(parseFloat(e.target.value))}
+            className="w-16 h-1 accent-white/80"
+            title="Volume"
+          />
         )}
         {onRotate && (
           <button
