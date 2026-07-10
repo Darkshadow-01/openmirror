@@ -37,6 +37,10 @@ pub struct UsbmuxDevice {
 pub struct UsbmuxdClient {
     socket_path: PathBuf,
     stream: Option<UnixStream>,
+    /// Connection timeout in seconds
+    connect_timeout: u64,
+    /// Keepalive interval in seconds (0 = disabled)
+    keepalive_interval: u64,
 }
 
 impl UsbmuxdClient {
@@ -53,14 +57,35 @@ impl UsbmuxdClient {
         Self {
             socket_path,
             stream: None,
+            connect_timeout: 5,
+            keepalive_interval: 30,
         }
+    }
+    
+    /// Set connection timeout in seconds
+    pub fn with_connect_timeout(mut self, seconds: u64) -> Self {
+        self.connect_timeout = seconds;
+        self
+    }
+    
+    /// Set keepalive interval in seconds (0 to disable)
+    pub fn with_keepalive(mut self, interval: u64) -> Self {
+        self.keepalive_interval = interval;
+        self
     }
     
     /// Connect to usbmuxd daemon
     pub async fn connect(&mut self) -> Result<(), TransportError> {
-        let stream = UnixStream::connect(&self.socket_path)
-            .await
-            .map_err(|e| TransportError::Connection(format!("usbmuxd connect: {e}")))?;
+        use tokio::time::timeout;
+        use std::time::Duration;
+        
+        let stream = timeout(
+            Duration::from_secs(self.connect_timeout),
+            UnixStream::connect(&self.socket_path),
+        )
+        .await
+        .map_err(|_| TransportError::Connection(format!("usbmuxd connect timeout after {}s", self.connect_timeout)))?
+        .map_err(|e| TransportError::Connection(format!("usbmuxd connect: {e}")))?;
         
         self.stream = Some(stream);
         Ok(())

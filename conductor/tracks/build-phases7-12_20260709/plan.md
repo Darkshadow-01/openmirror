@@ -80,7 +80,7 @@
 - [ ] Implement iproxy-equivalent in Rust
 - [x] Forward desktop port → device port over USB
 - [x] Handle connection cleanup on disconnect
-- [ ] Add timeout and keepalive mechanisms
+- [x] Add timeout and keepalive mechanisms
 
 ### Task: Platform-Specific Integration
 - [ ] macOS: Use system usbmuxd (ships with Xcode)
