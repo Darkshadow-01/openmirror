@@ -269,7 +269,7 @@
 - [x] Design light mode color palette
 - [x] Implement light mode toggle
 - [x] Test all components in light mode
-- [ ] Ensure contrast ratios meet WCAG AA
+- [x] Ensure contrast ratios meet WCAG AA
 
 ### Task: System Tray
 - [x] Implement system tray icon

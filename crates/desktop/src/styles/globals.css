@@ -61,15 +61,15 @@
   }
 
   .badge-green {
-    @apply badge bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200;
+    @apply badge bg-green-100 text-green-900 dark:bg-green-900 dark:text-green-100;
   }
 
   .badge-yellow {
-    @apply badge bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200;
+    @apply badge bg-yellow-100 text-yellow-900 dark:bg-yellow-900 dark:text-yellow-100;
   }
 
   .badge-red {
-    @apply badge bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200;
+    @apply badge bg-red-100 text-red-900 dark:bg-red-900 dark:text-red-100;
   }
 
   .input {
