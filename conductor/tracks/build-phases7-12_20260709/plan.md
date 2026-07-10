@@ -284,7 +284,7 @@
 - [ ] Use session timestamps for accurate playback
 - [x] Add configurable output directory
 - [x] Implement file naming (openmirror-<device>-<timestamp>.mp4)
-- [ ] Add recording indicator in UI
+- [x] Add recording indicator in UI
 
 ### Task: Documentation Site
 - [x] Set up GitHub Pages / Vercel

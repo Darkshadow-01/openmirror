@@ -30,6 +30,7 @@ export default function SessionView() {
   const [frameSize, setFrameSize] = useState({ w: 0, h: 0 });
   const [connStatus, setConnStatus] = useState<string>("connecting");
   const [hasReceivedFrame, setHasReceivedFrame] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
 
   const session = activeSession;
   const [toolbarVisible, setToolbarVisible] = useState(true);
@@ -167,6 +168,11 @@ export default function SessionView() {
     }
     navigate("/dashboard");
   };
+
+  const handleRecordToggle = useCallback(() => {
+    setIsRecording(!isRecording);
+    // TODO: Start/stop recording via invoke
+  }, [isRecording]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -361,6 +367,8 @@ export default function SessionView() {
         visible={toolbarVisible}
         onDisconnect={handleDisconnect}
         onSecurity={toggleSecurityPanel}
+        isRecording={isRecording}
+        onRecordToggle={handleRecordToggle}
       />
 
       <div className="relative flex-1 overflow-hidden bg-black">
@@ -378,6 +386,15 @@ export default function SessionView() {
             </div>
           </div>
         )}
+        
+        {/* Recording indicator */}
+        {isRecording && (
+          <div className="absolute top-2 right-2 z-20 flex items-center gap-2 bg-red-500/80 px-2 py-1 rounded">
+            <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
+            <span className="text-xs text-white font-medium">REC</span>
+          </div>
+        )}
+        
         <canvas
           ref={canvasRef}
           id="mirror-canvas"
