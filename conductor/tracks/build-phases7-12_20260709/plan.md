@@ -205,7 +205,7 @@
 - [x] Set initial cwnd = 10
 - [x] Optimize stream priorities
 - [ ] Test on various network conditions
-- [ ] Add congestion control tuning
+- [x] Add congestion control tuning
 
 ### Task: wgpu Optimization
 - [ ] Set PresentMode::Mailbox or Immediate
