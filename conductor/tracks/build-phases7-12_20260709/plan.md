@@ -78,7 +78,7 @@
 
 ### Task: Port Forwarding
 - [ ] Implement iproxy-equivalent in Rust
-- [ ] Forward desktop port → device port over USB
+- [x] Forward desktop port → device port over USB
 - [ ] Handle connection cleanup on disconnect
 - [ ] Add timeout and keepalive mechanisms
 

@@ -188,6 +188,39 @@ impl UsbmuxdClient {
             .await
             .map_err(|e| TransportError::Connection(format!("usbmuxd reconnect: {e}")))
     }
+    
+    /// Forward a local TCP port to a device port over USB.
+    /// This is the equivalent of `iproxy <device_port> <local_port>`.
+    pub async fn port_forward(
+        &mut self,
+        device_id: u32,
+        device_port: u16,
+        local_port: u16,
+    ) -> Result<(), TransportError> {
+        use tokio::net::TcpListener;
+        use tokio::io::copy_bidirectional;
+        
+        let listener = TcpListener::bind(format!("127.0.0.1:{local_port}"))
+            .await
+            .map_err(|e| TransportError::Connection(format!("bind local port: {e}")))?;
+        
+        tracing::info!("[usbmuxd] port forward: localhost:{local_port} -> device:{device_port}");
+        
+        loop {
+            let (mut local_stream, _) = listener.accept()
+                .await
+                .map_err(|e| TransportError::Connection(format!("accept: {e}")))?;
+            
+            let device_stream = self.connect_to_device(device_id, device_port).await?;
+            let mut device_stream = tokio::io::AsyncReadExt::compat(device_stream);
+            
+            tokio::spawn(async move {
+                if let Err(e) = copy_bidirectional(&mut local_stream, &mut device_stream).await {
+                    tracing::warn!("[usbmuxd] port forward error: {e}");
+                }
+            });
+        }
+    }
 }
 
 #[repr(C, packed)]
