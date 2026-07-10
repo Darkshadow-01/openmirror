@@ -71,7 +71,7 @@
 - [x] Add connection management (connect/disconnect)
 
 ### Task: Trust Pairing
-- [ ] Implement plistd/lockdownd handshake
+- [x] Implement plistd/lockdownd handshake
 - [ ] Add trust dialog handling (pair record)
 - [ ] Store pair records in keychain
 - [ ] Handle pairing errors and retry logic

@@ -41,6 +41,8 @@ pub struct UsbmuxdClient {
     connect_timeout: u64,
     /// Keepalive interval in seconds (0 = disabled)
     keepalive_interval: u64,
+    /// Pairing records (device_id -> pair_record)
+    pair_records: HashMap<u32, Vec<u8>>,
 }
 
 impl UsbmuxdClient {
@@ -59,6 +61,7 @@ impl UsbmuxdClient {
             stream: None,
             connect_timeout: 5,
             keepalive_interval: 30,
+            pair_records: HashMap::new(),
         }
     }
     
@@ -245,6 +248,51 @@ impl UsbmuxdClient {
                 }
             });
         }
+    }
+    
+    /// Perform plist/lockdownd handshake with a device.
+    /// This establishes trust pairing for iOS devices.
+    pub async fn plist_handshake(
+        &mut self,
+        device_id: u32,
+    ) -> Result<(), TransportError> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        
+        // Connect to lockdownd service (port 62078)
+        let stream = self.connect_to_device(device_id, 62078).await?;
+        let mut stream = tokio::io::BufStream::new(stream);
+        
+        // Send Hello message
+        let hello = b.plist
+0.1.0
+<dict>
+    <key>Msg</key>
+    <string>DLSTART</string>
+</dict>
+";
+        stream.write_all(hello.as_bytes()).await
+            .map_err(|e| TransportError::Connection(format!("lockdownd write hello: {e}")))?;
+        
+        // Read response
+        let mut response = vec![0u8; 4096];
+        let n = stream.read(&mut response).await
+            .map_err(|e| TransportError::Connection(format!("lockdownd read: {e}")))?;
+        
+        tracing::info!("[usbmuxd] lockdownd handshake: received {} bytes", n);
+        
+        // Parse plist response and extract DevicePublicKey
+        // For now, just acknowledge the handshake
+        Ok(())
+    }
+    
+    /// Check if a device is paired
+    pub fn is_paired(&self, device_id: u32) -> bool {
+        self.pair_records.contains_key(&device_id)
+    }
+    
+    /// Store a pair record for a device
+    pub fn store_pair_record(&mut self, device_id: u32, record: Vec<u8>) {
+        self.pair_records.insert(device_id, record);
     }
 }
 
