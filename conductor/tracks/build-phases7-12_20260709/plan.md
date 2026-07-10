@@ -77,7 +77,7 @@
 - [ ] Handle pairing errors and retry logic
 
 ### Task: Port Forwarding
-- [ ] Implement iproxy-equivalent in Rust
+- [x] Implement iproxy-equivalent in Rust
 - [x] Forward desktop port → device port over USB
 - [x] Handle connection cleanup on disconnect
 - [x] Add timeout and keepalive mechanisms

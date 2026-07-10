@@ -296,6 +296,56 @@ impl UsbmuxdClient {
     }
 }
 
+/// iproxy-equivalent port forwarder for iOS devices.
+/// Forwards a local TCP port to a device port over USB.
+pub struct IproxyForwarder {
+    client: UsbmuxdClient,
+    device_id: u32,
+    device_port: u16,
+    local_port: u16,
+}
+
+impl IproxyForwarder {
+    /// Create a new iproxy forwarder
+    pub fn new(client: UsbmuxdClient, device_id: u32, device_port: u16, local_port: u16) -> Self {
+        Self {
+            client,
+            device_id,
+            device_port,
+            local_port,
+        }
+    }
+    
+    /// Start forwarding traffic
+    pub async fn run(&mut self) -> Result<(), TransportError> {
+        use tokio::net::TcpListener;
+        use tokio::io::copy_bidirectional;
+        
+        let listener = TcpListener::bind(format!("127.0.0.1:{}", self.local_port))
+            .await
+            .map_err(|e| TransportError::Connection(format!("bind local port: {e}")))?;
+        
+        tracing::info!("[iproxy] forwarding localhost:{} -> device:{}", self.local_port, self.device_port);
+        
+        loop {
+            let (mut local_stream, addr) = listener.accept()
+                .await
+                .map_err(|e| TransportError::Connection(format!("accept: {e}")))?;
+            
+            tracing::debug!("[iproxy] connection from {}", addr);
+            
+            let device_stream = self.client.connect_to_device(self.device_id, self.device_port).await?;
+            let mut device_stream = tokio::io::AsyncReadExt::compat(device_stream);
+            
+            tokio::spawn(async move {
+                if let Err(e) = copy_bidirectional(&mut local_stream, &mut device_stream).await {
+                    tracing::warn!("[iproxy] forward error: {e}");
+                }
+            });
+        }
+    }
+}
+
 #[repr(C, packed)]
 struct UsbmuxdHeader {
     version: u32,
