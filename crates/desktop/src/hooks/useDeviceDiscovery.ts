@@ -1,10 +1,18 @@
 import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useDeviceStore } from "@/stores/deviceStore";
 import type { AdbDevice } from "@/types/device";
 
+interface WifiDeviceEvent {
+  name: string;
+  hostname: string;
+  port: number;
+  addresses: string[];
+}
+
 export function useDeviceDiscovery() {
-  const { setDevices, setPolling, setError } = useDeviceStore();
+  const { setDevices, addWifiDevice, removeWifiDevice, setPolling, setError } = useDeviceStore();
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
@@ -41,9 +49,23 @@ export function useDeviceDiscovery() {
     poll();
     intervalRef.current = setInterval(poll, 500);
 
+    const unlistenFound = listen<WifiDeviceEvent>("wifi:device-found", (e) => {
+      if (!cancelled) {
+        addWifiDevice(e.payload);
+      }
+    });
+
+    const unlistenLost = listen<string>("wifi:device-lost", (e) => {
+      if (!cancelled) {
+        removeWifiDevice(e.payload);
+      }
+    });
+
     return () => {
       cancelled = true;
       if (intervalRef.current) clearInterval(intervalRef.current);
+      unlistenFound.then((f) => f());
+      unlistenLost.then((f) => f());
     };
   }, []);
 }

@@ -92,8 +92,8 @@
 - [x] Linux: Add install instructions to docs
 
 ### Task: USB↔WiFi Handoff
-- [ ] Detect when same device is both USB and WiFi discovered
-- [ ] Prefer USB over WiFi for same device
+- [x] Detect when same device is both USB and WiFi discovered
+- [x] Prefer USB over WiFi for same device
 - [ ] Implement seamless handoff (no session interruption)
 - [ ] Auto-fallback: USB disconnect → WiFi if available
 - [ ] Handle edge cases (WiFi unavailable, both disconnect)
