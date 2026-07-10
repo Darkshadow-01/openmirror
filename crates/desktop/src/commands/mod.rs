@@ -83,8 +83,14 @@ pub async fn stop_session(
     serial: String,
     state: State<'_, SessionState>,
 ) -> Result<(), String> {
+    // Clean up touch tracking
     let mut starts = state.touch_starts.lock().await;
     starts.retain(|(s, _), _| s != &serial);
+    
+    // Mark session as inactive
+    SESSION_ACTIVE.store(false, Ordering::SeqCst);
+    
+    tracing::info!("[session] stopped for {serial}");
     Ok(())
 }
 
