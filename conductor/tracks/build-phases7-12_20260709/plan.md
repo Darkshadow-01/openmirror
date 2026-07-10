@@ -370,3 +370,6 @@
 - [ ] Post to r/Privacy
 - [ ] Launch relay waitlist page
 - [ ] Launch sponsorship page (GitHub Sponsors + Open Collective)
+
+## Phase: Review Fixes
+- [x] Task: Apply review suggestions b5cb63b
