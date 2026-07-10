@@ -133,7 +133,7 @@
 ### Task: Audio/Video Sync
 - [x] Align presentation timestamps
 - [x] Implement 20ms audio buffer
-- [ ] Add sync algorithm (video drives, audio follows)
+- [x] Add sync algorithm (video drives, audio follows)
 - [ ] Handle network jitter
 - [ ] Test sync accuracy
 

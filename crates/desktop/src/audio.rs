@@ -17,6 +17,10 @@ pub struct AudioPlayback {
     clock_offset: Arc<Mutex<i64>>,
     /// Last received timestamp (microseconds)
     last_timestamp: Arc<Mutex<u64>>,
+    /// Video presentation timestamp (set by renderer)
+    video_pts: Arc<Mutex<u64>>,
+    /// Sync drift threshold (microseconds)
+    sync_threshold: i64,
 }
 
 impl AudioPlayback {
@@ -31,6 +35,8 @@ impl AudioPlayback {
             channels: 0,
             clock_offset: Arc::new(Mutex::new(0)),
             last_timestamp: Arc::new(Mutex::new(0)),
+            video_pts: Arc::new(Mutex::new(0)),
+            sync_threshold: 50_000, // 50ms threshold
         }
     }
     
@@ -149,5 +155,36 @@ impl AudioPlayback {
         }
         
         Ok(false)
+    }
+    
+    /// Update video presentation timestamp for sync
+    pub fn update_video_pts(&self, pts_us: u64) {
+        let mut video_pts = self.video_pts.lock().unwrap();
+        *video_pts = pts_us;
+    }
+    
+    /// Get current audio-video sync drift (positive = audio ahead)
+    pub fn get_sync_drift(&self) -> i64 {
+        let audio_ts = *self.last_timestamp.lock().unwrap() as i64;
+        let video_ts = *self.video_pts.lock().unwrap() as i64;
+        let offset = *self.clock_offset.lock().unwrap();
+        
+        if audio_ts == 0 || video_ts == 0 {
+            return 0;
+        }
+        
+        // Adjust audio timestamp by clock offset
+        let adjusted_audio = audio_ts - offset;
+        adjusted_audio - video_ts
+    }
+    
+    /// Check if audio is ahead of video (needs buffering)
+    pub fn is_ahead(&self) -> bool {
+        self.get_sync_drift() > self.sync_threshold
+    }
+    
+    /// Check if audio is behind video (needs skipping)
+    pub fn is_behind(&self) -> bool {
+        self.get_sync_drift() < -self.sync_threshold
     }
 }
