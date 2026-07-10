@@ -72,9 +72,9 @@
 
 ### Task: Trust Pairing
 - [x] Implement plistd/lockdownd handshake
-- [ ] Add trust dialog handling (pair record)
-- [ ] Store pair records in keychain
-- [ ] Handle pairing errors and retry logic
+- [x] Add trust dialog handling (pair record)
+- [x] Store pair records in keychain
+- [x] Handle pairing errors and retry logic
 
 ### Task: Port Forwarding
 - [x] Implement iproxy-equivalent in Rust

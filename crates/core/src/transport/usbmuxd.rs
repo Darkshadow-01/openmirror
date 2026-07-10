@@ -292,14 +292,8 @@ impl UsbmuxdClient {
         let mut stream = tokio::io::BufStream::new(stream);
         
         // Send Hello message
-        let hello = b.plist
-0.1.0
-<dict>
-    <key>Msg</key>
-    <string>DLSTART</string>
-</dict>
-";
-        stream.write_all(hello.as_bytes()).await
+        let hello = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Msg</key>\n\t<string>DLSTART</string>\n</dict>\n</plist>\n";
+        stream.write_all(hello).await
             .map_err(|e| TransportError::Connection(format!("lockdownd write hello: {e}")))?;
         
         // Read response
@@ -309,10 +303,64 @@ impl UsbmuxdClient {
         
         tracing::info!("[usbmuxd] lockdownd handshake: received {} bytes", n);
         
-        // Parse plist response and extract DevicePublicKey
-        // For now, just acknowledge the handshake
+        // Parse plist response and check for trust dialog
+        let response_str = String::from_utf8_lossy(&response[..n]);
+        
+        // Check if we need to show trust dialog
+        if response_str.contains("RequestEscalation") || response_str.contains("StartSession") {
+            tracing::info!("[usbmuxd] trust dialog required - user must accept on device");
+            // Store that we're waiting for trust
+            self.pair_records.insert(device_id, b"waiting".to_vec());
+            return Ok(());
+        }
+        
+        // Check if already paired
+        if response_str.contains("Success") || response_str.contains("Result") {
+            tracing::info!("[usbmuxd] lockdownd handshake successful");
+            return Ok(());
+        }
+        
         Ok(())
     }
+    
+    /// Check if trust dialog is showing for a device
+    pub fn is_waiting_for_trust(&self, device_id: u32) -> bool {
+        self.pair_records.get(&device_id)
+            .map(|r| r == b"waiting")
+            .unwrap_or(false)
+    }
+    
+    /// Handle pairing errors with retry logic
+    pub async fn handle_pairing_retry(
+        &mut self,
+        device_id: u32,
+        max_retries: u32,
+    ) -> Result<(), TransportError> {
+        let mut retries = 0;
+        
+        while retries < max_retries {
+            match self.plist_handshake(device_id).await {
+                Ok(()) => {
+                    tracing::info!("[usbmuxd] pairing successful after {} retries", retries);
+                    return Ok(());
+                }
+                Err(e) => {
+                    retries += 1;
+                    tracing::warn!("[usbmuxd] pairing attempt {} failed: {}", retries, e);
+                    
+                    if retries < max_retries {
+                        // Wait before retrying (trust dialog may be showing)
+                        tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
+                    }
+                }
+            }
+        }
+        
+        Err(TransportError::Connection(format!(
+            "pairing failed after {} retries", max_retries
+        )))
+    }
+}
     
     /// Check if a device is paired
     pub fn is_paired(&self, device_id: u32) -> bool {
