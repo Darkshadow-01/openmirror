@@ -134,7 +134,7 @@
 - [x] Align presentation timestamps
 - [x] Implement 20ms audio buffer
 - [x] Add sync algorithm (video drives, audio follows)
-- [ ] Handle network jitter
+- [x] Handle network jitter
 - [ ] Test sync accuracy
 
 ### Task: Audio UI

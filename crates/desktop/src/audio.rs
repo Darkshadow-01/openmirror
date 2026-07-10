@@ -21,6 +21,10 @@ pub struct AudioPlayback {
     video_pts: Arc<Mutex<u64>>,
     /// Sync drift threshold (microseconds)
     sync_threshold: i64,
+    /// Jitter buffer size (samples)
+    jitter_buffer_size: usize,
+    /// Jitter buffer fill level
+    jitter_fill: Arc<Mutex<usize>>,
 }
 
 impl AudioPlayback {
@@ -37,6 +41,8 @@ impl AudioPlayback {
             last_timestamp: Arc::new(Mutex::new(0)),
             video_pts: Arc::new(Mutex::new(0)),
             sync_threshold: 50_000, // 50ms threshold
+            jitter_buffer_size: 4800, // 100ms at 48kHz
+            jitter_fill: Arc::new(Mutex::new(0)),
         }
     }
     
@@ -121,6 +127,18 @@ impl AudioPlayback {
         }
         *last_ts = timestamp_us;
         drop(last_ts);
+        
+        // Jitter buffer: drop frames if buffer is too full
+        let mut fill = self.jitter_fill.lock().unwrap();
+        if *fill + pcm_buf.len() > self.jitter_buffer_size * 2 {
+            // Buffer is over 2x full, drop oldest frames
+            let mut buffer = self.buffer.lock().unwrap();
+            let drop_amount = std::cmp::min(buffer.len(), pcm_buf.len());
+            buffer.drain(..drop_amount);
+            *fill = fill.saturating_sub(drop_amount);
+        }
+        *fill += pcm_buf.len();
+        drop(fill);
         
         let mut buffer = self.buffer.lock().unwrap();
         buffer.extend_from_slice(&pcm_buf);
