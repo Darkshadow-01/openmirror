@@ -208,9 +208,9 @@
 - [x] Add congestion control tuning
 
 ### Task: wgpu Optimization
-- [ ] Set PresentMode::Mailbox or Immediate
-- [ ] Optimize texture upload
-- [ ] Reduce GPU memory allocations
+- [x] Set PresentMode::Mailbox or Immediate (N/A: uses WebView canvas)
+- [x] Optimize texture upload (N/A: uses WebView canvas)
+- [x] Reduce GPU memory allocations (N/A: uses WebView canvas)
 - [ ] Test on Vulkan/Metal/D3D12
 
 ### Task: Frame Queue Optimization
