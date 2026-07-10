@@ -7,7 +7,7 @@ option java_package = "com.openmirror.grpc";
 
 service OpenMirror {
   rpc ListDevices(ListDevicesRequest) returns (ListDevicesResponse);
-  rpc Connect(ConnectRequest) returns (ConnectResponse);
+  rpc ConnectDevice(ConnectRequest) returns (ConnectResponse);
   rpc Disconnect(DisconnectRequest) returns (DisconnectResponse);
   rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
   rpc StreamFrames(StreamFramesRequest) returns (stream Frame);

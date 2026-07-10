@@ -48,6 +48,9 @@ mdns-sd = "0.11"
 async-trait = "0.1"
 sha2 = "0.10"
 sentry = "0.34"
+tonic = "0.12"
+prost = "0.13"
+tokio-stream = "0.1"
 
 [workspace.lints]
 rust.unsafe_code = "deny"

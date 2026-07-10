@@ -2,6 +2,8 @@
 
 use clap::Parser;
 
+mod grpc;
+
 #[derive(Parser)]
 #[command(name = "openmirror-desktop", version, about = "OpenMirror Desktop Application")]
 struct Cli {
@@ -14,15 +16,16 @@ struct Cli {
     port: u16,
 }
 
-fn main() {
+#[tokio::main]
+async fn main() {
     let cli = Cli::parse();
     
     if cli.server {
-        // Server mode: run headless with gRPC API
-        eprintln!("Starting OpenMirror in server mode on port {}", cli.port);
-        // TODO: Start gRPC server
-        eprintln!("gRPC server mode not yet implemented");
-        std::process::exit(1);
+        eprintln!("Starting OpenMirror gRPC server on 127.0.0.1:{}", cli.port);
+        if let Err(e) = grpc::run_server(cli.port).await {
+            eprintln!("gRPC server error: {e}");
+            std::process::exit(1);
+        }
     } else {
         openmirror_desktop::run();
     }
