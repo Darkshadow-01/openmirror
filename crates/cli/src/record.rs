@@ -1,22 +1,27 @@
 // Recording module - captures H.264 stream to MP4 file
 // ponytail: uses system ffmpeg instead of ffmpeg-next crate
 
-use std::io::Write;
-use std::process::{Command, Stdio};
-use std::path::Path;
+use openmirror_core::protocol::frame::FramePayload;
 use openmirror_core::transport::adb;
 use openmirror_core::transport::raw_video::RawVideoStream;
-use openmirror_core::protocol::frame::FramePayload;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
 
 pub fn record(serial: &str, port: u16, output: &Path, duration_secs: u32) -> anyhow::Result<()> {
     let mut child = Command::new("ffmpeg")
         .args([
-            "-y",                          // Overwrite output
-            "-f", "h264",                  // Input format
-            "-i", "pipe:0",                // Read from stdin
-            "-c:v", "copy",                // Copy codec (no re-encode)
-            "-t", &duration_secs.to_string(), // Duration limit
-            "-movflags", "+faststart",     // MP4 optimization
+            "-y", // Overwrite output
+            "-f",
+            "h264", // Input format
+            "-i",
+            "pipe:0", // Read from stdin
+            "-c:v",
+            "copy", // Copy codec (no re-encode)
+            "-t",
+            &duration_secs.to_string(), // Duration limit
+            "-movflags",
+            "+faststart", // MP4 optimization
             output.to_str().unwrap(),
         ])
         .stdin(Stdio::piped())
@@ -32,16 +37,16 @@ pub fn record(serial: &str, port: u16, output: &Path, duration_secs: u32) -> any
     rt.block_on(async {
         adb::forward(&format!("tcp:{port}"), "localabstract:openmirror").await?;
         let mut stream = RawVideoStream::connect(port).await?;
-        
+
         println!("Recording for {} seconds...", duration_secs);
         let start = std::time::Instant::now();
-        
+
         loop {
             let elapsed = start.elapsed().as_secs();
             if elapsed >= duration_secs as u64 {
                 break;
             }
-            
+
             match stream.read_frame().await {
                 Ok(frame) => {
                     if let FramePayload::Video(vf) = frame.payload {
@@ -57,9 +62,9 @@ pub fn record(serial: &str, port: u16, output: &Path, duration_secs: u32) -> any
                 }
             }
         }
-        
+
         drop(stdin);
-        
+
         // Wait for ffmpeg to finish
         let status = child.wait()?;
         if !status.success() {
@@ -70,7 +75,7 @@ pub fn record(serial: &str, port: u16, output: &Path, duration_secs: u32) -> any
                 anyhow::bail!("ffmpeg failed: {}", err_output);
             }
         }
-        
+
         println!("Recording saved to {}", output.display());
         Ok(())
     })

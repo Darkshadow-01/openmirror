@@ -15,9 +15,8 @@ pub fn map_touch_coords(
         return (canvas_x, canvas_y);
     }
 
-    let (render_x, render_y, render_w, render_h) = compute_render_rect(
-        canvas_w, canvas_h, frame_w, frame_h, scale, Rotation::Deg0,
-    );
+    let (render_x, render_y, render_w, render_h) =
+        compute_render_rect(canvas_w, canvas_h, frame_w, frame_h, scale, Rotation::Deg0);
 
     if render_w == 0 || render_h == 0 {
         return (canvas_x, canvas_y);
@@ -35,7 +34,10 @@ pub fn map_touch_coords(
     let dev_x = (rel_x / render_w as f32) * frame_w as f32;
     let dev_y = (rel_y / render_h as f32) * frame_h as f32;
 
-    (dev_x.clamp(0.0, frame_w as f32), dev_y.clamp(0.0, frame_h as f32))
+    (
+        dev_x.clamp(0.0, frame_w as f32),
+        dev_y.clamp(0.0, frame_h as f32),
+    )
 }
 
 /// Map a browser `KeyboardEvent.code` string to an Android keycode.
@@ -43,16 +45,13 @@ pub fn map_touch_coords(
 // ponytail: common keys only; expand as needed
 pub fn map_keycode(code: &str) -> Option<u32> {
     Some(match code {
-        "KeyA" | "KeyB" | "KeyC" | "KeyD" | "KeyE" | "KeyF" | "KeyG"
-        | "KeyH" | "KeyI" | "KeyJ" | "KeyK" | "KeyL" | "KeyM" | "KeyN"
-        | "KeyO" | "KeyP" | "KeyQ" | "KeyR" | "KeyS" | "KeyT" | "KeyU"
-        | "KeyV" | "KeyW" | "KeyX" | "KeyY" | "KeyZ" => {
+        "KeyA" | "KeyB" | "KeyC" | "KeyD" | "KeyE" | "KeyF" | "KeyG" | "KeyH" | "KeyI" | "KeyJ"
+        | "KeyK" | "KeyL" | "KeyM" | "KeyN" | "KeyO" | "KeyP" | "KeyQ" | "KeyR" | "KeyS"
+        | "KeyT" | "KeyU" | "KeyV" | "KeyW" | "KeyX" | "KeyY" | "KeyZ" => {
             29 + (code.as_bytes()[3] - b'A') as u32
         }
-        "Digit0" | "Digit1" | "Digit2" | "Digit3" | "Digit4"
-        | "Digit5" | "Digit6" | "Digit7" | "Digit8" | "Digit9" => {
-            7 + (code.as_bytes()[5] - b'0') as u32
-        }
+        "Digit0" | "Digit1" | "Digit2" | "Digit3" | "Digit4" | "Digit5" | "Digit6" | "Digit7"
+        | "Digit8" | "Digit9" => 7 + (code.as_bytes()[5] - b'0') as u32,
         "Enter" => 66,
         "Backspace" => 67,
         "Tab" => 61,
@@ -93,9 +92,7 @@ mod tests {
     #[test]
     fn test_map_touch_center_fit() {
         // 1920x1080 frame letterboxed into 1280x720 canvas
-        let (x, y) = map_touch_coords(
-            640.0, 360.0, 1280, 720, 1920, 1080, ScaleMode::Fit,
-        );
+        let (x, y) = map_touch_coords(640.0, 360.0, 1280, 720, 1920, 1080, ScaleMode::Fit);
         // At fit with same aspect ratio, canvas center = frame center
         assert!((x - 960.0).abs() < 1.0);
         assert!((y - 540.0).abs() < 1.0);
@@ -103,9 +100,7 @@ mod tests {
 
     #[test]
     fn test_map_touch_top_left_fit() {
-        let (x, y) = map_touch_coords(
-            0.0, 0.0, 1280, 720, 1920, 1080, ScaleMode::Fit,
-        );
+        let (x, y) = map_touch_coords(0.0, 0.0, 1280, 720, 1920, 1080, ScaleMode::Fit);
         assert!((x - 0.0).abs() < 1.0);
         assert!((y - 0.0).abs() < 1.0);
     }
@@ -113,9 +108,7 @@ mod tests {
     #[test]
     fn test_map_touch_outside_clamped() {
         // Touch outside rendered rect is clamped to device edges
-        let (x, y) = map_touch_coords(
-            -100.0, -100.0, 1280, 720, 1920, 1080, ScaleMode::Fit,
-        );
+        let (x, y) = map_touch_coords(-100.0, -100.0, 1280, 720, 1920, 1080, ScaleMode::Fit);
         assert!(x >= 0.0);
         assert!(y >= 0.0);
     }
@@ -123,9 +116,7 @@ mod tests {
     #[test]
     fn test_map_touch_wide_aspect() {
         // 16:9 frame in a 4:3 canvas → letterboxed horizontally
-        let (x, y) = map_touch_coords(
-            0.0, 0.0, 800, 600, 1920, 1080, ScaleMode::Fit,
-        );
+        let (x, y) = map_touch_coords(0.0, 0.0, 800, 600, 1920, 1080, ScaleMode::Fit);
         assert!(x >= 0.0 && y >= 0.0);
     }
 

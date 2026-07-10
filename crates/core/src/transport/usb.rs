@@ -91,9 +91,9 @@ impl UsbTransport {
 
         let response = self.recv_frame().await?;
         if response.frame_type != FrameType::Handshake {
-            return Err(TransportError::Protocol(
-                ProtocolError::UnexpectedFrame(response.frame_type as u8),
-            ));
+            return Err(TransportError::Protocol(ProtocolError::UnexpectedFrame(
+                response.frame_type as u8,
+            )));
         }
 
         match response.payload {
@@ -168,9 +168,9 @@ impl UsbTransport {
                     // ponytail: heartbeat handled by recv_frame timeout
                 }
                 FramePayload::Error(err) => {
-                    return Err(TransportError::Protocol(
-                        ProtocolError::InvalidFrame(err.message),
-                    ));
+                    return Err(TransportError::Protocol(ProtocolError::InvalidFrame(
+                        err.message,
+                    )));
                 }
                 FramePayload::Control(_) => {
                     // ponytail: control events forwarded in future track

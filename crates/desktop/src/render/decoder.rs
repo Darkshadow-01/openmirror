@@ -45,18 +45,21 @@ impl FfmpegDecoder {
 
         let (ctx, hw_accel) = find_best_decoder()?;
         tracing::info!("[diag] decoder hw_accel={hw_accel}");
-        
+
         // ponytail: realtime decoding optimizations
         let mut decoder = ctx.decoder().video().map_err(|e| format!("decoder: {e}"))?;
-        
+
         // Set thread count to 1 for lowest latency
         decoder.set_threading(ffmpeg_next::threading::Config {
             kind: ffmpeg_next::threading::Type::Frame,
             count: 1,
             ..Default::default()
         });
-        
-        Ok(Self { decoder, _hw_accel: hw_accel })
+
+        Ok(Self {
+            decoder,
+            _hw_accel: hw_accel,
+        })
     }
 
     pub fn decode(&mut self, nal: &[u8], pts: u64) -> Result<DecodedFrame, String> {

@@ -3,13 +3,13 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use quinn::{ClientConfig, Endpoint, Connection, SendStream, RecvStream};
+use quinn::{ClientConfig, Connection, Endpoint, RecvStream, SendStream};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use tokio::sync::Mutex;
 
 use crate::error::TransportError;
 use crate::protocol::control::ControlEvent;
-use crate::transport::{Transport, VideoFrameData, BitrateHint};
+use crate::transport::{BitrateHint, Transport, VideoFrameData};
 
 /// QUIC-based transport for WiFi mirroring.
 pub struct QuicTransport {
@@ -26,10 +26,12 @@ impl QuicTransport {
     pub async fn connect(addr: &str) -> Result<Self, TransportError> {
         let server_name = "openmirror.local";
         let endpoint = make_client_endpoint(server_name)?;
-        let addr: std::net::SocketAddr = addr.parse()
+        let addr: std::net::SocketAddr = addr
+            .parse()
             .map_err(|e| TransportError::Connection(format!("addr: {e}")))?;
 
-        let connection = endpoint.connect(addr, server_name)
+        let connection = endpoint
+            .connect(addr, server_name)
             .map_err(|e| TransportError::Connection(format!("connect: {e}")))?
             .await
             .map_err(|e| TransportError::Connection(format!("handshake: {e}")))?;
@@ -100,9 +102,11 @@ impl Transport for QuicTransport {
             .map_err(|e| TransportError::Connection(format!("serialize control: {e}")))?;
 
         let len = plaintext.len() as u32;
-        send.write_all(&len.to_le_bytes()).await
+        send.write_all(&len.to_le_bytes())
+            .await
             .map_err(|e| TransportError::Connection(format!("write control len: {e}")))?;
-        send.write_all(&plaintext).await
+        send.write_all(&plaintext)
+            .await
             .map_err(|e| TransportError::Connection(format!("write control data: {e}")))?;
         Ok(())
     }
@@ -112,7 +116,8 @@ impl Transport for QuicTransport {
         let mut buf = [0u8; 5];
         buf[0] = 0x01; // bitrate hint type
         buf[1..5].copy_from_slice(&hint.max_bitrate_bps.to_le_bytes());
-        send.write_all(&buf).await
+        send.write_all(&buf)
+            .await
             .map_err(|e| TransportError::Connection(format!("write bitrate hint: {e}")))?;
         Ok(())
     }
@@ -137,7 +142,7 @@ fn make_client_endpoint(server_name: &str) -> Result<Endpoint, TransportError> {
 
     let mut client_cfg = ClientConfig::new(Arc::new(
         quinn::crypto::rustls::QuicClientConfig::try_from(rustls_client_config)
-            .map_err(|e| TransportError::Connection(format!("tls config: {e}")))?
+            .map_err(|e| TransportError::Connection(format!("tls config: {e}")))?,
     ));
 
     // ponytail: realtime tuning - quinn 0.11 handles congestion control internally.
@@ -152,7 +157,8 @@ fn make_client_endpoint(server_name: &str) -> Result<Endpoint, TransportError> {
 }
 
 /// Generate a self-signed certificate for the server.
-pub fn generate_self_signed_cert() -> Result<(CertificateDer<'static>, PrivatePkcs8KeyDer<'static>), TransportError> {
+pub fn generate_self_signed_cert(
+) -> Result<(CertificateDer<'static>, PrivatePkcs8KeyDer<'static>), TransportError> {
     let key_pair = rcgen::KeyPair::generate()
         .map_err(|e| TransportError::Connection(format!("key pair: {e}")))?;
     let params = rcgen::CertificateParams::new(vec!["openmirror.local".to_string()])
@@ -181,7 +187,7 @@ pub fn make_server_endpoint(
 
     let server_cfg = quinn::ServerConfig::with_crypto(Arc::new(
         quinn::crypto::rustls::QuicServerConfig::try_from(server_cfg)
-            .map_err(|e| TransportError::Connection(format!("server quic: {e}")))?
+            .map_err(|e| TransportError::Connection(format!("server quic: {e}")))?,
     ));
 
     let endpoint = Endpoint::server(server_cfg, addr)
@@ -213,18 +219,22 @@ impl PinnedCertVerifier {
                             let mut fp = [0u8; 32];
                             fp.copy_from_slice(&bytes);
                             tracing::info!("[quic] loaded pinned fingerprint for {server_name}");
-                            return Self { pinned_fingerprint: Some(fp) };
+                            return Self {
+                                pinned_fingerprint: Some(fp),
+                            };
                         }
                     }
                 }
             }
         }
-        Self { pinned_fingerprint: None }
+        Self {
+            pinned_fingerprint: None,
+        }
     }
 
     /// Compute SHA-256 fingerprint of a DER-encoded certificate.
     fn cert_fingerprint(cert: &CertificateDer<'_>) -> [u8; 32] {
-        use sha2::{Sha256, Digest};
+        use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
         hasher.update(cert.as_ref());
         hasher.finalize().into()
@@ -249,7 +259,10 @@ impl rustls::client::danger::ServerCertVerifier for PinnedCertVerifier {
                     tracing::debug!("[quic] certificate pin verified");
                     Ok(rustls::client::danger::ServerCertVerified::assertion())
                 } else {
-                    tracing::error!("[quic] CERT PIN MISMATCH — possible MITM! expected={}", hex::encode(expected));
+                    tracing::error!(
+                        "[quic] CERT PIN MISMATCH — possible MITM! expected={}",
+                        hex::encode(expected)
+                    );
                     Err(rustls::Error::General(format!(
                         "Certificate pin mismatch: expected {expected_hex}, got {fp_hex}",
                         expected_hex = hex::encode(expected)
@@ -323,12 +336,12 @@ fn save_pinned_cert(server_name: &str, fingerprint: &[u8; 32]) -> Result<(), Str
 
     entries.insert(server_name.to_string(), hex::encode(fingerprint));
 
-    let content: String = entries
-        .iter()
-        .map(|(k, v)| format!("{k} {v}\n"))
-        .collect();
+    let content: String = entries.iter().map(|(k, v)| format!("{k} {v}\n")).collect();
     fs::write(&path, content).map_err(|e| e.to_string())?;
 
-    tracing::info!("[quic] saved pinned cert for {server_name} to {}", path.display());
+    tracing::info!(
+        "[quic] saved pinned cert for {server_name} to {}",
+        path.display()
+    );
     Ok(())
 }

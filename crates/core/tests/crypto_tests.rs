@@ -1,27 +1,20 @@
-use openmirror_core::crypto::keypair::{KeyPair, PublicKey, PUBLIC_KEY_LEN, PRIVATE_KEY_LEN};
-use openmirror_core::crypto::kex::compute_shared_secret;
-use openmirror_core::crypto::kdf::{derive_session_keys, ENC_KEY_LEN};
-use openmirror_core::crypto::aead::{
-    encrypt, decrypt,
-    Nonce, Ciphertext, TAG_LEN,
-};
+use openmirror_core::crypto::aead::{decrypt, encrypt, Ciphertext, Nonce, TAG_LEN};
 use openmirror_core::crypto::fingerprint::{
-    compute_fingerprint, compute_combined_fingerprint,
-    fingerprint_to_sas_string,
-    Fingerprint, FINGERPRINT_LEN,
+    compute_combined_fingerprint, compute_fingerprint, fingerprint_to_sas_string, Fingerprint,
+    FINGERPRINT_LEN,
 };
+use openmirror_core::crypto::kdf::{derive_session_keys, ENC_KEY_LEN};
+use openmirror_core::crypto::kex::compute_shared_secret;
+use openmirror_core::crypto::keypair::{KeyPair, PublicKey, PRIVATE_KEY_LEN, PUBLIC_KEY_LEN};
 use openmirror_core::crypto::replay_protection::ReplayProtection;
-use openmirror_core::protocol::frame::{
-    Frame, FrameType, FramePayload, VideoFrame, Heartbeat, Codec,
-};
-use openmirror_core::protocol::frame_codec::{
-    encode_frame, decode_frame,
-};
-use openmirror_core::protocol::handshake::{HandshakePayload, capabilities};
 use openmirror_core::protocol::control::{
-    ControlEvent, TouchEvent, KeyEvent, ScrollEvent,
-    TouchAction, KeyAction,
+    ControlEvent, KeyAction, KeyEvent, ScrollEvent, TouchAction, TouchEvent,
 };
+use openmirror_core::protocol::frame::{
+    Codec, Frame, FramePayload, FrameType, Heartbeat, VideoFrame,
+};
+use openmirror_core::protocol::frame_codec::{decode_frame, encode_frame};
+use openmirror_core::protocol::handshake::{capabilities, HandshakePayload};
 
 #[test]
 fn test_keypair_generation() {
@@ -276,11 +269,16 @@ fn test_replay_protection_reset() {
 fn test_frame_serialization_round_trip() {
     let frame = Frame {
         frame_type: FrameType::Heartbeat,
-        seq: 42, timestamp_us: 12345678, stream_id: 2,
+        seq: 42,
+        timestamp_us: 12345678,
+        stream_id: 2,
         payload: FramePayload::Heartbeat(Heartbeat {
-            seq: 42, timestamp_us: 12345678,
-            remb_bps: Some(1_000_000), fraction_lost: 10,
-            cumulative_lost: 5, highest_seq: 100,
+            seq: 42,
+            timestamp_us: 12345678,
+            remb_bps: Some(1_000_000),
+            fraction_lost: 10,
+            cumulative_lost: 5,
+            highest_seq: 100,
         }),
     };
     let serialized = bincode::serialize(&frame).unwrap();
@@ -292,11 +290,16 @@ fn test_frame_serialization_round_trip() {
 fn test_frame_codec_round_trip() {
     let frame = Frame {
         frame_type: FrameType::VideoFrame,
-        seq: 42, timestamp_us: 987654321, stream_id: 0,
+        seq: 42,
+        timestamp_us: 987654321,
+        stream_id: 0,
         payload: FramePayload::Video(VideoFrame {
-            seq: 42, timestamp_us: 987654321,
-            codec: Codec::H264, is_keyframe: true,
-            width: 1920, height: 1080,
+            seq: 42,
+            timestamp_us: 987654321,
+            codec: Codec::H264,
+            is_keyframe: true,
+            width: 1920,
+            height: 1080,
             data: Ciphertext::new(vec![0u8; 100], [0u8; 16]),
         }),
     };
@@ -323,8 +326,12 @@ fn test_handshake_serialization() {
 #[test]
 fn test_touch_event_serialization() {
     let event = TouchEvent {
-        pointer_id: 0, action: TouchAction::Down,
-        x: 100.0, y: 200.0, pressure: 0.5, timestamp_us: 12345,
+        pointer_id: 0,
+        action: TouchAction::Down,
+        x: 100.0,
+        y: 200.0,
+        pressure: 0.5,
+        timestamp_us: 12345,
     };
     let control = ControlEvent::Touch(event);
     let bytes = bincode::serialize(&control).unwrap();
@@ -335,8 +342,11 @@ fn test_touch_event_serialization() {
 #[test]
 fn test_key_event_serialization() {
     let event = KeyEvent {
-        keycode: 65, action: KeyAction::Down,
-        character: Some('A'), modifiers: 1, timestamp_us: 12345,
+        keycode: 65,
+        action: KeyAction::Down,
+        character: Some('A'),
+        modifiers: 1,
+        timestamp_us: 12345,
     };
     let control = ControlEvent::Key(event);
     let bytes = bincode::serialize(&control).unwrap();
@@ -347,7 +357,9 @@ fn test_key_event_serialization() {
 #[test]
 fn test_scroll_event_serialization() {
     let event = ScrollEvent {
-        hscroll: 0.0, vscroll: -3.0, timestamp_us: 12345,
+        hscroll: 0.0,
+        vscroll: -3.0,
+        timestamp_us: 12345,
     };
     let control = ControlEvent::Scroll(event);
     let bytes = bincode::serialize(&control).unwrap();

@@ -1,8 +1,8 @@
 // ChaCha20-Poly1305 encrypt/decrypt with nonce from sequence number.
 
-use ring::aead::{self, LessSafeKey};
 use crate::crypto::kdf::EncryptionKey;
 use crate::error::CryptoError;
+use ring::aead::{self, LessSafeKey};
 
 /// Length of the nonce for ChaCha20-Poly1305 (12 bytes for IETF variant)
 pub const NONCE_LEN: usize = 12;
@@ -69,14 +69,13 @@ pub fn encrypt(
     let ring_nonce = nonce.into_ring_nonce();
 
     let mut in_out = plaintext.to_vec();
-    less_safe.seal_in_place_append_tag(
-        ring_nonce,
-        aead::Aad::from(aad),
-        &mut in_out,
-    ).map_err(|_| CryptoError::EncryptionFailed)?;
+    less_safe
+        .seal_in_place_append_tag(ring_nonce, aead::Aad::from(aad), &mut in_out)
+        .map_err(|_| CryptoError::EncryptionFailed)?;
 
     let data_len = in_out.len() - TAG_LEN;
-    let tag_bytes: [u8; TAG_LEN] = in_out[data_len..].try_into()
+    let tag_bytes: [u8; TAG_LEN] = in_out[data_len..]
+        .try_into()
         .map_err(|_| CryptoError::EncryptionFailed)?;
     in_out.truncate(data_len);
 
@@ -96,13 +95,9 @@ pub fn decrypt(
     let mut in_out = ciphertext.data.clone();
     in_out.extend_from_slice(&ciphertext.tag);
 
-    let plaintext = less_safe.open_in_place(
-        ring_nonce,
-        aead::Aad::from(aad),
-        &mut in_out,
-    ).map_err(|_| CryptoError::DecryptionFailed)?;
+    let plaintext = less_safe
+        .open_in_place(ring_nonce, aead::Aad::from(aad), &mut in_out)
+        .map_err(|_| CryptoError::DecryptionFailed)?;
 
     Ok(plaintext.to_vec())
 }
-
-

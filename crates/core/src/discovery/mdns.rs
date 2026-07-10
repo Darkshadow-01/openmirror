@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use mdns_sd::{ServiceDaemon, ServiceInfo, ServiceEvent};
+use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use tokio::sync::mpsc;
 
 use crate::error::TransportError;
@@ -95,10 +95,13 @@ impl DiscoveredDevice {
             .map(|caps| caps.contains("ios-ro"))
             .unwrap_or(false)
     }
-    
+
     /// Get the device capabilities.
     pub fn capabilities(&self) -> &str {
-        self.properties.get("caps").map(|s| s.as_str()).unwrap_or("")
+        self.properties
+            .get("caps")
+            .map(|s| s.as_str())
+            .unwrap_or("")
     }
 }
 

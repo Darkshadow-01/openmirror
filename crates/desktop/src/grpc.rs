@@ -8,9 +8,9 @@ pub mod openmirror_grpc {
 use openmirror_grpc::open_mirror_server::{OpenMirror, OpenMirrorServer};
 use openmirror_grpc::{
     ConnectRequest, ConnectResponse, Device, DevicePlatform, DisconnectRequest, DisconnectResponse,
-    GetStatusRequest, GetStatusResponse, ListDevicesRequest, ListDevicesResponse, ScreenshotRequest,
-    ScreenshotResponse, SendKeyRequest, SendKeyResponse, SendScrollRequest, SendScrollResponse,
-    SendTouchRequest, SendTouchResponse, SessionStatus, StreamFramesRequest, Frame,
+    Frame, GetStatusRequest, GetStatusResponse, ListDevicesRequest, ListDevicesResponse,
+    ScreenshotRequest, ScreenshotResponse, SendKeyRequest, SendKeyResponse, SendScrollRequest,
+    SendScrollResponse, SendTouchRequest, SendTouchResponse, SessionStatus, StreamFramesRequest,
     TransportType,
 };
 
@@ -83,9 +83,9 @@ impl OpenMirror for GrpcService {
         _request: Request<StreamFramesRequest>,
     ) -> Result<Response<Self::StreamFramesStream>, Status> {
         let (_tx, rx) = tokio::sync::mpsc::channel(16);
-        Ok(Response::new(
-            tokio_stream::wrappers::ReceiverStream::new(rx),
-        ))
+        Ok(Response::new(tokio_stream::wrappers::ReceiverStream::new(
+            rx,
+        )))
     }
 
     async fn send_touch(

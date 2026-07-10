@@ -6,9 +6,9 @@ pub mod raw_video;
 pub mod usb;
 pub mod usbmuxd;
 
-use async_trait::async_trait;
 use crate::error::TransportError;
 use crate::protocol::control::ControlEvent;
+use async_trait::async_trait;
 
 /// A received video frame: (seq, timestamp_us, width, height, is_keyframe, data).
 pub type VideoFrameData = (u64, u64, u32, u32, bool, Vec<u8>);

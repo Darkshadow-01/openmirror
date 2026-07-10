@@ -6,8 +6,8 @@ use openmirror_core::transport::adb;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::Emitter;
-use tokio::sync::Mutex;
 use tauri::State;
+use tokio::sync::Mutex;
 
 use crate::controls::input::{map_keycode, map_touch_coords};
 use crate::render::{Renderer, ScaleMode};
@@ -55,7 +55,10 @@ pub async fn deploy_and_launch(serial: String, port: u16) -> Result<String, Stri
     let apk = manifest_dir
         .join("../../android-server/server-apk/build/outputs/apk/debug/server-apk-debug.apk");
     if !apk.exists() {
-        return Err(format!("APK not found at {}. Build: cd android-server && bash build-apk.sh", apk.display()));
+        return Err(format!(
+            "APK not found at {}. Build: cd android-server && bash build-apk.sh",
+            apk.display()
+        ));
     }
     adb::deploy_and_launch(&serial, &apk.to_string_lossy(), port)
         .await
@@ -79,17 +82,14 @@ pub fn get_app_info() -> AppInfo {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn stop_session(
-    serial: String,
-    state: State<'_, SessionState>,
-) -> Result<(), String> {
+pub async fn stop_session(serial: String, state: State<'_, SessionState>) -> Result<(), String> {
     // Clean up touch tracking
     let mut starts = state.touch_starts.lock().await;
     starts.retain(|(s, _), _| s != &serial);
-    
+
     // Mark session as inactive
     SESSION_ACTIVE.store(false, Ordering::SeqCst);
-    
+
     tracing::info!("[session] stopped for {serial}");
     Ok(())
 }
@@ -122,9 +122,12 @@ pub async fn send_touch(
     };
 
     let (dev_x, dev_y) = map_touch_coords(
-        input.x, input.y,
-        input.width, input.height,
-        input.frame_w, input.frame_h,
+        input.x,
+        input.y,
+        input.width,
+        input.height,
+        input.frame_w,
+        input.frame_h,
         ScaleMode::Fit,
     );
 
@@ -143,11 +146,14 @@ pub async fn send_touch(
                 let dy = (dev_y - start_y).abs();
                 if dx < 10.0 && dy < 10.0 {
                     // Small movement → tap
-                    adb::input_tap(&serial, dev_x, dev_y).await.map_err(|e| e.to_string())
+                    adb::input_tap(&serial, dev_x, dev_y)
+                        .await
+                        .map_err(|e| e.to_string())
                 } else {
                     // Significant movement → swipe
                     adb::input_swipe(&serial, start_x, start_y, dev_x, dev_y, 200)
-                        .await.map_err(|e| e.to_string())
+                        .await
+                        .map_err(|e| e.to_string())
                 }
             } else {
                 Ok(())
@@ -173,7 +179,9 @@ pub async fn send_key(
 
     // Only inject on key-down to avoid double-firing
     if action == "down" {
-        adb::input_keyevent(&serial, keycode).await.map_err(|e| e.to_string())?;
+        adb::input_keyevent(&serial, keycode)
+            .await
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -194,14 +202,16 @@ pub async fn send_scroll(
     let vdist = vscroll * 3.0;
     if vdist.abs() > 5.0 {
         adb::input_swipe(&serial, center_x, center_y, center_x, center_y - vdist, 200)
-            .await.map_err(|e| e.to_string())?;
+            .await
+            .map_err(|e| e.to_string())?;
     }
 
     // Horizontal scroll (two-finger swipe left/right → back/forward)
     let hdist = hscroll * 3.0;
     if hdist.abs() > 5.0 {
         adb::input_swipe(&serial, center_x, center_y, center_x - hdist, center_y, 200)
-            .await.map_err(|e| e.to_string())?;
+            .await
+            .map_err(|e| e.to_string())?;
     }
 
     Ok(())
@@ -220,7 +230,10 @@ pub async fn forward_port(serial: String, port: u16) -> Result<(), String> {
         .join("../../android-server/server-apk/build/outputs/apk/debug/server-apk-debug.apk");
     tracing::info!("[DEBUG-d1] apk_path={:?}, exists={}", apk, apk.exists());
     if !apk.exists() {
-        return Err(format!("APK not found at {}. Build: cd android-server && bash build-apk.sh", apk.display()));
+        return Err(format!(
+            "APK not found at {}. Build: cd android-server && bash build-apk.sh",
+            apk.display()
+        ));
     }
     tracing::info!("[DEBUG-d1] calling deploy_and_launch...");
     match adb::deploy_and_launch(&serial, &apk.to_string_lossy(), port).await {
@@ -234,7 +247,6 @@ pub async fn forward_port(serial: String, port: u16) -> Result<(), String> {
         }
     }
 }
-
 
 /// Encrypted video session with E2E encryption and control support.
 /// Reads H.264 frames from the ADB-forwarded port via the encrypted transport.
@@ -254,7 +266,10 @@ pub async fn start_raw_session(
     use tokio::time::timeout;
 
     tracing::info!("[diag] start_raw_session called, port={port}");
-    if SESSION_ACTIVE.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+    if SESSION_ACTIVE
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
         tracing::warn!("[diag] start_raw_session: already active, returning early");
         return Ok(());
     }
@@ -263,26 +278,35 @@ pub async fn start_raw_session(
     let mut r: Arc<Renderer>;
     let session_id = uuid::Uuid::new_v4().to_string();
     macro_rules! release_guard {
-        () => { SESSION_ACTIVE.store(false, Ordering::SeqCst); };
+        () => {
+            SESSION_ACTIVE.store(false, Ordering::SeqCst);
+        };
     }
     loop {
         attempt += 1;
         tracing::info!("[diag] attempt {attempt}: trying to connect to port {port}");
-        let (mut reader, _writer, sas) = match openmirror_core::transport::encrypted_video::connect_and_split(port, &session_id).await {
-            Ok(s) => {
-                tracing::info!("[diag] attempt {attempt}: TCP connection established with encryption");
-                s
-            }
-            Err(e) => {
-                tracing::warn!("[diag] attempt {attempt}: TCP connect failed: {e}");
-                if tokio::time::Instant::now() >= deadline {
-                    release_guard!();
-                    return Err(format!("timed out waiting for video stream (60s), last error: {e}"));
+        let (mut reader, _writer, sas) =
+            match openmirror_core::transport::encrypted_video::connect_and_split(port, &session_id)
+                .await
+            {
+                Ok(s) => {
+                    tracing::info!(
+                        "[diag] attempt {attempt}: TCP connection established with encryption"
+                    );
+                    s
                 }
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                continue;
-            }
-        };
+                Err(e) => {
+                    tracing::warn!("[diag] attempt {attempt}: TCP connect failed: {e}");
+                    if tokio::time::Instant::now() >= deadline {
+                        release_guard!();
+                        return Err(format!(
+                            "timed out waiting for video stream (60s), last error: {e}"
+                        ));
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                }
+            };
 
         r = renderer.inner().clone();
 
@@ -292,9 +316,15 @@ pub async fn start_raw_session(
         tracing::info!("[diag] attempt {attempt}: waiting for first frame (5s timeout)");
         match timeout(Duration::from_secs(5), reader.read_frame()).await {
             Ok(Ok((seq, ts, width, height, _is_keyframe, data))) => {
-                tracing::info!("[diag] attempt {attempt}: first frame received, seq={} ts={}", seq, ts);
-                r.feed_nal(&data, width, height, ts)
-                    .map_err(|e| { release_guard!(); format!("feed_nal: {e}") })?;
+                tracing::info!(
+                    "[diag] attempt {attempt}: first frame received, seq={} ts={}",
+                    seq,
+                    ts
+                );
+                r.feed_nal(&data, width, height, ts).map_err(|e| {
+                    release_guard!();
+                    format!("feed_nal: {e}")
+                })?;
                 // Keep writer alive to prevent TCP write-half from closing
                 let _keep_writer_alive = _writer;
                 // Reader consumed the first frame; spawn reader task with remaining data
@@ -302,12 +332,20 @@ pub async fn start_raw_session(
                     let _keep_writer = _keep_writer_alive; // move into task to keep alive
                     tracing::info!("[diag] reader task started");
                     loop {
-                        let arrival_ms = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
+                        let arrival_ms = std::time::UNIX_EPOCH
+                            .elapsed()
+                            .unwrap_or_default()
+                            .as_millis() as u64;
                         match reader.read_frame().await {
                             Ok((seq, ts, width, height, _is_keyframe, data)) => {
                                 let capture_ms = ts / 1000;
                                 let capture_to_arrival_ms = arrival_ms.saturating_sub(capture_ms);
-                                tracing::trace!("[diag] frame seq={} ts={} capture_to_arrival={}ms", seq, ts, capture_to_arrival_ms);
+                                tracing::trace!(
+                                    "[diag] frame seq={} ts={} capture_to_arrival={}ms",
+                                    seq,
+                                    ts,
+                                    capture_to_arrival_ms
+                                );
                                 if let Err(e) = r.feed_nal(&data, width, height, ts) {
                                     tracing::error!("[diag] feed_nal error: {e}");
                                 }
@@ -324,7 +362,9 @@ pub async fn start_raw_session(
                 return Ok(());
             }
             Ok(Err(e)) => {
-                tracing::warn!("[diag] attempt {attempt}: probe read failed (socket not ready?): {e}");
+                tracing::warn!(
+                    "[diag] attempt {attempt}: probe read failed (socket not ready?): {e}"
+                );
             }
             Err(_) => {
                 tracing::warn!("[diag] attempt {attempt}: probe timed out (no frame in 5s)");
@@ -356,8 +396,8 @@ pub struct WifiDevice {
 #[tauri::command]
 #[specta::specta]
 pub async fn start_wifi_discovery(app: tauri::AppHandle) -> Result<(), String> {
-    let daemon = openmirror_core::discovery::mdns::DiscoveryDaemon::new()
-        .map_err(|e| e.to_string())?;
+    let daemon =
+        openmirror_core::discovery::mdns::DiscoveryDaemon::new().map_err(|e| e.to_string())?;
 
     let mut events = daemon.events();
 
@@ -393,9 +433,9 @@ pub async fn connect_wifi(
     renderer: State<'_, Arc<Renderer>>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
+    use openmirror_core::transport::Transport;
     use std::time::Duration;
     use tokio::time::timeout;
-    use openmirror_core::transport::Transport;
 
     tracing::info!("[wifi] connecting to {addr}");
     let mut transport = openmirror_core::transport::quic::QuicTransport::connect(&addr)

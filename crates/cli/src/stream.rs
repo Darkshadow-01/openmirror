@@ -1,11 +1,11 @@
 // ponytail: uses system ffplay instead of ffmpeg-next + winit + softbuffer
 // install: sudo pacman -S ffmpeg  (or brew install ffmpeg / choco install ffmpeg)
 
-use std::io::Write;
-use std::process::{Command, Stdio};
+use openmirror_core::protocol::frame::FramePayload;
 use openmirror_core::transport::adb;
 use openmirror_core::transport::raw_video::RawVideoStream;
-use openmirror_core::protocol::frame::FramePayload;
+use std::io::Write;
+use std::process::{Command, Stdio};
 
 pub fn start(serial: &str, port: u16) -> anyhow::Result<()> {
     let mut child = Command::new("ffplay")

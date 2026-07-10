@@ -1,16 +1,20 @@
 // Input event types: Touch, Key, Scroll, Text, Rotate.
 
-use serde::{Serialize, Deserialize};
 use crate::error::CryptoError;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TouchAction {
-    Down = 0, Up = 1, Move = 2, Cancel = 3,
+    Down = 0,
+    Up = 1,
+    Move = 2,
+    Cancel = 3,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KeyAction {
-    Down = 0, Up = 1,
+    Down = 0,
+    Up = 1,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

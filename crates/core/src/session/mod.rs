@@ -1,5 +1,5 @@
-pub mod handshake;
 pub mod codec;
+pub mod handshake;
 
-pub use handshake::{HandshakeState, SasFingerprint};
 pub use codec::EncryptedCodec;
+pub use handshake::{HandshakeState, SasFingerprint};

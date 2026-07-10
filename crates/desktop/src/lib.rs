@@ -6,10 +6,10 @@ mod tray;
 
 use commands::*;
 use render::Renderer;
-use tauri::Manager;
-use tauri_specta::{Builder, collect_commands};
 #[cfg(debug_assertions)]
 use specta_typescript::Typescript;
+use tauri::Manager;
+use tauri_specta::{collect_commands, Builder};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -30,20 +30,19 @@ pub fn run() {
         )
         .init();
 
-    let builder = Builder::<tauri::Wry>::new()
-        .commands(collect_commands![
-            list_devices,
-            deploy_and_launch,
-            forward_port,
-            get_app_info,
-            start_raw_session,
-            stop_session,
-            send_touch,
-            send_key,
-            send_scroll,
-            start_wifi_discovery,
-            connect_wifi,
-        ]);
+    let builder = Builder::<tauri::Wry>::new().commands(collect_commands![
+        list_devices,
+        deploy_and_launch,
+        forward_port,
+        get_app_info,
+        start_raw_session,
+        stop_session,
+        send_touch,
+        send_key,
+        send_scroll,
+        start_wifi_discovery,
+        connect_wifi,
+    ]);
 
     #[cfg(debug_assertions)]
     if let Err(e) = builder.export(Typescript::default(), "../src/bindings.ts") {
@@ -55,7 +54,7 @@ pub fn run() {
         .setup(|app| {
             // Setup system tray
             tray::setup_tray(app.handle())?;
-            
+
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 match Renderer::new(handle.clone()).await {

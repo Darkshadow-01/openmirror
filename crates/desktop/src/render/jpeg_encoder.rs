@@ -11,11 +11,14 @@ impl JpegEncoder {
     pub fn new(width: u32, height: u32, quality: u32) -> Result<Self, String> {
         ffmpeg_next::init().map_err(|e| format!("ffmpeg init: {e}"))?;
 
-        let codec = ffmpeg_next::codec::encoder::find_by_name("mjpeg")
-            .ok_or("MJPEG encoder not found")?;
+        let codec =
+            ffmpeg_next::codec::encoder::find_by_name("mjpeg").ok_or("MJPEG encoder not found")?;
 
         let ctx = ffmpeg_next::codec::Context::new_with_codec(codec);
-        let mut encoder = ctx.encoder().video().map_err(|e| format!("video encoder: {e}"))?;
+        let mut encoder = ctx
+            .encoder()
+            .video()
+            .map_err(|e| format!("video encoder: {e}"))?;
 
         encoder.set_width(width);
         encoder.set_height(height);
@@ -28,11 +31,19 @@ impl JpegEncoder {
 
         let encoder = encoder.open().map_err(|e| format!("open encoder: {e}"))?;
 
-        Ok(Self { encoder, width, height })
+        Ok(Self {
+            encoder,
+            width,
+            height,
+        })
     }
 
-    pub fn width(&self) -> u32 { self.width }
-    pub fn height(&self) -> u32 { self.height }
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+    pub fn height(&self) -> u32 {
+        self.height
+    }
 
     pub fn encode(&mut self, nv12_data: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
         let mut nv12_frame = Video::new(Pixel::NV12, width, height);
@@ -65,15 +76,24 @@ impl JpegEncoder {
         }
 
         let mut scaler = ffmpeg_next::software::scaling::Context::get(
-            Pixel::NV12, width, height,
-            Pixel::YUVJ420P, width, height,
+            Pixel::NV12,
+            width,
+            height,
+            Pixel::YUVJ420P,
+            width,
+            height,
             ffmpeg_next::software::scaling::flag::Flags::BILINEAR,
-        ).map_err(|e| format!("scaler init: {e}"))?;
+        )
+        .map_err(|e| format!("scaler init: {e}"))?;
 
         let mut yuv_frame = Video::empty();
-        scaler.run(&nv12_frame, &mut yuv_frame).map_err(|e| format!("scale: {e}"))?;
+        scaler
+            .run(&nv12_frame, &mut yuv_frame)
+            .map_err(|e| format!("scale: {e}"))?;
 
-        self.encoder.send_frame(&yuv_frame).map_err(|e| format!("send_frame: {e}"))?;
+        self.encoder
+            .send_frame(&yuv_frame)
+            .map_err(|e| format!("send_frame: {e}"))?;
 
         let mut encoded = Vec::new();
         let mut packet = ffmpeg_next::Packet::empty();
@@ -83,7 +103,12 @@ impl JpegEncoder {
             }
         }
 
-        tracing::debug!("[diag] jpeg encode: {}x{} → {} bytes", width, height, encoded.len());
+        tracing::debug!(
+            "[diag] jpeg encode: {}x{} → {} bytes",
+            width,
+            height,
+            encoded.len()
+        );
         Ok(encoded)
     }
 }

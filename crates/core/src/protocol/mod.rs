@@ -1,4 +1,4 @@
-pub mod frame;
-pub mod handshake;
 pub mod control;
+pub mod frame;
 pub mod frame_codec;
+pub mod handshake;

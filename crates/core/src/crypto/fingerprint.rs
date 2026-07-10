@@ -1,8 +1,8 @@
 // SHA256 pubkey fingerprint -> BIP39 6-word display string.
 
-use ring::digest;
 use crate::crypto::keypair::PublicKey;
 use crate::error::CryptoError;
+use ring::digest;
 
 /// Length of the fingerprint in bytes (SHA-256 = 32 bytes)
 pub const FINGERPRINT_LEN: usize = 32;

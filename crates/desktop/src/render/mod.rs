@@ -114,9 +114,18 @@ impl Renderer {
     }
 
     pub fn feed_nal(&self, nal: &[u8], width: u32, height: u32, pts: u64) -> Result<(), String> {
-        tracing::debug!("[diag] feed_nal {}×{} pts={} len={}", width, height, pts, nal.len());
+        tracing::debug!(
+            "[diag] feed_nal {}×{} pts={} len={}",
+            width,
+            height,
+            pts,
+            nal.len()
+        );
         self.last_feed_ms.store(
-            std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64,
+            std::time::UNIX_EPOCH
+                .elapsed()
+                .unwrap_or_default()
+                .as_millis() as u64,
             std::sync::atomic::Ordering::Relaxed,
         );
         let mut dec = self.decoder.lock().unwrap();
@@ -127,10 +136,13 @@ impl Renderer {
         let decoder = dec.as_mut().unwrap();
         let decoded = decoder.decode(nal, pts)?;
 
-        let frame_count = self.frame_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let frame_count = self
+            .frame_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(dropped) = self.frame_queue.push(decoded) {
             let _ = dropped;
-            self.dropped_frames.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.dropped_frames
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
 
         // Emit metrics every 30 frames
@@ -167,10 +179,7 @@ impl Renderer {
         let encoder = enc.as_mut().unwrap();
 
         let jpeg_bytes = encoder.encode(&frame.nv12_data, frame.width, frame.height)?;
-        let b64 = base64::Engine::encode(
-            &base64::engine::general_purpose::STANDARD,
-            &jpeg_bytes,
-        );
+        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &jpeg_bytes);
 
         let encode_us = start.elapsed().as_micros();
 
@@ -184,7 +193,10 @@ impl Renderer {
         );
 
         // Emit metrics
-        let now_ms = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
+        let now_ms = std::time::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .as_millis() as u64;
         let last_feed = self.last_feed_ms.load(std::sync::atomic::Ordering::Relaxed);
         let latency_ms = if last_feed > 0 {
             Some(now_ms.saturating_sub(last_feed))

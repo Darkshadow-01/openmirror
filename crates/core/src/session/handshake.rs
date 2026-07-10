@@ -1,4 +1,6 @@
-use crate::crypto::fingerprint::{compute_combined_fingerprint, fingerprint_to_sas_string, Fingerprint};
+use crate::crypto::fingerprint::{
+    compute_combined_fingerprint, fingerprint_to_sas_string, Fingerprint,
+};
 use crate::crypto::kdf::{derive_session_keys, EncryptionKey};
 use crate::crypto::kex::compute_shared_secret;
 use crate::crypto::keypair::{KeyPair, PublicKey};
@@ -24,7 +26,12 @@ impl HandshakeState {
         }
     }
 
-    pub fn build_hello(&self, session_id: &str, capabilities: u32, device_info: &str) -> HandshakePayload {
+    pub fn build_hello(
+        &self,
+        session_id: &str,
+        capabilities: u32,
+        device_info: &str,
+    ) -> HandshakePayload {
         HandshakePayload {
             version: 1,
             public_key: self.local_kp.public().as_bytes().to_vec(),
@@ -34,14 +41,23 @@ impl HandshakeState {
         }
     }
 
-    pub fn process_hello(&mut self, payload: &HandshakePayload) -> Result<(EncryptionKey, EncryptionKey, SasFingerprint), CryptoError> {
+    pub fn process_hello(
+        &mut self,
+        payload: &HandshakePayload,
+    ) -> Result<(EncryptionKey, EncryptionKey, SasFingerprint), CryptoError> {
         let remote = PublicKey::from_slice(&payload.public_key)?;
         self.remote_pubkey = Some(remote);
 
-        let shared = compute_shared_secret(self.local_kp.private(), self.remote_pubkey.as_ref().unwrap())?;
+        let shared = compute_shared_secret(
+            self.local_kp.private(),
+            self.remote_pubkey.as_ref().unwrap(),
+        )?;
         let (d2s, s2d) = derive_session_keys(&shared)?;
 
-        let fp = compute_combined_fingerprint(&self.local_kp.public, self.remote_pubkey.as_ref().unwrap());
+        let fp = compute_combined_fingerprint(
+            &self.local_kp.public,
+            self.remote_pubkey.as_ref().unwrap(),
+        );
         self.combined_fp = Some(fp);
         self.session_keys = Some((d2s.clone(), s2d.clone()));
 

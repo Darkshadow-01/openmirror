@@ -1,6 +1,6 @@
 // Handshake types: handshake frame, capability flags.
 
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 pub mod capabilities {
     pub const VIDEO: u32 = 1 << 0;

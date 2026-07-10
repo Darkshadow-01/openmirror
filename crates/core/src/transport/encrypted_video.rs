@@ -6,7 +6,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 
-use crate::crypto::aead::{decrypt, encrypt, Nonce, Ciphertext};
+use crate::crypto::aead::{decrypt, encrypt, Ciphertext, Nonce};
 use crate::crypto::fingerprint::{compute_combined_fingerprint, fingerprint_to_sas_string};
 use crate::crypto::kdf::{derive_session_keys, EncryptionKey};
 use crate::crypto::kex::compute_shared_secret;
@@ -26,11 +26,15 @@ const CONTROL_AAD: &[u8] = b"openmirror-control";
 pub struct EncryptedVideoError(pub String);
 
 impl From<std::io::Error> for EncryptedVideoError {
-    fn from(e: std::io::Error) -> Self { Self(e.to_string()) }
+    fn from(e: std::io::Error) -> Self {
+        Self(e.to_string())
+    }
 }
 
 impl From<CryptoError> for EncryptedVideoError {
-    fn from(e: CryptoError) -> Self { Self(e.to_string()) }
+    fn from(e: CryptoError) -> Self {
+        Self(e.to_string())
+    }
 }
 
 impl std::fmt::Display for EncryptedVideoError {
@@ -50,7 +54,9 @@ pub struct VideoReader {
 }
 
 impl VideoReader {
-    pub async fn read_frame(&mut self) -> Result<(u64, u64, u32, u32, bool, Vec<u8>), EncryptedVideoError> {
+    pub async fn read_frame(
+        &mut self,
+    ) -> Result<(u64, u64, u32, u32, bool, Vec<u8>), EncryptedVideoError> {
         loop {
             if self.buf.len() >= HEADER_SIZE {
                 let total_len = (&self.buf[..4]).get_u32_le() as usize;
@@ -59,11 +65,13 @@ impl VideoReader {
                 }
                 if self.buf.len() >= total_len {
                     let seq = (&self.buf[4..8]).get_u32_le() as u64;
-                    
+
                     // Replay protection: reject non-monotonic sequence numbers
                     if seq <= self.last_seq && self.last_seq != 0 {
                         let last = self.last_seq;
-                        return Err(EncryptedVideoError(format!("replay detected: seq {seq} <= last {last}")));
+                        return Err(EncryptedVideoError(format!(
+                            "replay detected: seq {seq} <= last {last}"
+                        )));
                     }
                     self.last_seq = seq;
                     let timestamp_us = (&self.buf[8..16]).get_u64_le();
@@ -80,10 +88,12 @@ impl VideoReader {
                     let wire_data = self.buf[HEADER_SIZE..data_end].to_vec();
                     self.buf.advance(total_len);
 
-                    let decrypted = if wire_data.len() > 16 && self.rx_key.as_bytes() != &[0u8; 32] {
+                    let decrypted = if wire_data.len() > 16 && self.rx_key.as_bytes() != &[0u8; 32]
+                    {
                         let tag_start = wire_data.len() - 16;
                         let data = wire_data[..tag_start].to_vec();
-                        let tag: [u8; 16] = wire_data[tag_start..].try_into()
+                        let tag: [u8; 16] = wire_data[tag_start..]
+                            .try_into()
                             .map_err(|_| EncryptedVideoError("invalid tag".into()))?;
 
                         let ciphertext = Ciphertext { data, tag };
@@ -145,9 +155,13 @@ impl ControlWriter {
         buf.extend_from_slice(&ciphertext.tag);
 
         let mut writer = self.write_half.lock().await;
-        writer.write_all(&buf).await
+        writer
+            .write_all(&buf)
+            .await
             .map_err(|e| EncryptedVideoError(format!("write: {e}")))?;
-        writer.flush().await
+        writer
+            .flush()
+            .await
             .map_err(|e| EncryptedVideoError(format!("flush: {e}")))
     }
 }
@@ -173,7 +187,9 @@ pub async fn connect_and_split(
     stream.read_exact(&mut len_buf).await?;
     let peer_len = u32::from_le_bytes(len_buf) as usize;
     if peer_len != PUBKEY_LEN {
-        return Err(EncryptedVideoError(format!("unexpected pubkey len: {peer_len}")));
+        return Err(EncryptedVideoError(format!(
+            "unexpected pubkey len: {peer_len}"
+        )));
     }
     let mut peer_pub = [0u8; PUBKEY_LEN];
     stream.read_exact(&mut peer_pub).await?;
@@ -216,7 +232,11 @@ pub struct EncryptedTransport {
 
 impl EncryptedTransport {
     pub fn new(reader: VideoReader, writer: Arc<ControlWriter>) -> Self {
-        Self { reader, writer, connected: true }
+        Self {
+            reader,
+            writer,
+            connected: true,
+        }
     }
 
     pub fn sas(&self) -> &str {
@@ -227,11 +247,17 @@ impl EncryptedTransport {
 #[async_trait::async_trait]
 impl Transport for EncryptedTransport {
     async fn read_video_frame(&mut self) -> Result<VideoFrameData, TransportError> {
-        self.reader.read_frame().await.map_err(|e| TransportError::Connection(e.to_string()))
+        self.reader
+            .read_frame()
+            .await
+            .map_err(|e| TransportError::Connection(e.to_string()))
     }
 
     async fn send_control(&self, event: &ControlEvent) -> Result<(), TransportError> {
-        self.writer.send_control(event).await.map_err(|e| TransportError::Connection(e.to_string()))
+        self.writer
+            .send_control(event)
+            .await
+            .map_err(|e| TransportError::Connection(e.to_string()))
     }
 
     fn is_connected(&self) -> bool {

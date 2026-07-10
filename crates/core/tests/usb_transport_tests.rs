@@ -1,8 +1,8 @@
 // Integration tests for USB transport with mock ADB connection.
 
-use openmirror_core::protocol::frame::{Frame, FramePayload, FrameType, VideoFrame, Codec};
-use openmirror_core::protocol::frame_codec::{encode_frame, decode_frame};
 use openmirror_core::crypto::aead::Ciphertext;
+use openmirror_core::protocol::frame::{Codec, Frame, FramePayload, FrameType, VideoFrame};
+use openmirror_core::protocol::frame_codec::{decode_frame, encode_frame};
 use openmirror_core::protocol::handshake::HandshakePayload;
 
 #[cfg(test)]
@@ -20,7 +20,9 @@ mod tests {
         let mut buf = [0u8; 65536];
         loop {
             let n = stream.read(&mut buf).await.unwrap();
-            if n == 0 { break; }
+            if n == 0 {
+                break;
+            }
             stream.write_all(&buf[..n]).await.unwrap();
         }
     }
@@ -33,7 +35,9 @@ mod tests {
         // Wait for server to start
         tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
 
-        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
 
         // Send handshake frame from "device"
         let handshake_frame = Frame {

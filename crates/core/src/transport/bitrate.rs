@@ -1,10 +1,10 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-const MIN_BITRATE_BPS: u32 = 1_000_000;   // 1 Mbps floor
-const MAX_BITRATE_BPS: u32 = 20_000_000;  // 20 Mbps ceiling
-const TARGET_LATENCY_MS: u64 = 55;         // WiFi target P50
-const WINDOW_SIZE: usize = 30;             // frames to track
+const MIN_BITRATE_BPS: u32 = 1_000_000; // 1 Mbps floor
+const MAX_BITRATE_BPS: u32 = 20_000_000; // 20 Mbps ceiling
+const TARGET_LATENCY_MS: u64 = 55; // WiFi target P50
+const WINDOW_SIZE: usize = 30; // frames to track
 
 /// Adaptive bitrate estimator — measures decode latency and frame drops
 /// to suggest optimal bitrate to the sender.

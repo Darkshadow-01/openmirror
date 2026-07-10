@@ -1,10 +1,8 @@
+use crate::crypto::aead::Ciphertext;
+use crate::protocol::frame::{Codec, Frame, FramePayload, FrameType, VideoFrame};
 use bytes::{Buf, BytesMut};
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
-use crate::protocol::frame::{
-    Frame, FrameType, FramePayload, VideoFrame, Codec,
-};
-use crate::crypto::aead::Ciphertext;
 
 const HEADER_SIZE: usize = 29;
 const MAX_FRAME_SIZE: usize = 4 * 1024 * 1024;
@@ -13,7 +11,9 @@ const MAX_FRAME_SIZE: usize = 4 * 1024 * 1024;
 pub struct RawVideoError(pub String);
 
 impl From<std::io::Error> for RawVideoError {
-    fn from(e: std::io::Error) -> Self { Self(e.to_string()) }
+    fn from(e: std::io::Error) -> Self {
+        Self(e.to_string())
+    }
 }
 
 impl std::fmt::Display for RawVideoError {
@@ -45,11 +45,17 @@ pub fn parse_raw_frame(buf: &[u8]) -> Result<Option<(Frame, usize)>, RawVideoErr
     let nal_len = (&buf[25..29]).get_u32_le() as usize;
     let data_end = HEADER_SIZE + nal_len;
     if data_end > total_len {
-        return Err(RawVideoError(format!("NAL data exceeds frame: {nal_len} > {}", total_len - HEADER_SIZE)));
+        return Err(RawVideoError(format!(
+            "NAL data exceeds frame: {nal_len} > {}",
+            total_len - HEADER_SIZE
+        )));
     }
     let nal_data = buf[HEADER_SIZE..data_end].to_vec();
 
-    let ciphertext = Ciphertext { data: nal_data, tag: [0u8; 16] };
+    let ciphertext = Ciphertext {
+        data: nal_data,
+        tag: [0u8; 16],
+    };
 
     let frame = Frame {
         frame_type: FrameType::VideoFrame,
@@ -78,7 +84,10 @@ pub struct RawVideoStream {
 impl RawVideoStream {
     pub async fn connect(port: u16) -> Result<Self, RawVideoError> {
         let stream = TcpStream::connect(("127.0.0.1", port)).await?;
-        Ok(Self { stream, buf: BytesMut::with_capacity(8192) })
+        Ok(Self {
+            stream,
+            buf: BytesMut::with_capacity(8192),
+        })
     }
 
     pub async fn read_frame(&mut self) -> Result<Frame, RawVideoError> {

@@ -3,8 +3,8 @@ use openmirror_core::transport::adb;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-mod stream;
 mod record;
+mod stream;
 
 #[derive(Parser)]
 #[command(name = "openmirror", version, about = "OpenMirror CLI")]
@@ -158,7 +158,11 @@ async fn main() -> anyhow::Result<()> {
             let out = adb::deploy_and_launch(&serial, &apk, port).await?;
             println!("ok: {out}");
         }
-        Command::Connect { serial, transport, port } => {
+        Command::Connect {
+            serial,
+            transport,
+            port,
+        } => {
             let serial = resolve_serial(serial).await?;
             println!("connecting to {serial} via {transport} on port {port}...");
             // TODO: Implement connect command
@@ -172,10 +176,21 @@ async fn main() -> anyhow::Result<()> {
                     adb::shell(&serial, &format!("input tap {x} {y}")).await?;
                     println!("ok");
                 }
-                InputAction::Swipe { x1, y1, x2, y2, duration_ms, serial } => {
+                InputAction::Swipe {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    duration_ms,
+                    serial,
+                } => {
                     let serial = resolve_serial(serial).await?;
                     println!("sending swipe ({x1},{y1}) → ({x2},{y2}) to {serial}...");
-                    adb::shell(&serial, &format!("input swipe {x1} {y1} {x2} {y2} {duration_ms}")).await?;
+                    adb::shell(
+                        &serial,
+                        &format!("input swipe {x1} {y1} {x2} {y2} {duration_ms}"),
+                    )
+                    .await?;
                     println!("ok");
                 }
                 InputAction::Key { keycode, serial } => {
@@ -200,10 +215,18 @@ async fn main() -> anyhow::Result<()> {
             // TODO: Implement screenshot command
             println!("screenshot command not yet implemented");
         }
-        Command::Record { serial, output, dir, duration } => {
+        Command::Record {
+            serial,
+            output,
+            dir,
+            duration,
+        } => {
             let serial = resolve_serial(serial).await?;
             let output_path = resolve_record_output(&serial, output, dir)?;
-            println!("recording {duration}s from {serial} to {}...", output_path.display());
+            println!(
+                "recording {duration}s from {serial} to {}...",
+                output_path.display()
+            );
             record::record(&serial, 7100, &output_path, duration)?;
         }
         Command::Stream { serial, port } => {
@@ -238,7 +261,9 @@ async fn resolve_serial(serial: Option<String>) -> anyhow::Result<String> {
         Some(s) => Ok(s),
         None => {
             let devices = adb::list_devices().await?;
-            devices.into_iter().next()
+            devices
+                .into_iter()
+                .next()
                 .map(|d| d.serial)
                 .ok_or_else(|| anyhow::anyhow!("no devices connected"))
         }
@@ -288,18 +313,18 @@ fn load_sessions(since: &Option<String>) -> anyhow::Result<Vec<Session>> {
         .unwrap_or_else(|| PathBuf::from("."))
         .join("openmirror")
         .join("sessions.json");
-    
+
     if !path.exists() {
         return Ok(Vec::new());
     }
-    
+
     let data = std::fs::read_to_string(&path)?;
     let mut sessions: Vec<Session> = serde_json::from_str(&data)?;
-    
+
     if let Some(since_date) = since {
         sessions.retain(|s| s.started >= *since_date);
     }
-    
+
     sessions.sort_by(|a, b| b.started.cmp(&a.started));
     Ok(sessions)
 }
@@ -311,7 +336,8 @@ struct DeviceDiagnostics {
 }
 
 async fn collect_diagnostics() -> anyhow::Result<Diagnostics> {
-    let devices = adb::list_devices().await
+    let devices = adb::list_devices()
+        .await
         .unwrap_or_default()
         .into_iter()
         .map(|d| DeviceDiagnostics {

@@ -36,25 +36,26 @@ impl SessionController {
             stream_id: 0,
             payload: FramePayload::Handshake(hello),
         };
-        let hello_bytes = encode_frame(&hello_frame)
-            .map_err(|e| format!("encode hello: {e}"))?;
+        let hello_bytes = encode_frame(&hello_frame).map_err(|e| format!("encode hello: {e}"))?;
 
-        stream.write_all(&hello_bytes).await
+        stream
+            .write_all(&hello_bytes)
+            .await
             .map_err(|e| format!("send hello: {e}"))?;
         stream.flush().await.map_err(|e| format!("flush: {e}"))?;
 
         let mut decoder = FrameDecoder::new();
         let peer_hello: HandshakePayload = loop {
             let mut chunk = [0u8; 8192];
-            let n = stream.read(&mut chunk).await
+            let n = stream
+                .read(&mut chunk)
+                .await
                 .map_err(|e| format!("read hello: {e}"))?;
             if n == 0 {
                 return Err("connection closed during handshake".into());
             }
             decoder.feed(&chunk[..n]);
-            if let Some(frame) = decoder.try_decode()
-                .map_err(|e| format!("decode: {e}"))?
-            {
+            if let Some(frame) = decoder.try_decode().map_err(|e| format!("decode: {e}"))? {
                 match frame.payload {
                     FramePayload::Handshake(p) => break p,
                     _ => return Err("expected handshake frame".into()),
@@ -62,7 +63,8 @@ impl SessionController {
             }
         };
 
-        let (d2s, s2d, sas) = handshake.process_hello(&peer_hello)
+        let (d2s, s2d, sas) = handshake
+            .process_hello(&peer_hello)
             .map_err(|e| format!("handshake: {e}"))?;
 
         let codec = EncryptedCodec::new(d2s, s2d);
@@ -85,11 +87,14 @@ impl SessionController {
         };
 
         let payload = FramePayload::Control(event);
-        let wire = codec.encrypt_control(&payload)
+        let wire = codec
+            .encrypt_control(&payload)
             .map_err(|e| format!("encrypt: {e}"))?;
 
         let mut writer = self.writer.lock().await;
-        writer.write_all(&wire).await
+        writer
+            .write_all(&wire)
+            .await
             .map_err(|e| format!("write: {e}"))?;
         writer.flush().await.map_err(|e| format!("flush: {e}"))
     }

@@ -4,17 +4,17 @@
 //   [4 bytes LE: payload length (N)]
 //   [N bytes: bincode-serialized Frame]
 
-use bytes::{Buf, BytesMut};
-use crate::error::{ProtocolError, CryptoError};
+use crate::error::{CryptoError, ProtocolError};
 use crate::protocol::frame::Frame;
+use bytes::{Buf, BytesMut};
 
 pub const MAX_FRAME_SIZE: usize = 4 * 1024 * 1024;
 pub const LENGTH_PREFIX_SIZE: usize = 4;
 
 /// Encode a frame into wire bytes: [4B LE length][bincode Frame].
 pub fn encode_frame(frame: &Frame) -> Result<Vec<u8>, CryptoError> {
-    let payload = bincode::serialize(frame)
-        .map_err(|e| CryptoError::Serialization(e.to_string()))?;
+    let payload =
+        bincode::serialize(frame).map_err(|e| CryptoError::Serialization(e.to_string()))?;
     let mut buf = Vec::with_capacity(LENGTH_PREFIX_SIZE + payload.len());
     buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     buf.extend_from_slice(&payload);
@@ -51,7 +51,9 @@ pub struct FrameDecoder {
 
 impl FrameDecoder {
     pub fn new() -> Self {
-        Self { buf: BytesMut::with_capacity(8192) }
+        Self {
+            buf: BytesMut::with_capacity(8192),
+        }
     }
 
     pub fn feed(&mut self, data: &[u8]) {
@@ -77,12 +79,18 @@ impl FrameDecoder {
         Ok(Some(frame))
     }
 
-    pub fn buffered(&self) -> usize { self.buf.len() }
-    pub fn clear(&mut self) { self.buf.clear(); }
+    pub fn buffered(&self) -> usize {
+        self.buf.len()
+    }
+    pub fn clear(&mut self) {
+        self.buf.clear();
+    }
 }
 
 impl Default for FrameDecoder {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[cfg(test)]
@@ -93,10 +101,16 @@ mod tests {
     fn test_frame() -> Frame {
         Frame {
             frame_type: FrameType::Heartbeat,
-            seq: 1, timestamp_us: 0, stream_id: 2,
+            seq: 1,
+            timestamp_us: 0,
+            stream_id: 2,
             payload: FramePayload::Heartbeat(Heartbeat {
-                seq: 1, timestamp_us: 0, remb_bps: None,
-                fraction_lost: 0, cumulative_lost: 0, highest_seq: 0,
+                seq: 1,
+                timestamp_us: 0,
+                remb_bps: None,
+                fraction_lost: 0,
+                cumulative_lost: 0,
+                highest_seq: 0,
             }),
         }
     }

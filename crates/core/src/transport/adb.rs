@@ -1,5 +1,5 @@
-use std::fmt;
 use serde::Serialize;
+use std::fmt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::process::Command;
@@ -32,7 +32,9 @@ impl fmt::Display for AdbError {
 impl std::error::Error for AdbError {}
 
 impl From<std::io::Error> for AdbError {
-    fn from(e: std::io::Error) -> Self { Self::Io(e) }
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
 }
 
 /// Low-level service request: connect to ADB server, send hex-length + payload,
@@ -47,19 +49,30 @@ async fn service(stream: &mut TcpStream, svc: &str) -> Result<Vec<u8>, AdbError>
     if &ok_buf == b"FAIL" {
         let mut lb = [0u8; 4];
         stream.read_exact(&mut lb).await?;
-        let len = u32::from_str_radix(std::str::from_utf8(&lb).unwrap_or("0000"), 16).unwrap_or(0) as usize;
+        let len = u32::from_str_radix(std::str::from_utf8(&lb).unwrap_or("0000"), 16).unwrap_or(0)
+            as usize;
         let mut msg = vec![0u8; len];
-        if len > 0 { stream.read_exact(&mut msg).await?; }
-        return Err(AdbError::Protocol(String::from_utf8_lossy(&msg).to_string()));
+        if len > 0 {
+            stream.read_exact(&mut msg).await?;
+        }
+        return Err(AdbError::Protocol(
+            String::from_utf8_lossy(&msg).to_string(),
+        ));
     }
     if &ok_buf != b"OKAY" {
-        return Err(AdbError::Protocol(format!("unexpected response: {:?}", ok_buf)));
+        return Err(AdbError::Protocol(format!(
+            "unexpected response: {:?}",
+            ok_buf
+        )));
     }
     let mut lb = [0u8; 4];
     stream.read_exact(&mut lb).await?;
-    let len = u32::from_str_radix(std::str::from_utf8(&lb).unwrap_or("0000"), 16).unwrap_or(0) as usize;
+    let len =
+        u32::from_str_radix(std::str::from_utf8(&lb).unwrap_or("0000"), 16).unwrap_or(0) as usize;
     let mut data = vec![0u8; len];
-    if len > 0 { stream.read_exact(&mut data).await?; }
+    if len > 0 {
+        stream.read_exact(&mut data).await?;
+    }
     Ok(data)
 }
 
@@ -69,7 +82,8 @@ struct AdbConn {
 
 impl AdbConn {
     async fn connect() -> Result<Self, AdbError> {
-        let stream = TcpStream::connect(("127.0.0.1", ADB_SERVER_PORT)).await
+        let stream = TcpStream::connect(("127.0.0.1", ADB_SERVER_PORT))
+            .await
             .map_err(|e| AdbError::Connection(format!("cannot connect to adb server: {e}")))?;
         Ok(Self { stream })
     }
@@ -87,7 +101,9 @@ pub async fn list_devices() -> Result<Vec<AdbDevice>, AdbError> {
     let mut devices = Vec::new();
     for line in output.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("List of devices") { continue; }
+        if trimmed.is_empty() || trimmed.starts_with("List of devices") {
+            continue;
+        }
         let parts: Vec<&str> = trimmed.splitn(2, '\t').collect();
         if parts.len() == 2 {
             devices.push(AdbDevice {
@@ -114,7 +130,9 @@ pub async fn shell(serial: &str, command: &str) -> Result<String, AdbError> {
     let mut buf = [0u8; 4096];
     loop {
         let n = conn.stream.read(&mut buf).await?;
-        if n == 0 { break; }
+        if n == 0 {
+            break;
+        }
         stdout.extend_from_slice(&buf[..n]);
     }
     Ok(String::from_utf8_lossy(&stdout).to_string())
@@ -133,15 +151,30 @@ pub async fn forward(local: &str, remote: &str) -> Result<(), AdbError> {
 /// the permission dialog is showing.
 pub async fn launch_app_process(serial: &str) -> Result<String, AdbError> {
     let out = Command::new("adb")
-        .args(["-s", serial, "shell", "am", "start", "-n",
-               "com.openmirror.server/.PermissionActivity"])
+        .args([
+            "-s",
+            serial,
+            "shell",
+            "am",
+            "start",
+            "-n",
+            "com.openmirror.server/.PermissionActivity",
+        ])
         .output()
         .await
         .map_err(AdbError::Io)?;
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    let combined = if stderr.is_empty() { stdout } else { format!("{stdout}\n{stderr}") };
-    eprintln!("[d2] launch_app_process exit={:?} output={}", out.status.code(), combined);
+    let combined = if stderr.is_empty() {
+        stdout
+    } else {
+        format!("{stdout}\n{stderr}")
+    };
+    eprintln!(
+        "[d2] launch_app_process exit={:?} output={}",
+        out.status.code(),
+        combined
+    );
     Ok(combined)
 }
 
@@ -164,10 +197,21 @@ pub async fn push_file(serial: &str, local: &str, remote: &str) -> Result<(), Ad
 /// can hang if the device is locked or the package manager prompts.
 /// ponytail: skips install if APK already on device — `adb install -r` kills the
 /// running app process, and the system-restarted foreground service loses permission data.
-pub async fn deploy_and_launch(serial: &str, apk_path: &str, port: u16) -> Result<String, AdbError> {
+pub async fn deploy_and_launch(
+    serial: &str,
+    apk_path: &str,
+    port: u16,
+) -> Result<String, AdbError> {
     // Force-stop any lingering service so PermissionActivity starts fresh
     let _ = Command::new("adb")
-        .args(["-s", serial, "shell", "am", "force-stop", "com.openmirror.server"])
+        .args([
+            "-s",
+            serial,
+            "shell",
+            "am",
+            "force-stop",
+            "com.openmirror.server",
+        ])
         .output()
         .await;
 
@@ -177,8 +221,8 @@ pub async fn deploy_and_launch(serial: &str, apk_path: &str, port: u16) -> Resul
         .output()
         .await
         .map_err(AdbError::Io)?;
-    let installed = check.status.success()
-        && String::from_utf8_lossy(&check.stdout).contains("package:");
+    let installed =
+        check.status.success() && String::from_utf8_lossy(&check.stdout).contains("package:");
 
     if !installed {
         eprintln!("[d2] adb install start");
@@ -212,7 +256,15 @@ pub async fn deploy_and_launch(serial: &str, apk_path: &str, port: u16) -> Resul
 /// Inject a touch event via `adb shell input tap`.
 pub async fn input_tap(serial: &str, x: f32, y: f32) -> Result<(), AdbError> {
     let out = Command::new("adb")
-        .args(["-s", serial, "shell", "input", "tap", &format!("{}", x as i32), &format!("{}", y as i32)])
+        .args([
+            "-s",
+            serial,
+            "shell",
+            "input",
+            "tap",
+            &format!("{}", x as i32),
+            &format!("{}", y as i32),
+        ])
         .output()
         .await
         .map_err(AdbError::Io)?;
@@ -226,26 +278,46 @@ pub async fn input_tap(serial: &str, x: f32, y: f32) -> Result<(), AdbError> {
 /// Inject a key event via `adb shell input keyevent`.
 pub async fn input_keyevent(serial: &str, keycode: u32) -> Result<(), AdbError> {
     let out = Command::new("adb")
-        .args(["-s", serial, "shell", "input", "keyevent", &keycode.to_string()])
+        .args([
+            "-s",
+            serial,
+            "shell",
+            "input",
+            "keyevent",
+            &keycode.to_string(),
+        ])
         .output()
         .await
         .map_err(AdbError::Io)?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(AdbError::Protocol(format!("input keyevent failed: {stderr}")));
+        return Err(AdbError::Protocol(format!(
+            "input keyevent failed: {stderr}"
+        )));
     }
     Ok(())
 }
 
 /// Inject a swipe (scroll) event via `adb shell input swipe`.
 pub async fn input_swipe(
-    serial: &str, x1: f32, y1: f32, x2: f32, y2: f32, duration_ms: u32,
+    serial: &str,
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    duration_ms: u32,
 ) -> Result<(), AdbError> {
     let out = Command::new("adb")
         .args([
-            "-s", serial, "shell", "input", "swipe",
-            &format!("{}", x1 as i32), &format!("{}", y1 as i32),
-            &format!("{}", x2 as i32), &format!("{}", y2 as i32),
+            "-s",
+            serial,
+            "shell",
+            "input",
+            "swipe",
+            &format!("{}", x1 as i32),
+            &format!("{}", y1 as i32),
+            &format!("{}", x2 as i32),
+            &format!("{}", y2 as i32),
             &duration_ms.to_string(),
         ])
         .output()
