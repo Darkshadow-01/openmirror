@@ -141,7 +141,7 @@
 - [x] Add mute toggle to session toolbar
 - [x] Implement volume control
 - [x] Show audio level indicator
-- [ ] Handle audio device changes
+- [x] Handle audio device changes
 
 ### Task: CLI Commands
 - [x] Implement openmirror devices (list USB + mDNS)

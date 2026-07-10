@@ -10,6 +10,8 @@ pub struct AudioPlayback {
     decoder: Option<Decoder>,
     buffer: Arc<Mutex<Vec<i16>>>,
     volume: Arc<Mutex<f32>>,
+    sample_rate: u32,
+    channels: u16,
 }
 
 impl AudioPlayback {
@@ -20,6 +22,8 @@ impl AudioPlayback {
             decoder: None,
             buffer: Arc::new(Mutex::new(Vec::new())),
             volume: Arc::new(Mutex::new(1.0)),
+            sample_rate: 0,
+            channels: 0,
         }
     }
     
@@ -33,18 +37,24 @@ impl AudioPlayback {
     }
     
     pub fn start(&mut self, sample_rate: u32, channels: u16) -> Result<(), String> {
+        self.sample_rate = sample_rate;
+        self.channels = channels;
+        self.start_stream()
+    }
+    
+    fn start_stream(&mut self) -> Result<(), String> {
         let host = cpal::default_host();
         let device = host.default_output_device()
             .ok_or("No output device available")?;
         
         let config = StreamConfig {
-            channels: channels as u16,
-            sample_rate: cpal::SampleRate(sample_rate),
+            channels: self.channels as u16,
+            sample_rate: cpal::SampleRate(self.sample_rate),
             buffer_size: cpal::BufferSize::Default,
         };
         
-        let decoder_channels = if channels == 1 { Channels::Mono } else { Channels::Stereo };
-        let decoder = Decoder::new(sample_rate, decoder_channels)
+        let decoder_channels = if self.channels == 1 { Channels::Mono } else { Channels::Stereo };
+        let decoder = Decoder::new(self.sample_rate, decoder_channels)
             .map_err(|e| format!("Failed to create Opus decoder: {e}"))?;
         
         let buffer = self.buffer.clone();
@@ -97,5 +107,27 @@ impl AudioPlayback {
         self.device = None;
         self.decoder = None;
         self.buffer.lock().unwrap().clear();
+    }
+    
+    pub fn check_device_changed(&mut self) -> Result<bool, String> {
+        let host = cpal::default_host();
+        let current_device = host.default_output_device()
+            .ok_or("No output device available")?;
+        
+        let device_changed = match &self.device {
+            Some(old_device) => old_device.name() != current_device.name(),
+            None => true,
+        };
+        
+        if device_changed {
+            self.stream = None;
+            self.device = None;
+            self.decoder = None;
+            self.buffer.lock().unwrap().clear();
+            self.start_stream()?;
+            return Ok(true);
+        }
+        
+        Ok(false)
     }
 }
