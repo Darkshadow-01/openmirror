@@ -190,7 +190,7 @@
 - [x] Set MediaCodec KEY_PRIORITY = realtime
 - [x] Set MediaCodec KEY_LATENCY = 0
 - [x] Disable B-frames
-- [ ] Optimize keyframe interval
+- [x] Optimize keyframe interval
 - [ ] Test on multiple devices
 
 ### Task: Desktop Decoder Tuning
