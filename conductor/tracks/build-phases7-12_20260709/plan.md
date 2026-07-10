@@ -224,7 +224,7 @@
 - [ ] Test on emulator
 - [ ] Test on real device
 - [ ] Generate performance report
-- [ ] Add to CI pipeline
+- [x] Add to CI pipeline
 
 ### Task: Target Verification
 - [ ] Verify USB P50 ≤ 15ms
