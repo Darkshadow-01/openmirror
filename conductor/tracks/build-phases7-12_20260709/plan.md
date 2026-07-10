@@ -159,7 +159,7 @@
 
 ### Task: gRPC API
 - [x] Define proto/openmirror.proto service
-- [ ] Implement tonic gRPC server (localhost:50051)
+- [x] Implement tonic gRPC server (localhost:50051)
 - [x] Add server mode flag
 - [x] Create Python client example
 - [x] Create JavaScript/Node.js client example
