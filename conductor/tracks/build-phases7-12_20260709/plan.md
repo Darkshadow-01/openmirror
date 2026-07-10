@@ -163,7 +163,7 @@
 - [ ] Add server mode flag
 - [x] Create Python client example
 - [x] Create JavaScript/Node.js client example
-- [ ] Write gRPC API documentation
+- [x] Write gRPC API documentation
 
 ---
 
