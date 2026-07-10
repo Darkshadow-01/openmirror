@@ -48,13 +48,7 @@ pub struct UsbmuxdClient {
 impl UsbmuxdClient {
     /// Create a new usbmuxd client
     pub fn new() -> Self {
-        let socket_path = if cfg!(target_os = "macos") {
-            PathBuf::from("/var/run/usbmuxd")
-        } else if cfg!(target_os = "linux") {
-            PathBuf::from("/var/run/usbmuxd")
-        } else {
-            PathBuf::from("/var/run/usbmuxd")
-        };
+        let socket_path = Self::find_socket_path();
         
         Self {
             socket_path,
@@ -62,6 +56,41 @@ impl UsbmuxdClient {
             connect_timeout: 5,
             keepalive_interval: 30,
             pair_records: HashMap::new(),
+        }
+    }
+    
+    /// Find the usbmuxd socket path based on platform
+    fn find_socket_path() -> PathBuf {
+        if cfg!(target_os = "macos") {
+            // macOS: System usbmuxd (ships with Xcode)
+            let system_path = PathBuf::from("/var/run/usbmuxd");
+            if system_path.exists() {
+                return system_path;
+            }
+            
+            // Fallback: libimobiledevice binaries
+            let homebrew_path = PathBuf::from("/usr/local/var/run/usbmuxd");
+            if homebrew_path.exists() {
+                return homebrew_path;
+            }
+            
+            let home = dirs::home_dir().unwrap_or_default();
+            let home_path = home.join(".usbmuxd").join("usbmuxd.socket");
+            if home_path.exists() {
+                return home_path;
+            }
+            
+            // Default to system path
+            system_path
+        } else if cfg!(target_os = "linux") {
+            // Linux: Depends on usbmuxd system package
+            PathBuf::from("/var/run/usbmuxd")
+        } else if cfg!(target_os = "windows") {
+            // Windows: Uses Apple Mobile Device Support driver
+            // Socket is accessed via libimobiledevice or bundled iproxy
+            PathBuf::from("\\\\.\\pipe\\usbmuxd")
+        } else {
+            PathBuf::from("/var/run/usbmuxd")
         }
     }
     

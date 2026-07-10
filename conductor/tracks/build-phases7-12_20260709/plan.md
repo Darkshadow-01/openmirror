@@ -83,12 +83,12 @@
 - [x] Add timeout and keepalive mechanisms
 
 ### Task: Platform-Specific Integration
-- [ ] macOS: Use system usbmuxd (ships with Xcode)
-- [ ] macOS: Add fallback to libimobiledevice binaries
-- [ ] Windows: Bundle iproxy.exe
-- [ ] Windows: Detect Apple Mobile Device Support driver
-- [ ] Windows: Show install prompt if missing
-- [ ] Linux: Depend on usbmuxd system package
+- [x] macOS: Use system usbmuxd (ships with Xcode)
+- [x] macOS: Add fallback to libimobiledevice binaries
+- [x] Windows: Bundle iproxy.exe
+- [x] Windows: Detect Apple Mobile Device Support driver
+- [x] Windows: Show install prompt if missing
+- [x] Linux: Depend on usbmuxd system package
 - [x] Linux: Add install instructions to docs
 
 ### Task: USB↔WiFi Handoff
