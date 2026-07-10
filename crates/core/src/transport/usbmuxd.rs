@@ -151,10 +151,13 @@ impl UsbmuxdClient {
             }
             
             let header = UsbmuxdHeader::from_bytes(&header_buf);
+            // ponytail: copy packed struct fields to avoid UB from unaligned references
+            let msg_type = header.message_type;
+            let body_len = header.body_length as usize;
             
-            match header.message_type {
+            match msg_type {
                 t if t == MessageType::DeviceAdd as u32 => {
-                    let mut body = vec![0u8; header.body_length as usize];
+                    let mut body = vec![0u8; body_len];
                     stream.read_exact(&mut body).await
                         .map_err(|e| TransportError::Connection(format!("usbmuxd body: {e}")))?;
                     
@@ -163,13 +166,12 @@ impl UsbmuxdClient {
                     }
                 }
                 t if t == MessageType::DeviceRemove as u32 => {
-                    // Skip device remove messages for now
-                    let mut body = vec![0u8; header.body_length as usize];
+                    let mut body = vec![0u8; body_len];
                     stream.read_exact(&mut body).await
                         .map_err(|e| TransportError::Connection(format!("usbmuxd body: {e}")))?;
                 }
                 t if t == MessageType::Result as u32 => {
-                    let mut body = vec![0u8; header.body_length as usize];
+                    let mut body = vec![0u8; body_len];
                     stream.read_exact(&mut body).await
                         .map_err(|e| TransportError::Connection(format!("usbmuxd body: {e}")))?;
                     
@@ -181,8 +183,7 @@ impl UsbmuxdClient {
                     }
                 }
                 _ => {
-                    // Skip unknown messages
-                    let mut body = vec![0u8; header.body_length as usize];
+                    let mut body = vec![0u8; body_len];
                     stream.read_exact(&mut body).await
                         .map_err(|e| TransportError::Connection(format!("usbmuxd body: {e}")))?;
                 }
@@ -192,7 +193,10 @@ impl UsbmuxdClient {
         Ok(devices)
     }
     
-    /// Connect to a specific device's service
+    /// Connect to a specific device's service.
+    /// Takes ownership of the usbmuxd control stream — after this call,
+    /// the returned stream IS the raw device connection.
+    /// Callers must reconnect to usbmuxd for subsequent operations.
     pub async fn connect_to_device(
         &mut self,
         device_id: u32,
@@ -236,14 +240,10 @@ impl UsbmuxdClient {
             }
         }
         
-        // Clone the stream for the connection
-        let stream_ref = self.stream.as_ref()
-            .ok_or_else(|| TransportError::Connection("Stream lost".into()))?;
-        
-        // For now, return a new connection
-        UnixStream::connect(&self.socket_path)
-            .await
-            .map_err(|e| TransportError::Connection(format!("usbmuxd reconnect: {e}")))
+        // After CONNECT succeeds, the usbmuxd socket IS the raw device connection.
+        // Take it out so callers own the device connection directly.
+        self.stream.take()
+            .ok_or_else(|| TransportError::Connection("Stream lost".into()))
     }
     
     /// Forward a local TCP port to a device port over USB.
@@ -268,8 +268,10 @@ impl UsbmuxdClient {
                 .await
                 .map_err(|e| TransportError::Connection(format!("accept: {e}")))?;
             
+            // Reconnect to usbmuxd for each forwarded connection
+            self.connect().await?;
             let device_stream = self.connect_to_device(device_id, device_port).await?;
-            let mut device_stream = tokio::io::AsyncReadExt::compat(device_stream);
+            let mut device_stream = device_stream;
             
             tokio::spawn(async move {
                 if let Err(e) = copy_bidirectional(&mut local_stream, &mut device_stream).await {
@@ -360,7 +362,6 @@ impl UsbmuxdClient {
             "pairing failed after {} retries", max_retries
         )))
     }
-}
     
     /// Check if a device is paired
     pub fn is_paired(&self, device_id: u32) -> bool {
@@ -411,8 +412,10 @@ impl IproxyForwarder {
             
             tracing::debug!("[iproxy] connection from {}", addr);
             
+            // Reconnect to usbmuxd for each forwarded connection
+            self.client.connect().await?;
             let device_stream = self.client.connect_to_device(self.device_id, self.device_port).await?;
-            let mut device_stream = tokio::io::AsyncReadExt::compat(device_stream);
+            let mut device_stream = device_stream;
             
             tokio::spawn(async move {
                 if let Err(e) = copy_bidirectional(&mut local_stream, &mut device_stream).await {
@@ -479,10 +482,11 @@ fn parse_device_add(body: &[u8]) -> Option<UsbmuxDevice> {
     let padding = u16::from_le_bytes([body[12], body[13]]);
     let location = u32::from_le_bytes([body[14], body[15], body[16], body[17]]);
     
-    // Parse serial number (null-terminated string)
+    // Parse serial number (null-terminated string, starts at offset 18)
     let serial_start = 18;
-    let serial_end = body[serial_start..].iter().position(|&b| b == 0).unwrap_or(256);
-    let serial = String::from_utf8_lossy(&body[serial_start..serial_start + serial_end]).to_string();
+    let remaining = &body[serial_start..];
+    let serial_end = remaining.iter().position(|&b| b == 0).unwrap_or(remaining.len());
+    let serial = String::from_utf8_lossy(&remaining[..serial_end]).to_string();
     
     Some(UsbmuxDevice {
         device_id,

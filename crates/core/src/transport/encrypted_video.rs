@@ -62,7 +62,8 @@ impl VideoReader {
                     
                     // Replay protection: reject non-monotonic sequence numbers
                     if seq <= self.last_seq && self.last_seq != 0 {
-                        return Err(EncryptedVideoError(format!("replay detected: seq {seq} <= last {self.last_seq}")));
+                        let last = self.last_seq;
+                        return Err(EncryptedVideoError(format!("replay detected: seq {seq} <= last {last}")));
                     }
                     self.last_seq = seq;
                     let timestamp_us = (&self.buf[8..16]).get_u64_le();

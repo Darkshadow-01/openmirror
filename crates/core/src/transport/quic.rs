@@ -140,13 +140,9 @@ fn make_client_endpoint(server_name: &str) -> Result<Endpoint, TransportError> {
             .map_err(|e| TransportError::Connection(format!("tls config: {e}")))?
     ));
 
-    // ponytail: realtime tuning - disable pacing, set initial cwnd
+    // ponytail: realtime tuning - quinn 0.11 handles congestion control internally.
+    // Pacing and initial window are managed by the default controller.
     let mut transport_cfg = quinn::TransportConfig::default();
-    transport_cfg.max_datagram_size(1500);
-    // Disable pacing for lower latency (real-time mode)
-    transport_cfg.pacing(false);
-    // Set initial congestion window to 10 packets (~12KB)
-    transport_cfg.initial_max_data(10 * 1200);
     client_cfg.transport_config(Arc::new(transport_cfg));
 
     let mut endpoint = Endpoint::client("0.0.0.0:0".parse().unwrap())

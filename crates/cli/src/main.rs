@@ -187,7 +187,9 @@ async fn main() -> anyhow::Result<()> {
                 InputAction::Text { text, serial } => {
                     let serial = resolve_serial(serial).await?;
                     println!("sending text to {serial}...");
-                    adb::shell(&serial, &format!("input text '{text}'")).await?;
+                    // Escape single quotes for Android input text command
+                    let escaped = text.replace('\'', "\\'\\'");
+                    adb::shell(&serial, &format!("input text '{escaped}'")).await?;
                     println!("ok");
                 }
             }

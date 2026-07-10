@@ -18,10 +18,7 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
     
     let _tray = TrayIconBuilder::new()
-        .icon(Image::from_path("icons/icon.png").unwrap_or_else(|_| {
-            // Fallback: use a 1x1 transparent pixel
-            Image::from_bytes(&[0, 0, 0, 0]).unwrap()
-        }))
+        .icon(Image::new(&[0, 0, 0, 0], 1, 1))
         .menu(&menu)
         .tooltip("OpenMirror - Screen Mirroring")
         .on_menu_event(move |app, event| {

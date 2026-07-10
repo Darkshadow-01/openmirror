@@ -1,11 +1,12 @@
 use std::fmt;
+use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::process::Command;
 
 const ADB_SERVER_PORT: u16 = 5037;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AdbDevice {
     pub serial: String,
     pub state: String,

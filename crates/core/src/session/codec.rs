@@ -54,6 +54,7 @@ impl EncryptedCodec {
             FramePayload::Handshake(_) => return Err(CryptoError::DecryptionFailed),
             FramePayload::Heartbeat(_) => return Err(CryptoError::DecryptionFailed),
             FramePayload::Error(_) => return Err(CryptoError::DecryptionFailed),
+            FramePayload::Audio(_) => return Err(CryptoError::DecryptionFailed),
         };
 
         let nonce = Nonce::from_seq_and_stream(frame.seq, frame.stream_id);

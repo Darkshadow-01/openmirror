@@ -1,5 +1,5 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{Device, SampleFormat, Stream, StreamConfig};
+use cpal::{Device, Stream, StreamConfig};
 use opus::{Decoder, Channels};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -159,7 +159,7 @@ impl AudioPlayback {
             .ok_or("No output device available")?;
         
         let device_changed = match &self.device {
-            Some(old_device) => old_device.name() != current_device.name(),
+            Some(old_device) => old_device.name().ok() != current_device.name().ok(),
             None => true,
         };
         

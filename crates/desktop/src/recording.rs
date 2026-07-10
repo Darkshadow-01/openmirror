@@ -1,15 +1,14 @@
 // Recording module - captures H.264 stream to MP4 file
 // ponytail: uses system ffmpeg instead of ffmpeg-next crate
 
-use std::io::Write;
-use std::process::{Command, Stdio};
 use std::path::PathBuf;
 use std::sync::Arc;
+use tokio::process::{Command, Stdio};
 use tokio::sync::Mutex;
 
 pub struct Recorder {
-    child: Option<std::process::Child>,
-    stdin: Option<std::process::ChildStdin>,
+    child: Option<tokio::process::Child>,
+    stdin: Option<tokio::process::ChildStdin>,
     output_path: PathBuf,
     is_recording: Arc<Mutex<bool>>,
 }
@@ -58,7 +57,9 @@ impl Recorder {
     
     pub async fn write_frame(&mut self, data: &[u8]) -> Result<(), String> {
         if let Some(stdin) = &mut self.stdin {
+            use tokio::io::AsyncWriteExt;
             stdin.write_all(data)
+                .await
                 .map_err(|e| format!("Write error: {e}"))?;
         }
         Ok(())
@@ -69,8 +70,9 @@ impl Recorder {
             // Close stdin to signal EOF to ffmpeg
             drop(self.stdin.take());
             
-            // Wait for ffmpeg to finish
+            // Wait for ffmpeg to finish (async, non-blocking)
             let status = child.wait()
+                .await
                 .map_err(|e| format!("Wait error: {e}"))?;
             
             if !status.success() {

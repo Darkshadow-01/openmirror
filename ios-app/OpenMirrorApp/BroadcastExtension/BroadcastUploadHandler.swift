@@ -16,7 +16,7 @@ class BroadcastUploadHandler: RPBroadcastSampleHandler {
     
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
         super.broadcastStarted(withSetupInfo: setupInfo)
-        setupCompressionSession()
+        // ponytail: session created lazily on first frame in resetCompressionSession
         setupDarwinSocket()
     }
     
@@ -60,34 +60,6 @@ class BroadcastUploadHandler: RPBroadcastSampleHandler {
         cleanupCompressionSession()
         lastWidth = width
         lastHeight = height
-        
-        var session: VTCompressionSession?
-        let status = VTCompressionSessionCreate(
-            allocator: nil,
-            width: Int32(width),
-            height: Int32(height),
-            codecType: kCMVideoCodecType_H264,
-            encoderSpecification: nil,
-            imageBufferAttributes: nil,
-            compressedDataAllocator: nil,
-            outputCallback: compressionCallback,
-            refcon: Unmanaged.passUnretained(self).toOpaque(),
-            compressionSessionOut: &session
-        )
-        
-        guard status == noErr, let session = session else {
-            print("Failed to create compression session: \(status)")
-            return
-        }
-        
-        configureSession(session)
-        VTCompressionSessionPrepareToEncodeFrames(session)
-        self.compressionSession = session
-    }
-    
-    private func setupCompressionSession() {
-        let width = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
-        let height = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
         
         var session: VTCompressionSession?
         let status = VTCompressionSessionCreate(

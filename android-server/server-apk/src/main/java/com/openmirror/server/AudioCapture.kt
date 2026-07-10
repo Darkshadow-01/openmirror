@@ -19,6 +19,7 @@ class AudioCapture(
     private var captureThread: Thread? = null
     @Volatile
     private var isCapturing = false
+    private val stopLock = Any()
     
     var onAudioData: ((ByteArray, Int) -> Unit)? = null
     var onCaptureError: ((Exception) -> Unit)? = null
@@ -49,7 +50,10 @@ class AudioCapture(
             
             captureThread = Thread({
                 val buffer = ByteArray(bufferSize)
-                while (isCapturing) {
+                while (true) {
+                    synchronized(stopLock) {
+                        if (!isCapturing) break
+                    }
                     val bytesRead = audioRecord?.read(buffer, 0, buffer.size) ?: -1
                     if (bytesRead > 0) {
                         val data = buffer.copyOf(bytesRead)
@@ -73,7 +77,9 @@ class AudioCapture(
     }
     
     fun stop() {
-        isCapturing = false
+        synchronized(stopLock) {
+            isCapturing = false
+        }
         captureThread?.join(1000)
         captureThread = null
         

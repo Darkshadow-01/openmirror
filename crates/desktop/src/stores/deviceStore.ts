@@ -12,7 +12,7 @@ interface DeviceStore {
   devices: Device[];
   polling: boolean;
   error: string | null;
-  lastUsbDevices: Set<string>;
+  lastUsbDevices: string[];
   setDevices: (devices: Device[]) => void;
   addWifiDevice: (device: WifiDeviceInfo) => void;
   removeWifiDevice: (name: string) => void;
@@ -25,11 +25,11 @@ export const useDeviceStore = create<DeviceStore>((set, get) => ({
   devices: [],
   polling: false,
   error: null,
-  lastUsbDevices: new Set(),
+  lastUsbDevices: [],
   setDevices: (devices) => {
     const state = get();
-    const usbSerials = new Set(devices.map((d) => d.serial));
-    const prevUsb = state.lastUsbDevices;
+    const usbSerials = devices.map((d) => d.serial);
+    const prevUsb = new Set(state.lastUsbDevices);
 
     const merged = devices.map((usbDevice) => {
       const existingWifi = state.devices.find(
@@ -42,11 +42,11 @@ export const useDeviceStore = create<DeviceStore>((set, get) => ({
     });
 
     const wifiOnly = state.devices.filter(
-      (d) => d.transport === "wifi" && !usbSerials.has(d.serial)
+      (d) => d.transport === "wifi" && !usbSerials.includes(d.serial)
     );
 
     // Auto-fallback: detect USB disconnect and check for WiFi availability
-    const disconnectedUsb = [...prevUsb].filter((s) => !usbSerials.has(s));
+    const disconnectedUsb = [...prevUsb].filter((s) => !usbSerials.includes(s));
     if (disconnectedUsb.length > 0) {
       for (const serial of disconnectedUsb) {
         const wifiAvailable = wifiOnly.find((d) => d.serial === serial);

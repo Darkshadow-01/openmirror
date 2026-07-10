@@ -22,13 +22,13 @@ struct EncryptionHandshake {
     }
     
     func encrypt(data: Data, key: SymmetricKey, nonce: Data) throws -> Data {
-        let sealBox = try AES.GCM.seal(data, using: key, nonce: AES.GCM.Nonce(data: nonce))
-        return sealBox.combined!
+        let box = try ChaChaPoly.seal(data, using: key, nonce: ChaChaPoly.Nonce(data: nonce))
+        return box.combined
     }
     
     func decrypt(data: Data, key: SymmetricKey, nonce: Data) throws -> Data {
-        let sealBox = try AES.GCM.SealedBox(combined: data)
-        return try AES.GCM.open(sealBox, using: key, nonce: AES.GCM.Nonce(data: nonce))
+        let box = try ChaChaPoly.SealedBox(combined: data)
+        return try ChaChaPoly.open(box, using: key, nonce: ChaChaPoly.Nonce(data: nonce))
     }
     
     static func computeFingerprint(localKey: Data, remoteKey: Data) -> Data {

@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 /// Pipeline latency measurement for performance profiling
+#[derive(Clone)]
 pub struct LatencyMeasurement {
     pub capture_to_encode: Duration,
     pub encode_to_transport: Duration,
