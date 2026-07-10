@@ -131,7 +131,7 @@
 - [x] Implement audio buffer queue
 
 ### Task: Audio/Video Sync
-- [ ] Align presentation timestamps
+- [x] Align presentation timestamps
 - [x] Implement 20ms audio buffer
 - [ ] Add sync algorithm (video drives, audio follows)
 - [ ] Handle network jitter

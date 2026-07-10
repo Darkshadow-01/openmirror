@@ -2,6 +2,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, SampleFormat, Stream, StreamConfig};
 use opus::{Decoder, Channels};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Desktop audio playback for received audio frames
 pub struct AudioPlayback {
@@ -12,6 +13,10 @@ pub struct AudioPlayback {
     volume: Arc<Mutex<f32>>,
     sample_rate: u32,
     channels: u16,
+    /// Audio clock offset (device_time - local_time)
+    clock_offset: Arc<Mutex<i64>>,
+    /// Last received timestamp (microseconds)
+    last_timestamp: Arc<Mutex<u64>>,
 }
 
 impl AudioPlayback {
@@ -24,6 +29,8 @@ impl AudioPlayback {
             volume: Arc::new(Mutex::new(1.0)),
             sample_rate: 0,
             channels: 0,
+            clock_offset: Arc::new(Mutex::new(0)),
+            last_timestamp: Arc::new(Mutex::new(0)),
         }
     }
     
@@ -84,7 +91,7 @@ impl AudioPlayback {
         Ok(())
     }
     
-    pub fn play_opus_frame(&mut self, data: &[u8]) -> Result<(), String> {
+    pub fn play_opus_frame(&mut self, data: &[u8], timestamp_us: u64) -> Result<(), String> {
         let decoder = self.decoder.as_mut()
             .ok_or("Decoder not initialized")?;
         
@@ -95,6 +102,19 @@ impl AudioPlayback {
             .map_err(|e| format!("Opus decode error: {e}"))?;
         
         pcm_buf.truncate(decoded_frames);
+        
+        // Update clock offset on first frame
+        let mut last_ts = self.last_timestamp.lock().unwrap();
+        if *last_ts == 0 && timestamp_us > 0 {
+            let local_us = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_micros() as u64;
+            let mut offset = self.clock_offset.lock().unwrap();
+            *offset = timestamp_us as i64 - local_us as i64;
+        }
+        *last_ts = timestamp_us;
+        drop(last_ts);
         
         let mut buffer = self.buffer.lock().unwrap();
         buffer.extend_from_slice(&pcm_buf);
