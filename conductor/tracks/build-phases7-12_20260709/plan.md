@@ -278,7 +278,7 @@
 - [ ] Test on all platforms
 
 ### Task: Session Recording
-- [ ] Implement openmirror record CLI command
+- [x] Implement openmirror record CLI command
 - [ ] Add UI toggle for recording
 - [ ] Implement FFmpeg muxer (H.264 MP4)
 - [ ] Use session timestamps for accurate playback

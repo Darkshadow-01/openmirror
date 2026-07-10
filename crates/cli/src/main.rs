@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 mod stream;
+mod record;
 
 #[derive(Parser)]
 #[command(name = "openmirror", version, about = "OpenMirror CLI")]
@@ -201,8 +202,7 @@ async fn main() -> anyhow::Result<()> {
             let serial = resolve_serial(serial).await?;
             let output_path = resolve_record_output(&serial, output, dir)?;
             println!("recording {duration}s from {serial} to {}...", output_path.display());
-            // TODO: Implement record command
-            println!("record command not yet implemented");
+            record::record(&serial, 7100, &output_path, duration)?;
         }
         Command::Stream { serial, port } => {
             let serial = resolve_serial(serial).await?;
