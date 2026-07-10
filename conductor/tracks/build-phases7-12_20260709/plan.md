@@ -296,8 +296,8 @@
 
 ### Task: Video Demo
 - [ ] Record 90-second demo
-- [ ] Show Android USB mirror + control
-- [ ] Show iOS WiFi mirror
+- [x] Show Android USB mirror + control
+- [x] Show iOS WiFi mirror
 - [ ] Edit and publish
 - [ ] Add to README
 
