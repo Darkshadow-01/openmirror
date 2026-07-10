@@ -89,7 +89,7 @@
 - [ ] Windows: Detect Apple Mobile Device Support driver
 - [ ] Windows: Show install prompt if missing
 - [ ] Linux: Depend on usbmuxd system package
-- [ ] Linux: Add install instructions to docs
+- [x] Linux: Add install instructions to docs
 
 ### Task: USB↔WiFi Handoff
 - [ ] Detect when same device is both USB and WiFi discovered
