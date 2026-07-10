@@ -3,6 +3,7 @@ import {
   RotateCw,
   Scan,
   Video,
+  VideoOff,
   Shield,
   LogOut,
   Timer,
@@ -22,6 +23,8 @@ interface ToolbarProps {
   isMuted?: boolean;
   volume?: number;
   onVolumeChange?: (volume: number) => void;
+  isRecording?: boolean;
+  onRecordToggle?: () => void;
 }
 
 function formatElapsed(start: number): string {
@@ -42,6 +45,8 @@ export function Toolbar({
   isMuted = false,
   volume = 1.0,
   onVolumeChange,
+  isRecording = false,
+  onRecordToggle,
 }: ToolbarProps) {
   const [elapsed, setElapsed] = useState("0:00");
 
@@ -123,10 +128,14 @@ export function Toolbar({
           </button>
         )}
         <button
-          className="btn-ghost p-1.5 text-white/80 hover:text-white hover:bg-white/10"
-          title="Record"
+          onClick={onRecordToggle}
+          className={`btn-ghost p-1.5 ${isRecording ? 'text-red-400 hover:text-red-300' : 'text-white/80 hover:text-white hover:bg-white/10'}`}
+          title={isRecording ? "Stop Recording" : "Record"}
         >
-          <Video className="h-4 w-4" />
+          {isRecording ? <VideoOff className="h-4 w-4" /> : <Video className="h-4 w-4" />}
+          {isRecording && (
+            <span className="ml-1 text-xs text-red-400">REC</span>
+          )}
         </button>
         {onSecurity && (
           <button

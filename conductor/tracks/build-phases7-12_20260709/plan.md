@@ -279,7 +279,7 @@
 
 ### Task: Session Recording
 - [x] Implement openmirror record CLI command
-- [ ] Add UI toggle for recording
+- [x] Add UI toggle for recording
 - [ ] Implement FFmpeg muxer (H.264 MP4)
 - [ ] Use session timestamps for accurate playback
 - [x] Add configurable output directory
