@@ -57,9 +57,12 @@ enum Command {
         /// Device serial number
         #[arg(short, long)]
         serial: Option<String>,
-        /// Output file path
-        #[arg(short, long, default_value = "session.mp4")]
-        output: String,
+        /// Output file path (default: openmirror-<device>-<timestamp>.mp4)
+        #[arg(short, long)]
+        output: Option<String>,
+        /// Output directory (default: ~/Videos/OpenMirror)
+        #[arg(short, long)]
+        dir: Option<String>,
         /// Duration in seconds
         #[arg(short, long, default_value = "30")]
         duration: u32,
@@ -194,9 +197,10 @@ async fn main() -> anyhow::Result<()> {
             // TODO: Implement screenshot command
             println!("screenshot command not yet implemented");
         }
-        Command::Record { serial, output, duration } => {
+        Command::Record { serial, output, dir, duration } => {
             let serial = resolve_serial(serial).await?;
-            println!("recording {duration}s from {serial} to {output}...");
+            let output_path = resolve_record_output(&serial, output, dir)?;
+            println!("recording {duration}s from {serial} to {}...", output_path.display());
             // TODO: Implement record command
             println!("record command not yet implemented");
         }
@@ -237,6 +241,30 @@ async fn resolve_serial(serial: Option<String>) -> anyhow::Result<String> {
                 .ok_or_else(|| anyhow::anyhow!("no devices connected"))
         }
     }
+}
+
+fn resolve_record_output(
+    serial: &str,
+    output: Option<String>,
+    dir: Option<String>,
+) -> anyhow::Result<PathBuf> {
+    if let Some(path) = output {
+        return Ok(PathBuf::from(path));
+    }
+
+    let base_dir = if let Some(d) = dir {
+        PathBuf::from(d)
+    } else {
+        dirs::video_dir()
+            .unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")))
+            .join("OpenMirror")
+    };
+
+    std::fs::create_dir_all(&base_dir)?;
+
+    let timestamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let filename = format!("openmirror-{}-{}.mp4", serial, timestamp);
+    Ok(base_dir.join(filename))
 }
 
 #[derive(Serialize)]

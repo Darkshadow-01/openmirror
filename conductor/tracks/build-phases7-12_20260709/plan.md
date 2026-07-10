@@ -282,8 +282,8 @@
 - [ ] Add UI toggle for recording
 - [ ] Implement FFmpeg muxer (H.264 MP4)
 - [ ] Use session timestamps for accurate playback
-- [ ] Add configurable output directory
-- [ ] Implement file naming (openmirror-<device>-<timestamp>.mp4)
+- [x] Add configurable output directory
+- [x] Implement file naming (openmirror-<device>-<timestamp>.mp4)
 - [ ] Add recording indicator in UI
 
 ### Task: Documentation Site
