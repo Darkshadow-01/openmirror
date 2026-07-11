@@ -65,10 +65,12 @@ export default function SessionView() {
       }
     }
     tryConnect();
+    // ponytail: no stop_session in cleanup — backend detects TCP disconnect
+    // naturally. Calling stop_session here caused session churn: cleanup fires,
+    // kills the reader, effect re-runs, starts new session, repeat.
     return () => {
       cancelled = true;
       cancelledRef.current = true;
-      invoke("stop_session", { serial }).catch(() => {});
     };
   }, [serial]);
 

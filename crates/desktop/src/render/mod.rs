@@ -146,7 +146,7 @@ impl Renderer {
         }
 
         // Emit metrics every 30 frames
-        if frame_count % 30 == 0 {
+        if frame_count.is_multiple_of(30) {
             let _ = self.app_handle.emit(
                 "render:metrics",
                 serde_json::json!({
@@ -191,6 +191,19 @@ impl Renderer {
                 "jpeg": b64,
             }),
         );
+
+        let fc = self
+            .frame_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if fc < 5 || fc.is_multiple_of(60) {
+            tracing::info!(
+                "[diag] render_frame #{fc} {}x{} jpeg={}B encode={}us",
+                frame.width,
+                frame.height,
+                jpeg_bytes.len(),
+                encode_us,
+            );
+        }
 
         // Emit metrics
         let now_ms = std::time::UNIX_EPOCH

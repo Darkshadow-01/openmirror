@@ -110,7 +110,7 @@ impl KeyPair {
         let secret = StaticSecret::random_from_rng(OsRng);
         let public = DalekPublicKey::from(&secret);
         KeyPair {
-            private: PrivateKey(secret.to_bytes().into()),
+            private: PrivateKey(secret.to_bytes()),
             public: PublicKey(*public.as_bytes()),
         }
     }

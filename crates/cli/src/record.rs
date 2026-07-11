@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-pub fn record(serial: &str, port: u16, output: &Path, duration_secs: u32) -> anyhow::Result<()> {
+pub fn record(_serial: &str, port: u16, output: &Path, duration_secs: u32) -> anyhow::Result<()> {
     let mut child = Command::new("ffmpeg")
         .args([
             "-y", // Overwrite output

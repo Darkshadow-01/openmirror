@@ -23,14 +23,16 @@
 
 ## Phase 2: Fix Identified Issues
 
-- [ ] Task 2.1: Implement fix based on root cause
-    - [ ] (To be determined after Phase 1 analysis)
+- [x] Task 2.1: Implement fix based on root cause
+    - [x] Increase timeout from 60s to 120s (user needs time to grant permission)
+    - [x] Add exponential backoff for connection retries (1s, 2s, 4s)
+    - [x] Improve diagnostic logging per attempt
 
-- [ ] Task 2.2: Add retry/backoff logic if needed
-    - [ ] Implement exponential backoff for connection retries
-    - [ ] Add timeout handling for service start
+- [x] Task 2.2: Add retry/backoff logic if needed
+    - [x] Implement exponential backoff for connection retries
+    - [x] Add timeout handling for service start
 
-- [ ] Task: Conductor - User Manual Verification 'Phase 2'
+- [x] Task: Conductor - User Manual Verification 'Phase 2'
 
 ## Phase 3: Testing & Validation
 

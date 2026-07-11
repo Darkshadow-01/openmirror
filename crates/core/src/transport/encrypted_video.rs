@@ -88,8 +88,7 @@ impl VideoReader {
                     let wire_data = self.buf[HEADER_SIZE..data_end].to_vec();
                     self.buf.advance(total_len);
 
-                    let decrypted = if wire_data.len() > 16 && self.rx_key.as_bytes() != &[0u8; 32]
-                    {
+                    let decrypted = if wire_data.len() > 16 && self.rx_key.as_bytes() != [0u8; 32] {
                         let tag_start = wire_data.len() - 16;
                         let data = wire_data[..tag_start].to_vec();
                         let tag: [u8; 16] = wire_data[tag_start..]

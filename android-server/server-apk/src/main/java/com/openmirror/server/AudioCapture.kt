@@ -50,10 +50,7 @@ class AudioCapture(
             
             captureThread = Thread({
                 val buffer = ByteArray(bufferSize)
-                while (true) {
-                    synchronized(stopLock) {
-                        if (!isCapturing) break
-                    }
+                while (isCapturing) {
                     val bytesRead = audioRecord?.read(buffer, 0, buffer.size) ?: -1
                     if (bytesRead > 0) {
                         val data = buffer.copyOf(bytesRead)

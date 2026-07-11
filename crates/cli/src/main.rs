@@ -209,7 +209,7 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        Command::Screenshot { serial, output } => {
+        Command::Screenshot { serial, output: _ } => {
             let serial = resolve_serial(serial).await?;
             println!("capturing screenshot from {serial}...");
             // TODO: Implement screenshot command

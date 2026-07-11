@@ -25,6 +25,16 @@ class PermissionActivity : ComponentActivity() {
             val intent = Intent(this, MirrorService::class.java).apply {
                 putExtra(MirrorService.EXTRA_RESULT_CODE, result.resultCode)
                 putExtra(MirrorService.EXTRA_RESULT_DATA, result.data)
+                // ponytail: pass display metrics from Activity context —
+                // getRealMetrics in a Service can return wrong values on newer Android
+                val wm = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
+                val m = android.util.DisplayMetrics()
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay.getRealMetrics(m)
+                putExtra(MirrorService.EXTRA_WIDTH, m.widthPixels)
+                putExtra(MirrorService.EXTRA_HEIGHT, m.heightPixels)
+                putExtra(MirrorService.EXTRA_DENSITY, m.densityDpi)
+                Log.i(TAG, "display metrics from Activity: ${m.widthPixels}x${m.heightPixels} dpi=${m.densityDpi}")
             }
             try {
                 startForegroundService(intent)

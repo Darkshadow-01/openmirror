@@ -41,7 +41,7 @@ class OpusEncoder(
             Thread({
                 val bufferInfo = android.media.MediaCodec.BufferInfo()
                 while (isEncoding) {
-                    val outputIndex = encoder?.dequeueOutput(bufferInfo, 10000) ?: -1
+                    val outputIndex = encoder?.dequeueOutputBuffer(bufferInfo, 10000) ?: -1
                     when {
                         outputIndex >= 0 -> {
                             val outputBuffer = encoder?.getOutputBuffer(outputIndex)

@@ -18,8 +18,6 @@ enum MessageType {
     Listen = 3,
     DeviceAdd = 4,
     DeviceRemove = 5,
-    PlistRequest = 8,
-    PlistResponse = 9,
 }
 
 /// usbmuxd device info
@@ -407,6 +405,12 @@ impl UsbmuxdClient {
     /// Store a pair record for a device
     pub fn store_pair_record(&mut self, device_id: u32, record: Vec<u8>) {
         self.pair_records.insert(device_id, record);
+    }
+}
+
+impl Default for UsbmuxdClient {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

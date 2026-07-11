@@ -16,6 +16,12 @@ pub struct BitrateEstimator {
     current_bitrate: u32,
 }
 
+impl Default for BitrateEstimator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl BitrateEstimator {
     pub fn new() -> Self {
         Self {

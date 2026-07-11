@@ -21,6 +21,12 @@ pub struct LatencyProfiler {
     measurements: Vec<LatencyMeasurement>,
 }
 
+impl Default for LatencyProfiler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl LatencyProfiler {
     pub fn new() -> Self {
         Self {
@@ -188,7 +194,7 @@ impl LatencyProfiler {
             ("decrypt_to_decode".into(), avg_decrypt_to_decode),
             ("decode_to_render".into(), avg_decode_to_render),
         ];
-        sources.sort_by(|a, b| b.1.cmp(&a.1));
+        sources.sort_by_key(|a| std::cmp::Reverse(a.1));
         let top_3: Vec<_> = sources.into_iter().take(3).collect();
 
         ProfilingReport {

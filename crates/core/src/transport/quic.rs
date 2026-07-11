@@ -17,7 +17,6 @@ pub struct QuicTransport {
     video_recv: Mutex<RecvStream>,
     control_send: Mutex<SendStream>,
     heartbeat_send: Mutex<SendStream>,
-    heartbeat_recv: Mutex<RecvStream>,
     connected: bool,
 }
 
@@ -50,7 +49,7 @@ impl QuicTransport {
             .await
             .map_err(|e| TransportError::Connection(format!("open control stream: {e}")))?;
 
-        let (heartbeat_send, heartbeat_recv) = connection
+        let (heartbeat_send, _heartbeat_recv) = connection
             .open_bi()
             .await
             .map_err(|e| TransportError::Connection(format!("open heartbeat stream: {e}")))?;
@@ -62,7 +61,6 @@ impl QuicTransport {
             video_recv: Mutex::new(video_recv),
             control_send: Mutex::new(control_send),
             heartbeat_send: Mutex::new(heartbeat_send),
-            heartbeat_recv: Mutex::new(heartbeat_recv),
             connected: true,
         })
     }
@@ -147,7 +145,7 @@ fn make_client_endpoint(server_name: &str) -> Result<Endpoint, TransportError> {
 
     // ponytail: realtime tuning - quinn 0.11 handles congestion control internally.
     // Pacing and initial window are managed by the default controller.
-    let mut transport_cfg = quinn::TransportConfig::default();
+    let transport_cfg = quinn::TransportConfig::default();
     client_cfg.transport_config(Arc::new(transport_cfg));
 
     let mut endpoint = Endpoint::client("0.0.0.0:0".parse().unwrap())
@@ -167,7 +165,7 @@ pub fn generate_self_signed_cert(
         .self_signed(&key_pair)
         .map_err(|e| TransportError::Connection(format!("self signed: {e}")))?;
 
-    let cert_der = CertificateDer::from(cert.der().clone());
+    let cert_der = cert.der().clone();
     let key_der = PrivatePkcs8KeyDer::from(key_pair.serialize_der());
 
     Ok((cert_der, key_der))

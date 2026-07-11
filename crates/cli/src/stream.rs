@@ -7,7 +7,7 @@ use openmirror_core::transport::raw_video::RawVideoStream;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-pub fn start(serial: &str, port: u16) -> anyhow::Result<()> {
+pub fn start(_serial: &str, port: u16) -> anyhow::Result<()> {
     let mut child = Command::new("ffplay")
         .args(["-framerate", "60", "-infbuf", "-"])
         .stdin(Stdio::piped())

@@ -4,11 +4,9 @@ import android.app.Application
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.projection.MediaProjection
-import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.Looper
-import android.util.DisplayMetrics
-import android.view.WindowManager
+import android.util.Log
 import android.view.Surface
 
 /**
@@ -19,17 +17,14 @@ class ScreenCapture(
     private val app: Application,
     private val mediaProjection: MediaProjection,
     private val encoder: H264Encoder,
+    private val width: Int,
+    private val height: Int,
+    private val densityDpi: Int,
 ) {
     private var virtualDisplay: VirtualDisplay? = null
 
     fun start() {
-        val wm = app.getSystemService(Application.WINDOW_SERVICE) as WindowManager
-        val metrics = DisplayMetrics()
-        wm.defaultDisplay.getRealMetrics(metrics)
-        val densityDpi = metrics.densityDpi
-        val width = metrics.widthPixels
-        val height = metrics.heightPixels
-
+        Log.i(TAG, "VirtualDisplay: ${width}x${height} dpi=$densityDpi")
         virtualDisplay = mediaProjection.createVirtualDisplay(
             "OpenMirrorCapture",
             width, height, densityDpi,
@@ -43,5 +38,9 @@ class ScreenCapture(
     fun stop() {
         virtualDisplay?.release()
         virtualDisplay = null
+    }
+
+    companion object {
+        private const val TAG = "OpenMirrorCapture"
     }
 }

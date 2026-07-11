@@ -46,17 +46,16 @@ class MirrorService : Service() {
         val mediaProjection = mpm.getMediaProjection(resultCode, data)
         Log.i(TAG, "onStartCommand: mediaProjection=${mediaProjection != null}")
 
-        // Use getRealMetrics to capture full screen including status/nav bars
-        val wm = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
-        val metrics = android.util.DisplayMetrics()
-        wm.defaultDisplay.getRealMetrics(metrics)
-        val width = metrics.widthPixels
-        val height = metrics.heightPixels
-        Log.i(TAG, "onStartCommand: display ${width}x${height} (real metrics)")
+        // Use display metrics passed from PermissionActivity (Activity context)
+        // instead of getRealMetrics in Service context (unreliable on newer Android)
+        val width = intent.getIntExtra(EXTRA_WIDTH, 1080)
+        val height = intent.getIntExtra(EXTRA_HEIGHT, 2400)
+        val densityDpi = intent.getIntExtra(EXTRA_DENSITY, 320)
+        Log.i(TAG, "onStartCommand: display ${width}x${height} dpi=$densityDpi (from Activity)")
 
         val enc = H264Encoder(width, height)
         val sock = SocketServer(port = 7100)
-        val cap = ScreenCapture(application as Application, mediaProjection, enc)
+        val cap = ScreenCapture(application as Application, mediaProjection, enc, width, height, densityDpi)
 
         enc.onEncodedFrame = { seq, ts, w, h, keyframe, data ->
             Log.d(TAG, "onEncodedFrame: seq=$seq, ts=$ts, ${w}x${h}, keyframe=$keyframe, size=${data.size}")
@@ -126,5 +125,8 @@ class MirrorService : Service() {
         private const val NOTIFICATION_ID = 1
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
+        const val EXTRA_WIDTH = "display_width"
+        const val EXTRA_HEIGHT = "display_height"
+        const val EXTRA_DENSITY = "display_density"
     }
 }

@@ -53,7 +53,6 @@ impl FfmpegDecoder {
         decoder.set_threading(ffmpeg_next::threading::Config {
             kind: ffmpeg_next::threading::Type::Frame,
             count: 1,
-            ..Default::default()
         });
 
         Ok(Self {
@@ -103,14 +102,14 @@ impl FfmpegDecoder {
         let uv_size = (width * height / 2) as usize;
         let mut nv12_data = Vec::with_capacity(y_size + uv_size);
 
-        let y_stride = nv12_frame.stride(0) as usize;
+        let y_stride = nv12_frame.stride(0);
         let y_data = nv12_frame.data(0);
         for row in 0..height as usize {
             let src = &y_data[row * y_stride..row * y_stride + width as usize];
             nv12_data.extend_from_slice(src);
         }
 
-        let uv_stride = nv12_frame.stride(1) as usize;
+        let uv_stride = nv12_frame.stride(1);
         let uv_data = nv12_frame.data(1);
         for row in 0..(height as usize / 2) {
             let src = &uv_data[row * uv_stride..row * uv_stride + width as usize];

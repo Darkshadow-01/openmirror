@@ -273,7 +273,8 @@ pub async fn start_raw_session(
         tracing::warn!("[diag] start_raw_session: already active, returning early");
         return Ok(());
     }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    // ponytail: 120s deadline — user may need time to grant permission on phone
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     let mut attempt = 0;
     let mut r: Arc<Renderer>;
     let session_id = uuid::Uuid::new_v4().to_string();
@@ -300,10 +301,12 @@ pub async fn start_raw_session(
                     if tokio::time::Instant::now() >= deadline {
                         release_guard!();
                         return Err(format!(
-                            "timed out waiting for video stream (60s), last error: {e}"
+                            "timed out waiting for video stream (120s), last error: {e}"
                         ));
                     }
-                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    // ponytail: exponential backoff — 1s, 2s, 4s, capped at 4s
+                    let backoff_secs = std::cmp::min(2u64.pow((attempt - 1) as u32 / 2), 4);
+                    tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
                     continue;
                 }
             };
@@ -331,21 +334,22 @@ pub async fn start_raw_session(
                 tauri::async_runtime::spawn(async move {
                     let _keep_writer = _keep_writer_alive; // move into task to keep alive
                     tracing::info!("[diag] reader task started");
+                    let mut frame_count: u64 = 0;
                     loop {
-                        let arrival_ms = std::time::UNIX_EPOCH
+                        let _arrival_ms = std::time::UNIX_EPOCH
                             .elapsed()
                             .unwrap_or_default()
                             .as_millis() as u64;
                         match reader.read_frame().await {
                             Ok((seq, ts, width, height, _is_keyframe, data)) => {
-                                let capture_ms = ts / 1000;
-                                let capture_to_arrival_ms = arrival_ms.saturating_sub(capture_ms);
-                                tracing::trace!(
-                                    "[diag] frame seq={} ts={} capture_to_arrival={}ms",
-                                    seq,
-                                    ts,
-                                    capture_to_arrival_ms
-                                );
+                                frame_count += 1;
+                                if frame_count <= 5 || frame_count.is_multiple_of(60) {
+                                    tracing::info!(
+                                        "[diag] reader frame #{frame_count} seq={seq} size={} len={}",
+                                        data.len(),
+                                        width * height
+                                    );
+                                }
                                 if let Err(e) = r.feed_nal(&data, width, height, ts) {
                                     tracing::error!("[diag] feed_nal error: {e}");
                                 }
@@ -356,7 +360,7 @@ pub async fn start_raw_session(
                             }
                         }
                     }
-                    tracing::warn!("[diag] reader task ended");
+                    tracing::warn!("[diag] reader task ended after {frame_count} frames");
                     release_guard!();
                 });
                 return Ok(());

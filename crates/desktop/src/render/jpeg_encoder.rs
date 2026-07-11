@@ -51,7 +51,7 @@ impl JpegEncoder {
 
         let y_size = (width * height) as usize;
 
-        let y_stride = nv12_frame.stride(0) as usize;
+        let y_stride = nv12_frame.stride(0);
         let y_data = nv12_frame.data_mut(0);
         for row in 0..height as usize {
             let src_start = row * width as usize;
@@ -63,7 +63,7 @@ impl JpegEncoder {
             }
         }
 
-        let uv_stride = nv12_frame.stride(1) as usize;
+        let uv_stride = nv12_frame.stride(1);
         let uv_data = nv12_frame.data_mut(1);
         for row in 0..height as usize / 2 {
             let src_start = y_size + row * width as usize;
