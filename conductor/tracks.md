@@ -9,7 +9,6 @@ This file tracks all major tracks for the project. Each track has its own detail
 | Track | Status | Started |
 |-------|--------|---------|
 | [build-phase6_20260708](./tracks/build-phase6_20260708/index.md) | ✅ Complete | 2026-07-08 |
-| [fix-usb-connection_20260708](./tracks/fix-usb-connection_20260708/index.md) | 🔄 In Progress | 2026-07-08 |
 | [validation-checklist_20260712](./tracks/validation-checklist_20260712/index.md) | ✅ Complete | 2026-07-12 |
 
 ---
@@ -18,6 +17,7 @@ This file tracks all major tracks for the project. Each track has its own detail
 
 | Track | Completed |
 |-------|-----------|
+| [fix-usb-connection_20260708](./archive/fix-usb-connection_20260708/index.md) | 2026-07-08 |
 | [cleanup_20260711](./archive/cleanup_20260711/index.md) | 2026-07-11 |
 | [build-phases7-12_20260709](./archive/build-phases7-12_20260709/index.md) | 2026-07-10 |
 | [foundation-crypto-protocol_20260708](./archive/foundation-crypto-protocol_20260708/index.md) | 2026-07-08 |
