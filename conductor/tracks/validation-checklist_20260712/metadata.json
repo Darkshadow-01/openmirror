@@ -1,0 +1,8 @@
+{
+  "track_id": "validation-checklist_20260712",
+  "type": "chore",
+  "status": "new",
+  "created_at": "2026-07-12T00:00:00Z",
+  "updated_at": "2026-07-12T00:00:00Z",
+  "description": "Generate a complete validation checklist for the OpenMirror app covering Android, iOS, and Desktop features to verify implementation status against PRD/TRD."
+}
