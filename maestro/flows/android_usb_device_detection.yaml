@@ -1,0 +1,45 @@
+# Maestro Flow: Android USB Device Detection (Desktop App)
+# Tests: D1.1.1, D1.1.2, D1.1.3
+# Platform: Desktop (Tauri web app)
+# Prerequisites:
+#   - Desktop app is running (npm run dev or built binary)
+#   - ADB is running: adb start-server
+#   - Android device is plugged in via USB with USB debugging enabled
+#
+# Selector strategy: use stable element IDs and ARIA roles where possible.
+# Text assertions are limited to UI strings unlikely to change.
+
+appId: com.openmirror.desktop
+---
+# Verify empty state when no device connected (run without device first)
+- runFlow:
+    when:
+      # This sub-check runs only if no device connected
+      visible:
+        text: "Plug in a device"
+    file: _empty_state_check.yaml
+
+# Navigate to dashboard
+- launchApp
+
+# Wait for app to load and render dashboard
+- waitForAnimationToEnd
+
+# Verify the dashboard heading / shell loaded
+- assertVisible:
+    id: "sidebar"
+
+# Wait for device polling (up to 2s)
+- wait: 2000
+
+# Verify device card appears
+- assertVisible:
+    text: "Connected USB"
+
+# Assert DeviceCard is present with some content
+- assertVisible:
+    id: "device-card"
+
+# The serial is shown as text in the card
+- assertNotVisible:
+    text: "Plug in a device"

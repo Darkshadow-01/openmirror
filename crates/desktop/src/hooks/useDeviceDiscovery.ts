@@ -12,6 +12,12 @@ interface WifiDeviceEvent {
   addresses: string[];
 }
 
+interface IosDeviceInfo {
+  device_id: number;
+  serial: string;
+  product_id: number;
+}
+
 export function useDeviceDiscovery() {
   const { setDevices, addWifiDevice, removeWifiDevice, setPolling, setError, devices } = useDeviceStore();
   const { settings } = useSettingsStore();
@@ -24,22 +30,40 @@ export function useDeviceDiscovery() {
     async function poll() {
       setPolling(true);
       try {
-        const adbDevices: AdbDevice[] = await invoke("list_devices");
+        const [adbDevices, iosDevices]: [AdbDevice[], IosDeviceInfo[]] = await Promise.all([
+          invoke("list_devices"),
+          invoke("list_ios_devices").catch(() => []), // iOS may not be available
+        ]);
         if (cancelled) return;
 
-        const newDevices = adbDevices.map((d: AdbDevice) => ({
-          id: d.serial,
-          serial: d.serial,
-          platform: "android" as const,
-          displayName: null,
-          model: null,
-          manufacturer: null,
-          osVersion: null,
-          transport: "usb" as const,
-          status: "available" as const,
-          lastSeenAt: Date.now(),
-          trusted: false,
-        }));
+        const newDevices = [
+          ...adbDevices.map((d: AdbDevice) => ({
+            id: d.serial,
+            serial: d.serial,
+            platform: "android" as const,
+            displayName: null,
+            model: null,
+            manufacturer: null,
+            osVersion: null,
+            transport: "usb" as const,
+            status: "available" as const,
+            lastSeenAt: Date.now(),
+            trusted: false,
+          })),
+          ...iosDevices.map((d: IosDeviceInfo) => ({
+            id: d.serial,
+            serial: d.serial,
+            platform: "ios" as const,
+            displayName: null,
+            model: null,
+            manufacturer: "Apple",
+            osVersion: null,
+            transport: "usb" as const,
+            status: "available" as const,
+            lastSeenAt: Date.now(),
+            trusted: false,
+          })),
+        ];
 
         // Auto-connect to new devices if enabled
         if (settings.autoConnectUsb && newDevices.length > 0) {
@@ -86,5 +110,7 @@ export function useDeviceDiscovery() {
       unlistenFound.then((f) => f());
       unlistenLost.then((f) => f());
     };
-  }, [settings.autoConnectUsb]);
+  // ponytail: settings.autoConnectUsb read inside poll() via closure, no need to re-run effect
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 }

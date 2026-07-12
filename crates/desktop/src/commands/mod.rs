@@ -82,6 +82,30 @@ pub async fn list_devices() -> Result<Vec<DeviceInfo>, String> {
         .collect())
 }
 
+#[derive(Serialize, Type)]
+pub struct IosDeviceInfo {
+    pub device_id: u32,
+    pub serial: String,
+    pub product_id: u32,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_ios_devices() -> Result<Vec<IosDeviceInfo>, String> {
+    use openmirror_core::transport::usbmuxd::UsbmuxdClient;
+    
+    let mut client = UsbmuxdClient::new();
+    let devices = client.list_devices().await.map_err(|e| e.to_string())?;
+    Ok(devices
+        .into_iter()
+        .map(|d| IosDeviceInfo {
+            device_id: d.device_id,
+            serial: d.serial,
+            product_id: d.product_id,
+        })
+        .collect())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn deploy_and_launch(serial: String, port: u16) -> Result<String, String> {

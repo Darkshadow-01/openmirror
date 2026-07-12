@@ -1,8 +1,0 @@
-{
-  "track_id": "cleanup_20260711",
-  "type": "chore",
-  "status": "new",
-  "created_at": "2026-07-11T14:33:13Z",
-  "updated_at": "2026-07-11T14:33:13Z",
-  "description": "maintain a clean codebase with minimal lines of code without losing any functionality"
-}

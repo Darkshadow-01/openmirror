@@ -1,8 +1,7 @@
 import SwiftUI
 
 struct StatusView: View {
-    @State private var isConnected = false
-    @State private var fingerprint: String = ""
+    @EnvironmentObject var connectionState: ConnectionState
     @State private var bytesSent: UInt64 = 0
     @State private var connectionType: String = "WiFi"
     @State private var showHelp = false
@@ -16,9 +15,9 @@ struct StatusView: View {
                         Spacer()
                         HStack {
                             Circle()
-                                .fill(isConnected ? Color.green : Color.red)
+                                .fill(connectionState.isConnected ? Color.green : Color.red)
                                 .frame(width: 8, height: 8)
-                            Text(isConnected ? "Connected" : "Disconnected")
+                            Text(connectionState.isConnected ? "Connected" : "Disconnected")
                         }
                     }
                     
@@ -33,7 +32,7 @@ struct StatusView: View {
                     HStack {
                         Text("Fingerprint")
                         Spacer()
-                        Text(fingerprint.isEmpty ? "Not connected" : fingerprint)
+                        Text(connectionState.fingerprint.isEmpty ? "Not connected" : connectionState.fingerprint)
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
@@ -73,9 +72,8 @@ struct StatusView: View {
     }
     
     private func disconnect() {
-        isConnected = false
+        connectionState.stop()
         bytesSent = 0
-        fingerprint = ""
     }
 }
 

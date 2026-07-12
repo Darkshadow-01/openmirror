@@ -90,6 +90,7 @@ impl Recorder {
         }
     }
     
+    #[allow(dead_code)]
     pub fn is_recording(&self) -> bool {
         self.stdin.is_some()
     }

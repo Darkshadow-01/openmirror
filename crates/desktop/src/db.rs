@@ -37,6 +37,7 @@ impl Database {
         base.join("openmirror.db")
     }
     
+    #[allow(dead_code)] // ponytail: wire into session lifecycle when needed
     pub async fn insert_device(
         &self,
         serial: &str,
@@ -62,6 +63,7 @@ impl Database {
         Ok(())
     }
     
+    #[allow(dead_code)] // ponytail: wire into session lifecycle when needed
     pub async fn insert_session(
         &self,
         device_serial: &str,
@@ -80,6 +82,7 @@ impl Database {
         Ok(result.last_insert_rowid())
     }
     
+    #[allow(dead_code)] // ponytail: wire into session lifecycle when needed
     pub async fn update_session_end(
         &self,
         session_id: i64,

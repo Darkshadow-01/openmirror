@@ -1,9 +1,12 @@
+mod audio;
 mod commands;
 mod controls;
 mod db;
 mod recording;
 mod render;
 mod tray;
+#[cfg(feature = "grpc")]
+mod grpc;
 
 use std::sync::Arc;
 
@@ -35,6 +38,7 @@ pub fn run() {
 
     let builder = Builder::<tauri::Wry>::new().commands(collect_commands![
         list_devices,
+        list_ios_devices,
         deploy_and_launch,
         forward_port,
         get_app_info,
@@ -92,6 +96,19 @@ pub fn run() {
                     }
                 }
             });
+
+            // Start gRPC server if feature is enabled
+            #[cfg(feature = "grpc")]
+            {
+                let grpc_port = 50051;
+                tauri::async_runtime::spawn(async move {
+                    tracing::info!("[grpc] starting gRPC server on port {grpc_port}");
+                    if let Err(e) = crate::grpc::run_server(grpc_port).await {
+                        tracing::error!("[grpc] gRPC server error: {e}");
+                    }
+                });
+            }
+
             Ok(())
         })
         .invoke_handler(builder.invoke_handler())

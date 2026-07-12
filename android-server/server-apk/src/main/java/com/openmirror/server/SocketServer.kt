@@ -10,6 +10,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.spec.X509EncodedKeySpec
 import java.util.concurrent.LinkedBlockingQueue
@@ -30,6 +31,7 @@ class SocketServer(private val port: Int = 7100) {
     @Volatile private var awaitingKeyframe = false
     @Volatile private var sessionKey: ByteArray? = null
     @Volatile private var controlKey: ByteArray? = null
+    @Volatile private var lastControlSeq: Long = -1
 
     fun start() {
         running.set(true)
@@ -66,16 +68,18 @@ class SocketServer(private val port: Int = 7100) {
                     awaitingKeyframe = true
                     sessionKey = null
                     controlKey = null
+                    lastControlSeq = -1
                     Log.i(TAG, "Client connected: ${socket.remoteSocketAddress}")
 
-                    if (!performHandshake(socket)) {
+                    val sas = performHandshake(socket)
+                    if (sas == null) {
                         Log.e(TAG, "Handshake failed, closing")
                         socket.close()
                         clientSocket = null
                         continue
                     }
 
-                    onConnected?.invoke()
+                    onConnected?.invoke(sas)
                     handleClientInput(socket)
                     Log.i(TAG, "Client handler exiting")
                 } catch (e: IOException) {
@@ -155,6 +159,13 @@ class SocketServer(private val port: Int = 7100) {
             // seq is at offset 4, stream_id at offset 12
             val seq = ByteBuffer.wrap(frameData, 4, 8).order(ByteOrder.LITTLE_ENDIAN).long
 
+            // Replay protection: reject duplicate or out-of-order sequence numbers
+            if (seq <= lastControlSeq) {
+                Log.w(TAG, "Replay attack detected: seq=$seq <= lastSeq=$lastControlSeq")
+                return
+            }
+            lastControlSeq = seq
+
             // ciphertext_len at offset 16
             if (frameData.size < 20) return
             val cipherLen = ByteBuffer.wrap(frameData, 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
@@ -232,10 +243,10 @@ class SocketServer(private val port: Int = 7100) {
         return true
     }
 
-    private fun performHandshake(socket: Socket): Boolean {
+    private fun performHandshake(socket: Socket): String? {
         if (Build.VERSION.SDK_INT < 28) {
             Log.w(TAG, "X25519 requires API 28+")
-            return false
+            return null
         }
 
         try {
@@ -247,7 +258,7 @@ class SocketServer(private val port: Int = 7100) {
             val peerLen = ByteBuffer.wrap(lenBuf).order(ByteOrder.LITTLE_ENDIAN).int
             if (peerLen != 32) {
                 Log.e(TAG, "Unexpected pubkey len: $peerLen")
-                return false
+                return null
             }
             val peerRawPubKey = readExact(input, peerLen)
 
@@ -284,18 +295,30 @@ class SocketServer(private val port: Int = 7100) {
             )
             controlKey = d2s
 
-            // Extract raw public key from our JCA public key
+            // Compute SAS fingerprint (order-independent: sort keys lexicographically)
             val rawPub = x509DerToRawX25519(kp.public.encoded)
+            val (key1, key2) = if (rawPub.contentEquals(peerRawPubKey)) {
+                Pair(rawPub, rawPub)
+            } else if (rawPub.toList() < peerRawPubKey.toList()) {
+                Pair(rawPub, peerRawPubKey)
+            } else {
+                Pair(peerRawPubKey, rawPub)
+            }
+            val combined = key1 + key2
+            val digest = MessageDigest.getInstance("SHA-256").digest(combined)
+            val sas = digest.take(6).joinToString("") { "%02x".format(it) }
+
+            // Send our public key back
             val respLen = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(32).array()
             output.write(respLen)
             output.write(rawPub)
             output.flush()
 
-            Log.i(TAG, "Handshake complete (with control key)")
-            return true
+            Log.i(TAG, "Handshake complete (with control key), SAS: $sas")
+            return sas
         } catch (e: Exception) {
             Log.e(TAG, "Handshake error: ${e.message}", e)
-            return false
+            return null
         }
     }
 
@@ -452,7 +475,7 @@ class SocketServer(private val port: Int = 7100) {
         }
     }
 
-    var onConnected: (() -> Unit)? = null
+    var onConnected: ((String) -> Unit)? = null
     var onDisconnected: (() -> Unit)? = null
     var onError: ((IOException) -> Unit)? = null
 

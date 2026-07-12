@@ -19,6 +19,7 @@ class MirrorService : Service() {
     private var encoder: H264Encoder? = null
     private var capture: ScreenCapture? = null
     private var socket: SocketServer? = null
+    private var sasFingerprint: String? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -68,8 +69,10 @@ class MirrorService : Service() {
             Log.e(TAG, "socket error", e)
             stopSelf()
         }
-        sock.onConnected = {
+        sock.onConnected = { fingerprint ->
             Log.i(TAG, "desktop connected, requesting keyframe")
+            sasFingerprint = fingerprint
+            updateNotificationWithSAS(fingerprint)
             enc.requestKeyFrame()
         }
         sock.onDisconnected = {
@@ -117,6 +120,17 @@ class MirrorService : Service() {
             .setSmallIcon(android.R.drawable.ic_menu_share)
             .setOngoing(true)
             .build()
+    }
+    
+    private fun updateNotificationWithSAS(fingerprint: String?) {
+        val nm = getSystemService(NotificationManager::class.java)
+        val notification = Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle("OpenMirror - Encrypted")
+            .setContentText("SAS: ${fingerprint ?: "Verifying..."}")
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setOngoing(true)
+            .build()
+        nm.notify(NOTIFICATION_ID, notification)
     }
 
     companion object {

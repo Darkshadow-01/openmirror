@@ -114,14 +114,6 @@ object InputInjector {
             val x = 540f
             val y = 1200f
 
-            val event = MotionEvent.obtain(
-                now, // downTime
-                now, // eventTime
-                MotionEvent.ACTION_SCROLL,
-                x, y,
-                0 // metaState
-            )
-
             // Set scroll axes using PointerCoords
             val coords = MotionEvent.PointerCoords().apply {
                 this.x = x

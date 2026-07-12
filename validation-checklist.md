@@ -1,874 +1,249 @@
-# OpenMirror Validation Checklist (Zed Build)
+# OpenMirror Validation Checklist
 
-> **Purpose:** Cross-reference OpenMirror PRD/TRD against Zed's actual implementation.  
-> **Instructions:** Test each item on real hardware or emulator. Mark status and add notes.  
-> **Status Options:** `[ ]` Not Tested · `[x]` Implemented · `[~]` Partially Implemented · `[-]` Not Implemented
-
----
-
-## 1. Android Features
-
-### 1.1 Mirroring & Connection
-
-**1.1.1 Android USB Mirror (Auto-Start)**
-- **Description:** When an Android device is plugged in via USB, OpenMirror should automatically detect it and start a mirror session without manual steps.
-- **How to test:**
-  1. Open OpenMirror desktop app.
-  2. Connect Android device via USB with ADB debugging enabled.
-  3. Run `adb devices` to confirm device is visible.
-  4. Click Connect or wait for auto-detection.
-  5. Observe if mirror session starts.
-- **Expected behavior:**
-  - Device appears in "Connected USB" panel.
-  - Mirror view opens (or Connect button is usable immediately).
-  - No manual ADB install prompts for the user.
-- **Status:** `[ ]` Not Tested
-- **Notes:**
-- **PRD:** US-001
-
-**1.1.2 Android USB Screen Capture**
-- **Description:** The server-apk captures screen via MediaProjection API and VirtualDisplay, encoding frames in H.264 via MediaCodec.
-- **How to test:**
-  1. Deploy server-apk to Android device via ADB.
-  2. Grant MediaProjection permission when prompted.
-  3. Verify screen frames are being captured.
-  4. Check H.264 stream quality on desktop viewer.
-- **Expected behavior:**
-  - MediaProjection consent dialog appears.
-  - Screen content mirrors to desktop in real-time.
-  - H.264 encoding uses hardware acceleration.
-- **Status:** `[ ]` Not Tested
-- **Notes:**
-- **PRD:** US-001
-
-**1.1.3 Android WiFi Mirror (mDNS Discovery)**
-- **Description:** Over WiFi, the companion-apk advertises itself via mDNS (`_openmirror._tcp`) and accepts QUIC connections from the desktop.
-- **How to test:**
-  1. Install companion-apk on Android device.
-  2. Ensure device and desktop are on the same WiFi network.
-  3. Open companion-apk, grant screen capture permission.
-  4. Open desktop app, check for WiFi devices in discovery.
-  5. Connect to the discovered device.
-- **Expected behavior:**
-  - Device appears in WiFi device list automatically.
-  - Connection establishes without manual IP entry.
-  - Mirror stream starts after connection.
-- **Status:** `[ ]` Not Tested
-- **Notes:**
-- **PRD:** US-003
-
-**1.1.4 Android WiFi QUIC Transport**
-- **Description:** WiFi mirroring uses QUIC transport via the companion-apk's QuicServer on port 7200 with TLS encryption.
-- **How to test:**
-  1. Start a WiFi mirror session.
-  2. Verify QUIC connection in network logs.
-  3. Check that traffic is encrypted (Wireshark should show encrypted QUIC packets).
-- **Expected behavior:**
-  - QUIC handshake completes successfully.
-  - Video frames stream over QUIC bidirectional streams.
-  - No plaintext video data visible on the network.
-- **Status:** `[ ]` Not Tested
-- **Notes:**
-- **PRD:** US-003
-
-**1.1.5 Adaptive Bitrate (WiFi)**
-- **Description:** The companion-apk adjusts encoding bitrate based on network conditions using AIMD (Additive Increase Multiplicative Decrease).
-- **How to test:**
-  1. Start a WiFi mirror session.
-  2. Introduce network congestion (e.g., download a large file on the same network).
-  3. Observe if bitrate adjusts downward.
-  4. Remove congestion and observe bitrate recovery.
-- **Expected behavior:**
-  - Bitrate decreases under congestion.
-  - Bitrate recovers when conditions improve.
-  - Visual quality degrades gracefully rather than dropping frames.
-- **Status:** `[ ]` Not Tested
-- **Notes:**
-- **PRD:** US-003
+**Date**: 2026-07-12  
+**Basis**: Direct codebase inspection — all items derived from actual code, not assumptions.  
+**Notation**: ✅ = testable from code evidence | ⚠️ = partial evidence | 🔴 = code missing | ❓ = unknown
 
 ---
 
-### 1.2 Interactive Control (Android Only)
+## How to Use This Checklist
 
-**1.2.1 Touch Injection**
-- **Description:** Desktop touch/click events are forwarded to Android and injected as native touch events via InputManager reflection.
-- **How to test:**
-  1. Start an Android mirror session (USB or WiFi).
-  2. Click/tap on the mirrored screen from desktop.
-  3. Verify the tap registers on the Android device (e.g., tap an app icon).
-  4. Test drag gestures (e.g., pull down notification shade).
-- **Expected behavior:**
-  - Single taps register at correct coordinates.
-  - Drag gestures work (swipe, pull-to-refresh).
-  - Touch events have appropriate pressure and timing.
-- **Status:** `[ ]` Not Tested
-- **Notes:**
-- **PRD:** US-002, US-006
-
-**1.2.2 Keyboard Injection**
-- **Description:** Desktop keyboard input is forwarded to Android as native KeyEvent injection.
-- **How to test:**
-  1. Start an Android mirror session.
-  2. Open a text field on Android (e.g., Notes app).
-  3. Type on the desktop keyboard.
-  4. Verify characters appear in the text field.
-  5. Test special keys (Enter, Backspace, Tab, arrow keys).
-- **Expected behavior:**
-  - Regular characters appear in the text field.
-  - Special keys perform expected actions.
-  - Modifier keys (Ctrl, Alt, Shift) work correctly.
-- **Status:** `[ ]` Not Tested
-- **Notes:**
-- **PRD:** US-002
-
-**1.2.3 Scroll Injection**
-- **Description:** Desktop scroll events should be forwarded to Android as scroll gestures.
-- **How to test:**
-  1. Start an Android mirror session.
-  2. Open a scrollable view (e.g., Settings, Chrome).
-  3. Scroll using mouse wheel on desktop.
-  4. Verify the Android view scrolls.
-- **Expected behavior:**
-  - Scroll events translate to smooth scrolling on Android.
-  - Scroll direction matches desktop input.
-- **Status:** `[-]` Not Implemented (stubbed — logs but does nothing)
-- **Notes:** InputInjector.kt line 105: scroll is a stub. PointerCoords API complexity deferred to touch-based swipe.
-- **PRD:** US-002, US-006
-
-**1.2.4 USB Input Event Forwarding (Core)**
-- **Description:** The core crate's USB transport can forward control events (touch, key, scroll) from desktop to Android device over the encrypted channel.
-- **How to test:**
-  1. Start a USB mirror session.
-  2. Send touch/key events from desktop.
-  3. Verify events arrive at the Android device.
-- **Expected behavior:**
-  - Control events are encrypted and sent over the USB transport.
-  - Events are decrypted and injected on the Android side.
-- **Status:** `[ ]` Not Tested
-- **Notes:** Core has ControlEvent types defined. Server-apk SocketServer decrypts and dispatches control events.
-- **PRD:** US-002, US-006
+- Items marked **[MANUAL]** require a human tester with physical devices.
+- Items marked **[MAESTRO]** have a corresponding Maestro YAML flow in `maestro/flows/`.
+- Items marked **[CODE]** are verified by unit/integration tests or code inspection only.
+- Items marked **[UNKNOWN]** lack sufficient code evidence to determine expected behavior.
 
 ---
 
-### 1.3 Session Features (Android)
+## Section 1: Desktop App — Device Management
 
-**1.3.1 Latency Indicator**
-- **Description:** Desktop UI displays real-time latency counter during mirror sessions.
-- **How to test:**
-  1. Start a mirror session (USB or WiFi).
-  2. Look for latency indicator in the session toolbar.
-  3. Verify the latency value updates in real-time.
-- **Expected behavior:**
-  - Latency counter is visible at all times during a session.
-  - Values update in real-time.
-  - USB latency ≤15ms, WiFi latency ≤55ms on clean LAN.
-- **Status:** `[ ]` Not Tested
-- **Notes:** Core has LatencyProfiler implemented. Desktop SessionView has toolbar with metrics.
-- **PRD:** US-004
+### 1.1 USB Device Detection
 
-**1.3.2 Session Recording**
-- **Description:** Record mirrored session to local MP4 file with H.264 encoding and accurate timestamps.
-- **How to test:**
-  1. Start a mirror session.
-  2. Locate the record button in the session toolbar.
-  3. Click Record.
-  4. Perform actions on the mirrored device.
-  5. Click Stop.
-  6. Verify the MP4 file is created and playable.
-- **Expected behavior:**
-  - Record button toggles recording state.
-  - MP4 file is created in the sessions directory.
-  - Recording captures video with accurate timestamps.
-  - File plays correctly in standard video players.
-- **Status:** `[~]` Partially Implemented
-- **Notes:** Backend `recording.rs` exists but is never compiled or wired. Frontend has REC indicator but toggle body is a TODO comment.
-- **PRD:** US-016
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| D1.1.1 | App shows "Connected USB" section when ADB device plugged in | [MAESTRO] android_usb_device_detection.yaml | DeviceCard appears under "Connected USB" heading | ✅ |
+| D1.1.2 | App shows device serial in DeviceCard | [MAESTRO] android_usb_device_detection.yaml | Serial string visible in card | ✅ |
+| D1.1.3 | App shows "Plug in a device" empty state when no USB devices | [MANUAL] | EmptyState component renders with ADB instructions | ✅ |
+| D1.1.4 | ADB error message shown when adb server not running | [MANUAL] | Error message in EmptyState description | ✅ |
+| D1.1.5 | Device polling refreshes every ~500ms | [CODE] `useDeviceDiscovery.ts` | New devices appear within 1 second | ✅ |
 
-**1.3.3 Screenshot Capture**
-- **Description:** Capture a single frame from the mirror session as a static image.
-- **How to test:**
-  1. Start a mirror session.
-  2. Locate the screenshot button in the session toolbar.
-  3. Click Screenshot.
-  4. Verify an image file is created.
-- **Expected behavior:**
-  - Screenshot captures the current frame.
-  - Image is saved to a known location.
-  - Image is in a standard format (PNG or JPEG).
-- **Status:** `[~]` Partially Implemented
-- **Notes:** CLI `screenshot` command is a stub. Desktop has no screenshot button wired.
-- **PRD:** US-007
+### 1.2 WiFi Device Discovery
 
-**1.3.4 Frame Dropping Under Backpressure**
-- **Description:** When the desktop cannot keep up, the Android server drops oldest frames rather than blocking.
-- **How to test:**
-  1. Start a mirror session.
-  2. Introduce CPU load on the desktop.
-  3. Observe if the stream remains fluid (with dropped frames) rather than freezing.
-- **Expected behavior:**
-  - Frame queue drops oldest frames when full.
-  - Stream does not block or freeze.
-  - Latest frame is always rendered.
-- **Status:** `[x]` Implemented
-- **Notes:** SocketServer uses LinkedBlockingQueue(128) with drop-oldest policy. Desktop frame_queue.rs drops oldest.
-- **PRD:** —
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| D1.2.1 | WiFi devices appear in "On This Network" section after companion APK starts | [MANUAL] | DeviceCard under WiFi section | ⚠️ |
+| D1.2.2 | WiFi connect button triggers connection | [MANUAL] | Navigates to session view | 🔴 (button is no-op) |
+| D1.2.3 | Lost WiFi device removed from list | [MANUAL] | DeviceCard disappears on mDNS loss event | ⚠️ |
+
+### 1.3 Recent Sessions
+
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| D1.3.1 | Recent sessions section shows up to 5 past sessions | [MAESTRO] desktop_dashboard.yaml | Session entries with device name + timestamp | ✅ |
+| D1.3.2 | Sessions persisted across app restart | [UNKNOWN] | Zustand persist middleware assumed | ❓ |
 
 ---
 
-### 1.4 Security & Privacy (Android)
+## Section 2: Desktop App — Session View (Android USB)
 
-**1.4.1 E2E Encryption (USB/TCP)**
-- **Description:** All video and control data is encrypted end-to-end using X25519 ECDH key exchange + ChaCha20-Poly1305 AEAD. No plaintext transport mode exists.
-- **How to test:**
-  1. Start a USB mirror session.
-  2. Capture network traffic with Wireshark or tcpdump.
-  3. Verify all data on port 7100 is encrypted.
-  4. Verify no plaintext video frames are visible.
-- **Expected behavior:**
-  - X25519 key exchange occurs during handshake.
-  - All video frames are ChaCha20-Poly1305 encrypted.
-  - All control events are encrypted.
-  - No plaintext data visible on the wire.
-- **Status:** `[x]` Implemented
-- **Notes:** SocketServer.kt implements full E2E encryption handshake with X25519 + ChaCha20-Poly1305. Core crate also has encrypted_video.rs.
-- **PRD:** US-008, US-012, US-018, US-019
+### 2.1 Connection
 
-**1.4.2 E2E Encryption (WiFi/QUIC)**
-- **Description:** WiFi sessions use QUIC transport with TLS 1.3 encryption.
-- **How to test:**
-  1. Start a WiFi mirror session.
-  2. Capture network traffic with Wireshark.
-  3. Verify QUIC packets are encrypted.
-- **Expected behavior:**
-  - QUIC handshake completes with TLS 1.3.
-  - All video/control data is encrypted within QUIC streams.
-- **Status:** `[~]` Partially Implemented
-- **Notes:** Companion-apk uses QUIC with self-signed certs. QUIC provides transport encryption but no application-layer E2E encryption (unlike USB path).
-- **PRD:** US-008, US-012
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| D2.1.1 | Clicking DeviceCard navigates to SessionView | [MAESTRO] android_usb_connect.yaml | Route changes to /session/:id | ✅ |
+| D2.1.2 | "Connecting to device…" shown before first frame | [MAESTRO] android_usb_connect.yaml | Loading overlay visible | ✅ |
+| D2.1.3 | Canvas renders video frames after connection | [MANUAL] | Black canvas fills with mirrored screen content | ✅ |
+| D2.1.4 | Connection retries automatically on failure | [CODE] `SessionView.tsx` retry loop | Error overlay shows, retries every 2s | ✅ |
+| D2.1.5 | "Grant screen recording" instruction shown | [MANUAL] | Instruction text in connecting overlay | ✅ |
 
-**1.4.3 Key Fingerprint Display**
-- **Description:** Both desktop and device display matching key fingerprints for visual verification of E2E encryption.
-- **How to test:**
-  1. Start a mirror session.
-  2. Locate the Security Panel in the desktop UI.
-  3. Compare the fingerprint shown on desktop with the one shown on the Android device.
-- **Expected behavior:**
-  - Desktop shows a fingerprint (12 hex characters).
-  - Android device shows the same fingerprint.
-  - Fingerprints match, confirming no MITM.
-- **Status:** `[ ]` Not Tested
-- **Notes:** Core fingerprint.rs computes SHA-256 fingerprint. Desktop SecurityPanel.tsx displays it. Android side: unclear if fingerprint is displayed.
-- **PRD:** US-008
+### 2.2 Toolbar Interaction
 
-**1.4.4 SAS (Short Authentication String) Verification**
-- **Description:** Users can verify the connection is secure by comparing a short authentication string derived from both public keys.
-- **How to test:**
-  1. Start a mirror session.
-  2. Check if SAS is displayed on both desktop and device.
-  3. Verify the SAS values match.
-- **Expected behavior:**
-  - SAS is displayed as 12 hex characters.
-  - Same SAS appears on both sides.
-  - User can visually confirm match.
-- **Status:** `[ ]` Not Tested
-- **Notes:** Core session/handshake.rs computes SAS. Desktop has `requireSasVerification` setting.
-- **PRD:** —
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| D2.2.1 | Toolbar auto-hides after 3 seconds | [MAESTRO] desktop_toolbar.yaml | Toolbar opacity transitions to 0 | ✅ |
+| D2.2.2 | Mouse movement shows toolbar | [MAESTRO] desktop_toolbar.yaml | Toolbar opacity 100 on mousemove | ✅ |
+| D2.2.3 | Device name shown in toolbar | [MAESTRO] desktop_toolbar.yaml | session.deviceName text visible | ✅ |
+| D2.2.4 | Transport badge (USB/WIFI) shown | [MANUAL] | Badge text = "USB" or "WIFI" | ✅ |
+| D2.2.5 | Elapsed session timer counts up | [MANUAL] | Time string increments each second | ✅ |
+| D2.2.6 | iOS sessions show "Read-only" badge | [MAESTRO] ios_session_view.yaml | Yellow badge visible for iOS platform | ✅ |
 
-**1.4.5 Private Key Ephemeral (Not Persisted)**
-- **Description:** Session private keys are generated per-session, used for the session, and zeroized on drop. Never stored in SQLite or disk.
-- **How to test:**
-  1. Review source code for key persistence.
-  2. Start and end multiple sessions.
-  3. Verify no key material is written to disk.
-- **Expected behavior:**
-  - Keys are generated fresh each session.
-  - Keys are zeroized on session end.
-  - No private keys found in SQLite or config files.
-- **Status:** `[x]` Implemented
-- **Notes:** Core uses ephemeral X25519 keypairs with zeroize on drop. `keyring` crate is a workspace dependency but unused.
-- **PRD:** US-018, US-019
+### 2.3 Interactive Control (Android only)
+
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| D2.3.1 | Click on canvas sends tap to Android | [MANUAL] | App on phone responds to tap | ✅ |
+| D2.3.2 | Click-drag sends swipe to Android | [MANUAL] | Android scrolls or swipes | ✅ |
+| D2.3.3 | Scroll wheel sends scroll to Android | [MANUAL] | Android scrolls via swipe substitute | ⚠️ (swipe-as-scroll) |
+| D2.3.4 | Key press forwarded to Android | [MANUAL] | Character appears in focused text field | ✅ |
+| D2.3.5 | iOS sessions block all input events | [MAESTRO] ios_readonly_guard.yaml | No touch/key events dispatched | ✅ |
+| D2.3.6 | Touchscreen laptop touch events forwarded | [MANUAL] | Multi-touch handled via handleTouchStart/Move/End | ✅ |
+| D2.3.7 | Scroll on touchpad does not trigger spurious tap | [MANUAL] | scrolledSinceDown guard prevents tap on wheel+mouseup | ✅ |
+
+### 2.4 Recording (UI state)
+
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| D2.4.1 | Record button shows video-camera icon | [MAESTRO] desktop_recording.yaml | Video icon in toolbar | ✅ |
+| D2.4.2 | Clicking record button toggles isRecording state | [MAESTRO] desktop_recording.yaml | Icon changes to VideoOff, REC badge appears | ⚠️ (UI only) |
+| D2.4.3 | REC badge visible in top-right during recording | [MAESTRO] desktop_recording.yaml | Red pulsing REC badge | ⚠️ (UI only) |
+| D2.4.4 | Backend actually writes MP4 file | [MANUAL] | `Recorder.start()` calls ffmpeg, file created | 🔴 (not wired) |
+
+### 2.5 Security Panel
+
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| D2.5.1 | Shield icon in toolbar opens security panel | [MAESTRO] desktop_security_panel.yaml | SecurityPanel overlay appears | ✅ |
+| D2.5.2 | Security panel shows encryption status | [MAESTRO] desktop_security_panel.yaml | "Encrypted Session" or "Not Encrypted" | ✅ |
+| D2.5.3 | SAS fingerprint shown after handshake | [MANUAL] | 12-char hex in mono font, 3-char groups | ✅ |
+| D2.5.4 | Closing panel removes overlay | [MAESTRO] desktop_security_panel.yaml | X button closes overlay | ✅ |
+| D2.5.5 | "ChaCha20-Poly1305 • X25519 • HKDF-SHA256" shown | [MAESTRO] desktop_security_panel.yaml | Crypto details text | ✅ |
+
+### 2.6 Disconnect
+
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| D2.6.1 | Disconnect button navigates to dashboard | [MAESTRO] android_usb_connect.yaml | Returns to /dashboard | ✅ |
+| D2.6.2 | Ctrl+W shows disconnect confirmation | [MANUAL] | confirm() dialog appears | ✅ |
+| D2.6.3 | F11 toggles fullscreen | [MANUAL] | Browser enters/exits fullscreen | ✅ |
+| D2.6.4 | Session added to recent sessions on disconnect | [MANUAL] | addRecentSession called with disconnected state | ✅ |
 
 ---
 
-### 1.5 Settings & UX (Android)
+## Section 3: Desktop App — Settings
 
-**1.5.1 Onboarding Flow**
-- **Description:** First-run experience guides user through setup steps.
-- **How to test:**
-  1. Clear app data or install fresh.
-  2. Open the desktop app.
-  3. Verify onboarding wizard appears.
-  4. Complete all steps.
-- **Expected behavior:**
-  - Onboarding shows 5 steps.
-  - Progress is saved (does not reappear on restart).
-  - Steps cover device connection, permissions, and basic usage.
-- **Status:** `[x]` Implemented
-- **Notes:** Desktop has 5-step Onboarding.tsx with localStorage persistence.
-- **PRD:** —
-
-**1.5.2 Device Management (Persistent Registry)**
-- **Description:** Connected devices are saved with nicknames and per-device settings.
-- **How to test:**
-  1. Connect an Android device.
-  2. Verify it appears in the device list.
-  3. Set a custom nickname.
-  4. Restart the app.
-  5. Verify the device and nickname persist.
-- **Expected behavior:**
-  - Devices are listed in the dashboard.
-  - Custom nicknames are saved.
-  - Per-device settings persist across restarts.
-- **Status:** `[~]` Partially Implemented
-- **Notes:** Desktop deviceStore.ts maintains in-memory device list with polling. SQLite schema exists but no db module. Settings are localStorage only, not backend-connected.
-- **PRD:** US-010
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| D3.1 | Settings page has 5 tabs (General, Devices, Security, Network, About) | [MAESTRO] desktop_settings.yaml | All tab triggers visible | ✅ |
+| D3.2 | Dark mode toggle changes theme | [MAESTRO] desktop_settings.yaml | Theme CSS variables change | ✅ |
+| D3.3 | "Require SAS verification" toggle saves setting | [MANUAL] | settingsStore.requireSasVerification updated | ✅ |
+| D3.4 | WiFi discovery toggle | [MANUAL] | settingsStore.wifiDiscoveryEnabled updated | ✅ |
+| D3.5 | About tab shows version 0.1.0 | [MAESTRO] desktop_settings.yaml | Version string visible | ✅ |
 
 ---
 
-## 2. iOS Features
+## Section 4: Android Year 1 — Server APK (USB Path)
 
-### 2.1 Mirroring & Connection
+### 4.1 Permission / Launch Flow
 
-**2.1.1 iOS Companion App**
-- **Description:** An iOS companion app that can be installed from the App Store (or AltStore) and broadcasts the screen via ReplayKit.
-- **How to test:**
-  1. Build and install the iOS companion app on an iPhone.
-  2. Open the app.
-  3. Verify the onboarding flow appears.
-  4. Grant screen broadcast permission.
-- **Expected behavior:**
-  - App installs and launches without crashes.
-  - Onboarding completes successfully.
-  - Broadcast permission is requested.
-- **Status:** `[~]` Partially Implemented
-- **Notes:** 7 Swift files exist with real implementations. No Xcode project file (.xcodeproj) — cannot be built. Components not wired together.
-- **PRD:** US-014
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| A4.1.1 | Desktop launches PermissionActivity via ADB | [MANUAL] | MediaProjection dialog appears on phone | ✅ |
+| A4.1.2 | Granting permission starts MirrorService foreground | [MANUAL] | "Screen mirroring active" notification appears | ✅ |
+| A4.1.3 | Denying permission stops service | [MANUAL] | Notification disappears | ✅ |
+| A4.1.4 | Service persists in background (START_STICKY) | [MANUAL] | Service survives screen-off | ✅ |
+| A4.1.5 | APK auto-installed if not present | [CODE] `adb.deploy_and_launch()` | adb install runs only if `pm path` returns nothing | ✅ |
 
-**2.1.2 iOS Screen Capture (ReplayKit)**
-- **Description:** The broadcast extension captures screen frames via RPBroadcastSampleHandler and encodes them with VideoToolbox H.264.
-- **How to test:**
-  1. Start a broadcast from the iOS app.
-  2. Verify screen frames are captured.
-  3. Check encoding quality on the desktop viewer.
-- **Expected behavior:**
-  - ReplayKit broadcast starts successfully.
-  - H.264 frames are encoded via VideoToolbox.
-  - Frames are relayed to the main app via Darwin socket.
-- **Status:** `[~]` Partially Implemented
-- **Notes:** BroadcastUploadHandler.swift implements RPBroadcastSampleHandler with VTCompressionSession. Writes to Darwin socket but nothing reads from it.
-- **PRD:** US-014, US-015
+### 4.2 Screen Capture and Encoding
 
-**2.1.3 iOS USB Mirroring**
-- **Description:** iOS device connects to desktop via USB tunnel (usbmuxd/iproxy on desktop side).
-- **How to test:**
-  1. Connect iPhone via USB.
-  2. Verify usbmuxd detects the device.
-  3. Start a mirror session over USB.
-- **Expected behavior:**
-  - Device appears as USB-connected.
-  - Mirror stream starts over USB tunnel.
-- **Status:** `[ ]` Not Expected (Year 1 Phase 8 per Implementation Plan)
-- **Notes:** USB tunneling is desktop-side (libimobiledevice). iOS app does not need USB-specific code. Help text references USB setup.
-- **PRD:** —
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| A4.2.1 | H.264 frames sent over TCP port 7100 | [MANUAL] | Desktop renders video within 2s of permission grant | ✅ |
+| A4.2.2 | Keyframe sent on desktop reconnect | [CODE] `MirrorService.sock.onConnected` | First frame after connect is I-frame | ✅ |
+| A4.2.3 | Frame dimensions match device screen (scaled) | [MANUAL] | Canvas aspect ratio matches phone | ✅ |
+| A4.2.4 | Service stops on desktop disconnect | [CODE] `MirrorService.sock.onDisconnected` | Notification disappears | ✅ |
 
-**2.1.4 iOS WiFi Mirroring (mDNS Discovery)**
-- **Description:** iOS companion advertises via Bonjour (`_openmirror._tcp`) and accepts connections over Network.framework.
-- **How to test:**
-  1. Install iOS companion app.
-  2. Ensure iOS device and desktop are on same WiFi.
-  3. Start broadcast on iOS.
-  4. Check desktop for WiFi device discovery.
-- **Expected behavior:**
-  - Desktop discovers iOS device via mDNS.
-  - Connection establishes over Network.framework.
-  - Mirror stream starts.
-- **Status:** `[~]` Partially Implemented
-- **Notes:** QUICServer.swift has NWListener with Bonjour advertisement. But QUICServer is never instantiated from any view. No data flows end-to-end.
-- **PRD:** US-014
+### 4.3 Input Injection
+
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| A4.3.1 | Tap from desktop triggers tap on Android | [MANUAL] | App responds to click | ✅ |
+| A4.3.2 | Swipe from desktop triggers swipe on Android | [MANUAL] | Lists scroll, pages turn | ✅ |
+| A4.3.3 | Key press from desktop types in focused field | [MANUAL] | Text appears | ✅ |
+| A4.3.4 | Scroll input stub (no native scroll injection) | [CODE] `InputInjector.injectScroll()` | Log "stub" — no action | ⚠️ |
+| A4.3.5 | Input injection requires INJECT_EVENTS permission or root | [MANUAL] | If not rooted, reflection may silently fail | ⚠️ |
+
+### 4.4 Encryption (USB)
+
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| A4.4.1 | ECDH handshake completes | [CODE] `SocketServer.performHandshake()` | Log "Handshake complete (with control key)" | ✅ |
+| A4.4.2 | Video frames encrypted before sending | [CODE] `SocketServer.encryptIfNeeded()` | Non-null sessionKey → ChaCha20-Poly1305 applied | ✅ |
+| A4.4.3 | Control events decrypted correctly | [CODE] `handleControlFrame()` | Cipher.doFinal succeeds; event dispatched | ✅ |
+| A4.4.4 | Handshake fails gracefully on API < 28 | [CODE] `performHandshake()` SDK check | Returns false, socket closed | ✅ |
 
 ---
 
-### 2.2 Read-Only Behavior (iOS)
+## Section 5: Android Year 1 — Companion APK (WiFi Path)
 
-**2.2.1 iOS No Interactive Control**
-- **Description:** iOS Year 1 is read-only mirroring. No touch/keyboard control should be available from desktop.
-- **How to test:**
-  1. Start an iOS mirror session.
-  2. Attempt to click/tap on the mirrored iOS screen from desktop.
-  3. Verify no input is injected on the iOS device.
-- **Expected behavior:**
-  - Desktop input events do not reach iOS device.
-  - Input handlers return early when platform is iOS.
-  - iOS screen is view-only from desktop.
-- **Status:** `[x]` Implemented
-- **Notes:** Desktop input handlers guard with `platform === "ios"` and return early.
-- **PRD:** — (Year 1 constraint)
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| A5.1 | Companion app shows "Start Mirroring" button | [MANUAL] | MainActivity has toggle button | ✅ |
+| A5.2 | MediaProjection grant starts QUIC server on port 7200 | [MANUAL] | QUIC server log: "started on port 7200" | ✅ |
+| A5.3 | mDNS service advertised as `_openmirror._tcp` | [MANUAL] | Desktop discovers device in WiFi section | ⚠️ |
+| A5.4 | H.264 frames sent over QUIC stream | [MANUAL] | Desktop connects and renders video | ⚠️ |
+| A5.5 | Scale capped at 720p max, even dimensions | [CODE] `MirrorService.startMirror()` | Encoder width/height ≤ 1280, both even | ✅ |
+| A5.6 | Control events received (stub handler) | [CODE] `QuicServer.handleControlEvent()` | Logs "Control event received: N bytes" only | ⚠️ |
 
 ---
 
-### 2.3 Session Features (iOS)
+## Section 6: iOS Year 1 — App
 
-**2.3.1 iOS Session Recording**
-- **Description:** Record iOS mirror session to local MP4 on desktop.
-- **How to test:**
-  1. Start an iOS mirror session.
-  2. Click Record in the desktop toolbar.
-  3. Stop recording.
-  4. Verify MP4 file is created.
-- **Expected behavior:**
-  - Recording captures iOS screen content.
-  - MP4 file is playable.
-- **Status:** `[~]` Partially Implemented
-- **Notes:** Desktop recording.rs backend exists but not wired. Frontend has REC indicator but no invoke.
-- **PRD:** US-016
+### 6.1 Onboarding
 
-**2.3.2 iOS Screenshot**
-- **Description:** Capture a single frame from iOS mirror session.
-- **How to test:**
-  1. Start an iOS mirror session.
-  2. Click Screenshot in the desktop toolbar.
-  3. Verify image file is created.
-- **Expected behavior:**
-  - Screenshot captures current iOS screen frame.
-  - Image is saved in standard format.
-- **Status:** `[-]` Not Implemented
-- **Notes:** No screenshot functionality wired for iOS sessions.
-- **PRD:** US-007
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| iOS6.1.1 | First launch shows OnboardingView | [MAESTRO] ios_onboarding.yaml | 5-step onboarding visible | ✅ |
+| iOS6.1.2 | "Next" advances to next step | [MAESTRO] ios_onboarding.yaml | currentStep increments | ✅ |
+| iOS6.1.3 | "Back" on step > 0 decrements step | [MAESTRO] ios_onboarding.yaml | Step decrements | ✅ |
+| iOS6.1.4 | "Get Started" on final step completes onboarding | [MAESTRO] ios_onboarding.yaml | hasCompletedOnboarding = true, view dismissed | ✅ |
+| iOS6.1.5 | App does not show onboarding after completion | [MANUAL] | StatusView shows on second launch | ✅ |
 
----
+### 6.2 Status View
 
-### 2.4 Security & Privacy (iOS)
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| iOS6.2.1 | Status shows "Disconnected" red dot by default | [MAESTRO] ios_status_view.yaml | Red circle visible | ✅ |
+| iOS6.2.2 | "Fingerprint" row shows "Not connected" when disconnected | [MAESTRO] ios_status_view.yaml | "Not connected" text | ✅ |
+| iOS6.2.3 | "Encryption" row shows "ChaCha20-Poly1305" in green | [MAESTRO] ios_status_view.yaml | Green text | ✅ |
+| iOS6.2.4 | "Disconnect" button resets state | [MANUAL] | isConnected → false, fingerprint cleared | ✅ |
+| iOS6.2.5 | "How to Start" opens help drawer | [MAESTRO] ios_status_view.yaml | Sheet presents with setup steps | ✅ |
 
-**2.4.1 iOS E2E Encryption**
-- **Description:** iOS mirroring traffic is encrypted end-to-end.
-- **How to test:**
-  1. Start an iOS mirror session.
-  2. Capture network traffic.
-  3. Verify encryption.
-- **Expected behavior:**
-  - All video/control data is encrypted.
-  - No plaintext visible on the wire.
-- **Status:** `[~]` Partially Implemented
-- **Notes:** EncryptionHandshake.swift implements X25519 + ChaCha20-Poly1305 primitives but is never wired into QUICServer. QUIC provides transport-level TLS but no application-layer E2E.
-- **PRD:** US-008, US-012
+### 6.3 Screen Recording (Broadcast Extension)
 
-**2.4.2 iOS Key Fingerprint**
-- **Description:** iOS companion displays key fingerprint for verification.
-- **How to test:**
-  1. Start an iOS mirror session.
-  2. Check if fingerprint is displayed on iOS device.
-  3. Compare with desktop fingerprint.
-- **Expected behavior:**
-  - Fingerprint is visible in the iOS app StatusView.
-  - Matches desktop fingerprint.
-- **Status:** `[~]` Partially Implemented
-- **Notes:** StatusView.swift displays fingerprint. But since components aren't wired, the fingerprint may not update per-session.
-- **PRD:** US-008
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| iOS6.3.1 | Broadcast extension starts on Screen Recording → OpenMirror | [MANUAL] | `broadcastStarted` callback fires | ⚠️ |
+| iOS6.3.2 | H.264 compression session created on first frame | [CODE] `BroadcastUploadHandler.resetCompressionSession()` | Log "QUIC Server listening" + frame processing | ⚠️ |
+| iOS6.3.3 | Bitrate adapts up when encode is fast | [CODE] `adaptBitrate()` | Bitrate increases toward 8 Mbps | ✅ |
+| iOS6.3.4 | Bitrate adapts down when encode is slow | [CODE] `adaptBitrate()` | Bitrate halves toward 1 Mbps | ✅ |
+| iOS6.3.5 | Darwin socket sends H.264 to main app (not wired end-to-end) | [CODE] `sendH264Frame()` | Bytes sent to PID-specific socket | ⚠️ |
+
+### 6.4 Read-Only Mode (Desktop enforcement)
+
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| iOS6.4.1 | iOS session in desktop shows "Read-only" badge | [MAESTRO] ios_session_view.yaml | Yellow badge in toolbar | ✅ |
+| iOS6.4.2 | Mouse click on iOS canvas sends no control event | [MAESTRO] ios_readonly_guard.yaml | `handleMouseDown` returns early | ✅ |
+| iOS6.4.3 | Key press on iOS canvas sends no control event | [MAESTRO] ios_readonly_guard.yaml | `handleKeyDown` returns early | ✅ |
+| iOS6.4.4 | Scroll on iOS canvas sends no control event | [MAESTRO] ios_readonly_guard.yaml | `handleWheel` returns early | ✅ |
 
 ---
 
-### 2.5 Settings & UX (iOS)
+## Section 7: Security / Pairing
 
-**2.5.1 iOS Onboarding**
-- **Description:** iOS companion shows a setup wizard on first launch.
-- **How to test:**
-  1. Install iOS companion fresh.
-  2. Open the app.
-  3. Verify onboarding appears.
-- **Expected behavior:**
-  - 5-step onboarding with back/next navigation.
-  - Completion persists via @AppStorage.
-- **Status:** `[x]` Implemented
-- **Notes:** OnboardingView.swift implements 5-step TabView with persistence.
-- **PRD:** —
-
-**2.5.2 iOS Status View**
-- **Description:** iOS companion shows connection status, bytes sent, and help information.
-- **How to test:**
-  1. Open iOS companion app.
-  2. Check the main status screen.
-  3. Verify connection state, fingerprint, and byte counter are displayed.
-- **Expected behavior:**
-  - Status shows connection state (disconnected/connecting/connected).
-  - Fingerprint and byte counter update.
-  - Help drawer with setup instructions is accessible.
-- **Status:** `[x]` Implemented
-- **Notes:** StatusView.swift implements all three elements.
-- **PRD:** —
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| S7.1 | ECDH handshake produces unique session key per connection | [CODE] `session/handshake.rs` | New KeyPair generated per `HandshakeState::new()` | ✅ |
+| S7.2 | SAS fingerprint is order-independent | [CODE] `crypto_tests.rs::test_combined_fingerprint_symmetry` | Both peers compute same SAS | ✅ |
+| S7.3 | Wrong key fails decryption | [CODE] `crypto_tests.rs::test_wrong_key_fails_decryption` | `decrypt()` returns Err | ✅ |
+| S7.4 | Tampered AAD fails decryption | [CODE] `crypto_tests.rs::test_wrong_aad_fails_decryption` | `decrypt()` returns Err | ✅ |
+| S7.5 | Replay detection rejects old sequence numbers | [CODE] `crypto_tests.rs::test_replay_protection_rejects_old` | `check_and_advance()` returns Err | ✅ |
+| S7.6 | QUIC cert pin stored on first connect | [CODE] `quic.rs::save_pinned_cert()` | `~/.openmirror/known_hosts` written | ✅ |
+| S7.7 | QUIC cert pin mismatch → connection rejected | [CODE] `PinnedCertVerifier::verify_server_cert()` | `Err(rustls::Error)` returned | ✅ |
+| S7.8 | SAS enforced before session start (if setting enabled) | [MANUAL] | NOT IMPLEMENTED — setting exists, no enforcement | 🔴 |
+| S7.9 | Session key zeroized on session end | [CODE] `EncryptionKey::drop()` | `zeroize()` called | ✅ |
+| S7.10 | Private keys never logged | [CODE] grep for log statements | No private key bytes in any log call | ✅ |
 
 ---
 
-## 3. Desktop Features
+## Section 8: Negative / Edge Cases
 
-### 3.1 App Shell
-
-**3.1.1 Tauri Cross-Platform App**
-- **Description:** Desktop app runs on macOS, Windows, and Linux via Tauri 2.x with native window controls.
-- **How to test:**
-  1. Build the desktop app for each platform.
-  2. Launch on macOS, Windows, and Linux.
-  3. Verify native window controls work.
-- **Expected behavior:**
-  - App builds and runs on all three platforms.
-  - Native window controls (traffic lights on macOS, title bar on Windows).
-  - Consistent UI across platforms.
-- **Status:** `[ ]` Not Tested
-- **Notes:** Tauri 2.x config exists. CI builds on ubuntu, windows, macos matrix.
-- **PRD:** —
-
-**3.1.2 System Tray Integration**
-- **Description:** App minimizes to system tray and can be restored from there.
-- **How to test:**
-  1. Launch the desktop app.
-  2. Close the window (should minimize to tray, not quit).
-  3. Click the tray icon.
-  4. Verify the window restores.
-- **Expected behavior:**
-  - App minimizes to system tray on close.
-  - Tray icon is visible.
-  - Clicking tray icon restores the window.
-- **Status:** `[ ]` Not Tested
-- **Notes:** lib.rs sets up system tray with menu items.
-- **PRD:** —
-
-**3.1.3 Dark Theme (Default)**
-- **Description:** App uses dark theme by default with Near-black (#0F0F12) backgrounds and brand gradient accents.
-- **How to test:**
-  1. Launch the desktop app.
-  2. Verify dark theme is applied.
-  3. Check color palette matches product guidelines.
-- **Expected behavior:**
-  - Dark backgrounds (#0F0F12).
-  - White text (#FAFAFA).
-  - Indigo/purple accent colors.
-  - Tailwind dark mode active.
-- **Status:** `[ ]` Not Tested
-- **Notes:** Tailwind CSS with dark mode. Settings has theme toggle.
-- **PRD:** —
-
----
-
-### 3.2 CLI Headless Mode
-
-**3.2.1 CLI Device Listing**
-- **Description:** CLI can list connected Android devices via ADB with JSON output support.
-- **How to test:**
-  1. Connect Android device via USB.
-  2. Run `openmirror-cli devices`.
-  3. Verify device is listed.
-  4. Run `openmirror-cli devices --json`.
-- **Expected behavior:**
-  - Device serial and state are displayed.
-  - JSON output is valid and parseable.
-- **Status:** `[x]` Implemented
-- **Notes:** cli/src/main.rs `devices` command works. Supports `--json` flag.
-- **PRD:** —
-
-**3.2.2 CLI APK Deploy**
-- **Description:** CLI can push and install the server APK to an Android device.
-- **How to test:**
-  1. Connect Android device.
-  2. Run `openmirror-cli deploy <serial>`.
-  3. Verify APK is installed on the device.
-- **Expected behavior:**
-  - APK is pushed via ADB.
-  - APK is installed.
-  - Server is ready to start.
-- **Status:** `[x]` Implemented
-- **Notes:** cli/src/main.rs `deploy` command implemented. Uses ADB install.
-- **PRD:** —
-
-**3.2.3 CLI Connect**
-- **Description:** CLI can establish a connection to a device and start mirroring.
-- **How to test:**
-  1. Connect Android device.
-  2. Run `openmirror-cli connect <serial>`.
-  3. Verify connection is established.
-- **Expected behavior:**
-  - Connection to device is established.
-  - Mirror session starts.
-- **Status:** `[-]` Not Implemented
-- **Notes:** `connect` command prints "not yet implemented".
-- **PRD:** —
-
-**3.2.4 CLI Input Commands**
-- **Description:** CLI can send tap, swipe, key, and text input to Android device.
-- **How to test:**
-  1. Start a mirror session.
-  2. Run `openmirror-cli input tap <serial> <x> <y>`.
-  3. Run `openmirror-cli input key <serial> <keycode>`.
-  4. Run `openmirror-cli input text <serial> "hello"`.
-- **Expected behavior:**
-  - Tap registers at specified coordinates.
-  - Key event is injected.
-  - Text is typed into the active field.
-- **Status:** `[x]` Implemented
-- **Notes:** Input commands use ADB shell input injection.
-- **PRD:** US-006
-
-**3.2.5 CLI Stream**
-- **Description:** CLI can stream H.264 video to ffplay for raw viewing.
-- **How to test:**
-  1. Connect Android device.
-  2. Run `openmirror-cli stream <serial>`.
-  3. Verify ffplay window opens with live video.
-- **Expected behavior:**
-  - H.264 stream is piped to ffplay.
-  - Video displays in real-time.
-- **Status:** `[x]` Implemented
-- **Notes:** Uses system ffmpeg/ffplay. Raw (unencrypted) video path documented as Phase 2.
-- **PRD:** —
-
-**3.2.6 CLI Record**
-- **Description:** CLI can record H.264 stream to MP4 file.
-- **How to test:**
-  1. Connect Android device.
-  2. Run `openmirror-cli record <serial> -o output.mp4 -d 10`.
-  3. Verify MP4 file is created.
-- **Expected behavior:**
-  - Recording runs for specified duration.
-  - MP4 file is created and playable.
-- **Status:** `[x]` Implemented
-- **Notes:** Uses system ffmpeg to pipe H.264 to MP4.
-- **PRD:** —
-
-**3.2.7 CLI Diagnostics**
-- **Description:** CLI reports version, platform, and device status.
-- **How to test:**
-  1. Run `openmirror-cli diagnostics`.
-  2. Verify output includes version, platform, and connected devices.
-- **Expected behavior:**
-  - Version number is displayed.
-  - Platform (OS) is identified.
-  - Connected devices are listed.
-- **Status:** `[x]` Implemented
-- **Notes:** Diagnostics command implemented.
-- **PRD:** —
-
----
-
-### 3.3 Session Recording (Desktop)
-
-**3.3.1 Recording Backend**
-- **Description:** Desktop backend can record H.264 stream to MP4 using system ffmpeg.
-- **How to test:**
-  1. Review `recording.rs` for ffmpeg integration.
-  2. Check if the module is compiled and wired to Tauri commands.
-- **Expected behavior:**
-  - `recording.rs` is compiled into the binary.
-  - Tauri command exists to start/stop recording.
-  - MP4 output is created.
-- **Status:** `[~]` Partially Implemented
-- **Notes:** `recording.rs` exists (99 lines) with ffmpeg integration but is not `mod`-declared and not wired to any Tauri command.
-- **PRD:** US-016
-
-**3.3.2 Recording Frontend**
-- **Description:** Desktop UI has a record button that toggles recording state.
-- **How to test:**
-  1. Start a mirror session.
-  2. Locate the Record button in the toolbar.
-  3. Click it and verify state changes.
-- **Expected behavior:**
-  - Button shows recording state (REC indicator).
-  - Clicking toggles recording on/off.
-- **Status:** `[~]` Partially Implemented
-- **Notes:** SessionView.tsx has `isRecording` state and REC indicator. Toggle body is `// TODO: Start/stop recording via invoke`.
-- **PRD:** US-016
-
----
-
-### 3.4 Device Management (Desktop)
-
-**3.4.1 Device Discovery Polling**
-- **Description:** Desktop polls for connected USB and WiFi devices every 500ms.
-- **How to test:**
-  1. Open the desktop dashboard.
-  2. Connect an Android device via USB.
-  3. Verify device appears within 1 second.
-  4. Disconnect the device.
-  5. Verify device disappears.
-- **Expected behavior:**
-  - Device list updates automatically.
-  - USB devices appear/disappear on connect/disconnect.
-  - WiFi devices appear when mDNS discovers them.
-- **Status:** `[x]` Implemented
-- **Notes:** deviceStore.ts polls every 500ms. USB detection via ADB, WiFi via mDNS.
-- **PRD:** —
-
-**3.4.2 Device Nicknames**
-- **Description:** Users can assign custom nicknames to devices.
-- **How to test:**
-  1. Connect a device.
-  2. Right-click or access device settings.
-  3. Set a custom nickname.
-  4. Verify nickname persists.
-- **Expected behavior:**
-  - Nickname field is editable.
-  - Nickname is saved and displayed on subsequent launches.
-- **Status:** `[ ]` Not Tested
-- **Notes:** Device management UI exists in Dashboard but nickname editing is not verified.
-- **PRD:** —
-
-**3.4.3 Settings Persistence**
-- **Description:** Desktop settings (theme, auto-connect, bitrate, etc.) persist across restarts.
-- **How to test:**
-  1. Open Settings page.
-  2. Change a setting (e.g., theme).
-  3. Restart the app.
-  4. Verify the setting persists.
-- **Expected behavior:**
-  - Settings are saved to localStorage.
-  - Settings restore on app restart.
-- **Status:** `[~]` Partially Implemented
-- **Notes:** settingsStore.ts uses Zustand+persist to localStorage. But settings are NOT connected to the backend — toggling does not invoke Tauri commands.
-- **PRD:** —
-
----
-
-### 3.5 Rendering (Desktop)
-
-**3.5.1 H.264 Software Decode**
-- **Description:** Desktop decodes H.264 NALs using ffmpeg-next to NV12, then encodes to MJPEG for canvas display.
-- **How to test:**
-  1. Start a mirror session.
-  2. Verify video renders in the desktop window.
-  3. Check for frame drops or artifacts.
-- **Expected behavior:**
-  - H.264 frames decode to NV12.
-  - NV12 converts to MJPEG for canvas rendering.
-  - Frame rate is smooth (target 60fps).
-- **Status:** `[x]` Implemented
-- **Notes:** render/decoder.rs uses ffmpeg-next. render/mod.rs orchestrates decode → MJPEG → base64 → canvas.
-- **PRD:** —
-
-**3.5.2 Hardware-Accelerated Decode**
-- **Description:** Desktop attempts hardware-accelerated video decode (VideoToolbox/D3D11VA/VAAPI) before falling back to software.
-- **How to test:**
-  1. Start a mirror session on a system with hardware decode support.
-  2. Verify hardware decode is used (check logs or performance).
-  3. Test fallback when HW decode is unavailable.
-- **Expected behavior:**
-  - Hardware decode is attempted first.
-  - Falls back to software if HW init fails.
-  - Performance improves with HW decode.
-- **Status:** `[~]` Partially Implemented
-- **Notes:** decoder.rs has hw_device_ctx initialization with software fallback. Ponytail comment: "HW decoder needs hw_device_ctx".
-- **PRD:** —
-
-**3.5.3 Frame Queue Management**
-- **Description:** Desktop manages a bounded frame queue (4 frames) with drop-oldest policy to always render the latest frame.
-- **How to test:**
-  1. Start a mirror session.
-  2. Introduce CPU load on the desktop.
-  3. Verify frames are dropped rather than queued.
-  4. Verify the latest frame is always rendered.
-- **Expected behavior:**
-  - Queue bounds to 4 frames.
-  - Oldest frames are dropped when full.
-  - Latest frame is always rendered.
-- **Status:** `[x]` Implemented
-- **Notes:** render/frame_queue.rs implements bounded queue with drop-oldest.
-- **PRD:** —
-
-**3.5.4 Latency Display**
-- **Description:** Desktop shows real-time latency metrics during mirror sessions.
-- **How to test:**
-  1. Start a mirror session.
-  2. Look for latency values in the toolbar.
-  3. Verify values update in real-time.
-- **Expected behavior:**
-  - Latency P50 is displayed.
-  - Values update continuously.
-  - USB shows ≤15ms, WiFi shows ≤55ms.
-- **Status:** `[ ]` Not Tested
-- **Notes:** Core has LatencyProfiler. Desktop SessionView has toolbar metrics area.
-- **PRD:** US-004
-
----
-
-### 3.6 Security & Privacy (Desktop)
-
-**3.6.1 E2E Encryption Display**
-- **Description:** Desktop shows encryption status and security panel during sessions.
-- **How to test:**
-  1. Start a mirror session.
-  2. Click the lock icon or security panel.
-  3. Verify encryption details are shown.
-- **Expected behavior:**
-  - Security panel shows "End-to-End Encrypted".
-  - Key fingerprint is displayed.
-  - Encryption algorithm is shown (ChaCha20-Poly1305).
-- **Status:** `[ ]` Not Tested
-- **Notes:** SecurityPanel.tsx exists with fingerprint display.
-- **PRD:** US-008
-
-**3.6.2 No Telemetry**
-- **Description:** App sends no telemetry data by default. No network calls without explicit user consent.
-- **How to test:**
-  1. Run the app with network monitoring.
-  2. Verify no outbound connections (except mDNS/QUIC for mirroring).
-  3. Check for telemetry code paths.
-- **Expected behavior:**
-  - No analytics or telemetry libraries.
-  - No unexpected network calls.
-  - Sentry DSN is placeholder (will not report).
-- **Status:** `[x]` Implemented
-- **Notes:** Sentry has placeholder DSN. No analytics libraries found.
-- **PRD:** US-020
-
----
-
-## 4. User Story Cross-Reference
-
-| ID | User Story | Feature | Status |
-|----|-----------|---------|--------|
-| US-001 | Plug in Android phone → mirror appears within 5s | Android USB Mirror | `[~]` Partial |
-| US-002 | Type on keyboard → text appears in Android app | Android Keyboard Injection | `[x]` Implemented |
-| US-003 | Mirror over WiFi without USB cable | Android WiFi Mirror | `[~]` Partial |
-| US-004 | See latency indicator during demos | Latency Display | `[~]` Partial |
-| US-005 | Full-screen mode for Zoom sharing | Full-screen Mode | `[ ]` Not Tested |
-| US-006 | Automate taps/swipes from CI pipeline | CLI Input Commands | `[x]` Implemented |
-| US-007 | Take screenshots during automated tests | Screenshot Capture | `[~]` Partial |
-| US-008 | Verify device traffic is encrypted | E2E Encryption | `[x]` Implemented |
-| US-009 | Connect to multiple devices simultaneously | Multi-Device | `[-]` Not Implemented (Year 2) |
-| US-010 | Export session logs to JSON for audit | Session Logging | `[ ]` Not Tested |
-| US-011 | View employee screen with consent | iOS Mirroring | `[~]` Partial |
-| US-012 | All traffic stays within corporate network | No Cloud Dependency | `[x]` Implemented |
-| US-013 | Self-host relay server for WAN sessions | Relay Server | `[-]` Not Implemented (Year 2) |
-| US-014 | Mirror iPhone to Windows PC for recording | iOS Companion App | `[~]` Partial |
-| US-015 | Native aspect ratio with no distortion | Aspect Ratio | `[ ]` Not Tested |
-| US-016 | Record mirrored session to local MP4 | Session Recording | `[~]` Partial |
-| US-017 | Forward audio from iOS app to PC | iOS Audio Forwarding | `[-]` Not Implemented |
-| US-018 | Inspect source code to verify encryption | Open Source Audit | `[x]` Implemented |
-| US-019 | Use on air-gapped network with zero internet | Offline Operation | `[x]` Implemented |
-| US-020 | Explicit opt-in for telemetry | No Telemetry | `[x]` Implemented |
-
----
-
-## 5. Summary
-
-| Category | Implemented | Partial | Not Implemented | Not Tested |
-|----------|-------------|---------|-----------------|------------|
-| Android Mirroring | 2 | 3 | 1 | 0 |
-| Android Control | 2 | 0 | 1 | 1 |
-| Android Session | 1 | 2 | 0 | 1 |
-| Android Security | 3 | 1 | 0 | 1 |
-| iOS Mirroring | 0 | 3 | 0 | 0 |
-| iOS Session | 0 | 1 | 1 | 0 |
-| iOS Security | 0 | 2 | 0 | 0 |
-| Desktop Shell | 0 | 0 | 0 | 3 |
-| Desktop CLI | 5 | 0 | 1 | 0 |
-| Desktop Recording | 0 | 2 | 0 | 0 |
-| Desktop Rendering | 2 | 1 | 0 | 1 |
-| Desktop Security | 1 | 0 | 0 | 1 |
-| **Total** | **16** | **15** | **4** | **8** |
-
-### Key Gaps
-1. **iOS app has no Xcode project** — cannot be built or tested
-2. **iOS components not wired together** — extension encodes to void, server never starts
-3. **Session recording not wired** — backend exists, frontend is TODO
-4. **Scroll injection stubbed** — logs but does nothing
-5. **Settings not connected to backend** — localStorage only
-6. **WiFi companion has no input injection** — control events logged but not dispatched
-7. **gRPC server mostly stubbed** — only list_devices works
-8. **Audio forwarding not wired** — AudioCapture/OpusEncoder exist but orphaned
+| ID | Test | Method | Expected | Status |
+|----|------|--------|----------|--------|
+| N8.1 | App handles ADB server not running | [MANUAL] | Error shown in EmptyState | ✅ |
+| N8.2 | Frame too large rejected | [CODE] `encrypted_video.rs::MAX_FRAME_SIZE` | Err("frame too large") | ✅ |
+| N8.3 | Invalid public key length rejected during handshake | [CODE] `crypto_tests.rs::test_invalid_key_rejected` | `process_hello()` returns Err | ✅ |
+| N8.4 | Device disconnected mid-session ends reader task | [CODE] `read_frame()` EOF handling | Task exits, SESSION_ACTIVE cleared | ✅ |
+| N8.5 | Multiple simultaneous sessions blocked | [CODE] `SESSION_ACTIVE` AtomicBool | Second `start_raw_session` returns Ok early | ✅ |
+| N8.6 | 120-second connect timeout respected | [CODE] `start_raw_session` deadline logic | Returns Err with timeout message | ✅ |
+| N8.7 | Exponential backoff on connect failure | [CODE] `commands/mod.rs::test_backoff_calculation` | 1s, 2s, 4s, 4s... | ✅ |

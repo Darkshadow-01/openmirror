@@ -2,6 +2,7 @@
 
 use clap::Parser;
 
+#[cfg(feature = "grpc")]
 mod grpc;
 
 #[derive(Parser)]
@@ -25,9 +26,17 @@ async fn main() {
     let cli = Cli::parse();
 
     if cli.server {
-        eprintln!("Starting OpenMirror gRPC server on 127.0.0.1:{}", cli.port);
-        if let Err(e) = grpc::run_server(cli.port).await {
-            eprintln!("gRPC server error: {e}");
+        #[cfg(feature = "grpc")]
+        {
+            eprintln!("Starting OpenMirror gRPC server on 127.0.0.1:{}", cli.port);
+            if let Err(e) = grpc::run_server(cli.port).await {
+                eprintln!("gRPC server error: {e}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(not(feature = "grpc"))]
+        {
+            eprintln!("gRPC feature not enabled. Build with --features grpc");
             std::process::exit(1);
         }
     } else {
