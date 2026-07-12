@@ -42,6 +42,7 @@ pub fn run() {
         send_touch,
         send_key,
         send_scroll,
+        send_rotate,
         start_wifi_discovery,
         connect_wifi,
         start_recording,

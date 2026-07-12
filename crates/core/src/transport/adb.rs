@@ -330,6 +330,30 @@ pub async fn input_swipe(
     Ok(())
 }
 
+/// Set device rotation via `adb shell settings put system user_rotation`.
+/// rotation: 0 = portrait, 1 = landscape, 2 = reverse portrait, 3 = reverse landscape
+pub async fn set_rotation(serial: &str, rotation: i32) -> Result<(), AdbError> {
+    let out = Command::new("adb")
+        .args([
+            "-s",
+            serial,
+            "shell",
+            "settings",
+            "put",
+            "system",
+            "user_rotation",
+            &rotation.to_string(),
+        ])
+        .output()
+        .await
+        .map_err(AdbError::Io)?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(AdbError::Protocol(format!("set rotation failed: {stderr}")));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     // ponytail: requires running ADB server + device — skip in CI

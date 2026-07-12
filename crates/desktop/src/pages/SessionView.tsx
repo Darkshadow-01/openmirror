@@ -191,6 +191,19 @@ export default function SessionView() {
     setIsRecording(!isRecording);
   }, [isRecording, session]);
 
+  const [currentRotation, setCurrentRotation] = useState(0);
+
+  const handleRotate = useCallback(async () => {
+    if (!session) return;
+    const newRotation = (currentRotation + 1) % 4;
+    try {
+      await invoke("send_rotate", { serial: session.deviceSerial, rotation: newRotation });
+      setCurrentRotation(newRotation);
+    } catch (e) {
+      console.error("Failed to rotate:", e);
+    }
+  }, [session, currentRotation]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "F11") {
@@ -386,6 +399,7 @@ export default function SessionView() {
         onSecurity={toggleSecurityPanel}
         isRecording={isRecording}
         onRecordToggle={handleRecordToggle}
+        onRotate={handleRotate}
       />
 
       <div className="relative flex-1 overflow-hidden bg-black">

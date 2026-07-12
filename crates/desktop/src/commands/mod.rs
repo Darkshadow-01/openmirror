@@ -277,6 +277,18 @@ pub async fn send_scroll(
 
 // ponytail: text event command omitted — add when frontend needs it
 
+#[tauri::command]
+#[specta::specta]
+pub async fn send_rotate(
+    serial: String,
+    rotation: i32,
+    _state: State<'_, SessionState>,
+) -> Result<(), String> {
+    adb::set_rotation(&serial, rotation)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Deploy the APK, forward the ADB port, and launch the mirror service.
 #[tauri::command]
 #[specta::specta]
