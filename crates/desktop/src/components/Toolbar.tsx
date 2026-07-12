@@ -9,6 +9,7 @@ import {
   Timer,
   Volume2,
   VolumeX,
+  Camera,
 } from "lucide-react";
 import type { Session } from "@/types/session";
 
@@ -17,6 +18,7 @@ interface ToolbarProps {
   visible?: boolean;
   onRotate?: () => void;
   onScale?: () => void;
+  onScreenshot?: () => void;
   onSecurity?: () => void;
   onDisconnect: () => void;
   onMuteToggle?: () => void;
@@ -39,6 +41,7 @@ export function Toolbar({
   visible = true,
   onRotate,
   onScale,
+  onScreenshot,
   onSecurity,
   onDisconnect,
   onMuteToggle,
@@ -125,6 +128,15 @@ export function Toolbar({
             title="Scale"
           >
             <Scan className="h-4 w-4" />
+          </button>
+        )}
+        {onScreenshot && (
+          <button
+            onClick={onScreenshot}
+            className="btn-ghost p-1.5 text-white/80 hover:text-white hover:bg-white/10"
+            title="Screenshot"
+          >
+            <Camera className="h-4 w-4" />
           </button>
         )}
         <button

@@ -354,6 +354,21 @@ pub async fn set_rotation(serial: &str, rotation: i32) -> Result<(), AdbError> {
     Ok(())
 }
 
+/// Capture a screenshot from the device via `adb shell screencap`.
+/// Returns the PNG bytes of the screenshot.
+pub async fn screenshot(serial: &str) -> Result<Vec<u8>, AdbError> {
+    let out = Command::new("adb")
+        .args(["-s", serial, "shell", "screencap", "-p"])
+        .output()
+        .await
+        .map_err(AdbError::Io)?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(AdbError::Protocol(format!("screenshot failed: {stderr}")));
+    }
+    Ok(out.stdout)
+}
+
 #[cfg(test)]
 mod tests {
     // ponytail: requires running ADB server + device — skip in CI

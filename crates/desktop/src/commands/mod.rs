@@ -289,6 +289,14 @@ pub async fn send_rotate(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn take_screenshot(serial: String) -> Result<Vec<u8>, String> {
+    adb::screenshot(&serial)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Deploy the APK, forward the ADB port, and launch the mirror service.
 #[tauri::command]
 #[specta::specta]

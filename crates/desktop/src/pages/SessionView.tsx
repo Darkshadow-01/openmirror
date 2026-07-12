@@ -204,6 +204,22 @@ export default function SessionView() {
     }
   }, [session, currentRotation]);
 
+  const handleScreenshot = useCallback(async () => {
+    if (!session) return;
+    try {
+      const pngData = await invoke<number[]>("take_screenshot", { serial: session.deviceSerial });
+      const blob = new Blob([new Uint8Array(pngData)], { type: "image/png" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `screenshot-${session.deviceSerial}-${Date.now()}.png`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      console.error("Failed to take screenshot:", e);
+    }
+  }, [session]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "F11") {
@@ -400,6 +416,7 @@ export default function SessionView() {
         isRecording={isRecording}
         onRecordToggle={handleRecordToggle}
         onRotate={handleRotate}
+        onScreenshot={handleScreenshot}
       />
 
       <div className="relative flex-1 overflow-hidden bg-black">

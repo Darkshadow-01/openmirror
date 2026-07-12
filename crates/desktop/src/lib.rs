@@ -43,6 +43,7 @@ pub fn run() {
         send_key,
         send_scroll,
         send_rotate,
+        take_screenshot,
         start_wifi_discovery,
         connect_wifi,
         start_recording,
