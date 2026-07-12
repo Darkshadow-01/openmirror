@@ -1,7 +1,10 @@
 mod commands;
 mod controls;
+mod recording;
 mod render;
 mod tray;
+
+use std::sync::Arc;
 
 use commands::*;
 use render::Renderer;
@@ -41,6 +44,8 @@ pub fn run() {
         send_scroll,
         start_wifi_discovery,
         connect_wifi,
+        start_recording,
+        stop_recording,
     ]);
 
     #[cfg(debug_assertions)]
@@ -50,6 +55,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(SessionState::new())
+        .manage(Arc::new(RecordingState::new()))
         .setup(|app| {
             // Setup system tray
             tray::setup_tray(app.handle())?;

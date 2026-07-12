@@ -171,10 +171,25 @@ export default function SessionView() {
     navigate("/dashboard");
   };
 
-  const handleRecordToggle = useCallback(() => {
+  const handleRecordToggle = useCallback(async () => {
+    if (isRecording) {
+      try {
+        const outputPath = await invoke<string>("stop_recording");
+        console.log("Recording saved to:", outputPath);
+      } catch (e) {
+        console.error("Failed to stop recording:", e);
+      }
+    } else {
+      const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const outputPath = `openmirror-${session?.deviceSerial || "unknown"}-${timestamp}.mp4`;
+      try {
+        await invoke("start_recording", { outputPath });
+      } catch (e) {
+        console.error("Failed to start recording:", e);
+      }
+    }
     setIsRecording(!isRecording);
-    // TODO: Start/stop recording via invoke
-  }, [isRecording]);
+  }, [isRecording, session]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

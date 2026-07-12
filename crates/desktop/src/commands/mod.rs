@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use openmirror_core::protocol::control::TouchAction;
@@ -10,11 +11,16 @@ use tauri::State;
 use tokio::sync::Mutex;
 
 use crate::controls::input::{map_keycode, map_touch_coords};
+use crate::recording::Recorder;
 use crate::render::{Renderer, ScaleMode};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub struct RecordingState {
+    pub recorder: Mutex<Option<Recorder>>,
+}
 
 pub struct SessionState {
     /// Track touch-down positions per pointer for tap vs swipe detection.
@@ -25,6 +31,14 @@ impl SessionState {
     pub fn new() -> Self {
         Self {
             touch_starts: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl RecordingState {
+    pub fn new() -> Self {
+        Self {
+            recorder: Mutex::new(None),
         }
     }
 }
@@ -92,6 +106,50 @@ pub async fn stop_session(serial: String, state: State<'_, SessionState>) -> Res
 
     tracing::info!("[session] stopped for {serial}");
     Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_recording(
+    output_path: String,
+    state: State<'_, Arc<RecordingState>>,
+) -> Result<(), String> {
+    let mut recorder_lock = state.recorder.lock().await;
+    if recorder_lock.is_some() {
+        return Err("Already recording".into());
+    }
+    
+    let mut recorder = Recorder::new(PathBuf::from(&output_path));
+    recorder.start().await?;
+    *recorder_lock = Some(recorder);
+    
+    tracing::info!("[recording] started: {output_path}");
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn stop_recording(state: State<'_, Arc<RecordingState>>) -> Result<String, String> {
+    let mut recorder_lock = state.recorder.lock().await;
+    if let Some(mut recorder) = recorder_lock.take() {
+        recorder.stop().await?;
+        let path = recorder.output_path().to_string_lossy().to_string();
+        tracing::info!("[recording] stopped: {path}");
+        Ok(path)
+    } else {
+        Err("Not recording".into())
+    }
+}
+
+/// Write a frame to the active recorder if recording is in progress.
+/// This is called from the frame reader loop.
+pub async fn write_frame_to_recorder(data: &[u8], state: &RecordingState) {
+    let mut recorder_lock = state.recorder.lock().await;
+    if let Some(recorder) = recorder_lock.as_mut() {
+        if let Err(e) = recorder.write_frame(data).await {
+            tracing::error!("[recorder] write error: {e}");
+        }
+    }
 }
 
 #[derive(Deserialize, Type)]
@@ -260,6 +318,7 @@ pub async fn start_raw_session(
     port: u16,
     _state: State<'_, SessionState>,
     renderer: State<'_, Arc<Renderer>>,
+    recording_state: State<'_, Arc<RecordingState>>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     use std::time::Duration;
@@ -331,6 +390,7 @@ pub async fn start_raw_session(
                 // Keep writer alive to prevent TCP write-half from closing
                 let _keep_writer_alive = _writer;
                 // Reader consumed the first frame; spawn reader task with remaining data
+                let recording_state_clone: Arc<RecordingState> = recording_state.inner().clone();
                 tauri::async_runtime::spawn(async move {
                     let _keep_writer = _keep_writer_alive; // move into task to keep alive
                     tracing::info!("[diag] reader task started");
@@ -353,6 +413,8 @@ pub async fn start_raw_session(
                                 if let Err(e) = r.feed_nal(&data, width, height, ts) {
                                     tracing::error!("[diag] feed_nal error: {e}");
                                 }
+                                // Write frame to recorder if recording is active
+                                write_frame_to_recorder(&data, &recording_state_clone).await;
                             }
                             Err(e) => {
                                 tracing::error!("[diag] raw video read error: {e}");
