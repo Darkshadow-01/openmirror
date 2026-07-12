@@ -24,6 +24,7 @@ interface SessionStore {
   updateMetrics: (metrics: RenderMetrics) => void;
   setFingerprint: (fp: string) => void;
   setEncryption: (state: EncryptionState) => void;
+  setSasVerified: (verified: boolean) => void;
   toggleSecurityPanel: () => void;
 }
 
@@ -69,6 +70,12 @@ export const useSessionStore = create<SessionStore>((set) => ({
     set((state) => ({
       activeSession: state.activeSession
         ? { ...state.activeSession, encryption }
+        : null,
+    })),
+  setSasVerified: (sasVerified) =>
+    set((state) => ({
+      activeSession: state.activeSession
+        ? { ...state.activeSession, sasVerified }
         : null,
     })),
   toggleSecurityPanel: () =>

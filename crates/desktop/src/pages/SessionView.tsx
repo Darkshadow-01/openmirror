@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { useSessionStore, type RenderMetrics } from "@/stores/sessionStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 import { Toolbar } from "@/components/Toolbar";
 import { SecurityPanel } from "@/components/SecurityPanel";
 import type { TouchInput } from "@/types/device";
@@ -25,6 +26,7 @@ export default function SessionView() {
     showSecurityPanel,
     toggleSecurityPanel,
   } = useSessionStore();
+  const { settings } = useSettingsStore();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [canvasSize, setCanvasSize] = useState({ w: 0, h: 0 });
   const [frameSize, setFrameSize] = useState({ w: 0, h: 0 });
@@ -440,6 +442,24 @@ export default function SessionView() {
           <div className="absolute top-2 right-2 z-20 flex items-center gap-2 bg-red-500/80 px-2 py-1 rounded">
             <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
             <span className="text-xs text-white font-medium">REC</span>
+          </div>
+        )}
+        
+        {/* SAS verification required overlay */}
+        {settings.requireSasVerification && session?.fingerprint && !session?.sasVerified && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/80">
+            <div className="text-center text-white">
+              <p className="mb-4 text-lg font-semibold">Verification Required</p>
+              <p className="mb-4 text-sm text-white/80">
+                Please verify the SAS fingerprint matches your device.
+              </p>
+              <button
+                onClick={toggleSecurityPanel}
+                className="rounded-lg bg-[rgb(var(--color-primary))] px-4 py-2 text-sm font-medium text-white hover:opacity-90"
+              >
+                Open Security Panel
+              </button>
+            </div>
           </div>
         )}
         

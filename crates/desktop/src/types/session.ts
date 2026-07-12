@@ -14,4 +14,5 @@ export interface Session {
   latencyMs: number | null;
   fingerprint: string | null;
   encryption: EncryptionState;
+  sasVerified: boolean;
 }

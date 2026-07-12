@@ -2,12 +2,12 @@ import { Shield, ShieldCheck, X } from "lucide-react";
 import { useSessionStore } from "@/stores/sessionStore";
 
 export function SecurityPanel() {
-  const { activeSession, toggleSecurityPanel } = useSessionStore();
+  const { activeSession, toggleSecurityPanel, setSasVerified } = useSessionStore();
   const session = activeSession;
 
   if (!session) return null;
 
-  const isVerified = session.fingerprint != null;
+  const isVerified = session.sasVerified;
   const fp = session.fingerprint;
 
   return (
@@ -52,6 +52,14 @@ export function SecurityPanel() {
             <p className="mb-4 text-xs text-[rgb(var(--color-text-secondary))]">
               Verify this code matches what is displayed on your device.
             </p>
+            {!isVerified && (
+              <button
+                onClick={() => setSasVerified(true)}
+                className="mb-4 w-full rounded-lg bg-[rgb(var(--color-primary))] px-3 py-2 text-sm font-medium text-white hover:opacity-90"
+              >
+                I've verified this code
+              </button>
+            )}
           </>
         )}
 

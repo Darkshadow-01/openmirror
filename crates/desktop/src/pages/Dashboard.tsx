@@ -32,6 +32,7 @@ export default function Dashboard() {
         latencyMs: null,
         fingerprint: null,
         encryption: "none",
+        sasVerified: false,
       });
       navigate(`/session/${id}`);
     } catch (e) {
