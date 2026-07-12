@@ -100,8 +100,66 @@ object InputInjector {
     }
 
     fun injectScroll(hscroll: Float, vscroll: Float) {
-        // ponytail: scroll injection via PointerCoords API is complex.
-        // For alpha, touch-based scroll (swipe) from desktop covers the use case.
-        Log.d(TAG, "injectScroll: hscroll=$hscroll vscroll=$vscroll (stub)")
+        val im = inputManager
+        val method = injectMethod
+        if (im == null || method == null) {
+            Log.w(TAG, "injectScroll: InputManager not available")
+            return
+        }
+
+        try {
+            val now = SystemClock.uptimeMillis()
+
+            // Create a scroll event at screen center
+            val x = 540f
+            val y = 1200f
+
+            val event = MotionEvent.obtain(
+                now, // downTime
+                now, // eventTime
+                MotionEvent.ACTION_SCROLL,
+                x, y,
+                0 // metaState
+            )
+
+            // Set scroll axes using PointerCoords
+            val coords = MotionEvent.PointerCoords().apply {
+                this.x = x
+                this.y = y
+                this.setAxisValue(MotionEvent.AXIS_HSCROLL, hscroll)
+                this.setAxisValue(MotionEvent.AXIS_VSCROLL, vscroll)
+            }
+
+            val pointerCoordsArray = arrayOf(coords)
+            val pointerProperties = arrayOf(
+                MotionEvent.PointerProperties().apply {
+                    id = 0
+                    toolType = MotionEvent.TOOL_TYPE_MOUSE
+                }
+            )
+
+            val scrollEvent = MotionEvent.obtain(
+                now, // downTime
+                now, // eventTime
+                MotionEvent.ACTION_SCROLL,
+                1, // pointerCount
+                pointerCoordsArray,
+                pointerProperties,
+                0, // metaState
+                0, // buttonState
+                1f, // xPrecision
+                1f, // yPrecision
+                0, // deviceId
+                0, // edgeFlags
+                InputDevice.SOURCE_MOUSE,
+                0 // flags
+            )
+
+            method.invoke(im, scrollEvent, 0)
+            scrollEvent.recycle()
+            Log.d(TAG, "injectScroll: hscroll=$hscroll vscroll=$vscroll")
+        } catch (e: Exception) {
+            Log.e(TAG, "injectScroll failed: ${e.message}")
+        }
     }
 }
