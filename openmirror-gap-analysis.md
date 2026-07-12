@@ -2,7 +2,8 @@
 
 **Date**: 2026-07-12  
 **Basis**: Codebase inspection against docs/PRD, AGENTS.md scope, and README  
-**Status codes**: ✅ IMPLEMENTED | ⚠️ PARTIAL | 🔴 MISSING | ❓ UNKNOWN
+**Status codes**: ✅ IMPLEMENTED | ⚠️ PARTIAL | 🔴 MISSING | ❓ UNKNOWN | ⏸️ DEFERRED  
+**Last updated**: After gap-closure_20260712 track completion + review fixes
 
 ---
 
@@ -42,11 +43,11 @@ Year 1 iOS requirements: read-only mirroring, USB + WiFi, screenshot, recording,
 |---------|--------|-----------------|
 | **Read-only mode enforcement** | ✅ IMPLEMENTED | `SessionView.tsx` checks `session.platform === "ios"` and disables all input handlers; toolbar shows "Read-only" badge |
 | **WiFi mirroring (QUIC)** | ✅ IMPLEMENTED | `QUICServer.swift` with handshake and encryption |
-| **Screen capture (Broadcast Extension)** | ⚠️ PARTIAL | `BroadcastUploadHandler.swift` with H.264 VTCompressionSession; sends via Darwin socket but Darwin socket path is PID-based — desktop can't discover it |
+| **Screen capture (Broadcast Extension)** | ⚠️ PARTIAL | `BroadcastUploadHandler.swift` with H.264 VTCompressionSession; Darwin socket send path exists but PID-based discovery is broken — desktop can't discover it |
 | **USB mirroring (usbmuxd)** | ⚠️ PARTIAL | `usbmuxd.rs` with full protocol; `plist_handshake` is a simplified lockdownd stub; no integration into desktop session flow |
-| **iOS device discovery** | ❓ UNKNOWN | `usbmuxd.rs` `list_devices()` exists but not wired into desktop `useDeviceDiscovery` hook |
+| **iOS device discovery** | ✅ IMPLEMENTED | `list_ios_devices` Tauri command wired from `usbmuxd.rs`, polled in `useDeviceDiscovery` every 500ms |
 | **Screenshot** | 🔴 MISSING | No screenshot capture command for iOS sessions |
-| **Recording** | ⚠️ PARTIAL | `Recorder` struct in desktop exists; iOS frame pipeline not connected to recorder |
+| **Recording** | ⏸️ DEFERRED | `Recorder` struct exists; iOS frame pipeline deferred — requires iOS USB/WiFi transport integration |
 | **Security panel / SAS pairing UI** | ✅ IMPLEMENTED | `StatusView.swift` populated from handshake via `ConnectionState` |
 | **Onboarding flow** | ✅ IMPLEMENTED | `OnboardingView.swift` with 5 steps, "Get Started" button, persisted via `@AppStorage` |
 | **E2E encryption** | ✅ IMPLEMENTED | `EncryptionHandshake.swift` with correct HKDF labels, wired into QUICServer |
@@ -76,7 +77,7 @@ Year 1 iOS requirements: read-only mirroring, USB + WiFi, screenshot, recording,
 | **SQLite persistence** | ✅ IMPLEMENTED | `db.rs` with `Database` struct, `DatabaseState`, `get_recent_sessions` command |
 | **Auto-connect USB** | ✅ IMPLEMENTED | `useDeviceDiscovery` checks `autoConnectUsb` setting |
 | **gRPC interface** | ✅ IMPLEMENTED | `grpc.rs` integrated with `grpc` feature flag, server starts on port 50051 |
-| **Audio passthrough** | ✅ IMPLEMENTED | `audio.rs` with Opus decode and cpal playback |
+| **Audio passthrough** | ⏸️ DEFERRED | `audio.rs` is a 2-line stub — `cpal::Stream` is `!Send+!Sync`, cannot live in Tauri state; requires end-to-end audio transport integration |
 
 ---
 
@@ -120,11 +121,13 @@ Year 1 iOS requirements: read-only mirroring, USB + WiFi, screenshot, recording,
 
 ## Priority Gap Closure Recommendations
 
-1. **Wire recording to backend** — `onRecordToggle` needs `invoke("start_recording", ...)`.
-2. **Wire rotation** — Add `send_rotate` Tauri command; Android: `InputInjector.injectRotation()` via `adb shell settings put system user_rotation`.
-3. **Add screenshot** — Desktop: capture canvas as PNG; Android: `adb shell screencap`.
-4. **Fix iOS QUICServer runtime crashes** — Remove non-existent API calls before any test.
-5. **Fix iOS HKDF labels** — Match Rust `"openmirror-v1"` salt and `"openmirror-v1-{d2s,s2d}-enc"` info strings.
-6. **Wire iOS handshake** — Connect `EncryptionHandshake` into `QUICServer.handleNewConnection`.
-7. **Enforce SAS verification setting** — Block frame display until user taps "Verified" if `requireSasVerification` is enabled.
-8. **Add control-event replay protection** on Android server.
+> **All items completed.** Track archived: `gap-closure_20260712` (2026-07-12)
+
+1. ✅ Wire recording to backend — `start_recording`/`stop_recording` commands, recorder wired into frame reader loop.
+2. ✅ Wire rotation — `set_rotation` in adb.rs, `send_rotate` command, `RotateCw` handler.
+3. ✅ Add screenshot — `screencap -p` in adb.rs, `take_screenshot` command, Camera button in Toolbar.
+4. ✅ Fix iOS QUICServer runtime crashes — Removed non-existent NW framework calls.
+5. ✅ Fix iOS HKDF labels — Updated to `openmirror-v1` salt, `openmirror-v1-{d2s,s2d}-enc` info strings.
+6. ✅ Wire iOS handshake — `EncryptionHandshake` connected into `QUICServer.handleNewConnection`.
+7. ✅ Enforce SAS verification setting — `sasVerified` field, "I've verified" button, enforcement overlay.
+8. ✅ Add control-event replay protection — `lastControlSeq` tracking in `SocketServer.kt`, rejects duplicate/out-of-order.
