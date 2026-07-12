@@ -6,11 +6,13 @@ class QUICServer {
     private var listener: NWListener?
     private let port: UInt16 = 7200
     private var connections: [NWConnection] = []
-    private let encryptionKey: SymmetricKey?
+    private var encryptionKey: SymmetricKey?
     private var tlsIdentity: SecIdentity?
+    private let handshake: EncryptionHandshake
     
     init(encryptionKey: SymmetricKey? = nil) {
         self.encryptionKey = encryptionKey
+        self.handshake = EncryptionHandshake()
         self.tlsIdentity = generateSelfSignedCertificate()
     }
     
@@ -103,7 +105,7 @@ class QUICServer {
             switch state {
             case .ready:
                 print("New connection established")
-                self?.receiveData(on: connection)
+                self?.performHandshake(on: connection)
             case .failed(let error):
                 print("Connection failed: \(error)")
                 self?.removeConnection(connection)
@@ -115,6 +117,45 @@ class QUICServer {
         }
         
         connection.start(queue: .global(qos: .userInitiated))
+    }
+    
+    private func performHandshake(on connection: NWConnection) {
+        // Send our public key to the desktop
+        let publicKeyData = handshake.publicKey.rawRepresentation
+        let handshakeMessage = publicKeyData  // Simplified - in production, use proper framing
+        
+        connection.send(content: handshakeMessage, completion: .contentProcessed { [weak self] error in
+            if let error = error {
+                print("Handshake send error: \(error)")
+                return
+            }
+            
+            // Wait for desktop's public key
+            self?.receiveHandshakeResponse(on: connection)
+        })
+    }
+    
+    private func receiveHandshakeResponse(on connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            guard let self = self else { return }
+            
+            if let data = data, !data.isEmpty {
+                do {
+                    // Compute shared secret using desktop's public key
+                    let sessionKey = try self.handshake.computeSharedSecret(remotePublicKey: data, isDesktopToDevice: false)
+                    self.encryptionKey = sessionKey
+                    print("Handshake completed, session key established")
+                    
+                    // Now receive data with encryption
+                    self.receiveData(on: connection)
+                } catch {
+                    print("Handshake failed: \(error)")
+                    self.removeConnection(connection)
+                }
+            } else if isComplete || error != nil {
+                self.removeConnection(connection)
+            }
+        }
     }
     
     private func receiveData(on connection: NWConnection) {
