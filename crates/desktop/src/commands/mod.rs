@@ -11,6 +11,7 @@ use tauri::State;
 use tokio::sync::Mutex;
 
 use crate::controls::input::{map_keycode, map_touch_coords};
+use crate::db::Database;
 use crate::recording::Recorder;
 use crate::render::{Renderer, ScaleMode};
 
@@ -20,6 +21,10 @@ static SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub struct RecordingState {
     pub recorder: Mutex<Option<Recorder>>,
+}
+
+pub struct DatabaseState {
+    pub db: Mutex<Option<Database>>,
 }
 
 pub struct SessionState {
@@ -40,6 +45,21 @@ impl RecordingState {
         Self {
             recorder: Mutex::new(None),
         }
+    }
+}
+
+impl DatabaseState {
+    pub fn new() -> Self {
+        Self {
+            db: Mutex::new(None),
+        }
+    }
+    
+    pub async fn init(&self) -> Result<(), String> {
+        let db = Database::new().await?;
+        let mut db_lock = self.db.lock().await;
+        *db_lock = Some(db);
+        Ok(())
     }
 }
 
@@ -561,6 +581,42 @@ pub async fn connect_wifi(
         }
         Ok(Err(e)) => Err(format!("first frame error: {e}")),
         Err(_) => Err("timeout waiting for first frame".into()),
+    }
+}
+
+#[derive(Serialize, Type)]
+pub struct SessionInfo {
+    pub id: i64,
+    pub device_serial: String,
+    pub device_name: String,
+    pub transport: String,
+    pub connected_at: Option<String>,
+    pub disconnected_at: Option<String>,
+    pub bytes_received: Option<i64>,
+    pub frames_received: Option<i64>,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_recent_sessions(
+    limit: i64,
+    state: State<'_, Arc<DatabaseState>>,
+) -> Result<Vec<SessionInfo>, String> {
+    let db_lock = state.db.lock().await;
+    if let Some(db) = db_lock.as_ref() {
+        let sessions = db.get_recent_sessions(limit).await?;
+        Ok(sessions.into_iter().map(|s| SessionInfo {
+            id: s.id,
+            device_serial: s.device_serial,
+            device_name: s.device_name,
+            transport: s.transport,
+            connected_at: s.connected_at,
+            disconnected_at: s.disconnected_at,
+            bytes_received: s.bytes_received,
+            frames_received: s.frames_received,
+        }).collect())
+    } else {
+        Err("Database not initialized".into())
     }
 }
 

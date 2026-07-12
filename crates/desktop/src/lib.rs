@@ -1,5 +1,6 @@
 mod commands;
 mod controls;
+mod db;
 mod recording;
 mod render;
 mod tray;
@@ -48,6 +49,7 @@ pub fn run() {
         connect_wifi,
         start_recording,
         stop_recording,
+        get_recent_sessions,
     ]);
 
     #[cfg(debug_assertions)]
@@ -55,12 +57,25 @@ pub fn run() {
         tracing::warn!("specta export failed: {e}");
     }
 
+    let db_state = Arc::new(DatabaseState::new());
+    let db_state_clone = db_state.clone();
+    
     tauri::Builder::default()
         .manage(SessionState::new())
         .manage(Arc::new(RecordingState::new()))
-        .setup(|app| {
+        .manage(db_state)
+        .setup(move |app| {
             // Setup system tray
             tray::setup_tray(app.handle())?;
+
+            // Initialize database
+            let db_state = db_state_clone.clone();
+            tauri::async_runtime::spawn(async move {
+                match db_state.init().await {
+                    Ok(()) => tracing::info!("[db] Database initialized"),
+                    Err(e) => tracing::error!("[db] Failed to initialize database: {e}"),
+                }
+            });
 
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
