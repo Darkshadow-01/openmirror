@@ -10,13 +10,17 @@ struct EncryptionHandshake {
         self.publicKey = privateKey.publicKey
     }
     
-    func computeSharedSecret(remotePublicKey: Data) throws -> SymmetricKey {
+    func computeSharedSecret(remotePublicKey: Data, isDesktopToDevice: Bool = true) throws -> SymmetricKey {
         let remoteKey = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: remotePublicKey)
         let sharedSecret = try privateKey.sharedSecretFromKeyAgreement(with: remoteKey)
+        
+        let salt = Data("openmirror-v1".utf8)
+        let info = Data((isDesktopToDevice ? "openmirror-v1-d2s-enc" : "openmirror-v1-s2d-enc").utf8)
+        
         return sharedSecret.hkdfDerivedSymmetricKey(
             using: SHA256.self,
-            salt: Data(),
-            sharedInfo: Data(),
+            salt: salt,
+            sharedInfo: info,
             outputByteCount: 32
         )
     }
