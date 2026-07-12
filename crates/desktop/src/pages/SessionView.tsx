@@ -222,6 +222,15 @@ export default function SessionView() {
     }
   }, [session]);
 
+  const [scaleMode, setScaleMode] = useState<"fit" | "1x" | "2x">("fit");
+
+  const handleScale = useCallback(() => {
+    const modes: ("fit" | "1x" | "2x")[] = ["fit", "1x", "2x"];
+    const currentIndex = modes.indexOf(scaleMode);
+    const nextIndex = (currentIndex + 1) % modes.length;
+    setScaleMode(modes[nextIndex]);
+  }, [scaleMode]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "F11") {
@@ -419,6 +428,7 @@ export default function SessionView() {
         onRecordToggle={handleRecordToggle}
         onRotate={handleRotate}
         onScreenshot={handleScreenshot}
+        onScale={handleScale}
       />
 
       <div className="relative flex-1 overflow-hidden bg-black">
