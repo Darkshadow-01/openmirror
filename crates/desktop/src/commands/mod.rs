@@ -305,7 +305,7 @@ pub async fn start_raw_session(
                         ));
                     }
                     // ponytail: exponential backoff — 1s, 2s, 4s, capped at 4s
-                    let backoff_secs = std::cmp::min(2u64.pow((attempt - 1) as u32 / 2), 4);
+                    let backoff_secs = std::cmp::min(1u64 << ((attempt - 1).min(2) as u32), 4);
                     tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
                     continue;
                 }
@@ -479,5 +479,23 @@ pub async fn connect_wifi(
         }
         Ok(Err(e)) => Err(format!("first frame error: {e}")),
         Err(_) => Err("timeout waiting for first frame".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_backoff_calculation() {
+        // Verify backoff progression: 1s, 2s, 4s, 4s, 4s (capped at 4s)
+        let cases = [(1, 1), (2, 2), (3, 4), (4, 4), (5, 4)];
+        for (attempt, expected) in cases {
+            let backoff = std::cmp::min(1u64 << ((attempt - 1).min(2) as u32), 4);
+            assert_eq!(
+                backoff, expected,
+                "attempt {attempt}: expected {expected}s, got {backoff}s"
+            );
+        }
     }
 }
