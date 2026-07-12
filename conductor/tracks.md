@@ -10,7 +10,6 @@ This file tracks all major tracks for the project. Each track has its own detail
 |-------|--------|---------|
 | [build-phase6_20260708](./tracks/build-phase6_20260708/index.md) | ✅ Complete | 2026-07-08 |
 | [validation-checklist_20260712](./tracks/validation-checklist_20260712/index.md) | ✅ Complete | 2026-07-12 |
-| [gap-closure_20260712](./tracks/gap-closure_20260712/index.md) | ✅ Complete | 2026-07-12 |
 
 ---
 
@@ -18,6 +17,7 @@ This file tracks all major tracks for the project. Each track has its own detail
 
 | Track | Completed |
 |-------|-----------|
+| [gap-closure_20260712](./archive/gap-closure_20260712/index.md) | 2026-07-12 |
 | [fix-usb-connection_20260708](./archive/fix-usb-connection_20260708/index.md) | 2026-07-08 |
 | [cleanup_20260711](./archive/cleanup_20260711/index.md) | 2026-07-11 |
 | [build-phases7-12_20260709](./archive/build-phases7-12_20260709/index.md) | 2026-07-10 |
