@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useDeviceStore } from "@/stores/deviceStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 import type { AdbDevice } from "@/types/device";
 
 interface WifiDeviceEvent {
@@ -12,8 +13,10 @@ interface WifiDeviceEvent {
 }
 
 export function useDeviceDiscovery() {
-  const { setDevices, addWifiDevice, removeWifiDevice, setPolling, setError } = useDeviceStore();
+  const { setDevices, addWifiDevice, removeWifiDevice, setPolling, setError, devices } = useDeviceStore();
+  const { settings } = useSettingsStore();
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const knownDevicesRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     let cancelled = false;
@@ -24,21 +27,37 @@ export function useDeviceDiscovery() {
         const adbDevices: AdbDevice[] = await invoke("list_devices");
         if (cancelled) return;
 
-        setDevices(
-          adbDevices.map((d: AdbDevice) => ({
-            id: d.serial,
-            serial: d.serial,
-            platform: "android" as const,
-            displayName: null,
-            model: null,
-            manufacturer: null,
-            osVersion: null,
-            transport: "usb" as const,
-            status: "available" as const,
-            lastSeenAt: Date.now(),
-            trusted: false,
-          })),
-        );
+        const newDevices = adbDevices.map((d: AdbDevice) => ({
+          id: d.serial,
+          serial: d.serial,
+          platform: "android" as const,
+          displayName: null,
+          model: null,
+          manufacturer: null,
+          osVersion: null,
+          transport: "usb" as const,
+          status: "available" as const,
+          lastSeenAt: Date.now(),
+          trusted: false,
+        }));
+
+        // Auto-connect to new devices if enabled
+        if (settings.autoConnectUsb && newDevices.length > 0) {
+          for (const device of newDevices) {
+            if (!knownDevicesRef.current.has(device.serial)) {
+              // New device detected, auto-connect
+              console.log(`[auto-connect] New device detected: ${device.serial}`);
+              knownDevicesRef.current.add(device.serial);
+              // Trigger connection via navigate or event
+              window.dispatchEvent(new CustomEvent("auto-connect", { detail: device }));
+            }
+          }
+        }
+
+        // Track current devices for next poll
+        knownDevicesRef.current = new Set(newDevices.map(d => d.serial));
+
+        setDevices(newDevices);
       } catch (e) {
         if (!cancelled) setError(String(e));
       } finally {
@@ -67,5 +86,5 @@ export function useDeviceDiscovery() {
       unlistenFound.then((f) => f());
       unlistenLost.then((f) => f());
     };
-  }, []);
+  }, [settings.autoConnectUsb]);
 }

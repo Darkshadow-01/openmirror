@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { useDeviceStore } from "@/stores/deviceStore";
@@ -41,6 +41,21 @@ export default function Dashboard() {
   }, [setActiveSession, navigate]);
 
   useDeviceDiscovery();
+
+  // Handle auto-connect events from useDeviceDiscovery hook
+  useEffect(() => {
+    const handleAutoConnect = (e: Event) => {
+      const customEvent = e as CustomEvent;
+      const device = customEvent.detail;
+      if (device?.serial) {
+        console.log(`[auto-connect] Connecting to ${device.serial}`);
+        handleConnect(device.serial);
+      }
+    };
+
+    window.addEventListener("auto-connect", handleAutoConnect);
+    return () => window.removeEventListener("auto-connect", handleAutoConnect);
+  }, [handleConnect]);
 
   const usbDevices = devices.filter(
     (d) => d.transport === "usb" && d.status === "available",
