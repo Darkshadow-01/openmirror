@@ -109,11 +109,13 @@
 
 ## Success Metrics
 - **Lines of Code Reduction:** 206 lines (1.98% reduction)
-- **Test Coverage:** Maintained (12 tests pass)
+- **Test Coverage:** Maintained (64 tests pass)
 - **Performance:** No regression
 - **Code Quality:** Improved (removed dead code, fixed clippy warnings, added Default implementations)
 
 ## Summary of Changes
+
+### Rust Core & Desktop
 1. Removed unused `heartbeat_recv` field from `QuicTransport` struct
 2. Removed unused `PlistRequest` and `PlistResponse` variants from `MessageType` enum
 3. Removed useless `.into()` conversion in keypair generation
@@ -126,3 +128,16 @@
 10. Removed unnecessary `usize` casts
 11. Removed unused `AudioPlayback` struct and module
 12. Applied `cargo fmt` for consistent formatting
+13. Increased USB connection timeout from 60s to 120s for permission grant time
+14. Added exponential backoff (1s, 2s, 4s) for USB connection retries
+15. Removed `stop_session` call in SessionView cleanup to prevent session churn
+
+### Android Server
+16. Moved display metrics retrieval from Service to Activity context (fixes unreliable values on newer Android)
+17. Pass display metrics (width, height, densityDpi) via intent extras
+18. Fixed `dequeueOutput` → `dequeueOutputBuffer` method name in OpusEncoder
+19. Removed unused imports (MediaProjectionManager, DisplayMetrics, WindowManager)
+20. Added logging tag for ScreenCapture
+
+## Phase: Review Fixes
+- [x] Task: Apply review suggestions to plan.md
