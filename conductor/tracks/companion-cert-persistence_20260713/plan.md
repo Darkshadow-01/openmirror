@@ -39,3 +39,7 @@
     - [x] Mark companion cert persistence as complete
 - [x] Task: Update `validation-checklist.md`
     - [x] Add WiFi reconnection test items
+
+## Phase: Review Fixes
+
+- [x] Task: Apply review suggestions d47f4d0
