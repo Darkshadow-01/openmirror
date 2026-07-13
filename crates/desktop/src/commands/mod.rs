@@ -845,7 +845,9 @@ pub async fn connect_wifi(
                     return Err(format!("QUIC connect failed after {attempt} attempts: {e}"));
                 }
                 let backoff = std::cmp::min(1u64 << ((attempt - 1).min(2) as u32), 4);
-                tracing::warn!("[wifi] attempt {attempt}: QUIC connect failed: {e}, retrying in {backoff}s");
+                tracing::warn!(
+                    "[wifi] attempt {attempt}: QUIC connect failed: {e}, retrying in {backoff}s"
+                );
                 tokio::time::sleep(Duration::from_secs(backoff)).await;
             }
         }
@@ -972,19 +974,28 @@ mod tests {
         let state = WifiDiscoveryState::new();
 
         // Insert a device
-        state
+        state.device_cache.lock().await.insert(
+            "OpenMirror-Pixel8".to_string(),
+            "192.168.1.5:7200".to_string(),
+        );
+
+        // Verify lookup
+        let addr = state
             .device_cache
             .lock()
             .await
-            .insert("OpenMirror-Pixel8".to_string(), "192.168.1.5:7200".to_string());
-
-        // Verify lookup
-        let addr = state.device_cache.lock().await.get("OpenMirror-Pixel8").cloned();
+            .get("OpenMirror-Pixel8")
+            .cloned();
         assert_eq!(addr, Some("192.168.1.5:7200".to_string()));
 
         // Remove device
         state.device_cache.lock().await.remove("OpenMirror-Pixel8");
-        let addr = state.device_cache.lock().await.get("OpenMirror-Pixel8").cloned();
+        let addr = state
+            .device_cache
+            .lock()
+            .await
+            .get("OpenMirror-Pixel8")
+            .cloned();
         assert_eq!(addr, None);
     }
 
