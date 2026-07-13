@@ -73,3 +73,7 @@
 - [ ] SAS fingerprint shows during WiFi session
 - [ ] Recording works during WiFi session
 - [ ] All tests pass, no clippy warnings
+
+## Phase: Review Fixes
+
+- [x] Task: Apply review suggestions 2053f5d
