@@ -1,0 +1,8 @@
+{
+  "track_id": "dynamic-scroll-resolution_20260713",
+  "type": "feature",
+  "status": "new",
+  "created_at": "2026-07-13T00:00:00Z",
+  "updated_at": "2026-07-13T00:00:00Z",
+  "description": "Read device resolution via adb shell wm size instead of hardcoded values for scroll"
+}
