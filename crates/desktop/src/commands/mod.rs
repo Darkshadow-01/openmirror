@@ -827,13 +827,29 @@ pub async fn connect_wifi(
             format!("device '{serial}' not found in discovery cache — is WiFi discovery running?")
         })?;
 
+    // Connect with exponential backoff (1s, 2s, 4s, capped at 4s)
     tracing::info!("[wifi] connecting to {serial} at {addr}");
-    let mut transport = openmirror_core::transport::quic::QuicTransport::connect(&addr)
-        .await
-        .map_err(|e| {
-            release_guard!();
-            format!("QUIC connect failed: {e}")
-        })?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let mut attempt = 0;
+    let mut transport;
+    loop {
+        attempt += 1;
+        match openmirror_core::transport::quic::QuicTransport::connect(&addr).await {
+            Ok(t) => {
+                transport = t;
+                break;
+            }
+            Err(e) => {
+                if tokio::time::Instant::now() >= deadline {
+                    release_guard!();
+                    return Err(format!("QUIC connect failed after {attempt} attempts: {e}"));
+                }
+                let backoff = std::cmp::min(1u64 << ((attempt - 1).min(2) as u32), 4);
+                tracing::warn!("[wifi] attempt {attempt}: QUIC connect failed: {e}, retrying in {backoff}s");
+                tokio::time::sleep(Duration::from_secs(backoff)).await;
+            }
+        }
+    }
 
     tracing::info!("[wifi] connected, waiting for first frame");
 
@@ -949,5 +965,43 @@ mod tests {
                 "attempt {attempt}: expected {expected}s, got {backoff}s"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn test_wifi_device_cache_insert_and_remove() {
+        let state = WifiDiscoveryState::new();
+
+        // Insert a device
+        state
+            .device_cache
+            .lock()
+            .await
+            .insert("OpenMirror-Pixel8".to_string(), "192.168.1.5:7200".to_string());
+
+        // Verify lookup
+        let addr = state.device_cache.lock().await.get("OpenMirror-Pixel8").cloned();
+        assert_eq!(addr, Some("192.168.1.5:7200".to_string()));
+
+        // Remove device
+        state.device_cache.lock().await.remove("OpenMirror-Pixel8");
+        let addr = state.device_cache.lock().await.get("OpenMirror-Pixel8").cloned();
+        assert_eq!(addr, None);
+    }
+
+    #[tokio::test]
+    async fn test_wifi_device_cache_clear() {
+        let state = WifiDiscoveryState::new();
+
+        // Insert multiple devices
+        {
+            let mut cache = state.device_cache.lock().await;
+            cache.insert("device1".to_string(), "10.0.0.1:7200".to_string());
+            cache.insert("device2".to_string(), "10.0.0.2:7200".to_string());
+        }
+        assert_eq!(state.device_cache.lock().await.len(), 2);
+
+        // Clear
+        state.device_cache.lock().await.clear();
+        assert_eq!(state.device_cache.lock().await.len(), 0);
     }
 }
