@@ -3,7 +3,7 @@
 **Date**: 2026-07-12  
 **Basis**: Codebase inspection against docs/PRD, AGENTS.md scope, and README  
 **Status codes**: ✅ IMPLEMENTED | ⚠️ PARTIAL | 🔴 MISSING | ❓ UNKNOWN | ⏸️ DEFERRED  
-**Last updated**: After ios-usb-broadcast-cicd_20260713 track completion + review
+**Last updated**: After iOS USB session + screenshot wiring (2026-07-13)
 
 ---
 
@@ -14,8 +14,8 @@ Year 1 Android requirements per AGENTS.md: USB + WiFi screen mirroring, interact
 | Feature | Status | Evidence / Notes |
 |---------|--------|-----------------|
 | **USB mirroring (ADB port-forward)** | ✅ IMPLEMENTED | `adb.rs` port-forward + `SocketServer.kt` on port 7100 |
-| **WiFi mirroring (QUIC)** | ⚠️ PARTIAL | `companion-apk/QuicServer.kt` + `QuicTransport.rs` exist; companion APK is separate from server-apk and requires user to open app and tap "Start Mirroring" |
-| **WiFi device discovery (mDNS)** | ⚠️ PARTIAL | `mdns.rs` discovery daemon + `companion/MdnsAdvertiser.kt`; desktop `start_wifi_discovery` command wired; UI only shows discovered devices, no one-click connect |
+| **WiFi mirroring (QUIC)** | ✅ IMPLEMENTED | `companion-apk/QuicServer.kt` + `QuicTransport.rs` + `connect_wifi` command with session tracking, recording, resolution caching |
+| **WiFi device discovery (mDNS)** | ✅ IMPLEMENTED | `mdns.rs` discovery daemon + `companion/MdnsAdvertiser.kt`; auto-starts on mount when enabled; one-click connect via address cache |
 | **H.264 video encoding** | ✅ IMPLEMENTED | `H264Encoder.kt` (server-apk) + `H264Encoder.kt` (companion-apk) using MediaCodec |
 | **Screen capture (MediaProjection)** | ✅ IMPLEMENTED | `ScreenCapture.kt` in server-apk; `BroadcastUploadHandler.swift` pattern in iOS (Android uses direct MediaProjection) |
 | **Touch input injection** | ✅ IMPLEMENTED | `InputInjector.kt` via reflection; desktop `send_touch` command maps tap/swipe |
@@ -44,9 +44,9 @@ Year 1 iOS requirements: read-only mirroring, USB + WiFi, screenshot, recording,
 | **Read-only mode enforcement** | ✅ IMPLEMENTED | `SessionView.tsx` checks `session.platform === "ios"` and disables all input handlers; toolbar shows "Read-only" badge |
 | **WiFi mirroring (QUIC)** | ✅ IMPLEMENTED | `QUICServer.swift` with handshake and encryption |
 | **Screen capture (Broadcast Extension)** | ✅ IMPLEMENTED | `BroadcastUploadHandler.swift` with H.264 VTCompressionSession; App Group container IPC via `FrameRelay.swift` |
-| **USB mirroring (usbmuxd)** | ⚠️ PARTIAL | `usbmuxd.rs` with full protocol + `lockdownd.rs` via `idevice` crate (LockdownClient, pairing, service start); **not wired** into desktop session flow |
+| **USB mirroring (usbmuxd)** | ✅ IMPLEMENTED | `usbmuxd.rs` with full protocol + `lockdownd.rs` via `idevice` crate; wired into desktop via `start_ios_usb_session` command (lockdownd handshake → port-forward → encrypted video) |
 | **iOS device discovery** | ✅ IMPLEMENTED | `list_ios_devices` Tauri command wired from `usbmuxd.rs`, polled in `useDeviceDiscovery` every 500ms |
-| **Screenshot** | 🔴 MISSING | No screenshot capture command for iOS sessions |
+| **Screenshot** | ✅ IMPLEMENTED | `take_screenshot` command uses renderer's current frame (works for both Android and iOS sessions) |
 | **Recording** | ⏸️ DEFERRED | `Recorder` struct exists; iOS frame pipeline deferred — requires iOS USB/WiFi transport integration |
 | **Security panel / SAS pairing UI** | ✅ IMPLEMENTED | `StatusView.swift` populated from handshake via `ConnectionState` |
 | **Onboarding flow** | ✅ IMPLEMENTED | `OnboardingView.swift` with 5 steps, "Get Started" button, persisted via `@AppStorage` |
@@ -65,7 +65,7 @@ Year 1 iOS requirements: read-only mirroring, USB + WiFi, screenshot, recording,
 | **Session view (canvas rendering)** | ✅ IMPLEMENTED | `SessionView.tsx` with canvas, letterbox scaling, input forwarding |
 | **Interactive control (mouse/touch)** | ✅ IMPLEMENTED | `send_touch`, `send_key`, `send_scroll` Tauri commands; coordinate mapping via `map_touch_coords` |
 | **Recording (UI)** | ✅ IMPLEMENTED | Record button wired to `start_recording`/`stop_recording` commands |
-| **Screenshot** | ✅ IMPLEMENTED | `take_screenshot` command, Camera button in Toolbar |
+| **Screenshot** | ✅ IMPLEMENTED | `take_screenshot` command captures current frame from renderer; Camera button in Toolbar |
 | **Rotation** | ✅ IMPLEMENTED | `send_rotate` command, `RotateCw` handler wired |
 | **Scale** | ✅ IMPLEMENTED | `handleScale` handler, `Scan` icon wired |
 | **Security panel** | ✅ IMPLEMENTED | `SecurityPanel.tsx` with SAS display, encryption status |

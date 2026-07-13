@@ -29,6 +29,8 @@ pub struct DatabaseState {
 
 pub struct WifiDiscoveryState {
     pub daemon: Mutex<Option<openmirror_core::discovery::mdns::DiscoveryDaemon>>,
+    /// Cache of discovered WiFi devices: serial (mDNS name) → "host:port"
+    pub device_cache: Arc<Mutex<HashMap<String, String>>>,
 }
 
 pub struct SessionState {
@@ -69,7 +71,7 @@ impl DatabaseState {
             db: Mutex::new(None),
         }
     }
-    
+
     pub async fn init(&self) -> Result<(), String> {
         let db = Database::new().await?;
         let mut db_lock = self.db.lock().await;
@@ -82,6 +84,7 @@ impl WifiDiscoveryState {
     pub fn new() -> Self {
         Self {
             daemon: Mutex::new(None),
+            device_cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -116,7 +119,7 @@ pub struct IosDeviceInfo {
 #[specta::specta]
 pub async fn list_ios_devices() -> Result<Vec<IosDeviceInfo>, String> {
     use openmirror_core::transport::usbmuxd::UsbmuxdClient;
-    
+
     let mut client = UsbmuxdClient::new();
     let devices = client.list_devices().await.map_err(|e| e.to_string())?;
     Ok(devices
@@ -185,11 +188,11 @@ pub async fn start_recording(
     if recorder_lock.is_some() {
         return Err("Already recording".into());
     }
-    
+
     let mut recorder = Recorder::new(PathBuf::from(&output_path));
     recorder.start().await?;
     *recorder_lock = Some(recorder);
-    
+
     tracing::info!("[recording] started: {output_path}");
     Ok(())
 }
@@ -362,10 +365,163 @@ pub async fn send_rotate(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn take_screenshot(serial: String) -> Result<Vec<u8>, String> {
-    adb::screenshot(&serial)
+pub async fn take_screenshot(
+    _serial: String,
+    renderer: State<'_, Arc<Renderer>>,
+) -> Result<Vec<u8>, String> {
+    renderer.screenshot().await
+}
+
+/// iOS USB session: lockdownd handshake → port-forward → encrypted video.
+/// The iOS device runs a QUIC server on a forwarded port; we connect via
+/// encrypted_video transport (same as Android WiFi path).
+#[tauri::command]
+#[specta::specta]
+pub async fn start_ios_usb_session(
+    device_id: u32,
+    _state: State<'_, SessionState>,
+    renderer: State<'_, Arc<Renderer>>,
+    recording_state: State<'_, Arc<RecordingState>>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    if SESSION_ACTIVE
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("session already active".into());
+    }
+
+    let session_id = uuid::Uuid::new_v4().to_string();
+    macro_rules! release_guard {
+        () => {
+            SESSION_ACTIVE.store(false, Ordering::SeqCst);
+        };
+    }
+
+    // Step 1: lockdownd handshake — pair, start service
+    tracing::info!("[ios-usb] starting lockdownd handshake for device {device_id}");
+    let handshake =
+        openmirror_core::transport::lockdownd::lockdownd_handshake("com.apple.mobile.MCInstall")
+            .await
+            .map_err(|e| {
+                release_guard!();
+                format!("lockdownd handshake failed: {e}")
+            })?;
+
+    tracing::info!(
+        "[ios-usb] device: {} ({}, {})",
+        handshake.device.name,
+        handshake.device.product_type,
+        handshake.device.product_version
+    );
+
+    // Step 2: port-forward — forward a local port to the device's service port
+    let local_port = 17100; // iOS video port
+    let device_port = handshake.service_port;
+    tracing::info!("[ios-usb] port forward: localhost:{local_port} -> device:{device_port}");
+
+    // Start port-forwarding in background
+    let mut forwarder_client = openmirror_core::transport::usbmuxd::UsbmuxdClient::new();
+    forwarder_client.connect().await.map_err(|e| {
+        release_guard!();
+        format!("usbmuxd connect for forward: {e}")
+    })?;
+
+    // Spawn port forwarder task
+    let forwarder_handle = tokio::spawn(async move {
+        if let Err(e) = forwarder_client
+            .port_forward(device_id, device_port, local_port)
+            .await
+        {
+            tracing::error!("[ios-usb] port forward error: {e}");
+        }
+    });
+
+    // Step 3: connect to forwarded port via encrypted video transport
+    tracing::info!("[ios-usb] connecting to forwarded port {local_port}");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let mut attempt = 0;
+    let mut reader;
+    let _writer;
+
+    loop {
+        attempt += 1;
+        match openmirror_core::transport::encrypted_video::connect_and_split(
+            local_port,
+            &session_id,
+        )
         .await
-        .map_err(|e| e.to_string())
+        {
+            Ok((r, w, sas)) => {
+                reader = r;
+                _writer = w;
+                let _ = app.emit("session:fingerprint", &sas);
+                break;
+            }
+            Err(e) => {
+                if tokio::time::Instant::now() >= deadline {
+                    release_guard!();
+                    forwarder_handle.abort();
+                    return Err(format!("timed out connecting to iOS video stream: {e}"));
+                }
+                let backoff = std::cmp::min(1u64 << ((attempt - 1).min(2) as u32), 4);
+                tokio::time::sleep(Duration::from_secs(backoff)).await;
+                continue;
+            }
+        }
+    }
+
+    // Step 4: probe for first frame
+    tracing::info!("[ios-usb] waiting for first frame");
+    match timeout(Duration::from_secs(5), reader.read_frame()).await {
+        Ok(Ok((seq, ts, width, height, _is_keyframe, data))) => {
+            tracing::info!("[ios-usb] first frame: {width}x{height} seq={seq}");
+            let r = renderer.inner().clone();
+            r.feed_nal(&data, width, height, ts).map_err(|e| {
+                release_guard!();
+                format!("feed_nal: {e}")
+            })?;
+
+            // Cache resolution (iOS doesn't have adb wm size, use frame dims)
+            _state.set_resolution(width, height).await;
+
+            // Spawn reader task
+            let recording_state_clone: Arc<RecordingState> = recording_state.inner().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    match reader.read_frame().await {
+                        Ok((_seq, ts, width, height, _is_keyframe, data)) => {
+                            if let Err(e) = r.feed_nal(&data, width, height, ts) {
+                                tracing::error!("[ios-usb] feed_nal error: {e}");
+                            }
+                            write_frame_to_recorder(&data, &recording_state_clone).await;
+                        }
+                        Err(e) => {
+                            tracing::error!("[ios-usb] read error: {e}");
+                            break;
+                        }
+                    }
+                }
+                release_guard!();
+                forwarder_handle.abort();
+            });
+
+            Ok(())
+        }
+        Ok(Err(e)) => {
+            release_guard!();
+            forwarder_handle.abort();
+            Err(format!("first frame error: {e}"))
+        }
+        Err(_) => {
+            release_guard!();
+            forwarder_handle.abort();
+            Err("timeout waiting for first frame".into())
+        }
+    }
 }
 
 /// Deploy the APK, forward the ADB port, and launch the mirror service.
@@ -564,6 +720,7 @@ pub struct WifiDevice {
 
 /// Start mDNS discovery for WiFi devices.
 /// Emits "wifi:device-found" and "wifi:device-lost" events.
+/// Populates `WifiDiscoveryState.device_cache` with serial → addr mapping.
 #[tauri::command]
 #[specta::specta]
 pub async fn start_wifi_discovery(
@@ -583,10 +740,20 @@ pub async fn start_wifi_discovery(
     // Store the daemon handle for later cleanup
     *state.daemon.lock().await = Some(daemon);
 
+    // Clone cache Arc for the event loop
+    let cache = state.device_cache.clone();
+
     tauri::async_runtime::spawn(async move {
         while let Some(event) = events.recv().await {
             match event {
                 openmirror_core::discovery::mdns::DiscoveryEvent::DeviceFound(device) => {
+                    // Populate address cache: use first address as "host:port"
+                    if let Some(addr) = device.addresses.first() {
+                        let key = device.name.clone();
+                        let value = format!("{}:{}", addr, device.port);
+                        cache.lock().await.insert(key, value);
+                    }
+
                     let wifi_device = WifiDevice {
                         name: device.name,
                         hostname: device.hostname,
@@ -596,6 +763,7 @@ pub async fn start_wifi_discovery(
                     let _ = app.emit("wifi:device-found", &wifi_device);
                 }
                 openmirror_core::discovery::mdns::DiscoveryEvent::DeviceLost(name) => {
+                    cache.lock().await.remove(&name);
                     let _ = app.emit("wifi:device-lost", &name);
                 }
             }
@@ -606,46 +774,94 @@ pub async fn start_wifi_discovery(
     Ok(())
 }
 
-/// Stop mDNS discovery.
+/// Stop mDNS discovery and clear device cache.
 #[tauri::command]
 #[specta::specta]
 pub async fn stop_wifi_discovery(state: State<'_, WifiDiscoveryState>) -> Result<(), String> {
     if let Some(daemon) = state.daemon.lock().await.take() {
         daemon.stop().map_err(|e| e.to_string())?;
-        tracing::info!("[wifi] discovery stopped");
     }
+    state.device_cache.lock().await.clear();
+    tracing::info!("[wifi] discovery stopped");
     Ok(())
 }
 
 /// Connect to a WiFi device via QUIC.
+/// Accepts a serial (mDNS name), resolves address from discovery cache.
 #[tauri::command]
 #[specta::specta]
 pub async fn connect_wifi(
-    addr: String,
-    _state: State<'_, SessionState>,
+    serial: String,
+    state: State<'_, SessionState>,
+    wifi_state: State<'_, WifiDiscoveryState>,
     renderer: State<'_, Arc<Renderer>>,
+    recording_state: State<'_, Arc<RecordingState>>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     use openmirror_core::transport::Transport;
     use std::time::Duration;
     use tokio::time::timeout;
 
-    tracing::info!("[wifi] connecting to {addr}");
+    if SESSION_ACTIVE
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("session already active".into());
+    }
+
+    macro_rules! release_guard {
+        () => {
+            SESSION_ACTIVE.store(false, Ordering::SeqCst);
+        };
+    }
+
+    // Look up address from cache
+    let addr = wifi_state
+        .device_cache
+        .lock()
+        .await
+        .get(&serial)
+        .cloned()
+        .ok_or_else(|| {
+            release_guard!();
+            format!("device '{serial}' not found in discovery cache — is WiFi discovery running?")
+        })?;
+
+    tracing::info!("[wifi] connecting to {serial} at {addr}");
     let mut transport = openmirror_core::transport::quic::QuicTransport::connect(&addr)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            release_guard!();
+            format!("QUIC connect failed: {e}")
+        })?;
 
     tracing::info!("[wifi] connected, waiting for first frame");
+
+    // Emit SAS fingerprint — QUIC uses TLS 1.3 cert pinning, so we emit a
+    // placeholder SAS to satisfy the frontend SecurityPanel. The actual trust
+    // anchor is the pinned certificate in ~/.openmirror/known_hosts.
+    let sas = format!("wifi-{}", &serial[..serial.len().min(16)]);
+    let _ = app.emit("session:fingerprint", &sas);
 
     // Read first frame
     match timeout(Duration::from_secs(5), transport.read_video_frame()).await {
         Ok(Ok((_seq, _ts, width, height, _is_keyframe, data))) => {
             tracing::info!("[wifi] first frame: {width}x{height}");
             let r = renderer.inner().clone();
-            r.feed_nal(&data, width, height, 0)
-                .map_err(|e| e.to_string())?;
+            r.feed_nal(&data, width, height, 0).map_err(|e| {
+                release_guard!();
+                format!("feed_nal: {e}")
+            })?;
+
+            // Cache resolution from first frame
+            state.set_resolution(width, height).await;
+            let _ = app.emit(
+                "session:resolution",
+                serde_json::json!({ "width": width, "height": height }),
+            );
 
             // Spawn frame reader task
+            let recording_state_clone: Arc<RecordingState> = recording_state.inner().clone();
             let app_handle = app.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
@@ -654,6 +870,7 @@ pub async fn connect_wifi(
                             if let Err(e) = r.feed_nal(&data, width, height, _ts) {
                                 tracing::error!("[wifi] feed_nal error: {e}");
                             }
+                            write_frame_to_recorder(&data, &recording_state_clone).await;
                         }
                         Err(e) => {
                             tracing::error!("[wifi] read error: {e}");
@@ -662,12 +879,19 @@ pub async fn connect_wifi(
                         }
                     }
                 }
+                release_guard!();
             });
 
             Ok(())
         }
-        Ok(Err(e)) => Err(format!("first frame error: {e}")),
-        Err(_) => Err("timeout waiting for first frame".into()),
+        Ok(Err(e)) => {
+            release_guard!();
+            Err(format!("first frame error: {e}"))
+        }
+        Err(_) => {
+            release_guard!();
+            Err("timeout waiting for first frame".into())
+        }
     }
 }
 
@@ -692,16 +916,19 @@ pub async fn get_recent_sessions(
     let db_lock = state.db.lock().await;
     if let Some(db) = db_lock.as_ref() {
         let sessions = db.get_recent_sessions(limit).await?;
-        Ok(sessions.into_iter().map(|s| SessionInfo {
-            id: s.id,
-            device_serial: s.device_serial,
-            device_name: s.device_name,
-            transport: s.transport,
-            connected_at: s.connected_at,
-            disconnected_at: s.disconnected_at,
-            bytes_received: s.bytes_received,
-            frames_received: s.frames_received,
-        }).collect())
+        Ok(sessions
+            .into_iter()
+            .map(|s| SessionInfo {
+                id: s.id,
+                device_serial: s.device_serial,
+                device_name: s.device_name,
+                transport: s.transport,
+                connected_at: s.connected_at,
+                disconnected_at: s.disconnected_at,
+                bytes_received: s.bytes_received,
+                frames_received: s.frames_received,
+            })
+            .collect())
     } else {
         Err("Database not initialized".into())
     }

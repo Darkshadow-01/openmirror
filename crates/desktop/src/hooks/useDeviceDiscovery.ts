@@ -27,6 +27,13 @@ export function useDeviceDiscovery() {
   useEffect(() => {
     let cancelled = false;
 
+    // Auto-start WiFi discovery if enabled in settings
+    if (settings.wifiDiscoveryEnabled) {
+      invoke("start_wifi_discovery").catch((e) =>
+        console.error("[wifi] failed to start discovery:", e)
+      );
+    }
+
     async function poll() {
       setPolling(true);
       try {
@@ -109,8 +116,14 @@ export function useDeviceDiscovery() {
       if (intervalRef.current) clearInterval(intervalRef.current);
       unlistenFound.then((f) => f());
       unlistenLost.then((f) => f());
+      // Stop WiFi discovery on unmount
+      if (settings.wifiDiscoveryEnabled) {
+        invoke("stop_wifi_discovery").catch((e) =>
+          console.error("[wifi] failed to stop discovery:", e)
+        );
+      }
     };
-  // ponytail: settings.autoConnectUsb read inside poll() via closure, no need to re-run effect
+  // ponytail: settings.wifiDiscoveryEnabled read inside effect body, no need to re-run
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 }
