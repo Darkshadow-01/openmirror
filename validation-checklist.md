@@ -32,7 +32,7 @@
 | ID | Test | Method | Expected | Status |
 |----|------|--------|----------|--------|
 | D1.2.1 | WiFi devices appear in "On This Network" section after companion APK starts | [MANUAL] | DeviceCard under WiFi section | ⚠️ |
-| D1.2.2 | WiFi connect button triggers connection | [MANUAL] | Navigates to session view | 🔴 (button is no-op) |
+| D1.2.2 | WiFi connect button triggers connection | [MANUAL] | Navigates to session view | ✅ |
 | D1.2.3 | Lost WiFi device removed from list | [MANUAL] | DeviceCard disappears on mDNS loss event | ⚠️ |
 
 ### 1.3 Recent Sessions
@@ -172,7 +172,7 @@
 | A5.3 | mDNS service advertised as `_openmirror._tcp` | [MANUAL] | Desktop discovers device in WiFi section | ⚠️ |
 | A5.4 | H.264 frames sent over QUIC stream | [MANUAL] | Desktop connects and renders video | ⚠️ |
 | A5.5 | Scale capped at 720p max, even dimensions | [CODE] `MirrorService.startMirror()` | Encoder width/height ≤ 1280, both even | ✅ |
-| A5.6 | Control events received (stub handler) | [CODE] `QuicServer.handleControlEvent()` | Logs "Control event received: N bytes" only | ⚠️ |
+| A5.6 | Control events dispatched to InputInjector | [CODE] `QuicServer.handleControlEvent()` | Touch/Key/Scroll events injected via InputInjector | ✅ |
 
 ---
 
@@ -230,7 +230,7 @@
 | S7.5 | Replay detection rejects old sequence numbers | [CODE] `crypto_tests.rs::test_replay_protection_rejects_old` | `check_and_advance()` returns Err | ✅ |
 | S7.6 | QUIC cert pin stored on first connect | [CODE] `quic.rs::save_pinned_cert()` | `~/.openmirror/known_hosts` written | ✅ |
 | S7.7 | QUIC cert pin mismatch → connection rejected | [CODE] `PinnedCertVerifier::verify_server_cert()` | `Err(rustls::Error)` returned | ✅ |
-| S7.8 | SAS enforced before session start (if setting enabled) | [MANUAL] | NOT IMPLEMENTED — setting exists, no enforcement | 🔴 |
+| S7.8 | SAS enforced before session start (if setting enabled) | [CODE] `SessionView.tsx` SAS overlay | Overlay blocks frames until user verifies | ✅ |
 | S7.9 | Session key zeroized on session end | [CODE] `EncryptionKey::drop()` | `zeroize()` called | ✅ |
 | S7.10 | Private keys never logged | [CODE] grep for log statements | No private key bytes in any log call | ✅ |
 

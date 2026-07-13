@@ -1,4 +1,4 @@
-// SHA256 pubkey fingerprint -> BIP39 6-word display string.
+// SHA256 pubkey fingerprint -> 6-word SAS display string.
 
 use crate::crypto::keypair::PublicKey;
 use crate::error::CryptoError;
@@ -73,10 +73,7 @@ pub fn compute_combined_fingerprint(
     Fingerprint(fp)
 }
 
-// ponytail: hex display instead of BIP39 — 12 hex chars = 48 bits of SAS
-// upgrade to BIP39 if users struggle to compare hex
-
-/// Convert a fingerprint to a human-readable SAS string (first 12 hex characters).
+/// Convert a fingerprint to a human-readable 6-word SAS string.
 pub fn fingerprint_to_sas_string(fingerprint: &Fingerprint) -> String {
-    hex::encode(&fingerprint.as_bytes()[..6])
+    crate::crypto::sas::fingerprint_to_sas_string(fingerprint)
 }

@@ -101,7 +101,9 @@ mod tests {
         assert_eq!(alice_d2s.as_bytes(), bob_d2s.as_bytes());
         assert_eq!(alice_s2d.as_bytes(), bob_s2d.as_bytes());
         assert_eq!(alice_sas, bob_sas);
-        assert_eq!(alice_sas.len(), 12);
+        // 6-word SAS: each word is separated by space, so 6 words = 5 spaces + 6 words
+        let word_count = alice_sas.split_whitespace().count();
+        assert_eq!(word_count, 6);
     }
 
     #[test]

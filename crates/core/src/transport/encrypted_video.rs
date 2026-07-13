@@ -66,7 +66,9 @@ impl VideoReader {
                 if self.buf.len() >= total_len {
                     let seq = (&self.buf[4..8]).get_u32_le() as u64;
 
-                    // Replay protection: reject non-monotonic sequence numbers
+                    // ponytail: inline replay check — ReplayProtection struct exists in
+                    // crypto/replay_protection.rs but not used here. This works correctly;
+                    // switch to the shared struct if adding more transport paths.
                     if seq <= self.last_seq && self.last_seq != 0 {
                         let last = self.last_seq;
                         return Err(EncryptedVideoError(format!(
@@ -88,7 +90,12 @@ impl VideoReader {
                     let wire_data = self.buf[HEADER_SIZE..data_end].to_vec();
                     self.buf.advance(total_len);
 
-                    let decrypted = if wire_data.len() > 16 && self.rx_key.as_bytes() != [0u8; 32] {
+                    // ponytail: reject plaintext — encryption is mandatory per AGENTS.md non-negotiables
+                    if self.rx_key.as_bytes() == [0u8; 32] {
+                        return Err(EncryptedVideoError("encryption key not established".into()));
+                    }
+
+                    let decrypted = if wire_data.len() > 16 {
                         let tag_start = wire_data.len() - 16;
                         let data = wire_data[..tag_start].to_vec();
                         let tag: [u8; 16] = wire_data[tag_start..]
@@ -100,7 +107,7 @@ impl VideoReader {
                         decrypt(&self.rx_key, &nonce, b"openmirror-video", &ciphertext)
                             .map_err(|e| EncryptedVideoError(format!("decrypt: {e}")))?
                     } else {
-                        wire_data
+                        return Err(EncryptedVideoError("frame too small for encryption".into()));
                     };
 
                     return Ok((seq, timestamp_us, width, height, is_keyframe, decrypted));

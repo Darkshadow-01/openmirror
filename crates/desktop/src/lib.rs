@@ -22,7 +22,7 @@ pub fn run() {
     // Initialize crash reporter if feature is enabled
     #[cfg(feature = "crash-report")]
     let _sentry_guard = sentry::init((
-        "https://examplePublicKey@o0.ingest.sentry.io/0", // placeholder DSN
+        option_env!("SENTRY_DSN").unwrap_or(""), // Set SENTRY_DSN env var to enable
         sentry::ClientOptions {
             release: sentry::release_name!(),
             ..Default::default()
@@ -50,6 +50,7 @@ pub fn run() {
         send_rotate,
         take_screenshot,
         start_wifi_discovery,
+        stop_wifi_discovery,
         connect_wifi,
         start_recording,
         stop_recording,
@@ -68,6 +69,7 @@ pub fn run() {
         .manage(SessionState::new())
         .manage(Arc::new(RecordingState::new()))
         .manage(db_state)
+        .manage(WifiDiscoveryState::new())
         .setup(move |app| {
             // Setup system tray
             tray::setup_tray(app.handle())?;

@@ -6,6 +6,7 @@ class BroadcastUploadHandler: RPBroadcastSampleHandler {
     private var compressionSession: VTCompressionSession?
     private var DarwinSocket: Int32 = -1
     private let queue = DispatchQueue(label: "com.openmirror.broadcast", qos: .userInitiated)
+    private var isPaused = false
     
     // Bitrate adaptation
     private var currentBitrate: Int = 4_000_000
@@ -16,16 +17,17 @@ class BroadcastUploadHandler: RPBroadcastSampleHandler {
     
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
         super.broadcastStarted(withSetupInfo: setupInfo)
-        // ponytail: session created lazily on first frame in resetCompressionSession
         setupDarwinSocket()
     }
     
     override func broadcastPaused() {
         super.broadcastPaused()
+        isPaused = true
     }
     
     override func broadcastResumed() {
         super.broadcastResumed()
+        isPaused = false
     }
     
     override func broadcastFinished() {
@@ -36,6 +38,7 @@ class BroadcastUploadHandler: RPBroadcastSampleHandler {
     
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
         guard sampleBufferType == .screen else { return }
+        guard !isPaused else { return }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         
         let width = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
@@ -101,7 +104,13 @@ class BroadcastUploadHandler: RPBroadcastSampleHandler {
     }
     
     private func setupDarwinSocket() {
-        let socketPath = "/tmp/openmirror_ios_\(ProcessInfo.processInfo.processIdentifier)"
+        // Use App Group container for IPC between extension and main app
+        guard let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.openmirror.shared") else {
+            print("Failed to get App Group container URL")
+            return
+        }
+        
+        let socketPath = containerURL.appendingPathComponent("broadcast_socket").path
         
         DarwinSocket = socket(AF_UNIX, SOCK_STREAM, 0)
         guard DarwinSocket >= 0 else {

@@ -3,6 +3,8 @@ package com.openmirror.companion
 import android.util.Log
 import net.luminis.quic.QuicServer
 import java.net.InetSocketAddress
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
@@ -24,6 +26,8 @@ class QuicServer(private val port: Int) {
 
     fun start() {
         try {
+            // ponytail: generates new keypair on every restart, invalidating desktop TOFU pins.
+            // Fix: persist keypair to SharedPreferences using Base64-encoded PKCS#8/SPKI.
             val keyPairGen = KeyPairGenerator.getInstance("EC")
             keyPairGen.initialize(ECGenParameterSpec("secp256r1"))
             val keyPair = keyPairGen.generateKeyPair()
@@ -107,7 +111,31 @@ class QuicServer(private val port: Int) {
     }
 
     private fun handleControlEvent(data: ByteArray) {
-        Log.d(TAG, "Control event received: ${data.size} bytes")
+        if (data.size < 4) return
+        val variant = ByteBuffer.wrap(data, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
+
+        when (variant) {
+            0 -> { // Touch(TouchEvent)
+                if (data.size < 28) return
+                val action = ByteBuffer.wrap(data, 8, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                val x = ByteBuffer.wrap(data, 12, 4).order(ByteOrder.LITTLE_ENDIAN).float
+                val y = ByteBuffer.wrap(data, 16, 4).order(ByteOrder.LITTLE_ENDIAN).float
+                InputInjector.injectTouch(action, x, y)
+            }
+            1 -> { // Key(KeyEvent)
+                if (data.size < 12) return
+                val keycode = ByteBuffer.wrap(data, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                val action = ByteBuffer.wrap(data, 8, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                InputInjector.injectKey(keycode, action)
+            }
+            2 -> { // Scroll(ScrollEvent)
+                if (data.size < 16) return
+                val hscroll = ByteBuffer.wrap(data, 4, 4).order(ByteOrder.LITTLE_ENDIAN).float
+                val vscroll = ByteBuffer.wrap(data, 8, 4).order(ByteOrder.LITTLE_ENDIAN).float
+                InputInjector.injectScroll(hscroll, vscroll)
+            }
+            else -> Log.w(TAG, "Unknown control event variant: $variant")
+        }
     }
 
     fun stop() {

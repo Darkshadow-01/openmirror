@@ -248,6 +248,57 @@ pub async fn deploy_and_launch(
     Ok(out)
 }
 
+/// Deploy companion APK for WiFi mirroring.
+/// Checks if already installed, installs if not, starts the companion app.
+pub async fn deploy_companion(
+    serial: &str,
+    apk_path: &str,
+) -> Result<String, AdbError> {
+    // Force-stop any lingering companion
+    let _ = Command::new("adb")
+        .args([
+            "-s", serial, "shell", "am", "force-stop", "com.openmirror.companion",
+        ])
+        .output()
+        .await;
+
+    // Check if already installed
+    let check = Command::new("adb")
+        .args(["-s", serial, "shell", "pm", "path", "com.openmirror.companion"])
+        .output()
+        .await
+        .map_err(AdbError::Io)?;
+    let installed = check.status.success()
+        && String::from_utf8_lossy(&check.stdout).contains("package:");
+
+    if !installed {
+        let out = Command::new("adb")
+            .args(["-s", serial, "install", "-r", "-t", apk_path])
+            .output()
+            .await
+            .map_err(AdbError::Io)?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            return Err(AdbError::Protocol(format!("companion install failed: {stderr}")));
+        }
+    }
+
+    // Launch companion app
+    let out = Command::new("adb")
+        .args([
+            "-s", serial, "shell", "am", "start",
+            "-n", "com.openmirror.companion/.MainActivity",
+        ])
+        .output()
+        .await
+        .map_err(AdbError::Io)?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(AdbError::Protocol(format!("companion launch failed: {stderr}")));
+    }
+    Ok("companion deployed and launched".into())
+}
+
 // ponytail: `install_apk`, `check_server_installed`, `DeviceEvent`, `watch_devices` removed — unused.
 // ponytail: USB device change notifications via platform-specific udev/IOKit/SetupDi is omitted.
 // Frontend polls `list_devices` every 500ms (useDeviceDiscovery.ts), which is sufficient for Phase 2/3.

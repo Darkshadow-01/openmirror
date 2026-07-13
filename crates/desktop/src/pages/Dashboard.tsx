@@ -41,6 +41,34 @@ export default function Dashboard() {
     }
   }, [setActiveSession, navigate]);
 
+  const handleWifiConnect = useCallback(async (serial: string) => {
+    if (connectingRef.current) return;
+    connectingRef.current = true;
+    try {
+      await invoke("connect_wifi", { serial });
+      const id = crypto.randomUUID();
+      setActiveSession({
+        id,
+        deviceSerial: serial,
+        deviceName: serial,
+        platform: "android",
+        transport: "wifi",
+        startedAt: Date.now(),
+        state: "connecting",
+        bytesReceived: 0,
+        framesReceived: 0,
+        latencyMs: null,
+        fingerprint: null,
+        encryption: "none",
+        sasVerified: false,
+      });
+      navigate(`/session/${id}`);
+    } catch (e) {
+      console.error("connect_wifi:", e);
+      connectingRef.current = false;
+    }
+  }, [setActiveSession, navigate]);
+
   useDeviceDiscovery();
 
   // Handle auto-connect events from useDeviceDiscovery hook
@@ -102,7 +130,7 @@ export default function Dashboard() {
                 </h2>
                 <div className="space-y-2">
                   {wifiDevices.map((d) => (
-                    <DeviceCard key={d.serial} device={d} onConnect={() => {}} />
+                    <DeviceCard key={d.serial} device={d} onConnect={handleWifiConnect} />
                   ))}
                 </div>
               </section>

@@ -43,7 +43,7 @@ Year 1 iOS requirements: read-only mirroring, USB + WiFi, screenshot, recording,
 |---------|--------|-----------------|
 | **Read-only mode enforcement** | ✅ IMPLEMENTED | `SessionView.tsx` checks `session.platform === "ios"` and disables all input handlers; toolbar shows "Read-only" badge |
 | **WiFi mirroring (QUIC)** | ✅ IMPLEMENTED | `QUICServer.swift` with handshake and encryption |
-| **Screen capture (Broadcast Extension)** | ⚠️ PARTIAL | `BroadcastUploadHandler.swift` with H.264 VTCompressionSession; Darwin socket send path exists but PID-based discovery is broken — desktop can't discover it |
+| **Screen capture (Broadcast Extension)** | ✅ IMPLEMENTED | `BroadcastUploadHandler.swift` with H.264 VTCompressionSession; App Group container IPC via `FrameRelay.swift` |
 | **USB mirroring (usbmuxd)** | ⚠️ PARTIAL | `usbmuxd.rs` with full protocol; `plist_handshake` is a simplified lockdownd stub; no integration into desktop session flow |
 | **iOS device discovery** | ✅ IMPLEMENTED | `list_ios_devices` Tauri command wired from `usbmuxd.rs`, polled in `useDeviceDiscovery` every 500ms |
 | **Screenshot** | 🔴 MISSING | No screenshot capture command for iOS sessions |
@@ -87,11 +87,13 @@ Year 1 iOS requirements: read-only mirroring, USB + WiFi, screenshot, recording,
 |---------|--------|----------|
 | USB E2E encryption | ✅ IMPLEMENTED | `encrypted_video.rs` full ECDH + HKDF + ChaCha20-Poly1305 |
 | WiFi application-layer E2E | ✅ IMPLEMENTED | QUIC TLS 1.3 provides ChaCha20-Poly1305 encryption |
-| SAS verification | ✅ IMPLEMENTED | Desktop displays, user must manually compare |
+| SAS verification | ✅ IMPLEMENTED | 6-word SAS (BIP39-style), order-independent |
 | SAS enforcement (block if unverified) | ✅ IMPLEMENTED | `sasVerified` field enforced in session flow |
 | Android pairing UI (device-side) | ✅ IMPLEMENTED | SAS fingerprint shown in notification |
 | iOS pairing UI (device-side) | ✅ IMPLEMENTED | StatusView.swift populated from handshake |
 | Known hosts management | ✅ IMPLEMENTED | `~/.openmirror/known_hosts` TOFU file for QUIC |
+| Plaintext fallback removed | ✅ IMPLEMENTED | `encrypted_video.rs` rejects frames if key is zero |
+| Companion WiFi control | ✅ IMPLEMENTED | `InputInjector.kt` + bincode parser in `QuicServer.kt` |
 
 ---
 

@@ -16,6 +16,11 @@ class ConnectionState: ObservableObject {
                 self?.isConnected = true
             }
         }
+        self.quicServer.onFrameReceived = { [weak self] data, isKeyFrame in
+            // Frame received from desktop (control events, etc.)
+            // Year 1: iOS is read-only, so we mainly receive acknowledgments
+            print("Frame received: \(data.count) bytes, keyframe=\(isKeyFrame)")
+        }
     }
     
     func start() {

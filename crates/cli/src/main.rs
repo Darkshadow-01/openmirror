@@ -165,8 +165,39 @@ async fn main() -> anyhow::Result<()> {
         } => {
             let serial = resolve_serial(serial).await?;
             println!("connecting to {serial} via {transport} on port {port}...");
-            // TODO: Implement connect command
-            println!("connect command not yet implemented");
+
+            match transport.as_str() {
+                "usb" => {
+                    adb::deploy_and_launch(&serial, "openmirror-server.apk", port).await?;
+                    println!("connected via USB on port {port}");
+                }
+                "wifi" => {
+                    use openmirror_core::transport::Transport;
+                    use std::time::Duration;
+                    use tokio::time::timeout;
+
+                    let addr = format!("{serial}:{port}");
+                    let mut transport_conn = openmirror_core::transport::quic::QuicTransport::connect(&addr)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+                    println!("connected via WiFi, waiting for first frame...");
+                    match timeout(Duration::from_secs(5), transport_conn.read_video_frame()).await {
+                        Ok(Ok((seq, _ts, width, height, is_keyframe, data))) => {
+                            println!("first frame: {width}x{height}, seq={seq}, keyframe={is_keyframe}, {} bytes", data.len());
+                        }
+                        Ok(Err(e)) => {
+                            println!("error reading first frame: {e}");
+                        }
+                        Err(_) => {
+                            println!("timeout waiting for first frame");
+                        }
+                    }
+                }
+                _ => {
+                    println!("unknown transport: {transport} (use 'usb' or 'wifi')");
+                }
+            }
         }
         Command::Input { action } => {
             match action {
@@ -209,11 +240,13 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        Command::Screenshot { serial, output: _ } => {
+        Command::Screenshot { serial, output } => {
             let serial = resolve_serial(serial).await?;
             println!("capturing screenshot from {serial}...");
-            // TODO: Implement screenshot command
-            println!("screenshot command not yet implemented");
+            let data = adb::screenshot(&serial).await?;
+            let output_path = PathBuf::from(&output);
+            std::fs::write(&output_path, &data)?;
+            println!("saved to {}", output_path.display());
         }
         Command::Record {
             serial,

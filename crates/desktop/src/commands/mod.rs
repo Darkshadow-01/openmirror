@@ -27,6 +27,10 @@ pub struct DatabaseState {
     pub db: Mutex<Option<Database>>,
 }
 
+pub struct WifiDiscoveryState {
+    pub daemon: Mutex<Option<openmirror_core::discovery::mdns::DiscoveryDaemon>>,
+}
+
 pub struct SessionState {
     /// Track touch-down positions per pointer for tap vs swipe detection.
     pub touch_starts: Mutex<HashMap<(String, i32), (f32, f32)>>,
@@ -60,6 +64,14 @@ impl DatabaseState {
         let mut db_lock = self.db.lock().await;
         *db_lock = Some(db);
         Ok(())
+    }
+}
+
+impl WifiDiscoveryState {
+    pub fn new() -> Self {
+        Self {
+            daemon: Mutex::new(None),
+        }
     }
 }
 
@@ -297,6 +309,7 @@ pub async fn send_scroll(
     _state: State<'_, SessionState>,
 ) -> Result<(), String> {
     // ADB has no direct scroll command — swipe at screen center as a substitute.
+    // ponytail: hardcoded 1080p center — should read device resolution via `adb shell wm size`
     let center_x = 540.0;
     let center_y = 1200.0;
 
@@ -525,11 +538,22 @@ pub struct WifiDevice {
 /// Emits "wifi:device-found" and "wifi:device-lost" events.
 #[tauri::command]
 #[specta::specta]
-pub async fn start_wifi_discovery(app: tauri::AppHandle) -> Result<(), String> {
+pub async fn start_wifi_discovery(
+    app: tauri::AppHandle,
+    state: State<'_, WifiDiscoveryState>,
+) -> Result<(), String> {
+    // Stop any existing discovery first
+    if let Some(existing) = state.daemon.lock().await.take() {
+        let _ = existing.stop();
+    }
+
     let daemon =
         openmirror_core::discovery::mdns::DiscoveryDaemon::new().map_err(|e| e.to_string())?;
 
     let mut events = daemon.events();
+
+    // Store the daemon handle for later cleanup
+    *state.daemon.lock().await = Some(daemon);
 
     tauri::async_runtime::spawn(async move {
         while let Some(event) = events.recv().await {
@@ -551,6 +575,17 @@ pub async fn start_wifi_discovery(app: tauri::AppHandle) -> Result<(), String> {
     });
 
     tracing::info!("[wifi] discovery started");
+    Ok(())
+}
+
+/// Stop mDNS discovery.
+#[tauri::command]
+#[specta::specta]
+pub async fn stop_wifi_discovery(state: State<'_, WifiDiscoveryState>) -> Result<(), String> {
+    if let Some(daemon) = state.daemon.lock().await.take() {
+        daemon.stop().map_err(|e| e.to_string())?;
+        tracing::info!("[wifi] discovery stopped");
+    }
     Ok(())
 }
 

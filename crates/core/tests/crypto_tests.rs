@@ -234,8 +234,8 @@ fn test_sas_string_generation() {
     let kp = KeyPair::generate();
     let fp = compute_fingerprint(&kp.public());
     let sas = fingerprint_to_sas_string(&fp);
-    assert_eq!(sas.len(), 12); // 6 bytes → 12 hex chars
-    assert!(sas.chars().all(|c| c.is_ascii_hexdigit()));
+    let word_count = sas.split_whitespace().count();
+    assert_eq!(word_count, 6); // 6 words = 48 bits of SAS
 }
 
 #[test]
