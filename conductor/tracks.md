@@ -13,7 +13,7 @@ This file tracks all major tracks for the project. Each track has its own detail
 
 ---
 
-- [ ] **Track: Fix iOS USB handshake stub, complete broadcast extension end-to-end, add Linux CI/CD pipeline**
+- [x] **Track: Fix iOS USB handshake stub, complete broadcast extension end-to-end, add Linux CI/CD pipeline**
 *Link: [./tracks/ios-usb-broadcast-cicd_20260713/](./tracks/ios-usb-broadcast-cicd_20260713/)*
 
 ---

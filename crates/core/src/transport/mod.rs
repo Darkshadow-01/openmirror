@@ -1,6 +1,8 @@
 pub mod adb;
 pub mod bitrate;
+pub mod broadcast;
 pub mod encrypted_video;
+pub mod lockdownd;
 pub mod quic;
 pub mod raw_video;
 pub mod usb;

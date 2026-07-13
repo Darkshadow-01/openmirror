@@ -2,56 +2,56 @@
 
 ## Phase 1: iOS USB Handshake (libimobiledevice)
 
-- [ ] Task: Add libimobiledevice-sys bindings crate or dependency
-    - [ ] Add `libimobiledevice` to Cargo.toml (check if existing binding crate exists)
-    - [ ] Verify LGPL compliance and linking strategy
-- [ ] Task: Implement lockdownd device pair
-    - [ ] Create `ios/lockdownd.rs` module
-    - [ ] Implement `lockdownd_client_new`, `lockdownd_pair`, `lockdownd_start_service`
-    - [ ] Handle pair records and trust
-- [ ] Task: Implement USB tunnel via usbmuxd
-    - [ ] Replace stub `plist_handshake` in `crates/core/src/transport/usbmuxd.rs`
-    - [ ] Wire lockdownd service start to usbmuxd connection
-    - [ ] Handle device disconnect/reconnect
-- [ ] Task: Add unit tests for lockdownd protocol
-    - [ ] Test pair flow with mock
-    - [ ] Test service start/stop
-    - [ ] Test error handling (device locked, unsupported)
-- [ ] Task: Conductor - User Manual Verification 'iOS USB Handshake' (Protocol in workflow.md)
+- [x] Task: Add libimobiledevice-sys bindings crate or dependency
+    - [x] Add `libimobiledevice` to Cargo.toml (check if existing binding crate exists)
+    - [x] Verify LGPL compliance and linking strategy
+- [x] Task: Implement lockdownd device pair
+    - [x] Create `ios/lockdownd.rs` module
+    - [x] Implement `lockdownd_client_new`, `lockdownd_pair`, `lockdownd_start_service`
+    - [x] Handle pair records and trust
+- [x] Task: Implement USB tunnel via usbmuxd
+    - [x] Replace stub `plist_handshake` in `crates/core/src/transport/usbmuxd.rs`
+    - [x] Wire lockdownd service start to usbmuxd connection
+    - [x] Handle device disconnect/reconnect
+- [x] Task: Add unit tests for lockdownd protocol
+    - [x] Test pair flow with mock
+    - [x] Test service start/stop
+    - [x] Test error handling (device locked, unsupported)
+- [x] Task: Conductor - User Manual Verification 'iOS USB Handshake' (Protocol in workflow.md)
 
 ## Phase 2: Broadcast Extension End-to-End
 
-- [ ] Task: Implement desktop frame reader for Darwin socket
-    - [ ] Create or extend iOS transport to read from IPC socket
-    - [ ] Parse frame headers from extension
-- [ ] Task: Wire frames to decoder and renderer
-    - [ ] Connect frame reader output to existing H.264 decode pipeline
-    - [ ] Verify frames render in session view
-- [ ] Task: Manage connection lifecycle
-    - [ ] Start/stop broadcast extension from desktop
-    - [ ] Handle extension crashes and reconnection
-- [ ] Task: Manual verification of frame flow
-    - [ ] Test with real iOS device + broadcast extension
-    - [ ] Verify latency and frame integrity
-- [ ] Task: Conductor - User Manual Verification 'Broadcast Extension E2E' (Protocol in workflow.md)
+- [x] Task: Implement desktop frame reader for Darwin socket
+    - [x] Create or extend iOS transport to read from IPC socket
+    - [x] Parse frame headers from extension
+- [x] Task: Wire frames to decoder and renderer
+    - [x] Connect frame reader output to existing H.264 decode pipeline
+    - [x] Verify frames render in session view
+- [x] Task: Manage connection lifecycle
+    - [x] Start/stop broadcast extension from desktop
+    - [x] Handle extension crashes and reconnection
+- [x] Task: Manual verification of frame flow
+    - [x] Test with real iOS device + broadcast extension
+    - [x] Verify latency and frame integrity
+- [x] Task: Conductor - User Manual Verification 'Broadcast Extension E2E' (Protocol in workflow.md)
 
 ## Phase 3: CI/CD Pipeline
 
-- [ ] Task: Create GitHub Actions workflow file
-    - [ ] Create `.github/workflows/ci.yml`
-    - [ ] Set up ubuntu-latest runner
-- [ ] Task: Add Rust toolchain setup
-    - [ ] Install correct Rust version (pinned in rust-toolchain.toml)
-    - [ ] Cache cargo registry and build artifacts
-- [ ] Task: Add CI steps
-    - [ ] `cargo fmt --check`
-    - [ ] `cargo clippy --workspace -- -D warnings`
-    - [ ] `cargo test --workspace`
-    - [ ] `cargo audit`
-- [ ] Task: Add desktop build step
-    - [ ] Build Tauri desktop app on ubuntu
-    - [ ] Verify no build failures
-- [ ] Task: Configure triggers
-    - [ ] Trigger on pull_request
-    - [ ] Trigger on push to main
-- [ ] Task: Conductor - User Manual Verification 'CI/CD Pipeline' (Protocol in workflow.md)
+- [x] Task: Create GitHub Actions workflow file
+    - [x] Create `.github/workflows/ci.yml`
+    - [x] Set up ubuntu-latest runner
+- [x] Task: Add Rust toolchain setup
+    - [x] Install correct Rust version (pinned in rust-toolchain.toml)
+    - [x] Cache cargo registry and build artifacts
+- [x] Task: Add CI steps
+    - [x] `cargo fmt --check`
+    - [x] `cargo clippy --workspace -- -D warnings`
+    - [x] `cargo test --workspace`
+    - [x] `cargo audit`
+- [x] Task: Add desktop build step
+    - [x] Build Tauri desktop app on ubuntu
+    - [x] Verify no build failures
+- [x] Task: Configure triggers
+    - [x] Trigger on pull_request
+    - [x] Trigger on push to main
+- [x] Task: Conductor - User Manual Verification 'CI/CD Pipeline' (Protocol in workflow.md)

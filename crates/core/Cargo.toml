@@ -32,6 +32,7 @@ rustls-pemfile = { workspace = true }
 mdns-sd = { workspace = true }
 sha2 = { workspace = true }
 dirs = { workspace = true }
+idevice = { version = "0.1.65", features = ["usbmuxd", "pair"] }
 
 [dev-dependencies]
 proptest = { workspace = true }
