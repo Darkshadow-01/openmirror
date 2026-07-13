@@ -381,7 +381,11 @@ mod tests {
     }
 
     // Helpers that write to a custom path (for testing)
-    fn save_pinned_cert_to(server_name: &str, fingerprint: &[u8; 32], path: &PathBuf) -> Result<(), String> {
+    fn save_pinned_cert_to(
+        server_name: &str,
+        fingerprint: &[u8; 32],
+        path: &PathBuf,
+    ) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }

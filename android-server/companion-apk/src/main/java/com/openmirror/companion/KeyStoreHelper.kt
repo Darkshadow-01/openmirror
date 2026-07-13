@@ -1,19 +1,13 @@
 package com.openmirror.companion
 
 import android.os.Build
-import android.security.KeyPairGeneratorSpec
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
-import java.math.BigInteger
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
-import java.security.PrivateKey
-import java.security.PublicKey
 import java.security.spec.ECGenParameterSpec
-import java.util.Calendar
-import javax.security.auth.x500.X500Principal
 
 /**
  * Manages EC P-256 keypair persistence in Android Keystore.
@@ -33,7 +27,8 @@ object KeyStoreHelper {
      */
     fun loadOrGenerate(): KeyPair? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            Log.w(TAG, "API ${Build.VERSION.SDK_INT} < 23: Keystore persistence unavailable, using ephemeral key")
+            Log.w(TAG, "API ${Build.VERSION.SDK_INT} < 23: " +
+                "Keystore persistence unavailable, using ephemeral key")
             return null
         }
 
