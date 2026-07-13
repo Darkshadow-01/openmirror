@@ -11,9 +11,6 @@ This file tracks all major tracks for the project. Each track has its own detail
 | [build-phase6_20260708](./tracks/build-phase6_20260708/index.md) | ✅ Complete | 2026-07-08 |
 | [validation-checklist_20260712](./tracks/validation-checklist_20260712/index.md) | ✅ Complete | 2026-07-12 |
 
-- [x] **Track: Persist companion APK keypair in Android Keystore to avoid TOFU re-pin on restart**
-*Link: [./tracks/companion-cert-persistence_20260713/](./tracks/companion-cert-persistence_20260713/)*
-
 ---
 
 ## Archived Tracks
@@ -26,3 +23,4 @@ This file tracks all major tracks for the project. Each track has its own detail
 | [build-phases7-12_20260709](./archive/build-phases7-12_20260709/index.md) | 2026-07-10 |
 | [foundation-crypto-protocol_20260708](./archive/foundation-crypto-protocol_20260708/index.md) | 2026-07-08 |
 | [usb-transport_20260708](./archive/usb-transport_20260708/index.md) | 2026-07-08 |
+| [companion-cert-persistence_20260713](./archive/companion-cert-persistence_20260713/index.md) | 2026-07-13 |
