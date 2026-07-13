@@ -3,7 +3,7 @@
 **Date**: 2026-07-12  
 **Basis**: Codebase inspection against docs/PRD, AGENTS.md scope, and README  
 **Status codes**: ✅ IMPLEMENTED | ⚠️ PARTIAL | 🔴 MISSING | ❓ UNKNOWN | ⏸️ DEFERRED  
-**Last updated**: After gap-closure_20260712 track completion + review fixes
+**Last updated**: After ios-usb-broadcast-cicd_20260713 track completion + review
 
 ---
 
@@ -44,7 +44,7 @@ Year 1 iOS requirements: read-only mirroring, USB + WiFi, screenshot, recording,
 | **Read-only mode enforcement** | ✅ IMPLEMENTED | `SessionView.tsx` checks `session.platform === "ios"` and disables all input handlers; toolbar shows "Read-only" badge |
 | **WiFi mirroring (QUIC)** | ✅ IMPLEMENTED | `QUICServer.swift` with handshake and encryption |
 | **Screen capture (Broadcast Extension)** | ✅ IMPLEMENTED | `BroadcastUploadHandler.swift` with H.264 VTCompressionSession; App Group container IPC via `FrameRelay.swift` |
-| **USB mirroring (usbmuxd)** | ⚠️ PARTIAL | `usbmuxd.rs` with full protocol; `plist_handshake` is a simplified lockdownd stub; no integration into desktop session flow |
+| **USB mirroring (usbmuxd)** | ⚠️ PARTIAL | `usbmuxd.rs` with full protocol + `lockdownd.rs` via `idevice` crate (LockdownClient, pairing, service start); **not wired** into desktop session flow |
 | **iOS device discovery** | ✅ IMPLEMENTED | `list_ios_devices` Tauri command wired from `usbmuxd.rs`, polled in `useDeviceDiscovery` every 500ms |
 | **Screenshot** | 🔴 MISSING | No screenshot capture command for iOS sessions |
 | **Recording** | ⏸️ DEFERRED | `Recorder` struct exists; iOS frame pipeline deferred — requires iOS USB/WiFi transport integration |
@@ -109,7 +109,9 @@ Year 1 iOS requirements: read-only mirroring, USB + WiFi, screenshot, recording,
 | Encrypted video transport | Rust | `crates/core/src/transport/encrypted_video.rs` | ✅ Complete |
 | QUIC transport | Rust | `crates/core/src/transport/quic.rs` | ✅ Complete |
 | Raw video stream | Rust | `crates/core/src/transport/raw_video.rs` | ✅ Complete |
-| iOS USB transport (usbmuxd) | Rust | `crates/core/src/transport/usbmuxd.rs` | ⚠️ Partial |
+| iOS USB transport (usbmuxd) | Rust | `crates/core/src/transport/usbmuxd.rs` | ✅ Complete |
+| iOS lockdownd (idevice) | Rust | `crates/core/src/transport/lockdownd.rs` | ✅ Complete |
+| iOS broadcast frame reader | Rust | `crates/core/src/transport/broadcast.rs` | ✅ Complete |
 | mDNS discovery | Rust | `crates/core/src/discovery/mdns.rs` | ✅ Complete |
 | Desktop commands | Rust | `crates/desktop/src/commands/mod.rs` | ✅ Mostly complete |
 | Desktop renderer | Rust | `crates/desktop/src/render/` | ✅ Implied (referenced) |
