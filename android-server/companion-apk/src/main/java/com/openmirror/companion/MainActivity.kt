@@ -1,9 +1,13 @@
 package com.openmirror.companion
 
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
+import android.util.Log
 import android.widget.Button
 import android.widget.TextView
 
@@ -11,6 +15,15 @@ class MainActivity : Activity() {
     private var isMirroring = false
     private lateinit var statusText: TextView
     private lateinit var toggleButton: Button
+
+    private val debugReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == "com.openmirror.DEBUG_DELETE_KEY") {
+                val deleted = KeyStoreHelper.delete()
+                Log.i("MainActivity", "Debug key delete: $deleted")
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -26,6 +39,9 @@ class MainActivity : Activity() {
                 requestScreenCapture()
             }
         }
+
+        val filter = IntentFilter("com.openmirror.DEBUG_DELETE_KEY")
+        registerReceiver(debugReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
 
         updateUI()
     }
@@ -66,6 +82,11 @@ class MainActivity : Activity() {
             statusText.text = "Ready to mirror"
             toggleButton.text = "Start Mirroring"
         }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        unregisterReceiver(debugReceiver)
     }
 
     companion object {

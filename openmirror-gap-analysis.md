@@ -94,6 +94,7 @@ Year 1 iOS requirements: read-only mirroring, USB + WiFi, screenshot, recording,
 | Known hosts management | ✅ IMPLEMENTED | `~/.openmirror/known_hosts` TOFU file for QUIC |
 | Plaintext fallback removed | ✅ IMPLEMENTED | `encrypted_video.rs` rejects frames if key is zero |
 | Companion WiFi control | ✅ IMPLEMENTED | `InputInjector.kt` + bincode parser in `QuicServer.kt` |
+| Companion cert persistence | ✅ IMPLEMENTED | `KeyStoreHelper.kt` stores EC keypair in Android Keystore; desktop re-pins on mismatch |
 
 ---
 

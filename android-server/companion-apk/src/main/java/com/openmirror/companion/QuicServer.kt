@@ -5,6 +5,7 @@ import net.luminis.quic.QuicServer
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
@@ -26,11 +27,12 @@ class QuicServer(private val port: Int) {
 
     fun start() {
         try {
-            // ponytail: generates new keypair on every restart, invalidating desktop TOFU pins.
-            // Fix: persist keypair to SharedPreferences using Base64-encoded PKCS#8/SPKI.
-            val keyPairGen = KeyPairGenerator.getInstance("EC")
-            keyPairGen.initialize(ECGenParameterSpec("secp256r1"))
-            val keyPair = keyPairGen.generateKeyPair()
+            val keyPair = KeyStoreHelper.loadOrGenerate() ?: run {
+                Log.w(TAG, "Keystore unavailable, generating ephemeral keypair")
+                val keyPairGen = KeyPairGenerator.getInstance("EC")
+                keyPairGen.initialize(ECGenParameterSpec("secp256r1"))
+                keyPairGen.generateKeyPair()
+            }
 
             val cert = generateSelfSignedCert(keyPair.public, keyPair.private)
 

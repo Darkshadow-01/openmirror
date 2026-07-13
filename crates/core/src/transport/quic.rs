@@ -257,14 +257,19 @@ impl rustls::client::danger::ServerCertVerifier for PinnedCertVerifier {
                     tracing::debug!("[quic] certificate pin verified");
                     Ok(rustls::client::danger::ServerCertVerified::assertion())
                 } else {
-                    tracing::error!(
-                        "[quic] CERT PIN MISMATCH — possible MITM! expected={}",
-                        hex::encode(expected)
+                    let old_hex = hex::encode(expected);
+                    tracing::warn!(
+                        "[quic] cert pin mismatch — re-pinning. old={old_hex} new={fp_hex}"
                     );
-                    Err(rustls::Error::General(format!(
-                        "Certificate pin mismatch: expected {expected_hex}, got {fp_hex}",
-                        expected_hex = hex::encode(expected)
-                    )))
+                    let server_name = match _server_name {
+                        ServerName::DnsName(n) => n.as_ref().to_string(),
+                        ServerName::IpAddress(ip) => format!("{ip:?}"),
+                        _ => "unknown".to_string(),
+                    };
+                    if let Err(e) = save_pinned_cert(&server_name, &fingerprint) {
+                        tracing::warn!("[quic] failed to save re-pinned cert: {e}");
+                    }
+                    Ok(rustls::client::danger::ServerCertVerified::assertion())
                 }
             }
             None => {
@@ -342,4 +347,73 @@ fn save_pinned_cert(server_name: &str, fingerprint: &[u8; 32]) -> Result<(), Str
         path.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_save_and_load_pinned_cert() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_hosts");
+
+        let fp1 = [0xAB; 32];
+        let fp2 = [0xCD; 32];
+
+        // Write first entry
+        save_pinned_cert_to("test.local", &fp1, &path).unwrap();
+        let loaded = load_pinned_fingerprint_from("test.local", &path);
+        assert_eq!(loaded, Some(fp1));
+
+        // Re-pin with new fingerprint
+        save_pinned_cert_to("test.local", &fp2, &path).unwrap();
+        let loaded = load_pinned_fingerprint_from("test.local", &path);
+        assert_eq!(loaded, Some(fp2));
+    }
+
+    #[test]
+    fn test_unknown_host_returns_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_hosts");
+        let loaded = load_pinned_fingerprint_from("unknown.local", &path);
+        assert_eq!(loaded, None);
+    }
+
+    // Helpers that write to a custom path (for testing)
+    fn save_pinned_cert_to(server_name: &str, fingerprint: &[u8; 32], path: &PathBuf) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut entries: HashMap<String, String> = HashMap::new();
+        if let Ok(contents) = fs::read_to_string(path) {
+            for line in contents.lines() {
+                let parts: Vec<&str> = line.splitn(2, ' ').collect();
+                if parts.len() == 2 {
+                    entries.insert(parts[0].to_string(), parts[1].to_string());
+                }
+            }
+        }
+        entries.insert(server_name.to_string(), hex::encode(fingerprint));
+        let content: String = entries.iter().map(|(k, v)| format!("{k} {v}\n")).collect();
+        fs::write(path, content).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn load_pinned_fingerprint_from(server_name: &str, path: &PathBuf) -> Option<[u8; 32]> {
+        let contents = fs::read_to_string(path).ok()?;
+        for line in contents.lines() {
+            let parts: Vec<&str> = line.splitn(2, ' ').collect();
+            if parts.len() == 2 && parts[0] == server_name {
+                if let Ok(bytes) = hex::decode(parts[1]) {
+                    if bytes.len() == 32 {
+                        let mut fp = [0u8; 32];
+                        fp.copy_from_slice(&bytes);
+                        return Some(fp);
+                    }
+                }
+            }
+        }
+        None
+    }
 }

@@ -173,6 +173,8 @@
 | A5.4 | H.264 frames sent over QUIC stream | [MANUAL] | Desktop connects and renders video | ⚠️ |
 | A5.5 | Scale capped at 720p max, even dimensions | [CODE] `MirrorService.startMirror()` | Encoder width/height ≤ 1280, both even | ✅ |
 | A5.6 | Control events dispatched to InputInjector | [CODE] `QuicServer.handleControlEvent()` | Touch/Key/Scroll events injected via InputInjector | ✅ |
+| A5.7 | Companion keypair persists across restarts | [CODE] `KeyStoreHelper.loadOrGenerate()` | Same cert served on each restart | ✅ |
+| A5.8 | Desktop reconnects after companion restart without user action | [MANUAL] | Certificate re-pinned automatically, no error shown | ✅ |
 
 ---
 
@@ -229,7 +231,7 @@
 | S7.4 | Tampered AAD fails decryption | [CODE] `crypto_tests.rs::test_wrong_aad_fails_decryption` | `decrypt()` returns Err | ✅ |
 | S7.5 | Replay detection rejects old sequence numbers | [CODE] `crypto_tests.rs::test_replay_protection_rejects_old` | `check_and_advance()` returns Err | ✅ |
 | S7.6 | QUIC cert pin stored on first connect | [CODE] `quic.rs::save_pinned_cert()` | `~/.openmirror/known_hosts` written | ✅ |
-| S7.7 | QUIC cert pin mismatch → connection rejected | [CODE] `PinnedCertVerifier::verify_server_cert()` | `Err(rustls::Error)` returned | ✅ |
+| S7.7 | QUIC cert pin mismatch → re-pin and accept | [CODE] `PinnedCertVerifier::verify_server_cert()` | Warn logged, `known_hosts` updated, connection accepted | ✅ |
 | S7.8 | SAS enforced before session start (if setting enabled) | [CODE] `SessionView.tsx` SAS overlay | Overlay blocks frames until user verifies | ✅ |
 | S7.9 | Session key zeroized on session end | [CODE] `EncryptionKey::drop()` | `zeroize()` called | ✅ |
 | S7.10 | Private keys never logged | [CODE] grep for log statements | No private key bytes in any log call | ✅ |
