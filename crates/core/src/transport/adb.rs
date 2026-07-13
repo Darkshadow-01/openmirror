@@ -420,11 +420,90 @@ pub async fn screenshot(serial: &str) -> Result<Vec<u8>, AdbError> {
     Ok(out.stdout)
 }
 
+/// Query device screen resolution via `adb shell wm size`.
+/// Returns `(width, height)` in pixels.
+/// Parses both `Physical size: WxH` and `Override size: WxH` formats.
+pub async fn get_device_resolution(serial: &str) -> Result<(u32, u32), AdbError> {
+    let output = shell(serial, "wm size").await?;
+    parse_wm_size(&output)
+}
+
+/// Parse `wm size` output into (width, height).
+/// Handles `Physical size: WxH` and `Override size: WxH` formats.
+fn parse_wm_size(output: &str) -> Result<(u32, u32), AdbError> {
+    // Try Override size first (takes precedence on device)
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(dims) = trimmed.strip_prefix("Override size:") {
+            if let Some((w, h)) = parse_dimensions(dims.trim()) {
+                return Ok((w, h));
+            }
+        }
+    }
+    // Fall back to Physical size
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(dims) = trimmed.strip_prefix("Physical size:") {
+            if let Some((w, h)) = parse_dimensions(dims.trim()) {
+                return Ok((w, h));
+            }
+        }
+    }
+    Err(AdbError::Protocol(format!(
+        "could not parse resolution from: {output}"
+    )))
+}
+
+/// Parse "WxH" dimension string into (width, height).
+fn parse_dimensions(s: &str) -> Option<(u32, u32)> {
+    let parts: Vec<&str> = s.split('x').collect();
+    if parts.len() == 2 {
+        let w = parts[0].parse::<u32>().ok()?;
+        let h = parts[1].parse::<u32>().ok()?;
+        return Some((w, h));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
-    // ponytail: requires running ADB server + device — skip in CI
+    use super::*;
+
     #[test]
-    fn test_list_devices_needs_adb() {
-        // call super::list_devices().await with an adb server running
+    fn test_parse_wm_size_physical() {
+        let output = "Physical size: 1080x2400\n";
+        assert_eq!(parse_wm_size(output).unwrap(), (1080, 2400));
+    }
+
+    #[test]
+    fn test_parse_wm_size_override() {
+        let output = "Physical size: 1080x2400\nOverride size: 720x1280\n";
+        assert_eq!(parse_wm_size(output).unwrap(), (720, 1280));
+    }
+
+    #[test]
+    fn test_parse_wm_size_override_only() {
+        let output = "Override size: 1440x3200\n";
+        assert_eq!(parse_wm_size(output).unwrap(), (1440, 3200));
+    }
+
+    #[test]
+    fn test_parse_wm_size_invalid() {
+        let output = "something weird\n";
+        assert!(parse_wm_size(output).is_err());
+    }
+
+    #[test]
+    fn test_parse_wm_size_bad_format() {
+        let output = "Physical size: abc\n";
+        assert!(parse_wm_size(output).is_err());
+    }
+
+    #[test]
+    fn test_parse_dimensions() {
+        assert_eq!(parse_dimensions("1080x2400"), Some((1080, 2400)));
+        assert_eq!(parse_dimensions("720x1280"), Some((720, 1280)));
+        assert_eq!(parse_dimensions("abc"), None);
+        assert_eq!(parse_dimensions("1080"), None);
     }
 }

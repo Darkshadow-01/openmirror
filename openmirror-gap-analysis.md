@@ -20,7 +20,7 @@ Year 1 Android requirements per AGENTS.md: USB + WiFi screen mirroring, interact
 | **Screen capture (MediaProjection)** | ✅ IMPLEMENTED | `ScreenCapture.kt` in server-apk; `BroadcastUploadHandler.swift` pattern in iOS (Android uses direct MediaProjection) |
 | **Touch input injection** | ✅ IMPLEMENTED | `InputInjector.kt` via reflection; desktop `send_touch` command maps tap/swipe |
 | **Key input injection** | ✅ IMPLEMENTED | `InputInjector.injectKey()` + `send_key` command with keycode mapping |
-| **Scroll injection** | ✅ IMPLEMENTED | `injectScroll()` implemented with MotionEvent.ACTION_SCROLL |
+| **Scroll injection** | ✅ IMPLEMENTED | `injectScroll()` with dynamic resolution via `adb shell wm size`; center coordinates calculated from cached device resolution |
 | **Rotation control** | ✅ IMPLEMENTED | `set_rotation` in adb.rs, `send_rotate` command, `RotateCw` handler wired |
 | **Scale/zoom control** | ✅ IMPLEMENTED | `scaleMode` state (fit/1x/2x), `handleScale` handler, `Scan` icon wired |
 | **Screenshot** | ✅ IMPLEMENTED | `screenshot()` in adb.rs, `take_screenshot` command, Camera button in Toolbar |

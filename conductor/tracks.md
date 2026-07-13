@@ -11,7 +11,7 @@ This file tracks all major tracks for the project. Each track has its own detail
 | [build-phase6_20260708](./tracks/build-phase6_20260708/index.md) | ✅ Complete | 2026-07-08 |
 | [validation-checklist_20260712](./tracks/validation-checklist_20260712/index.md) | ✅ Complete | 2026-07-12 |
 
-- [ ] **Track: Read device resolution via adb shell wm size instead of hardcoded values for scroll**
+- [x] **Track: Read device resolution via adb shell wm size instead of hardcoded values for scroll**
 *Link: [./tracks/dynamic-scroll-resolution_20260713/](./tracks/dynamic-scroll-resolution_20260713/)*
 
 ---

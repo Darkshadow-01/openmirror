@@ -34,13 +34,24 @@ pub struct WifiDiscoveryState {
 pub struct SessionState {
     /// Track touch-down positions per pointer for tap vs swipe detection.
     pub touch_starts: Mutex<HashMap<(String, i32), (f32, f32)>>,
+    /// Cached device resolution (width, height) from `adb shell wm size`.
+    pub resolution: Mutex<Option<(u32, u32)>>,
 }
 
 impl SessionState {
     pub fn new() -> Self {
         Self {
             touch_starts: Mutex::new(HashMap::new()),
+            resolution: Mutex::new(None),
         }
+    }
+
+    pub async fn set_resolution(&self, w: u32, h: u32) {
+        *self.resolution.lock().await = Some((w, h));
+    }
+
+    pub async fn get_resolution(&self) -> Option<(u32, u32)> {
+        *self.resolution.lock().await
     }
 }
 
@@ -306,12 +317,15 @@ pub async fn send_scroll(
     serial: String,
     hscroll: f32,
     vscroll: f32,
-    _state: State<'_, SessionState>,
+    state: State<'_, SessionState>,
 ) -> Result<(), String> {
     // ADB has no direct scroll command — swipe at screen center as a substitute.
-    // ponytail: hardcoded 1080p center — should read device resolution via `adb shell wm size`
-    let center_x = 540.0;
-    let center_y = 1200.0;
+    let (w, h) = state
+        .get_resolution()
+        .await
+        .ok_or("device resolution not cached — session may not have started")?;
+    let center_x = w as f32 / 2.0;
+    let center_y = h as f32 / 2.0;
 
     // Vertical scroll
     let vdist = vscroll * 3.0;
@@ -391,7 +405,7 @@ pub async fn forward_port(serial: String, port: u16) -> Result<(), String> {
 #[tauri::command]
 #[specta::specta]
 pub async fn start_raw_session(
-    _serial: String,
+    serial: String,
     port: u16,
     _state: State<'_, SessionState>,
     renderer: State<'_, Arc<Renderer>>,
@@ -466,6 +480,20 @@ pub async fn start_raw_session(
                 })?;
                 // Keep writer alive to prevent TCP write-half from closing
                 let _keep_writer_alive = _writer;
+
+                // Query and cache device resolution for scroll calculations
+                match adb::get_device_resolution(&serial).await {
+                    Ok((w, h)) => {
+                        tracing::info!("[diag] device resolution: {w}x{h}");
+                        _state.set_resolution(w, h).await;
+                    }
+                    Err(e) => {
+                        tracing::warn!("[diag] failed to query device resolution: {e}");
+                        release_guard!();
+                        return Err(format!("failed to query device resolution: {e}"));
+                    }
+                }
+
                 // Reader consumed the first frame; spawn reader task with remaining data
                 let recording_state_clone: Arc<RecordingState> = recording_state.inner().clone();
                 tauri::async_runtime::spawn(async move {

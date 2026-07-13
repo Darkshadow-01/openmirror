@@ -73,7 +73,7 @@
 |----|------|--------|----------|--------|
 | D2.3.1 | Click on canvas sends tap to Android | [MANUAL] | App on phone responds to tap | ✅ |
 | D2.3.2 | Click-drag sends swipe to Android | [MANUAL] | Android scrolls or swipes | ✅ |
-| D2.3.3 | Scroll wheel sends scroll to Android | [MANUAL] | Android scrolls via swipe substitute | ⚠️ (swipe-as-scroll) |
+| D2.3.3 | Scroll wheel sends scroll to Android | [MANUAL] | Android scrolls via swipe substitute; center calculated from cached device resolution | ✅ |
 | D2.3.4 | Key press forwarded to Android | [MANUAL] | Character appears in focused text field | ✅ |
 | D2.3.5 | iOS sessions block all input events | [MAESTRO] ios_readonly_guard.yaml | No touch/key events dispatched | ✅ |
 | D2.3.6 | Touchscreen laptop touch events forwarded | [MANUAL] | Multi-touch handled via handleTouchStart/Move/End | ✅ |
