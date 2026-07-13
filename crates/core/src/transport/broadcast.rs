@@ -64,6 +64,9 @@ pub fn parse_broadcast_frame(
 
 /// Streaming reader for iOS broadcast extension frames.
 /// Connects to the iOS device's service port and reads frames.
+///
+/// Note: Frame width/height are set to 0. Callers must not rely on these fields;
+/// dimensions should be extracted from the H.264 SPS NAL by the decoder.
 pub struct BroadcastFrameReader {
     stream: TcpStream,
     buf: BytesMut,

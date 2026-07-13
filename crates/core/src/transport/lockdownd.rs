@@ -47,46 +47,46 @@ pub async fn lockdownd_handshake(service: &str) -> Result<LockdowndResult, Trans
         .await
         .map_err(|e| TransportError::Connection(format!("lockdownd connect: {e}")))?;
 
-    // Get device info
-    let udid = lockdown
-        .get_value(Some("UniqueDeviceID"), None)
-        .await
-        .map_err(|e| TransportError::Connection(format!("get UDID: {e}")))
-        .ok()
-        .and_then(|v| v.as_string().map(|s| s.to_string()))
-        .unwrap_or_default();
+    // Get device info (log warnings for failed fetches, don't fail the handshake)
+    let udid = match lockdown.get_value(Some("UniqueDeviceID"), None).await {
+        Ok(v) => v.as_string().unwrap_or_default().to_string(),
+        Err(e) => {
+            tracing::warn!("[lockdownd] failed to get UDID: {e}");
+            String::new()
+        }
+    };
 
-    let name = lockdown
-        .get_value(Some("DeviceName"), None)
-        .await
-        .map_err(|e| TransportError::Connection(format!("get name: {e}")))
-        .ok()
-        .and_then(|v| v.as_string().map(|s| s.to_string()))
-        .unwrap_or_default();
+    let name = match lockdown.get_value(Some("DeviceName"), None).await {
+        Ok(v) => v.as_string().unwrap_or_default().to_string(),
+        Err(e) => {
+            tracing::warn!("[lockdownd] failed to get DeviceName: {e}");
+            String::new()
+        }
+    };
 
-    let product_type = lockdown
-        .get_value(Some("ProductType"), None)
-        .await
-        .map_err(|e| TransportError::Connection(format!("get product type: {e}")))
-        .ok()
-        .and_then(|v| v.as_string().map(|s| s.to_string()))
-        .unwrap_or_default();
+    let product_type = match lockdown.get_value(Some("ProductType"), None).await {
+        Ok(v) => v.as_string().unwrap_or_default().to_string(),
+        Err(e) => {
+            tracing::warn!("[lockdownd] failed to get ProductType: {e}");
+            String::new()
+        }
+    };
 
-    let product_version = lockdown
-        .get_value(Some("ProductVersion"), None)
-        .await
-        .map_err(|e| TransportError::Connection(format!("get version: {e}")))
-        .ok()
-        .and_then(|v| v.as_string().map(|s| s.to_string()))
-        .unwrap_or_default();
+    let product_version = match lockdown.get_value(Some("ProductVersion"), None).await {
+        Ok(v) => v.as_string().unwrap_or_default().to_string(),
+        Err(e) => {
+            tracing::warn!("[lockdownd] failed to get ProductVersion: {e}");
+            String::new()
+        }
+    };
 
-    let build_version = lockdown
-        .get_value(Some("BuildVersion"), None)
-        .await
-        .map_err(|e| TransportError::Connection(format!("get build: {e}")))
-        .ok()
-        .and_then(|v| v.as_string().map(|s| s.to_string()))
-        .unwrap_or_default();
+    let build_version = match lockdown.get_value(Some("BuildVersion"), None).await {
+        Ok(v) => v.as_string().unwrap_or_default().to_string(),
+        Err(e) => {
+            tracing::warn!("[lockdownd] failed to get BuildVersion: {e}");
+            String::new()
+        }
+    };
 
     // Start session with pairing
     let pairing_file = provider
