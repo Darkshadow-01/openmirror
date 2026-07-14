@@ -8,6 +8,7 @@ This file tracks all major tracks for the project. Each track has its own detail
 
 | Track | Status | Started |
 |-------|--------|---------|
+| [fix-blank-mirror_20260714](./tracks/fix-blank-mirror_20260714/index.md) | 🔄 In Progress | 2026-07-14 |
 | [build-phase6_20260708](./tracks/build-phase6_20260708/index.md) | ✅ Complete | 2026-07-08 |
 | [validation-checklist_20260712](./tracks/validation-checklist_20260712/index.md) | ✅ Complete | 2026-07-12 |
 
