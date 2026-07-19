@@ -11,7 +11,7 @@ import type { TouchInput } from "@/types/device";
 interface RenderFramePayload {
   width: number;
   height: number;
-  jpeg: string;
+  rgba: string;
 }
 
 let touchPointerId = 0;
@@ -26,7 +26,7 @@ export default function SessionView() {
     showSecurityPanel,
     toggleSecurityPanel,
   } = useSessionStore();
-  const { settings } = useSettingsStore();
+  const settings = useSettingsStore();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [canvasSize, setCanvasSize] = useState({ w: 0, h: 0 });
   const [frameSize, setFrameSize] = useState({ w: 0, h: 0 });
@@ -76,7 +76,7 @@ export default function SessionView() {
     };
   }, [serial]);
 
-  // Listen for decoded JPEG frames and render to canvas
+  // Listen for decoded RGBA frames and render to canvas
   useEffect(() => {
     const unlisten = listen<RenderFramePayload>("render:frame", (e) => {
       const canvas = canvasRef.current;
@@ -84,29 +84,43 @@ export default function SessionView() {
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
 
-      const { width, height, jpeg } = e.payload;
+      const { width, height, rgba } = e.payload;
 
       // Track frame size for input coordinate mapping
       setFrameSize({ w: width, h: height });
 
-      const img = new Image();
-      img.onload = () => {
-        if (!hasReceivedFrame) setHasReceivedFrame(true);
-        // Letterbox: fit frame into canvas maintaining aspect ratio
-        const scale = Math.min(canvas.width / width, canvas.height / height);
-        const dw = width * scale;
-        const dh = height * scale;
-        const dx = (canvas.width - dw) / 2;
-        const dy = (canvas.height - dh) / 2;
+      // Decode base64 RGBA to Uint8Array
+      const rgbaBytes = atob(rgba);
+      const rgbaArray = new Uint8Array(rgbaBytes.length);
+      for (let i = 0; i < rgbaBytes.length; i++) {
+        rgbaArray[i] = rgbaBytes.charCodeAt(i);
+      }
 
-        ctx.fillStyle = "black";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, dx, dy, dw, dh);
-      };
-      img.onerror = () => {
-        console.error("[render] JPEG decode failed, size:", jpeg.length);
-      };
-      img.src = `data:image/jpeg;base64,${jpeg}`;
+      // Create ImageData from RGBA bytes
+      const imageData = new ImageData(new Uint8ClampedArray(rgbaArray), width, height);
+
+      if (!hasReceivedFrame) setHasReceivedFrame(true);
+
+      // Clear canvas and draw frame
+      ctx.fillStyle = "black";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Letterbox: fit frame into canvas maintaining aspect ratio
+      const scale = Math.min(canvas.width / width, canvas.height / height);
+      const dw = Math.floor(width * scale);
+      const dh = Math.floor(height * scale);
+      const dx = Math.floor((canvas.width - dw) / 2);
+      const dy = Math.floor((canvas.height - dh) / 2);
+
+      // Create temp canvas for scaling, then draw scaled to main canvas
+      const tempCanvas = document.createElement("canvas");
+      tempCanvas.width = width;
+      tempCanvas.height = height;
+      const tempCtx = tempCanvas.getContext("2d");
+      if (tempCtx) {
+        tempCtx.putImageData(imageData, 0, 0);
+        ctx.drawImage(tempCanvas, dx, dy, dw, dh);
+      }
     });
     return () => {
       unlisten.then((f) => f());

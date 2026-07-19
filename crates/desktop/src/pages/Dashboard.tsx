@@ -73,18 +73,11 @@ export default function Dashboard() {
 
   // Handle auto-connect events from useDeviceDiscovery hook
   useEffect(() => {
-    const handleAutoConnect = (e: Event) => {
-      const customEvent = e as CustomEvent;
-      const device = customEvent.detail;
-      if (device?.serial) {
-        console.log(`[auto-connect] Connecting to ${device.serial}`);
-        handleConnect(device.serial);
-      }
-    };
-
-    window.addEventListener("auto-connect", handleAutoConnect);
-    return () => window.removeEventListener("auto-connect", handleAutoConnect);
-  }, [handleConnect]);
+    if (devices.length > 0 && !connectingRef.current) {
+      console.log(`[auto-connect] Headless connecting to ${devices[0].serial}`);
+      handleConnect(devices[0].serial);
+    }
+  }, [devices, handleConnect]);
 
   const usbDevices = devices.filter(
     (d) => d.transport === "usb" && d.status === "available",

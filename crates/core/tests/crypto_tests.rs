@@ -6,7 +6,6 @@ use openmirror_core::crypto::fingerprint::{
 use openmirror_core::crypto::kdf::{derive_session_keys, ENC_KEY_LEN};
 use openmirror_core::crypto::kex::compute_shared_secret;
 use openmirror_core::crypto::keypair::{KeyPair, PublicKey, PRIVATE_KEY_LEN, PUBLIC_KEY_LEN};
-use openmirror_core::crypto::replay_protection::ReplayProtection;
 use openmirror_core::protocol::control::{
     ControlEvent, KeyAction, KeyEvent, ScrollEvent, TouchAction, TouchEvent,
 };
@@ -239,33 +238,6 @@ fn test_sas_string_generation() {
 }
 
 #[test]
-fn test_replay_protection_basic() {
-    let mut rp = ReplayProtection::new();
-    assert!(rp.check_and_advance(1).is_ok());
-    assert!(rp.check_and_advance(2).is_ok());
-    assert!(rp.check_and_advance(3).is_ok());
-    assert_eq!(rp.max_seq(), 3);
-}
-
-#[test]
-fn test_replay_protection_rejects_old() {
-    let mut rp = ReplayProtection::new();
-    rp.check_and_advance(5).unwrap();
-    assert!(rp.check_and_advance(4).is_err());
-    assert!(rp.check_and_advance(3).is_err());
-    assert!(rp.check_and_advance(5).is_err());
-}
-
-#[test]
-fn test_replay_protection_reset() {
-    let mut rp = ReplayProtection::new();
-    rp.check_and_advance(10).unwrap();
-    rp.reset();
-    assert_eq!(rp.max_seq(), 0);
-    assert!(rp.check_and_advance(1).is_ok());
-}
-
-#[test]
 fn test_frame_serialization_round_trip() {
     let frame = Frame {
         frame_type: FrameType::Heartbeat,
@@ -304,6 +276,21 @@ fn test_frame_codec_round_trip() {
         }),
     };
     let encoded = encode_frame(&frame).unwrap();
+
+    // Dump the exact bincode encoding for Android server to match
+    // Wire format: [4B LE payload_len][bincode Frame]
+    let payload_len = u32::from_le_bytes(encoded[0..4].try_into().unwrap());
+    eprintln!("[bincode-dump] total wire len={}", encoded.len());
+    eprintln!("[bincode-dump] payload_len field (4B LE): {} (0x{:08x})", payload_len, payload_len);
+    eprintln!("[bincode-dump] Frame bytes ({}B): {:?}", payload_len, &encoded[4..]);
+
+    // Also dump just the Frame payload
+    let frame_bytes = &encoded[4..];
+    let mut offset = 0;
+    // FrameType: check what bincode uses
+    eprintln!("[bincode-dump] frame_type bytes[0..4]: {:?}", &frame_bytes[0..4]);
+    eprintln!("[bincode-dump] frame_type bytes[0..1]: {:?}", &frame_bytes[0..1]);
+
     let decoded = decode_frame(&encoded).unwrap();
     assert_eq!(frame, decoded);
 }
@@ -394,13 +381,4 @@ proptest! {
         prop_assert_eq!(fp1, fp2);
     }
 
-    #[test]
-    fn test_replay_protection_monotonic(seqs in prop::collection::vec(any::<u64>(), 0..100)) {
-        let mut rp = ReplayProtection::new();
-        for seq in seqs { let _ = rp.check_and_advance(seq); }
-        let max = rp.max_seq();
-        if max > 0 {
-            prop_assert!(rp.check_and_advance(max - 1).is_err());
-        }
-    }
 }

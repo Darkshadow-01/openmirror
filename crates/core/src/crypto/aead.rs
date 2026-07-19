@@ -42,14 +42,6 @@ impl Ciphertext {
     pub fn new(data: Vec<u8>, tag: [u8; TAG_LEN]) -> Self {
         Self { data, tag }
     }
-
-    pub fn len(&self) -> usize {
-        self.data.len() + TAG_LEN
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.data.is_empty()
-    }
 }
 
 fn make_key(key: &EncryptionKey) -> Result<LessSafeKey, CryptoError> {

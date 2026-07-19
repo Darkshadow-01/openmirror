@@ -38,13 +38,16 @@ prost = { workspace = true, optional = true }
 tokio-stream = { workspace = true, optional = true }
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "derive", "migrate"] }
 dirs = "5"
+wgpu = { version = "24", optional = true }
+bytemuck = { version = "1", features = ["derive"], optional = true }
 
 [build-dependencies]
 tauri-build = { version = "2.0", features = [] }
 tonic-build = { version = "0.12", optional = true }
 
 [features]
-default = ["custom-protocol"]
+default = ["custom-protocol", "gpu"]
 custom-protocol = ["tauri/custom-protocol"]
 crash-report = ["sentry"]
 grpc = ["tonic", "prost", "tokio-stream", "tonic-build"]
+gpu = ["wgpu", "bytemuck"]

@@ -19,8 +19,8 @@ interface IosDeviceInfo {
 }
 
 export function useDeviceDiscovery() {
-  const { setDevices, addWifiDevice, removeWifiDevice, setPolling, setError, devices } = useDeviceStore();
-  const { settings } = useSettingsStore();
+  const { setDevices, addWifiDevice, removeWifiDevice, setPolling, setError } = useDeviceStore();
+  const settings = useSettingsStore();
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const knownDevicesRef = useRef<Set<string>>(new Set());
 
@@ -37,9 +37,9 @@ export function useDeviceDiscovery() {
     async function poll() {
       setPolling(true);
       try {
-        const [adbDevices, iosDevices]: [AdbDevice[], IosDeviceInfo[]] = await Promise.all([
-          invoke("list_devices"),
-          invoke("list_ios_devices").catch(() => []), // iOS may not be available
+        const [adbDevices, iosDevices] = await Promise.all([
+          invoke<AdbDevice[]>("list_devices"),
+          invoke<IosDeviceInfo[]>("list_ios_devices").catch(() => [] as IosDeviceInfo[]),
         ]);
         if (cancelled) return;
 

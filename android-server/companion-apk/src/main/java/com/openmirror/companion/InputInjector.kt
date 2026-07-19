@@ -116,7 +116,7 @@ object InputInjector {
 
             val scrollEvent = MotionEvent.obtain(
                 now, now, MotionEvent.ACTION_SCROLL,
-                1, pointerCoordsArray, pointerProperties,
+                1, pointerProperties, pointerCoordsArray,
                 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0
             )
 

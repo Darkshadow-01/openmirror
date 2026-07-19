@@ -1,0 +1,86 @@
+// Device discovery and deployment commands.
+
+use serde::Serialize;
+use specta::Type;
+
+use openmirror_core::transport::adb;
+
+use super::resolve_apk_path;
+
+#[derive(Serialize, Type)]
+pub struct DeviceInfo {
+    pub serial: String,
+    pub state: String,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_devices() -> Result<Vec<DeviceInfo>, String> {
+    let devices = adb::list_devices().await.map_err(|e| e.to_string())?;
+    Ok(devices
+        .into_iter()
+        .map(|d| DeviceInfo {
+            serial: d.serial,
+            state: d.state,
+        })
+        .collect())
+}
+
+#[derive(Serialize, Type)]
+pub struct IosDeviceInfo {
+    pub device_id: u32,
+    pub serial: String,
+    pub product_id: u32,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_ios_devices() -> Result<Vec<IosDeviceInfo>, String> {
+    use openmirror_core::transport::usbmuxd::UsbmuxdClient;
+
+    let mut client = UsbmuxdClient::new();
+    client.connect().await.map_err(|e| e.to_string())?;
+    let devices = client.list_devices().await.map_err(|e| e.to_string())?;
+    Ok(devices
+        .into_iter()
+        .map(|d| IosDeviceInfo {
+            device_id: d.device_id,
+            serial: d.serial,
+            product_id: d.product_id,
+        })
+        .collect())
+}
+
+#[derive(Serialize, Type)]
+pub struct AppInfo {
+    pub version: String,
+    pub platform: String,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_app_info() -> AppInfo {
+    AppInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        platform: std::env::consts::OS.to_string(),
+    }
+}
+
+/// Deploy the APK, forward the ADB port, and launch the mirror service.
+#[tauri::command]
+#[specta::specta]
+pub async fn forward_port(serial: String, port: u16) -> Result<(), String> {
+    tracing::info!("[DEBUG-d1] forward_port called, serial={serial}, port={port}");
+    let apk = resolve_apk_path()?;
+    tracing::info!("[DEBUG-d1] apk_path={:?}", apk);
+    match adb::deploy_and_launch(&serial, &apk.to_string_lossy(), port).await {
+        Ok(out) => {
+            tracing::info!("[DEBUG-d1] deploy_and_launch OK: {out}");
+            Ok(())
+        }
+        Err(e) => {
+            tracing::error!("[DEBUG-d1] deploy_and_launch failed: {e}");
+            Err(e.to_string())
+        }
+    }
+}

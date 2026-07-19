@@ -54,11 +54,11 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_SCREEN_CAPTURE && resultCode == RESULT_OK && data != null) {
-            startMirrorService(data)
+            startMirrorService(resultCode, data)
         }
     }
 
-    private fun startMirrorService(data: Intent) {
+    private fun startMirrorService(resultCode: Int, data: Intent) {
         val serviceIntent = Intent(this, MirrorService::class.java).apply {
             putExtra("resultCode", resultCode)
             putExtra("data", data)

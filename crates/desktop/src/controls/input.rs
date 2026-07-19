@@ -1,4 +1,4 @@
-use crate::render::{compute_render_rect, Rotation, ScaleMode};
+use crate::render::{compute_render_rect, ScaleMode};
 
 /// Map canvas-relative pixel coordinates to device screen coordinates,
 /// inverting the letterbox transform done by `compute_render_rect`.
@@ -16,7 +16,7 @@ pub fn map_touch_coords(
     }
 
     let (render_x, render_y, render_w, render_h) =
-        compute_render_rect(canvas_w, canvas_h, frame_w, frame_h, scale, Rotation::Deg0);
+        compute_render_rect(canvas_w, canvas_h, frame_w, frame_h, scale);
 
     if render_w == 0 || render_h == 0 {
         return (canvas_x, canvas_y);

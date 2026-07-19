@@ -96,6 +96,7 @@ impl Default for FrameDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::aead::Ciphertext;
     use crate::protocol::frame::*;
 
     fn test_frame() -> Frame {
@@ -115,16 +116,39 @@ mod tests {
         }
     }
 
-    fn round_trip(frame: &Frame) -> Result<Frame, Box<dyn std::error::Error>> {
-        let encoded = encode_frame(frame)?;
-        let decoded = decode_frame(&encoded)?;
-        Ok(decoded)
+    fn video_frame(seq: u64) -> Frame {
+        Frame {
+            frame_type: FrameType::VideoFrame,
+            seq,
+            timestamp_us: seq * 33_333, // ~30fps
+            stream_id: 1,
+            payload: FramePayload::Video(VideoFrame {
+                seq,
+                timestamp_us: seq * 33_333,
+                codec: Codec::H264,
+                is_keyframe: seq % 30 == 0,
+                width: 1920,
+                height: 1080,
+                data: Ciphertext {
+                    data: vec![0u8; 100],
+                    tag: [0u8; 16],
+                },
+            }),
+        }
     }
 
     #[test]
     fn test_round_trip() {
         let f = test_frame();
         assert_eq!(decode_frame(&encode_frame(&f).unwrap()).unwrap(), f);
+    }
+
+    #[test]
+    fn test_round_trip_video() {
+        for seq in [0, 1, 29, 30, 1000] {
+            let f = video_frame(seq);
+            assert_eq!(decode_frame(&encode_frame(&f).unwrap()).unwrap(), f);
+        }
     }
 
     #[test]
@@ -148,5 +172,33 @@ mod tests {
     fn test_deterministic() {
         let f = test_frame();
         assert_eq!(encode_frame(&f).unwrap(), encode_frame(&f).unwrap());
+    }
+
+    #[test]
+    fn test_decoder_accumulates() {
+        let f1 = video_frame(1);
+        let f2 = video_frame(2);
+        let encoded1 = encode_frame(&f1).unwrap();
+        let encoded2 = encode_frame(&f2).unwrap();
+
+        let mut d = FrameDecoder::new();
+        // Feed first frame in two chunks
+        d.feed(&encoded1[..10]);
+        assert_eq!(d.try_decode().unwrap(), None);
+        d.feed(&encoded1[10..]);
+        assert_eq!(d.try_decode().unwrap().unwrap(), f1);
+
+        // Feed second frame
+        d.feed(&encoded2.as_slice());
+        assert_eq!(d.try_decode().unwrap().unwrap(), f2);
+    }
+
+    #[test]
+    fn test_encode_max_valid() {
+        // MAX_FRAME_SIZE should be encodable
+        let mut d = FrameDecoder::new();
+        d.feed(&(MAX_FRAME_SIZE as u32).to_le_bytes());
+        // Not enough data, but should not error on size check
+        assert_eq!(d.try_decode().unwrap(), None);
     }
 }

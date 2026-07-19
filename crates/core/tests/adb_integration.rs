@@ -3,7 +3,6 @@
 
 use openmirror_core::protocol::frame::FramePayload;
 use openmirror_core::transport::adb::{self, AdbDevice};
-use openmirror_core::transport::raw_video::RawVideoStream;
 
 fn require_integration() {
     if std::env::var("OPENMIRROR_INTEGRATION_TEST").unwrap_or_default() != "1" {
@@ -66,7 +65,7 @@ fn test_deploy_and_stream_100_frames() {
         tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
 
         // stream 100 frames, collect raw H.264 for ffprobe validation
-        let mut stream = RawVideoStream::connect(7100).await.expect("connect");
+        let mut stream = adb::RawAdbStream::connect(7100).await.expect("connect");
         let mut h264_stream = Vec::new();
         for i in 0..100 {
             let frame =
@@ -107,7 +106,7 @@ fn test_deploy_and_stream_100_frames() {
         match ffprobe_result {
             Ok(mut child) => {
                 use tokio::io::AsyncWriteExt;
-                if let Some(ref mut stdin) = child.stdin {
+                if let Some(mut stdin) = child.stdin.take() {
                     stdin.write_all(&h264_stream).await.unwrap();
                     drop(stdin);
                 }

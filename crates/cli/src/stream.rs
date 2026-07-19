@@ -3,7 +3,6 @@
 
 use openmirror_core::protocol::frame::FramePayload;
 use openmirror_core::transport::adb;
-use openmirror_core::transport::raw_video::RawVideoStream;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -18,7 +17,7 @@ pub fn start(_serial: &str, port: u16) -> anyhow::Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
         adb::forward(&format!("tcp:{port}"), "localabstract:openmirror").await?;
-        let mut stream = RawVideoStream::connect(port).await?;
+        let mut stream = adb::RawAdbStream::connect(port).await?;
         loop {
             let frame = stream.read_frame().await?;
             if let FramePayload::Video(vf) = frame.payload {

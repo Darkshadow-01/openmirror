@@ -1,8 +1,0 @@
-{
-  "track_id": "companion-cert-persistence_20260713",
-  "type": "feature",
-  "status": "new",
-  "created_at": "2026-07-13T00:00:00Z",
-  "updated_at": "2026-07-13T00:00:00Z",
-  "description": "Persist companion APK keypair in Android Keystore to avoid TOFU re-pin on restart"
-}

@@ -27,7 +27,7 @@ class H264Encoder(
     private val context: Context,
     private val resultCode: Int,
     private val data: Intent,
-    private val onFrame: (ByteArray) -> Unit,
+    private val onFrame: (ByteArray, Int, Int, Boolean, Long) -> Unit,
     private val width: Int = 1280,
     private val height: Int = 720,
     private val bitrate: Int = 8_000_000,
@@ -96,7 +96,9 @@ class H264Encoder(
                         outputBuffer.get(data)
 
                         if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
-                            onFrame(data)
+                            val isKeyframe = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                            val timestampUs = bufferInfo.presentationTimeUs
+                            onFrame(data, width, height, isKeyframe, timestampUs)
                         }
                     }
                     enc.releaseOutputBuffer(outputIndex, false)

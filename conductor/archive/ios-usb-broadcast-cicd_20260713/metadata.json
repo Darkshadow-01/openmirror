@@ -1,8 +1,0 @@
-{
-  "track_id": "ios-usb-broadcast-cicd_20260713",
-  "type": "chore",
-  "status": "new",
-  "created_at": "2026-07-13T00:00:00Z",
-  "updated_at": "2026-07-13T00:00:00Z",
-  "description": "Fix iOS USB handshake stub (lockdownd), complete broadcast extension end-to-end, add Linux CI/CD pipeline"
-}

@@ -28,7 +28,7 @@ Android Server APK (Kotlin)
 
 Server-side process started by ADB. No Play Store installation required for USB mode.
 
-ComponentTechnologyPurposeLanguageKotlin 1.9+JVM target for app_processScreen captureMediaProjection APIAndroid 5.0+ (API 21+)EncodingMediaCodec H.264/H.265Hardware-acceleratedInput injectionInputManager (reflection)Tap, keyboard, scroll injectionTransportJava NIO socketsADB socket tunnelBuildGradle + Kotlin DSLSeparate build for server vs companion
+ComponentTechnologyPurposeLanguageKotlin 1.9+JVM target for app_processScreen captureMediaProjection APIAndroid 5.0+ (API 21+)EncodingMediaCodec H.264/H.265Hardware-acceleratedInput injectionInputManager (reflection)Tap, keyboard, scroll injectionTransport (USB)Java NIO socketsADB socket tunnelTransport (WiFi)tech.kwik:kwik 0.11QUIC server for WiFi mirroringCryptoBouncyCastleX25519, ChaCha20-Poly1305 for E2E encryptionBuildGradle + Kotlin DSLSeparate build for server vs companion
 
 iOS Companion App (Swift)
 

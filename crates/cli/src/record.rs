@@ -3,7 +3,6 @@
 
 use openmirror_core::protocol::frame::FramePayload;
 use openmirror_core::transport::adb;
-use openmirror_core::transport::raw_video::RawVideoStream;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -36,7 +35,7 @@ pub fn record(_serial: &str, port: u16, output: &Path, duration_secs: u32) -> an
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
         adb::forward(&format!("tcp:{port}"), "localabstract:openmirror").await?;
-        let mut stream = RawVideoStream::connect(port).await?;
+        let mut stream = adb::RawAdbStream::connect(port).await?;
 
         println!("Recording for {} seconds...", duration_secs);
         let start = std::time::Instant::now();

@@ -68,16 +68,6 @@ mod tests {
     }
 
     #[test]
-    fn test_session_creation() {
-        let session = openmirror_core::transport::usb::Session {
-            session_id: vec![1, 2, 3, 4],
-            seq_tx: 0,
-            seq_rx: 0,
-        };
-        assert_eq!(session.session_id, vec![1, 2, 3, 4]);
-    }
-
-    #[test]
     fn test_video_frame_encoding() {
         let frame = Frame {
             frame_type: FrameType::VideoFrame,

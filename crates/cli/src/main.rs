@@ -168,7 +168,8 @@ async fn main() -> anyhow::Result<()> {
 
             match transport.as_str() {
                 "usb" => {
-                    adb::deploy_and_launch(&serial, "openmirror-server.apk", port).await?;
+                    let apk = resolve_apk_path()?;
+                    adb::deploy_and_launch(&serial, &apk.to_string_lossy(), port).await?;
                     println!("connected via USB on port {port}");
                 }
                 "wifi" => {
@@ -177,9 +178,10 @@ async fn main() -> anyhow::Result<()> {
                     use tokio::time::timeout;
 
                     let addr = format!("{serial}:{port}");
-                    let mut transport_conn = openmirror_core::transport::quic::QuicTransport::connect(&addr)
-                        .await
-                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    let mut transport_conn =
+                        openmirror_core::transport::quic::QuicTransport::connect(&addr)
+                            .await
+                            .map_err(|e| anyhow::anyhow!("{e}"))?;
 
                     println!("connected via WiFi, waiting for first frame...");
                     match timeout(Duration::from_secs(5), transport_conn.read_video_frame()).await {
@@ -301,6 +303,31 @@ async fn resolve_serial(serial: Option<String>) -> anyhow::Result<String> {
                 .ok_or_else(|| anyhow::anyhow!("no devices connected"))
         }
     }
+}
+
+/// Resolve the Android server APK path.
+/// Priority: OPENMIRROR_APK_PATH env var → bundled path relative to manifest.
+fn resolve_apk_path() -> anyhow::Result<PathBuf> {
+    if let Ok(path) = std::env::var("OPENMIRROR_APK_PATH") {
+        let p = PathBuf::from(&path);
+        if p.exists() {
+            return Ok(p);
+        }
+        return Err(anyhow::anyhow!(
+            "OPENMIRROR_APK_PATH set to '{path}' but file not found"
+        ));
+    }
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let apk = manifest_dir
+        .join("../../android-server/server-apk/build/outputs/apk/debug/server-apk-debug.apk");
+    if apk.exists() {
+        return Ok(apk);
+    }
+    Err(anyhow::anyhow!(
+        "APK not found at {}. Build: cd android-server && bash build-apk.sh, \
+         or set OPENMIRROR_APK_PATH env var",
+        apk.display()
+    ))
 }
 
 fn resolve_record_output(

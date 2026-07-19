@@ -4,27 +4,50 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use quinn::{ClientConfig, Connection, Endpoint, RecvStream, SendStream};
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
-use crate::error::TransportError;
+use crate::crypto::aead::{decrypt, Ciphertext, Nonce};
+use crate::crypto::fingerprint::{compute_combined_fingerprint, fingerprint_to_sas_string};
+use crate::crypto::kdf::{derive_session_keys, EncryptionKey};
+use crate::crypto::kex::compute_shared_secret;
+use crate::crypto::keypair::{KeyPair, PublicKey};
+use crate::error::{ProtocolError, TransportError};
 use crate::protocol::control::ControlEvent;
+use crate::protocol::frame::{Frame, FramePayload, FrameType};
+use crate::protocol::frame_codec::{encode_frame, FrameDecoder};
+use crate::protocol::replay_guard::ReplayGuard;
 use crate::transport::{BitrateHint, Transport, VideoFrameData};
+
+const CONTROL_STREAM_ID: u32 = 2;
+const VIDEO_STREAM_ID: u32 = 1;
+const PUBKEY_LEN: usize = 32;
 
 /// QUIC-based transport for WiFi mirroring.
 pub struct QuicTransport {
     connection: Connection,
     video_recv: Mutex<RecvStream>,
+    video_decoder: Mutex<FrameDecoder>,
     control_send: Mutex<SendStream>,
     heartbeat_send: Mutex<SendStream>,
     connected: bool,
+    #[allow(dead_code)] // used via Arc in PinnedCertVerifier
+    server_fingerprint: Arc<std::sync::Mutex<Option<[u8; 32]>>>,
+    #[allow(dead_code)] // ponytail: reserved for future E2E control encryption
+    tx_key: Option<EncryptionKey>,
+    rx_key: Option<EncryptionKey>,
+    replay_guard: ReplayGuard,
+    sas: String,
 }
 
 impl QuicTransport {
     /// Connect to a QUIC server at the given address (e.g. "192.168.1.5:7200").
+    /// Performs X25519 E2E handshake after QUIC connection.
     pub async fn connect(addr: &str) -> Result<Self, TransportError> {
         let server_name = "openmirror.local";
-        let endpoint = make_client_endpoint(server_name)?;
+        let fingerprint = Arc::new(std::sync::Mutex::new(None));
+        let endpoint = make_client_endpoint(server_name, fingerprint.clone())?;
         let addr: std::net::SocketAddr = addr
             .parse()
             .map_err(|e| TransportError::Connection(format!("addr: {e}")))?;
@@ -37,32 +60,113 @@ impl QuicTransport {
 
         tracing::info!("[quic] connected to {addr}");
 
-        // Client accepts server's video stream (device→desktop)
+        // Stream order must match companion APK:
+        //   uni #1 = control (desktop→device, write-only)
+        //   bi #1  = handshake (X25519 key exchange)
+        //   bi #2  = heartbeat (bitrate hints)
+        //   uni (server→device) = video — accepted separately
+
+        // Accept server's video stream (device→desktop)
         let video_recv = connection
             .accept_uni()
             .await
             .map_err(|e| TransportError::Connection(format!("accept video stream: {e}")))?;
 
-        // Client opens control stream (desktop→device)
+        // Open control stream (desktop→device, write-only)
         let control_send = connection
             .open_uni()
             .await
             .map_err(|e| TransportError::Connection(format!("open control stream: {e}")))?;
 
+        // Open bi #1 for E2E handshake
+        let (mut handshake_send, mut handshake_recv) = connection
+            .open_bi()
+            .await
+            .map_err(|e| TransportError::Connection(format!("open handshake stream: {e}")))?;
+
+        tracing::info!("[quic] streams opened, starting E2E handshake");
+
+        // E2E handshake: exchange X25519 public keys on bi #1
+        let local_kp = KeyPair::generate();
+        let local_pub = local_kp.public().as_bytes().to_vec();
+
+        // Send: [4B LE len=32][32B pubkey]
+        handshake_send
+            .write_all(&(PUBKEY_LEN as u32).to_le_bytes())
+            .await
+            .map_err(|e| TransportError::Connection(format!("handshake send len: {e}")))?;
+        handshake_send
+            .write_all(&local_pub)
+            .await
+            .map_err(|e| TransportError::Connection(format!("handshake send pubkey: {e}")))?;
+        handshake_send
+            .flush()
+            .await
+            .map_err(|e| TransportError::Connection(format!("handshake flush: {e}")))?;
+
+        tracing::info!("[quic] sent local pubkey, waiting for server pubkey");
+
+        // Read: [4B LE len=32][32B pubkey]
+        let mut len_buf = [0u8; 4];
+        handshake_recv
+            .read_exact(&mut len_buf)
+            .await
+            .map_err(|e| TransportError::Connection(format!("handshake read len: {e}")))?;
+        let peer_len = u32::from_le_bytes(len_buf) as usize;
+        if peer_len != PUBKEY_LEN {
+            return Err(TransportError::Protocol(ProtocolError::InvalidFrame(
+                format!("unexpected pubkey len: {peer_len}"),
+            )));
+        }
+        let mut peer_pub = [0u8; PUBKEY_LEN];
+        handshake_recv
+            .read_exact(&mut peer_pub)
+            .await
+            .map_err(|e| TransportError::Connection(format!("handshake read pubkey: {e}")))?;
+
+        tracing::info!("[quic] received server pubkey");
+
+        // Derive session keys via ECDH + HKDF
+        let remote_pubkey = PublicKey::from_slice(&peer_pub).map_err(TransportError::Crypto)?;
+        let shared =
+            compute_shared_secret(local_kp.private(), &remote_pubkey).map_err(TransportError::Crypto)?;
+        let (d2s, s2d) = derive_session_keys(&shared).map_err(TransportError::Crypto)?;
+
+        // d2s = desktop-to-server (control: we send, they receive)
+        // s2d = server-to-desktop (video: they send, we receive)
+        let tx_key = d2s;
+        let rx_key = s2d;
+
+        // Compute SAS fingerprint
+        let local_pubkey = local_kp.public();
+        let combined_fp = compute_combined_fingerprint(&local_pubkey, &remote_pubkey);
+        let sas = fingerprint_to_sas_string(&combined_fp);
+        tracing::info!(sas, "[quic] E2E handshake complete");
+
+        // Open bi #2 for heartbeat (bitrate hints)
         let (heartbeat_send, _heartbeat_recv) = connection
             .open_bi()
             .await
             .map_err(|e| TransportError::Connection(format!("open heartbeat stream: {e}")))?;
 
-        tracing::info!("[quic] streams opened");
-
         Ok(Self {
             connection,
             video_recv: Mutex::new(video_recv),
+            video_decoder: Mutex::new(FrameDecoder::new()),
             control_send: Mutex::new(control_send),
             heartbeat_send: Mutex::new(heartbeat_send),
             connected: true,
+            server_fingerprint: fingerprint,
+            tx_key: Some(tx_key),
+            rx_key: Some(rx_key),
+            replay_guard: ReplayGuard::new(),
+            sas,
         })
+    }
+
+    /// Get the SAS fingerprint string from the E2E handshake.
+    pub fn sas(&self) -> &str {
+        &self.sas
     }
 }
 
@@ -70,42 +174,93 @@ impl QuicTransport {
 impl Transport for QuicTransport {
     async fn read_video_frame(&mut self) -> Result<VideoFrameData, TransportError> {
         let mut recv = self.video_recv.lock().await;
+        let mut decoder = self.video_decoder.lock().await;
 
-        // Read frame header: [4B LE total_len][4B LE seq][8B LE timestamp]
-        //                    [4B LE width][4B LE height][1B is_keyframe][4B LE nal_len]
-        let mut header = [0u8; 29];
-        recv.read_exact(&mut header)
-            .await
-            .map_err(|e| TransportError::Connection(format!("read frame header: {e}")))?;
+        loop {
+            // Try to decode a frame from buffered data
+            if let Some(frame) = decoder
+                .try_decode()
+                .map_err(|e| TransportError::Protocol(ProtocolError::InvalidFrame(e.to_string())))?
+            {
+                let seq = frame.seq;
+                let stream_id = frame.stream_id;
 
-        let total_len = u32::from_le_bytes(header[0..4].try_into().unwrap()) as usize;
-        let seq = u64::from_le_bytes(header[4..12].try_into().unwrap());
-        let timestamp_us = u64::from_le_bytes(header[12..20].try_into().unwrap());
-        let width = u32::from_le_bytes(header[20..24].try_into().unwrap());
-        let height = u32::from_le_bytes(header[24..28].try_into().unwrap());
-        let is_keyframe = header[28] != 0;
+                if !self.replay_guard.check(seq, stream_id) {
+                    let last = self.replay_guard.last_seq(stream_id);
+                    return Err(TransportError::Crypto(crate::error::CryptoError::ReplayDetected(
+                        format!("seq {seq} <= last {last} on stream {stream_id}"),
+                    )));
+                }
 
-        let nal_len = total_len - 29;
-        let mut nal_data = vec![0u8; nal_len];
-        recv.read_exact(&mut nal_data)
-            .await
-            .map_err(|e| TransportError::Connection(format!("read frame data: {e}")))?;
+                let video = match frame.payload {
+                    FramePayload::Video(v) => v,
+                    _ => continue, // skip non-video frames
+                };
 
-        Ok((seq, timestamp_us, width, height, is_keyframe, nal_data))
+                // Decrypt video data with ChaCha20-Poly1305
+                let rx_key = self.rx_key.as_ref().ok_or_else(|| {
+                    TransportError::Connection("encryption key not established".into())
+                })?;
+
+                let ciphertext = Ciphertext {
+                    data: video.data.data,
+                    tag: video.data.tag,
+                };
+                let nonce = Nonce::from_seq_and_stream(seq, VIDEO_STREAM_ID);
+                let decrypted = decrypt(rx_key, &nonce, b"openmirror-video", &ciphertext)
+                    .map_err(TransportError::Crypto)?;
+
+                return Ok((
+                    seq,
+                    video.timestamp_us,
+                    video.width,
+                    video.height,
+                    video.is_keyframe,
+                    decrypted,
+                ));
+            }
+
+            // Need more data
+            let mut chunk = [0u8; 8192];
+            match recv.read(&mut chunk).await {
+                Ok(Some(n)) => {
+                    decoder.feed(&chunk[..n]);
+                }
+                Ok(None) => {
+                    return Err(TransportError::Connection("connection closed".into()));
+                }
+                Err(e) => {
+                    return Err(TransportError::Connection(format!(
+                        "read video data: {e}"
+                    )));
+                }
+            }
+        }
     }
 
     async fn send_control(&self, event: &ControlEvent) -> Result<(), TransportError> {
         let mut send = self.control_send.lock().await;
-        let plaintext = bincode::serialize(event)
-            .map_err(|e| TransportError::Connection(format!("serialize control: {e}")))?;
 
-        let len = plaintext.len() as u32;
-        send.write_all(&len.to_le_bytes())
+        // ponytail: control events sent unencrypted over QUIC.
+        // TLS already provides strong transport encryption.
+        // E2E encryption for control requires FramePayload::EncryptedControl variant
+        // which doesn't exist yet. Add when defense-in-depth is needed.
+        let seq = 0; // Control events don't need sequence numbering over QUIC
+
+        let frame = Frame {
+            frame_type: FrameType::ControlEvent,
+            seq,
+            timestamp_us: 0,
+            stream_id: CONTROL_STREAM_ID,
+            payload: FramePayload::Control(event.clone()),
+        };
+
+        let wire = encode_frame(&frame)
+            .map_err(|e| TransportError::Protocol(ProtocolError::InvalidFrame(e.to_string())))?;
+
+        send.write_all(&wire)
             .await
-            .map_err(|e| TransportError::Connection(format!("write control len: {e}")))?;
-        send.write_all(&plaintext)
-            .await
-            .map_err(|e| TransportError::Connection(format!("write control data: {e}")))?;
+            .map_err(|e| TransportError::Connection(format!("write control: {e}")))?;
         Ok(())
     }
 
@@ -131,66 +286,24 @@ impl Transport for QuicTransport {
 }
 
 /// Create a QUIC client endpoint with certificate pinning.
-fn make_client_endpoint(server_name: &str) -> Result<Endpoint, TransportError> {
-    let verifier = PinnedCertVerifier::load(server_name);
+fn make_client_endpoint(
+    server_name: &str,
+    fingerprint_storage: Arc<std::sync::Mutex<Option<[u8; 32]>>>,
+) -> Result<Endpoint, TransportError> {
+    let verifier = PinnedCertVerifier::load(server_name, fingerprint_storage);
     let rustls_client_config = rustls::ClientConfig::builder()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
 
-    let mut client_cfg = ClientConfig::new(Arc::new(
+    let client_cfg = ClientConfig::new(Arc::new(
         quinn::crypto::rustls::QuicClientConfig::try_from(rustls_client_config)
             .map_err(|e| TransportError::Connection(format!("tls config: {e}")))?,
     ));
 
-    // ponytail: realtime tuning - quinn 0.11 handles congestion control internally.
-    // Pacing and initial window are managed by the default controller.
-    let transport_cfg = quinn::TransportConfig::default();
-    client_cfg.transport_config(Arc::new(transport_cfg));
-
     let mut endpoint = Endpoint::client("0.0.0.0:0".parse().unwrap())
         .map_err(|e| TransportError::Connection(format!("endpoint: {e}")))?;
     endpoint.set_default_client_config(client_cfg);
-    Ok(endpoint)
-}
-
-/// Generate a self-signed certificate for the server.
-pub fn generate_self_signed_cert(
-) -> Result<(CertificateDer<'static>, PrivatePkcs8KeyDer<'static>), TransportError> {
-    let key_pair = rcgen::KeyPair::generate()
-        .map_err(|e| TransportError::Connection(format!("key pair: {e}")))?;
-    let params = rcgen::CertificateParams::new(vec!["openmirror.local".to_string()])
-        .map_err(|e| TransportError::Connection(format!("cert params: {e}")))?;
-    let cert = params
-        .self_signed(&key_pair)
-        .map_err(|e| TransportError::Connection(format!("self signed: {e}")))?;
-
-    let cert_der = cert.der().clone();
-    let key_der = PrivatePkcs8KeyDer::from(key_pair.serialize_der());
-
-    Ok((cert_der, key_der))
-}
-
-/// Create a QUIC server endpoint.
-pub fn make_server_endpoint(
-    cert_der: CertificateDer<'static>,
-    key_der: PrivatePkcs8KeyDer<'static>,
-    addr: std::net::SocketAddr,
-) -> Result<Endpoint, TransportError> {
-    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(key_der);
-    let server_cfg = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(vec![cert_der], key)
-        .map_err(|e| TransportError::Connection(format!("server tls: {e}")))?;
-
-    let server_cfg = quinn::ServerConfig::with_crypto(Arc::new(
-        quinn::crypto::rustls::QuicServerConfig::try_from(server_cfg)
-            .map_err(|e| TransportError::Connection(format!("server quic: {e}")))?,
-    ));
-
-    let endpoint = Endpoint::server(server_cfg, addr)
-        .map_err(|e| TransportError::Connection(format!("server endpoint: {e}")))?;
-
     Ok(endpoint)
 }
 
@@ -201,12 +314,17 @@ pub fn make_server_endpoint(
 /// On reconnect: verifies the server presents the same certificate.
 #[derive(Debug)]
 struct PinnedCertVerifier {
+    server_name: String,
     pinned_fingerprint: Option<[u8; 32]>,
+    fingerprint_storage: Arc<std::sync::Mutex<Option<[u8; 32]>>>,
 }
 
 impl PinnedCertVerifier {
     /// Load pinned fingerprint from known_hosts file.
-    fn load(server_name: &str) -> Self {
+    fn load(
+        server_name: &str,
+        fingerprint_storage: Arc<std::sync::Mutex<Option<[u8; 32]>>>,
+    ) -> Self {
         let path = known_hosts_path();
         if let Ok(contents) = fs::read_to_string(&path) {
             for line in contents.lines() {
@@ -218,7 +336,9 @@ impl PinnedCertVerifier {
                             fp.copy_from_slice(&bytes);
                             tracing::info!("[quic] loaded pinned fingerprint for {server_name}");
                             return Self {
+                                server_name: server_name.to_string(),
                                 pinned_fingerprint: Some(fp),
+                                fingerprint_storage,
                             };
                         }
                     }
@@ -226,7 +346,9 @@ impl PinnedCertVerifier {
             }
         }
         Self {
+            server_name: server_name.to_string(),
             pinned_fingerprint: None,
+            fingerprint_storage,
         }
     }
 
@@ -244,11 +366,30 @@ impl rustls::client::danger::ServerCertVerifier for PinnedCertVerifier {
         &self,
         end_entity: &CertificateDer<'_>,
         _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
+        server_name: &ServerName<'_>,
         _ocsp_response: &[u8],
         _now: UnixTime,
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        // Verify server name matches expected hostname
+        let actual_name = match server_name {
+            ServerName::DnsName(n) => n.as_ref().to_string(),
+            ServerName::IpAddress(ip) => format!("{:?}", ip),
+            _ => "unknown".to_string(),
+        };
+        if actual_name != self.server_name {
+            tracing::error!(
+                "[quic] SECURITY: server name mismatch — expected '{}', got '{}'",
+                self.server_name,
+                actual_name
+            );
+            return Err(rustls::Error::General(format!(
+                "Server name mismatch: expected '{}', got '{}'",
+                self.server_name, actual_name
+            )));
+        }
+
         let fingerprint = Self::cert_fingerprint(end_entity);
+        *self.fingerprint_storage.lock().unwrap() = Some(fingerprint);
         let fp_hex = hex::encode(fingerprint);
 
         match &self.pinned_fingerprint {
@@ -258,29 +399,21 @@ impl rustls::client::danger::ServerCertVerifier for PinnedCertVerifier {
                     Ok(rustls::client::danger::ServerCertVerified::assertion())
                 } else {
                     let old_hex = hex::encode(expected);
-                    tracing::warn!(
-                        "[quic] cert pin mismatch — re-pinning. old={old_hex} new={fp_hex}"
+                    tracing::error!(
+                        "[quic] SECURITY: cert pin mismatch — rejecting connection. \
+                         old={old_hex} new={fp_hex}. \
+                         Remove ~/.openmirror/known_hosts to reset, or reconnect after confirming the new fingerprint."
                     );
-                    let server_name = match _server_name {
-                        ServerName::DnsName(n) => n.as_ref().to_string(),
-                        ServerName::IpAddress(ip) => format!("{ip:?}"),
-                        _ => "unknown".to_string(),
-                    };
-                    if let Err(e) = save_pinned_cert(&server_name, &fingerprint) {
-                        tracing::warn!("[quic] failed to save re-pinned cert: {e}");
-                    }
-                    Ok(rustls::client::danger::ServerCertVerified::assertion())
+                    Err(rustls::Error::General(format!(
+                        "Certificate pin mismatch: expected {old_hex}, got {fp_hex}. \
+                         This could indicate a MITM attack. Remove ~/.openmirror/known_hosts to reset."
+                    )))
                 }
             }
             None => {
                 // First connection — pin the certificate
                 tracing::info!("[quic] first connection, pinning certificate: {fp_hex}");
-                let server_name = match _server_name {
-                    ServerName::DnsName(n) => n.as_ref().to_string(),
-                    ServerName::IpAddress(ip) => format!("{ip:?}"),
-                    _ => "unknown".to_string(),
-                };
-                if let Err(e) = save_pinned_cert(&server_name, &fingerprint) {
+                if let Err(e) = save_pinned_cert(&self.server_name, &fingerprint) {
                     tracing::warn!("[quic] failed to save pinned cert: {e}");
                 }
                 Ok(rustls::client::danger::ServerCertVerified::assertion())

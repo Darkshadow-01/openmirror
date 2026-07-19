@@ -49,8 +49,8 @@ class MirrorService : Service() {
 
         // Use display metrics passed from PermissionActivity (Activity context)
         // instead of getRealMetrics in Service context (unreliable on newer Android)
-        val width = intent.getIntExtra(EXTRA_WIDTH, 1080)
-        val height = intent.getIntExtra(EXTRA_HEIGHT, 2400)
+        val width = intent.getIntExtra(EXTRA_WIDTH, 1080).let { if (it % 2 != 0) it - 1 else it }
+        val height = intent.getIntExtra(EXTRA_HEIGHT, 2400).let { if (it % 2 != 0) it - 1 else it }
         val densityDpi = intent.getIntExtra(EXTRA_DENSITY, 320)
         Log.i(TAG, "onStartCommand: display ${width}x${height} dpi=$densityDpi (from Activity)")
 
@@ -67,7 +67,6 @@ class MirrorService : Service() {
         }
         sock.onError = { e ->
             Log.e(TAG, "socket error", e)
-            stopSelf()
         }
         sock.onConnected = { fingerprint ->
             Log.i(TAG, "desktop connected, requesting keyframe")
@@ -76,8 +75,8 @@ class MirrorService : Service() {
             enc.requestKeyFrame()
         }
         sock.onDisconnected = {
-            Log.i(TAG, "desktop disconnected")
-            stopSelf()
+            Log.i(TAG, "desktop disconnected, waiting for reconnection")
+            enc.requestKeyFrame()
         }
 
         Log.i(TAG, "onStartCommand: starting SocketServer")

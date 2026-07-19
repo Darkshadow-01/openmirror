@@ -11,7 +11,7 @@ import android.util.Log
 import android.view.WindowManager
 
 class MirrorService : Service() {
-    private var quicServer: QuicServer? = null
+    private var quicServer: MirrorQuicServer? = null
     private var mdnsAdvertiser: MdnsAdvertiser? = null
     private var encoder: H264Encoder? = null
 
@@ -40,7 +40,10 @@ class MirrorService : Service() {
     private fun startMirror(resultCode: Int, data: Intent) {
         val port = 7200
 
-        quicServer = QuicServer(port)
+        quicServer = MirrorQuicServer(port)
+        quicServer?.onBitrateHint = { bitrateBps ->
+            encoder?.updateBitrate(bitrateBps)
+        }
         quicServer?.start()
 
         mdnsAdvertiser = MdnsAdvertiser(this)
@@ -69,7 +72,9 @@ class MirrorService : Service() {
             context = this,
             resultCode = resultCode,
             data = data,
-            onFrame = { frame -> quicServer?.sendVideoFrame(frame) },
+            onFrame = { frame, width, height, isKeyframe, timestampUs ->
+                quicServer?.sendVideoFrame(frame, width, height, isKeyframe, timestampUs)
+            },
             width = encW,
             height = encH,
         )

@@ -36,4 +36,6 @@ dependencies {
     implementation(libs.kotlin.stdlib)
     implementation(libs.androidx.activity)
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20231013")
 }

@@ -1,8 +1,0 @@
-{
-  "track_id": "fix-blank-mirror_20260714",
-  "type": "bug",
-  "status": "new",
-  "created_at": "2026-07-14T10:40:00Z",
-  "updated_at": "2026-07-14T10:40:00Z",
-  "description": "Fix blank mirror with only Android nav bar visible on Samsung USB connection"
-}

@@ -243,6 +243,9 @@ class QUICServer {
             return
         }
         
+        // ponytail: iOS uses custom encrypted frame format, not bincode frame codec.
+        // This differs from Rust QUIC transport which uses [4B LE len][bincode Frame].
+        // Unification requires iOS to parse bincode frames — deferred to Year 2.
         // Frame format: [1B type][12B nonce][4B AAD length][N AAD][encrypted payload]
         guard data.count >= 17 else { return }
         

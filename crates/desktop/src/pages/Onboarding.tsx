@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
-import { Smartphone, Tablet, ArrowRight, ArrowLeft, Check, Shield, Monitor, Zap } from "lucide-react";
+import { Smartphone, ArrowRight, ArrowLeft, Check, Shield, Monitor, Zap } from "lucide-react";
 
 const ONBOARDING_KEY = "openmirror_onboarding_complete";
 

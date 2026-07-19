@@ -1,0 +1,11 @@
+--- android-server/server-apk/src/main/java/com/openmirror/server/ScreenCapture.kt
++++ android-server/server-apk/src/main/java/com/openmirror/server/ScreenCapture.kt
+@@ -28,7 +28,7 @@
+         virtualDisplay = mediaProjection.createVirtualDisplay(
+             "OpenMirrorCapture",
+             width, height, densityDpi,
+-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
++            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR or DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC,
+             encoder.encoderSurface,
+             null, // callback
+             Handler(Looper.getMainLooper()),

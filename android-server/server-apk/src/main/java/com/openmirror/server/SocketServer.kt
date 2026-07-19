@@ -297,9 +297,9 @@ class SocketServer(private val port: Int = 7100) {
 
             // Compute SAS fingerprint (order-independent: sort keys lexicographically)
             val rawPub = x509DerToRawX25519(kp.public.encoded)
-            val (key1, key2) = if (rawPub.contentEquals(peerRawPubKey)) {
-                Pair(rawPub, rawPub)
-            } else if (rawPub.toList() < peerRawPubKey.toList()) {
+            val rawPubHex = rawPub.joinToString("") { "%02x".format(it) }
+            val peerPubHex = peerRawPubKey.joinToString("") { "%02x".format(it) }
+            val (key1, key2) = if (rawPubHex <= peerPubHex) {
                 Pair(rawPub, peerRawPubKey)
             } else {
                 Pair(peerRawPubKey, rawPub)
@@ -416,21 +416,58 @@ class SocketServer(private val port: Int = 7100) {
         if (awaitingKeyframe && !keyframe) return
         if (keyframe) awaitingKeyframe = false
 
-        val dataToSend = encryptIfNeeded(nalData, seq)
+        val encryptedData = encryptIfNeeded(nalData, seq)
 
-        val totalLen = HEADER_SIZE + dataToSend.size
-        val buf = ByteBuffer.allocate(totalLen).order(ByteOrder.LITTLE_ENDIAN)
-        buf.putInt(totalLen)
-        buf.putInt(seq.toInt())
-        buf.putLong(ts)
-        buf.putInt(w)
-        buf.putInt(h)
-        buf.put(if (keyframe) 1.toByte() else 0.toByte())
-        buf.putInt(dataToSend.size)
-        buf.put(dataToSend)
-        if (!writeQueue.offer(buf.array())) {
+        // Build bincode-serialized Frame (matches Rust Frame struct)
+        // Frame = [frame_type: u8][seq: u64][timestamp_us: u64][stream_id: u32][payload: FramePayload]
+        // Total header = 1 + 8 + 8 + 4 = 21 bytes
+        val payload = buildVideoFramePayload(seq, ts, w, h, keyframe, encryptedData)
+        val frameBuf = ByteBuffer.allocate(21 + payload.size).order(ByteOrder.LITTLE_ENDIAN)
+        frameBuf.put(FRAME_TYPE_VIDEO)           // frame_type: u8 = 1 (variant index)
+        frameBuf.putLong(seq)                     // seq: u64
+        frameBuf.putLong(ts)                      // timestamp_us: u64
+        frameBuf.putInt(STREAM_ID_VIDEO)          // stream_id: u32 = 1
+        frameBuf.put(payload)                     // FramePayload::Video(...)
+
+        // Wire format: [4B LE payload_len][bincode Frame]
+        val bincodeData = frameBuf.array()
+        val wireBuf = ByteBuffer.allocate(4 + bincodeData.size).order(ByteOrder.LITTLE_ENDIAN)
+        wireBuf.putInt(bincodeData.size)
+        wireBuf.put(bincodeData)
+
+        if (!writeQueue.offer(wireBuf.array())) {
             Log.w(TAG, "sendFrame: write queue full, dropping frame seq=$seq")
         }
+    }
+
+    /**
+     * Build bincode-serialized FramePayload::Video variant.
+     * Layout: [1B variant_tag=1][VideoFrame struct]
+     * VideoFrame: [8B seq][8B timestamp_us][1B codec=0][1B keyframe][4B width][4B height]
+     *             [4B data_len][data][16B tag]
+     */
+    private fun buildVideoFramePayload(
+        seq: Long, ts: Long, w: Int, h: Int, keyframe: Boolean, encryptedData: ByteArray
+    ): ByteArray {
+        // encryptedData is ciphertext + 16-byte tag appended by encryptIfNeeded
+        val ciphertext = encryptedData.copyOfRange(0, encryptedData.size - 16)
+        val tag = encryptedData.copyOfRange(encryptedData.size - 16, encryptedData.size)
+
+        // VideoFrame layout: seq(8) + timestamp(8) + codec(1) + keyframe(1) + width(4) + height(4) + Ciphertext
+        // Ciphertext = data.len(4 bytes LE) + data + tag(16)
+        val buf = ByteBuffer.allocate(1 + 8 + 8 + 1 + 1 + 4 + 4 + 4 + ciphertext.size + 16)
+            .order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(FRAME_PAYLOAD_VIDEO_VARIANT)     // variant tag = 1 (1 byte)
+        buf.putLong(seq)                          // VideoFrame.seq
+        buf.putLong(ts)                           // VideoFrame.timestamp_us
+        buf.put(CODEC_H264)                       // VideoFrame.codec = 0
+        buf.put(if (keyframe) 1.toByte() else 0)  // VideoFrame.is_keyframe
+        buf.putInt(w)                             // VideoFrame.width
+        buf.putInt(h)                             // VideoFrame.height
+        buf.putInt(ciphertext.size)               // Ciphertext.data len (4 bytes LE, bincode Vec)
+        buf.put(ciphertext)                       // Ciphertext.data
+        buf.put(tag)                              // Ciphertext.tag (16 bytes)
+        return buf.array()
     }
 
     private fun encryptIfNeeded(nalData: ByteArray, seq: Long): ByteArray {
@@ -481,8 +518,13 @@ class SocketServer(private val port: Int = 7100) {
 
     companion object {
         private const val TAG = "OpenMirrorSocket"
-        private const val HEADER_SIZE = 29
         private val AAD = "openmirror-video".toByteArray()
         private val CONTROL_AAD = "openmirror-control".toByteArray()
+
+        // Frame codec constants (match Rust bincode variant indices, 0-based)
+        private const val FRAME_TYPE_VIDEO: Byte = 1   // FrameType::VideoFrame variant index
+        private const val FRAME_PAYLOAD_VIDEO_VARIANT: Byte = 1  // FramePayload::Video variant index
+        private const val STREAM_ID_VIDEO: Int = 1
+        private const val CODEC_H264: Byte = 0
     }
 }

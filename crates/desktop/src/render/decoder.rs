@@ -22,8 +22,10 @@ fn find_best_decoder() -> Result<(Context, String), String> {
     for name in hw_candidates {
         if let Some(codec) = ffmpeg_next::codec::decoder::find_by_name(name) {
             let ctx = Context::new_with_codec(codec);
-            // ponytail: HW decoder context may need additional device setup (hw_device_ctx).
-            // If it fails, the error surfaces in FfmpegDecoder::new().
+            // ponytail: HW decoder context needs hw_device_ctx setup which differs per platform.
+            // ffmpeg_next doesn't expose set_hw_device_ctx directly — actual HW accel
+            // requires platform-specific device setup (VAAPI display, VideoToolbox session, etc.).
+            // For now, try the HW decoder and let it fail if device isn't available.
             return Ok((ctx, name.to_string()));
         }
     }
@@ -62,6 +64,7 @@ impl FfmpegDecoder {
     }
 
     pub fn decode(&mut self, nal: &[u8], pts: u64) -> Result<DecodedFrame, String> {
+        tracing::debug!("[diag] decoder: nal_len={} pts={}", nal.len(), pts);
         let packet = Packet::copy(nal);
         self.decoder
             .send_packet(&packet)
@@ -75,8 +78,15 @@ impl FfmpegDecoder {
         let width = frame.width();
         let height = frame.height();
         let is_keyframe = frame.is_key();
-
         let format = frame.format();
+
+        tracing::debug!(
+            "[diag] decoder: decoded {}x{} format={:?} key={}",
+            width,
+            height,
+            format,
+            is_keyframe
+        );
         let nv12_frame = if format != Pixel::NV12 {
             let mut scaler = ffmpeg_next::software::scaling::Context::get(
                 format,

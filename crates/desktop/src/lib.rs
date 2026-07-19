@@ -1,12 +1,11 @@
-mod audio;
 mod commands;
 mod controls;
 mod db;
+#[cfg(feature = "grpc")]
+mod grpc;
 mod recording;
 mod render;
 mod tray;
-#[cfg(feature = "grpc")]
-mod grpc;
 
 use std::sync::Arc;
 
@@ -39,7 +38,6 @@ pub fn run() {
     let builder = Builder::<tauri::Wry>::new().commands(collect_commands![
         list_devices,
         list_ios_devices,
-        deploy_and_launch,
         forward_port,
         get_app_info,
         start_raw_session,
@@ -54,7 +52,6 @@ pub fn run() {
         connect_wifi,
         start_recording,
         stop_recording,
-        get_recent_sessions,
     ]);
 
     #[cfg(debug_assertions)]
@@ -64,7 +61,7 @@ pub fn run() {
 
     let db_state = Arc::new(DatabaseState::new());
     let db_state_clone = db_state.clone();
-    
+
     tauri::Builder::default()
         .manage(SessionState::new())
         .manage(Arc::new(RecordingState::new()))
@@ -74,23 +71,28 @@ pub fn run() {
             // Setup system tray
             tray::setup_tray(app.handle())?;
 
-            // Initialize database
+            // Initialize database before anything else
             let db_state = db_state_clone.clone();
-            tauri::async_runtime::spawn(async move {
-                match db_state.init().await {
-                    Ok(()) => tracing::info!("[db] Database initialized"),
-                    Err(e) => tracing::error!("[db] Failed to initialize database: {e}"),
-                }
-            });
-
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
+                // ponytail: DB init awaited before renderer starts — prevents
+                // race where session commands fire before DB is ready
+                match db_state.init().await {
+                    Ok(()) => {
+                        tracing::info!("[db] Database initialized");
+                    }
+                    Err(e) => {
+                        tracing::error!("[db] Failed to initialize database: {e}");
+                    }
+                }
+
+                // Start renderer loop after DB is ready
                 match Renderer::new(handle.clone()).await {
                     Ok(renderer) => {
                         handle.manage(renderer.clone());
                         loop {
+                            renderer.wait_for_frame().await;
                             let _ = renderer.render_frame().await;
-                            tokio::time::sleep(tokio::time::Duration::from_millis(1)).await;
                         }
                     }
                     Err(e) => {

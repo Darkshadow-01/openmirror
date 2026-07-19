@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use tokio::sync::Notify;
 
 #[derive(Clone, Debug)]
-#[allow(dead_code)]
 pub struct DecodedFrame {
     pub pts: u64,
     pub width: u32,
@@ -14,6 +14,7 @@ pub struct DecodedFrame {
 pub struct FrameQueue {
     inner: Mutex<VecDeque<DecodedFrame>>,
     capacity: usize,
+    notify: Notify,
 }
 
 impl FrameQueue {
@@ -21,7 +22,13 @@ impl FrameQueue {
         Self {
             inner: Mutex::new(VecDeque::with_capacity(capacity)),
             capacity,
+            notify: Notify::new(),
         }
+    }
+
+    /// Wait for a frame to be available.
+    pub async fn wait_for_frame(&self) {
+        self.notify.notified().await;
     }
 
     pub fn push(&self, frame: DecodedFrame) -> Option<DecodedFrame> {
@@ -32,6 +39,7 @@ impl FrameQueue {
             None
         };
         q.push_back(frame);
+        self.notify.notify_waiters();
         dropped
     }
 
@@ -47,9 +55,14 @@ impl FrameQueue {
         self.inner.lock().unwrap().len()
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    pub fn peek_latest(&self) -> Option<DecodedFrame> {
+        let q = self.inner.lock().unwrap();
+        q.back().cloned()
     }
 }
 

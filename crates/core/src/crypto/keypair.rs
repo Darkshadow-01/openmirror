@@ -42,12 +42,6 @@ impl PublicKey {
     }
 }
 
-impl AsRef<[u8]> for PublicKey {
-    fn as_ref(&self) -> &[u8] {
-        &self.0
-    }
-}
-
 #[derive(Clone)]
 pub struct PrivateKey(pub [u8; PRIVATE_KEY_LEN]);
 

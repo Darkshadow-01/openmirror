@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -37,10 +36,6 @@ pub struct UsbmuxdClient {
     stream: Option<UnixStream>,
     /// Connection timeout in seconds
     connect_timeout: u64,
-    /// Keepalive interval in seconds (0 = disabled)
-    keepalive_interval: u64,
-    /// Pairing records (device_id -> pair_record)
-    pair_records: HashMap<u32, Vec<u8>>,
 }
 
 impl UsbmuxdClient {
@@ -52,8 +47,6 @@ impl UsbmuxdClient {
             socket_path,
             stream: None,
             connect_timeout: 5,
-            keepalive_interval: 30,
-            pair_records: HashMap::new(),
         }
     }
 
@@ -90,18 +83,6 @@ impl UsbmuxdClient {
         } else {
             PathBuf::from("/var/run/usbmuxd")
         }
-    }
-
-    /// Set connection timeout in seconds
-    pub fn with_connect_timeout(mut self, seconds: u64) -> Self {
-        self.connect_timeout = seconds;
-        self
-    }
-
-    /// Set keepalive interval in seconds (0 to disable)
-    pub fn with_keepalive(mut self, interval: u64) -> Self {
-        self.keepalive_interval = interval;
-        self
     }
 
     /// Connect to usbmuxd daemon
@@ -311,102 +292,10 @@ impl UsbmuxdClient {
             });
         }
     }
-
-    /// Perform plist/lockdownd handshake with a device.
-    /// This establishes trust pairing for iOS devices.
-    pub async fn plist_handshake(&mut self, device_id: u32) -> Result<(), TransportError> {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        // Connect to lockdownd service (port 62078)
-        let stream = self.connect_to_device(device_id, 62078).await?;
-        let mut stream = tokio::io::BufStream::new(stream);
-
-        // Send Hello message
-        let hello = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Msg</key>\n\t<string>DLSTART</string>\n</dict>\n</plist>\n";
-        stream
-            .write_all(hello)
-            .await
-            .map_err(|e| TransportError::Connection(format!("lockdownd write hello: {e}")))?;
-
-        // Read response
-        let mut response = vec![0u8; 4096];
-        let n = stream
-            .read(&mut response)
-            .await
-            .map_err(|e| TransportError::Connection(format!("lockdownd read: {e}")))?;
-
-        tracing::info!("[usbmuxd] lockdownd handshake: received {} bytes", n);
-
-        // Parse plist response and check for trust dialog
-        let response_str = String::from_utf8_lossy(&response[..n]);
-
-        // Check if we need to show trust dialog
-        if response_str.contains("RequestEscalation") || response_str.contains("StartSession") {
-            tracing::info!("[usbmuxd] trust dialog required - user must accept on device");
-            // Store that we're waiting for trust
-            self.pair_records.insert(device_id, b"waiting".to_vec());
-            return Ok(());
-        }
-
-        // Check if already paired
-        if response_str.contains("Success") || response_str.contains("Result") {
-            tracing::info!("[usbmuxd] lockdownd handshake successful");
-            return Ok(());
-        }
-
-        Ok(())
-    }
-
-    /// Check if trust dialog is showing for a device
-    pub fn is_waiting_for_trust(&self, device_id: u32) -> bool {
-        self.pair_records
-            .get(&device_id)
-            .map(|r| r == b"waiting")
-            .unwrap_or(false)
-    }
-
-    /// Handle pairing errors with retry logic
-    pub async fn handle_pairing_retry(
-        &mut self,
-        device_id: u32,
-        max_retries: u32,
-    ) -> Result<(), TransportError> {
-        let mut retries = 0;
-
-        while retries < max_retries {
-            match self.plist_handshake(device_id).await {
-                Ok(()) => {
-                    tracing::info!("[usbmuxd] pairing successful after {} retries", retries);
-                    return Ok(());
-                }
-                Err(e) => {
-                    retries += 1;
-                    tracing::warn!("[usbmuxd] pairing attempt {} failed: {}", retries, e);
-
-                    if retries < max_retries {
-                        // Wait before retrying (trust dialog may be showing)
-                        tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
-                    }
-                }
-            }
-        }
-
-        Err(TransportError::Connection(format!(
-            "pairing failed after {} retries",
-            max_retries
-        )))
-    }
-
-    /// Check if a device is paired
-    pub fn is_paired(&self, device_id: u32) -> bool {
-        self.pair_records.contains_key(&device_id)
-    }
-
-    /// Store a pair record for a device
-    pub fn store_pair_record(&mut self, device_id: u32, record: Vec<u8>) {
-        self.pair_records.insert(device_id, record);
-    }
 }
+
+// ponytail: iOS trust/pairing cluster (plist_handshake, is_waiting_for_trust,
+// handle_pairing_retry, is_paired, store_pair_record) removed — never integrated.
 
 impl Default for UsbmuxdClient {
     fn default() -> Self {
@@ -414,65 +303,7 @@ impl Default for UsbmuxdClient {
     }
 }
 
-/// iproxy-equivalent port forwarder for iOS devices.
-/// Forwards a local TCP port to a device port over USB.
-pub struct IproxyForwarder {
-    client: UsbmuxdClient,
-    device_id: u32,
-    device_port: u16,
-    local_port: u16,
-}
 
-impl IproxyForwarder {
-    /// Create a new iproxy forwarder
-    pub fn new(client: UsbmuxdClient, device_id: u32, device_port: u16, local_port: u16) -> Self {
-        Self {
-            client,
-            device_id,
-            device_port,
-            local_port,
-        }
-    }
-
-    /// Start forwarding traffic
-    pub async fn run(&mut self) -> Result<(), TransportError> {
-        use tokio::io::copy_bidirectional;
-        use tokio::net::TcpListener;
-
-        let listener = TcpListener::bind(format!("127.0.0.1:{}", self.local_port))
-            .await
-            .map_err(|e| TransportError::Connection(format!("bind local port: {e}")))?;
-
-        tracing::info!(
-            "[iproxy] forwarding localhost:{} -> device:{}",
-            self.local_port,
-            self.device_port
-        );
-
-        loop {
-            let (mut local_stream, addr) = listener
-                .accept()
-                .await
-                .map_err(|e| TransportError::Connection(format!("accept: {e}")))?;
-
-            tracing::debug!("[iproxy] connection from {}", addr);
-
-            // Reconnect to usbmuxd for each forwarded connection
-            self.client.connect().await?;
-            let device_stream = self
-                .client
-                .connect_to_device(self.device_id, self.device_port)
-                .await?;
-            let mut device_stream = device_stream;
-
-            tokio::spawn(async move {
-                if let Err(e) = copy_bidirectional(&mut local_stream, &mut device_stream).await {
-                    tracing::warn!("[iproxy] forward error: {e}");
-                }
-            });
-        }
-    }
-}
 
 #[repr(C, packed)]
 struct UsbmuxdHeader {

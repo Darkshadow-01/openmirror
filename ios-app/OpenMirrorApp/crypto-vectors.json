@@ -1,0 +1,19 @@
+{
+  "alice_private_hex": "0100000000000000000000000000000000000000000000000000000000000001",
+  "alice_public_base64": "/TOE4TKtAqVsePRVR+5AA43HkAK5DSntkOCO7nYq5xU=",
+  "bob_private_hex": "0200000000000000000000000000000000000000000000000000000000000002",
+  "bob_public_base64": "rYxIwmdlrqetxTYolgXBq+qVBQCT29IYyWq9JIGgNWU=",
+  "shared_secret_base64": "M3Ji2Hsm9qx5RDouQluLndAnw+QmOFGTvxHZwxLbACI=",
+  "d2s_key_base64": "VpcTSw8mGU3Gm9nuax+MeR0kEAIADYIxflTS/IoWGmQ=",
+  "s2d_key_base64": "i4of/b1DiNtKNjnov05qsaqP+nZP5Jb3pKg/2z5aw1w=",
+  "combined_fingerprint_hex": "4591013e40642b4a8986857ba4b8cfbdc9e08f6417fcf973bc6e88bb7d86dbf1",
+  "sas_words": "anger banner ability amazing amount arrive",
+  "android_sas_hex": "4591013e4064",
+  "aead_encrypt": {
+    "plaintext_base64": "SGVsbG8gT3Blbk1pcnJvciEgVGVzdCB2ZWN0b3IgZm9yIGNyb3NzLXBsYXRmb3JtIHZlcmlmaWNhdGlvbi4=",
+    "aad_base64": "b3Blbm1pcnJvci10ZXN0LWFhZA==",
+    "nonce_hex": "000000000000000100000000",
+    "ciphertext_data_base64": "CZH21N4mFyY3OGgkP8tNXfc2ctNKkSTCY7Uh+NV72X8MLU+uXVY0KDfWsMMbhzk5947YAm3g1Fnmlon9xew=",
+    "ciphertext_tag_hex": "6347076124e357feb8a447e811057d61"
+  }
+}

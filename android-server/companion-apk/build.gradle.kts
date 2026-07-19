@@ -21,6 +21,12 @@ android {
         }
     }
 
+    packaging {
+        resources {
+            excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -36,6 +42,6 @@ dependencies {
     implementation(libs.androidx.activity)
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
     implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
-    implementation("net.luminis.quic:quic-jvm:0.8.1")
-    implementation("org.slf4j:slf4j-android:2.0.12")
+    implementation("tech.kwik:kwik:0.11")
+    implementation("org.slf4j:slf4j-android:1.7.36")
 }

@@ -11,8 +11,8 @@ pub enum CryptoError {
     #[error("decryption failed")]
     DecryptionFailed,
 
-    #[error("replay detected: seq {0}")]
-    ReplayDetected(u64),
+    #[error("replay detected: {0}")]
+    ReplayDetected(String),
 
     #[error("invalid key length")]
     InvalidKeyLength,

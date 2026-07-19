@@ -220,8 +220,7 @@ QUIC Transport Deliverables
 
  core/src/transport/quic.rs:
 
- quinn QUIC server implementation (Android companion app side)
- quinn QUIC client implementation (desktop side)
+ quinn QUIC client implementation (Rust, desktop side)
  Stream 0: video frames (unidirectional, device→desktop)
  Stream 1: control events (unidirectional, desktop→device)
  Stream 2: heartbeat + REMB bitrate feedback (bidirectional)
@@ -238,6 +237,7 @@ Android Companion APK Deliverables
 
  openmirror-companion.apk: Full Android app with UI
  Foreground service with MediaProjection permission flow
+ QUIC server via tech.kwik:kwik library (Kotlin QUIC implementation)
  NsdManager mDNS advertisement: _openmirror._tcp.local
  QR code pairing: desktop generates QR with pubkey + nonce; app scans and responds
  Settings screen: nickname, resolution preference, bitrate cap

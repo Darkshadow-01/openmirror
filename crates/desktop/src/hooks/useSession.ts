@@ -26,6 +26,7 @@ export function useSession() {
         latencyMs: null,
         fingerprint: null,
         encryption: "none",
+        sasVerified: false,
       });
     },
     [setActiveSession],

@@ -4,6 +4,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::process::Command;
 
+use crate::protocol::frame::Frame;
+use crate::protocol::frame_codec::FrameDecoder;
+
 const ADB_SERVER_PORT: u16 = 5037;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -145,6 +148,22 @@ pub async fn forward(local: &str, remote: &str) -> Result<(), AdbError> {
     Ok(())
 }
 
+/// Remove all ADB forwards for the given device. Uses `adb` CLI directly.
+pub async fn forward_remove_all(serial: &str) -> Result<(), AdbError> {
+    let out = tokio::process::Command::new("adb")
+        .args(["-s", serial, "forward", "--remove-all"])
+        .output()
+        .await
+        .map_err(AdbError::Io)?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(AdbError::Protocol(format!(
+            "forward --remove-all failed: {stderr}"
+        )));
+    }
+    Ok(())
+}
+
 /// Launch the PermissionActivity on the device that starts the mirror service.
 /// Uses `adb shell` binary directly (not the ADB protocol) because `am start`
 /// can block indefinitely via the ADB protocol when the device is locked or
@@ -176,20 +195,6 @@ pub async fn launch_app_process(serial: &str) -> Result<String, AdbError> {
         combined
     );
     Ok(combined)
-}
-
-/// Push a local file to the device via `adb push`.
-pub async fn push_file(serial: &str, local: &str, remote: &str) -> Result<(), AdbError> {
-    let out = Command::new("adb")
-        .args(["-s", serial, "push", local, remote])
-        .output()
-        .await
-        .map_err(AdbError::Io)?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(AdbError::Protocol(format!("adb push failed: {stderr}")));
-    }
-    Ok(())
 }
 
 /// Full deploy flow: push APK, install via adb binary, forward port, launch service.
@@ -246,57 +251,6 @@ pub async fn deploy_and_launch(
     let out = launch_app_process(serial).await?;
     eprintln!("[d2] launch OK");
     Ok(out)
-}
-
-/// Deploy companion APK for WiFi mirroring.
-/// Checks if already installed, installs if not, starts the companion app.
-pub async fn deploy_companion(
-    serial: &str,
-    apk_path: &str,
-) -> Result<String, AdbError> {
-    // Force-stop any lingering companion
-    let _ = Command::new("adb")
-        .args([
-            "-s", serial, "shell", "am", "force-stop", "com.openmirror.companion",
-        ])
-        .output()
-        .await;
-
-    // Check if already installed
-    let check = Command::new("adb")
-        .args(["-s", serial, "shell", "pm", "path", "com.openmirror.companion"])
-        .output()
-        .await
-        .map_err(AdbError::Io)?;
-    let installed = check.status.success()
-        && String::from_utf8_lossy(&check.stdout).contains("package:");
-
-    if !installed {
-        let out = Command::new("adb")
-            .args(["-s", serial, "install", "-r", "-t", apk_path])
-            .output()
-            .await
-            .map_err(AdbError::Io)?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            return Err(AdbError::Protocol(format!("companion install failed: {stderr}")));
-        }
-    }
-
-    // Launch companion app
-    let out = Command::new("adb")
-        .args([
-            "-s", serial, "shell", "am", "start",
-            "-n", "com.openmirror.companion/.MainActivity",
-        ])
-        .output()
-        .await
-        .map_err(AdbError::Io)?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(AdbError::Protocol(format!("companion launch failed: {stderr}")));
-    }
-    Ok("companion deployed and launched".into())
 }
 
 // ponytail: `install_apk`, `check_server_installed`, `DeviceEvent`, `watch_devices` removed — unused.
@@ -463,6 +417,57 @@ fn parse_dimensions(s: &str) -> Option<(u32, u32)> {
         return Some((w, h));
     }
     None
+}
+
+// ponytail: raw H.264 reader migrated from raw_video.rs. Uses Frame codec (bincode)
+// to match Android SocketServer's wire format.
+
+#[derive(Debug)]
+pub struct RawAdbError(pub String);
+
+impl From<std::io::Error> for RawAdbError {
+    fn from(e: std::io::Error) -> Self {
+        Self(e.to_string())
+    }
+}
+
+impl std::fmt::Display for RawAdbError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "raw adb: {}", self.0)
+    }
+}
+
+impl std::error::Error for RawAdbError {}
+
+/// Streaming reader for Android frames over ADB-forwarded TCP.
+/// Uses Frame codec (bincode) to match Android SocketServer.
+pub struct RawAdbStream {
+    stream: TcpStream,
+    decoder: FrameDecoder,
+}
+
+impl RawAdbStream {
+    pub async fn connect(port: u16) -> Result<Self, RawAdbError> {
+        let stream = TcpStream::connect(("127.0.0.1", port)).await?;
+        Ok(Self {
+            stream,
+            decoder: FrameDecoder::new(),
+        })
+    }
+
+    pub async fn read_frame(&mut self) -> Result<Frame, RawAdbError> {
+        loop {
+            if let Some(frame) = self.decoder.try_decode().map_err(|e| RawAdbError(e.to_string()))? {
+                return Ok(frame);
+            }
+            let mut chunk = [0u8; 8192];
+            let n = self.stream.read(&mut chunk).await?;
+            if n == 0 {
+                return Err(RawAdbError("connection closed".into()));
+            }
+            self.decoder.feed(&chunk[..n]);
+        }
+    }
 }
 
 #[cfg(test)]

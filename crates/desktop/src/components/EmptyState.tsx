@@ -1,4 +1,4 @@
-import { Smartphone, Usb, Wifi, MonitorOff, WifiOff, AlertCircle } from "lucide-react";
+import { Smartphone, MonitorOff, WifiOff, AlertCircle } from "lucide-react";
 
 interface EmptyStateProps {
   variant?: "devices" | "sessions" | "connection-failed" | "no-wifi";

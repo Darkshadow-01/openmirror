@@ -135,8 +135,8 @@ object InputInjector {
                 now, // eventTime
                 MotionEvent.ACTION_SCROLL,
                 1, // pointerCount
-                pointerCoordsArray,
                 pointerProperties,
+                pointerCoordsArray,
                 0, // metaState
                 0, // buttonState
                 1f, // xPrecision

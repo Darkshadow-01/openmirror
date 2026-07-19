@@ -1,4 +1,4 @@
-// Frame types: VideoFrame, AudioFrame, ControlEvent, Heartbeat, Error, Handshake.
+// Frame types: VideoFrame, AudioFrame (Phase 9), ControlEvent, Heartbeat, Error, Handshake.
 
 use crate::crypto::aead::Ciphertext;
 use crate::error::CryptoError;
