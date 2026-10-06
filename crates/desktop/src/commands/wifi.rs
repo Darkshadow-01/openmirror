@@ -9,7 +9,7 @@ use tauri::State;
 
 use crate::render::Renderer;
 
-use super::{write_frame_to_recorder, RecordingState, SessionState, WifiDiscoveryState, ACTIVE_SERIALS};
+use super::{write_frame_to_recorder, RecordingState, SessionState, WifiDiscoveryState, ACTIVE_SERIALS, ControlSender};
 
 /// WiFi device info returned to frontend.
 #[derive(Serialize, Type, Clone)]
@@ -18,6 +18,7 @@ pub struct WifiDevice {
     pub hostname: String,
     pub port: u16,
     pub addresses: Vec<String>,
+    pub nickname: Option<String>,
 }
 
 /// Start mDNS discovery for WiFi devices.
@@ -61,6 +62,7 @@ pub async fn start_wifi_discovery(
                         hostname: device.hostname,
                         port: device.port,
                         addresses: device.addresses,
+                        nickname: device.properties.get("nick").cloned(),
                     };
                     let _ = app.emit("wifi:device-found", &wifi_device);
                 }
@@ -104,13 +106,13 @@ pub async fn connect_wifi(
     use std::time::Duration;
     use tokio::time::timeout;
 
-    if !ACTIVE_SERIALS.lock().unwrap().insert(serial.clone()) {
+    if !ACTIVE_SERIALS.lock().unwrap_or_else(|e| e.into_inner()).insert(serial.clone()) {
         return Err("session already active".into());
     }
 
     macro_rules! release_guard {
         () => {
-            ACTIVE_SERIALS.lock().unwrap().remove(&serial);
+            ACTIVE_SERIALS.lock().unwrap_or_else(|e| e.into_inner()).remove(&serial);
         };
     }
 
@@ -130,7 +132,7 @@ pub async fn connect_wifi(
     tracing::info!("[wifi] connecting to {serial} at {addr}");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let mut attempt = 0;
-    let mut transport;
+    let transport;
     loop {
         attempt += 1;
         match openmirror_core::transport::quic::QuicTransport::connect(&addr).await {
@@ -156,10 +158,42 @@ pub async fn connect_wifi(
 
     // Use the SAS from the E2E handshake (not the TLS fingerprint)
     let sas = transport.sas().to_string();
+    let peer_key = transport.peer_pubkey();
     let _ = app.emit("session:fingerprint", &sas);
 
+    // Check if peer is already trusted (TOFU: Trust On First Use)
+    let auto_trusted = if let Some(pk) = peer_key {
+        if let Ok(trusted) = openmirror_core::crypto::trusted_peers::TrustedPeers::load() {
+            trusted.is_trusted(&serial, &pk)
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    if auto_trusted {
+        tracing::info!("[wifi] peer {serial} is trusted, auto-verifying SAS");
+        *state.sas_verified.lock().await = true;
+        let _ = app.emit("session:auto-trusted", &serial);
+    }
+
+    // Store serial and peer pubkey for trusted peer persistence on verify
+    *state.current_serial.lock().await = Some(serial.clone());
+    *state.peer_pubkey.lock().await = peer_key;
+
+    // Wrap transport in Arc<Mutex> for shared access (control sender + reader task)
+    let transport = std::sync::Arc::new(tokio::sync::Mutex::new(transport));
+
+    // Store encrypted control sender for input handlers
+    *state.control_sender.lock().await = Some(ControlSender::Wifi(transport.clone()));
+
     // Read first frame
-    match timeout(Duration::from_secs(5), transport.read_video_frame()).await {
+    let first_frame = {
+        let mut guard = transport.lock().await;
+        timeout(Duration::from_secs(5), guard.read_video_frame()).await
+    };
+    match first_frame {
         Ok(Ok((_seq, _ts, width, height, _is_keyframe, data))) => {
             tracing::info!("[wifi] first frame: {width}x{height}");
             let r = renderer.inner().clone();
@@ -179,6 +213,7 @@ pub async fn connect_wifi(
             let recording_state_clone: Arc<RecordingState> = recording_state.inner().clone();
             let app_handle = app.clone();
             let serial_clone = serial.clone();
+            let transport_clone = transport.clone();
             tauri::async_runtime::spawn(async move {
                 use openmirror_core::transport::Transport;
                 use openmirror_core::transport::BitrateHint;
@@ -193,7 +228,7 @@ pub async fn connect_wifi(
 
                 loop {
                     let decode_start = Instant::now();
-                    match transport.read_video_frame().await {
+                    match transport_clone.lock().await.read_video_frame().await {
                         Ok((_seq, _ts, width, height, _is_keyframe, data)) => {
                             let decode_ms = decode_start.elapsed().as_millis();
                             frame_times.push(decode_ms);
@@ -231,7 +266,7 @@ pub async fn connect_wifi(
                                     current_bitrate_bps = new_bitrate;
                                 }
 
-                                if let Err(e) = transport.send_bitrate_hint(BitrateHint {
+                                if let Err(e) = transport_clone.lock().await.send_bitrate_hint(BitrateHint {
                                     max_bitrate_bps: current_bitrate_bps,
                                 }).await {
                                     tracing::warn!("[wifi] send bitrate hint failed: {e}");
@@ -246,7 +281,7 @@ pub async fn connect_wifi(
                         }
                     }
                 }
-                ACTIVE_SERIALS.lock().unwrap().remove(&serial_clone);
+                ACTIVE_SERIALS.lock().unwrap_or_else(|e| e.into_inner()).remove(&serial_clone);
             });
 
             Ok(())

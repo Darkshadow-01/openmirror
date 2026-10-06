@@ -1,14 +1,35 @@
 import { Shield, ShieldCheck, X } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
+import { useNavigate } from "react-router-dom";
 import { useSessionStore } from "@/stores/sessionStore";
 
 export function SecurityPanel() {
   const { activeSession, toggleSecurityPanel, setSasVerified } = useSessionStore();
+  const navigate = useNavigate();
   const session = activeSession;
 
   if (!session) return null;
 
   const isVerified = session.sasVerified;
   const fp = session.fingerprint;
+
+  const handleVerify = async () => {
+    try {
+      await invoke("verify_fingerprint");
+      setSasVerified(true);
+    } catch (e) {
+      console.error("verify_fingerprint:", e);
+    }
+  };
+
+  const handleReject = async () => {
+    try {
+      await invoke("reject_fingerprint", { serial: session.deviceSerial });
+      navigate("/dashboard");
+    } catch (e) {
+      console.error("reject_fingerprint:", e);
+    }
+  };
 
   return (
     <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/40">
@@ -52,13 +73,25 @@ export function SecurityPanel() {
             <p className="mb-4 text-xs text-[rgb(var(--color-text-secondary))]">
               Verify this code matches what is displayed on your device.
             </p>
-            {!isVerified && (
-              <button
-                onClick={() => setSasVerified(true)}
-                className="mb-4 w-full rounded-lg bg-[rgb(var(--color-primary))] px-3 py-2 text-sm font-medium text-white hover:opacity-90"
-              >
-                I've verified this code
-              </button>
+            {!isVerified ? (
+              <div className="mb-4 flex gap-2">
+                <button
+                  onClick={handleVerify}
+                  className="flex-1 rounded-lg bg-[rgb(var(--color-brand))] px-3 py-2 text-sm font-medium text-white hover:opacity-90"
+                >
+                  I've verified this code
+                </button>
+                <button
+                  onClick={handleReject}
+                  className="flex-1 rounded-lg border border-[rgb(var(--color-error))] px-3 py-2 text-sm font-medium text-[rgb(var(--color-error))] hover:bg-[rgb(var(--color-error))]/10"
+                >
+                  Reject
+                </button>
+              </div>
+            ) : (
+              <div className="mb-4 rounded-lg border border-[rgb(var(--color-success))]/30 bg-[rgb(var(--color-success))]/5 px-3 py-2 text-center text-sm font-medium text-[rgb(var(--color-success))]">
+                Verified
+              </div>
             )}
           </>
         )}

@@ -23,7 +23,9 @@ export default function Dashboard() {
         id,
         deviceSerial: serial,
         deviceName: serial,
-        platform: "android",
+        // Session platform follows the discovered device — every iOS read-only
+        // guard keys off it (a hardcoded "android" made them unreachable).
+        platform: devices.find((d) => d.serial === serial)?.platform ?? "android",
         transport: "usb",
         startedAt: Date.now(),
         state: "connecting",
@@ -39,7 +41,7 @@ export default function Dashboard() {
       console.error("forward_port:", e);
       connectingRef.current = false;
     }
-  }, [setActiveSession, navigate]);
+  }, [devices, setActiveSession, navigate]);
 
   const handleWifiConnect = useCallback(async (serial: string) => {
     if (connectingRef.current) return;

@@ -14,9 +14,22 @@
     --color-success: 34 197 94;
     --color-warning: 234 179 8;
     --color-error: 239 68 68;
+
+    /* Mirror View device frame (D2, tuned in D6). */
+    --bezel-width: 5px;
+    /* D6 light pass (plan §10 Q3): dedicated mirror-backdrop token — flat, no
+       gradient. Deliberately NOT --color-bg (light app bg is 250 250 250; the
+       reference mirror backdrop is pure #ffffff). */
+    --mirror-backdrop: 255 255 255;
+    /* Light theme: a .45-alpha shadow reads as a smudge on white — softer here,
+       strengthened in .dark. The bezel ring stays #000 in both themes (a
+       device bezel, not UI chrome). */
+    --frame-shadow: 0 18px 48px rgba(0, 0, 0, 0.22);
   }
 
   .dark {
+    --mirror-backdrop: 15 23 42;
+    --frame-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
     --color-bg: 15 23 42;
     --color-bg-secondary: 30 41 59;
     --color-bg-tertiary: 51 65 85;
@@ -94,6 +107,107 @@
 
   .animate-scale-in {
     @apply animate-[scaleIn_150ms_ease-out];
+  }
+
+  /* Device frame (Mirror View D2). CSS is the single fit engine: the viewport div
+   is the size container (`[container-type:size]`), and
+   paired formulas `width: min(100cqw, 100cqh * ratio)` +
+   `height: min(100cqh, 100cqw / ratio)` reproduce Rust
+   `compute_render_rect`'s `scale = min(VW/FW, VH/FH)` exactly (unit-tested for
+   parity in render/mod.rs). The pair is equivalent to the old
+   width + aspect-ratio derivation (each picks the same binding constraint, so
+   the axes cannot disagree) but BOTH sizes are explicit computed values — D4
+   needs that so a --frame-ratio swap transitions both (a derived height from a
+   snapping aspect-ratio jump-cuts the morph). Plain `aspect-ratio` +
+   `max-width/max-height:100%`
+   does NOT work: browsers don't transfer max constraints back through the ratio,
+   so the clamped axis distorts (verified in Chromium/WebKit).
+   Bezel is a box-shadow spread ring, NOT a border: with `box-sizing:border-box`
+   (Tailwind preflight) a real border would shrink the content box and break the
+   device aspect ratio — the ring must be layout-neutral to keep aspect purity.
+   box-shadow also follows the radius for free. */
+  .device-frame {
+    /* D6 / plan §10 Q1 (radius scales): ONE clamped formula — ~10% of the
+       frame's rendered min(w, h), clamped 24–48px. The nested min() is the
+       SAME fit engine as the width/height formulas below, so the radius tracks
+       the frame's actual rendered size in fit (small window → small corner,
+       big window → big corner) with no lookup table. Reference: macOS iPhone
+       Mirroring shows device-like corners (~10–12% of the short edge — an
+       iPhone's continuous corner radius is ≈47pt on a 390pt-wide screen); 0.10
+       sits mid-range and the 48px cap stops large frames from going pill-shaped.
+       ponytail: native/integer override the size with inline device-px dims the
+       container query can't see, so there the radius is the fit-size proxy —
+       bounded by the clamp either way; an exact device-px radius would need a
+       second source (skip until it visibly bites). */
+    --frame-radius: clamp(
+      24px,
+      calc(
+        min(
+          min(100cqw, calc(100cqh * var(--frame-ratio))),
+          min(100cqh, calc(100cqw / var(--frame-ratio)))
+        ) * 0.10
+      ),
+      48px
+    );
+    position: relative;
+    width: min(100cqw, calc(100cqh * var(--frame-ratio)));
+    height: min(100cqh, calc(100cqw / var(--frame-ratio)));
+    /* Inert while both axes are definite (kept as declared intent + fallback if
+       a size ever goes auto); the two formulas above are the actual fit engine. */
+    aspect-ratio: var(--frame-ratio);
+    max-width: 100%;
+    max-height: 100%;
+    border-radius: var(--frame-radius);
+    overflow: hidden;
+    box-shadow:
+      0 0 0 var(--bezel-width) #000,
+      var(--frame-shadow);
+    /* D4 rotation morph: animate width/height, NOT aspect-ratio — a height
+       DERIVED from aspect-ratio follows the ratio at the moment it changes and
+       jump-cuts the shape (measured: 688px → 217.7px on the first frame of a
+       portrait→landscape swap), and aspect-ratio isn't transitionable on all
+       engines (plan §5 D4 assumes not; even Chromium, which does interpolate
+       it, would leave other engines jump-cutting). Both sizes here are explicit
+       computed values from the formulas above, so on a --frame-ratio swap BOTH
+       interpolate for 150ms: the frame's aspect deviates only transiently, then
+       converges exactly on the final ratio (verified live in Chromium — smooth
+       mid-transition samples on both the width-bound and height-bound fit
+       branches).
+       Correctness > animation (plan §5 D4): if a platform ever renders this
+       wrong, deleting this declaration — instant re-layout — is the acceptable
+       fallback; nothing else depends on the motion.
+       Rapid landscape↔portrait flapping needs no debounce timer: CSS transition
+       retargeting is latest-wins (each swap restarts from the current
+       interpolated value; the final target always wins), and SessionView's
+       transitionend sync follows whichever transition ends last. */
+    transition: width 150ms ease-out, height 150ms ease-out;
+  }
+
+  /* D4 a11y: prefers-reduced-motion → instant re-layout, no morph. A
+     zero-duration transition never runs (so no transitionend either) —
+     SessionView's frameSize effect is the canvas-sync path in that case. */
+  @media (prefers-reduced-motion: reduce) {
+    .device-frame {
+      transition: none;
+    }
+  }
+
+  /* D3 native/integer: the frame is device-px sized (2× for integer) and may
+   exceed the viewport, so the viewport container scrolls (overflow:auto, set in
+   SessionView). margin:auto — NOT justify-content:center on the container — is
+   the scroll-safe centering pattern: auto margins collapse to 0 when content
+   overflows (negative free space), start-aligning the frame so the top-left
+   corner stays reachable; when it fits they split the free space and center
+   exactly (same visual result as justify-center in fit). flex-shrink:0 stops
+   the flex layout from shrinking the frame down to the viewport (which would
+   silently turn native into fit); max-width/max-height:none drops the fit-mode
+   caps so the frame is allowed to overflow instead. */
+  .device-frame[data-scale="native"],
+  .device-frame[data-scale="integer"] {
+    margin: auto;
+    flex-shrink: 0;
+    max-width: none;
+    max-height: none;
   }
 }
 

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use tauri::State;
 
-use crate::recording::Recorder;
+use openmirror_core::recording::Recorder;
 
 use super::RecordingState;
 

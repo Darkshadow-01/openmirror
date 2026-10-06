@@ -9,7 +9,7 @@ use openmirror_core::transport::adb;
 
 use crate::render::Renderer;
 
-use super::{write_frame_to_recorder, RecordingState, SessionState, ACTIVE_SERIALS};
+use super::{write_frame_to_recorder, RecordingState, SessionState, ACTIVE_SERIALS, ControlSender};
 
 /// Stop an active mirroring session.
 #[tauri::command]
@@ -25,6 +25,16 @@ pub async fn stop_session(
         tracing::info!("[session] aborted reader task for {serial}");
     }
 
+    // Clear encrypted control sender
+    *state.control_sender.lock().await = None;
+
+    // Reset SAS verification for next session
+    *state.sas_verified.lock().await = false;
+
+    // Clear WiFi session state
+    *state.current_serial.lock().await = None;
+    *state.peer_pubkey.lock().await = None;
+
     // Clean up touch tracking
     let mut starts = state.touch_starts.lock().await;
     starts.retain(|(s, _), _| s != &serial);
@@ -33,11 +43,8 @@ pub async fn stop_session(
     if let Some(session_id) = state.current_session_id.lock().await.take() {
         let db_lock = database_state.db.lock().await;
         if let Some(db) = db_lock.as_ref() {
-            // ponytail: no bytes/frames count in the stop path — reader task
-            // already writes the final count on normal exit
-            let _ = db
-                .update_session_end(session_id, 0, 0)
-                .await
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+            let _ = db.update_session_end_fallback(&session_id, now)
                 .map_err(|e| tracing::warn!("[db] stop_session fallback failed: {e}"));
         }
     }
@@ -48,161 +55,10 @@ pub async fn stop_session(
     }
 
     // Mark session as inactive
-    ACTIVE_SERIALS.lock().unwrap().remove(&serial);
+    ACTIVE_SERIALS.lock().unwrap_or_else(|e| e.into_inner()).remove(&serial);
 
     tracing::info!("[session] stopped for {serial}");
     Ok(())
-}
-
-/// iOS USB session: lockdownd handshake → port-forward → encrypted video.
-/// The iOS device runs a QUIC server on a forwarded port; we connect via
-/// encrypted_video transport (same as Android WiFi path).
-#[tauri::command]
-#[specta::specta]
-#[allow(dead_code)] // ponytail: not registered in lib.rs yet — iOS USB Year 2
-pub async fn start_ios_usb_session(
-    device_id: u32,
-    state: State<'_, SessionState>,
-    renderer: State<'_, Arc<Renderer>>,
-    recording_state: State<'_, Arc<RecordingState>>,
-    app: tauri::AppHandle,
-) -> Result<(), String> {
-    use std::time::Duration;
-    use tokio::time::timeout;
-
-    let serial = format!("ios-{device_id}");
-    if !ACTIVE_SERIALS.lock().unwrap().insert(serial.clone()) {
-        return Err("session already active".into());
-    }
-    macro_rules! release_guard {
-        () => {
-            ACTIVE_SERIALS.lock().unwrap().remove(&serial);
-        };
-    }
-
-    let session_id = uuid::Uuid::new_v4().to_string();
-
-    // Step 1: lockdownd handshake — pair, start service
-    tracing::info!("[ios-usb] starting lockdownd handshake for device {device_id}");
-    let handshake =
-        openmirror_core::transport::lockdownd::lockdownd_handshake("com.apple.mobile.MCInstall")
-            .await
-            .map_err(|e| {
-                release_guard!();
-                format!("lockdownd handshake failed: {e}")
-            })?;
-
-    tracing::info!(
-        "[ios-usb] device: {} ({}, {})",
-        handshake.device.name,
-        handshake.device.product_type,
-        handshake.device.product_version
-    );
-
-    // Step 2: port-forward — forward a local port to the device's service port
-    let local_port = 17100; // iOS video port
-    let device_port = handshake.service_port;
-    tracing::info!("[ios-usb] port forward: localhost:{local_port} -> device:{device_port}");
-
-    // Start port-forwarding in background
-    let mut forwarder_client = openmirror_core::transport::usbmuxd::UsbmuxdClient::new();
-    forwarder_client.connect().await.map_err(|e| {
-        release_guard!();
-        format!("usbmuxd connect for forward: {e}")
-    })?;
-
-    // Spawn port forwarder task
-    let forwarder_handle = tokio::spawn(async move {
-        if let Err(e) = forwarder_client
-            .port_forward(device_id, device_port, local_port)
-            .await
-        {
-            tracing::error!("[ios-usb] port forward error: {e}");
-        }
-    });
-
-    // Step 3: connect to forwarded port via encrypted video transport
-    tracing::info!("[ios-usb] connecting to forwarded port {local_port}");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    let mut attempt = 0;
-    let mut reader;
-    let _writer;
-
-    loop {
-        attempt += 1;
-        match openmirror_core::transport::encrypted_video::connect_and_split(
-            local_port,
-            &session_id,
-        )
-        .await
-        {
-            Ok((r, w, sas)) => {
-                reader = r;
-                _writer = w;
-                let _ = app.emit("session:fingerprint", &sas);
-                break;
-            }
-            Err(e) => {
-                if tokio::time::Instant::now() >= deadline {
-                    release_guard!();
-                    forwarder_handle.abort();
-                    return Err(format!("timed out connecting to iOS video stream: {e}"));
-                }
-                let backoff = std::cmp::min(1u64 << ((attempt - 1).min(2) as u32), 4);
-                tokio::time::sleep(Duration::from_secs(backoff)).await;
-                continue;
-            }
-        }
-    }
-
-    // Step 4: probe for first frame
-    tracing::info!("[ios-usb] waiting for first frame");
-    match timeout(Duration::from_secs(5), reader.read_frame()).await {
-        Ok(Ok((seq, ts, width, height, _is_keyframe, data))) => {
-            tracing::info!("[ios-usb] first frame: {width}x{height} seq={seq}");
-            let r = renderer.inner().clone();
-            r.feed_nal(&data, width, height, ts).map_err(|e| {
-                release_guard!();
-                format!("feed_nal: {e}")
-            })?;
-
-            // Cache resolution (iOS doesn't have adb wm size, use frame dims)
-            state.set_resolution(width, height).await;
-
-            // Spawn reader task
-            let recording_state_clone: Arc<RecordingState> = recording_state.inner().clone();
-            tauri::async_runtime::spawn(async move {
-                loop {
-                    match reader.read_frame().await {
-                        Ok((_seq, ts, width, height, _is_keyframe, data)) => {
-                            if let Err(e) = r.feed_nal(&data, width, height, ts) {
-                                tracing::error!("[ios-usb] feed_nal error: {e}");
-                            }
-                            write_frame_to_recorder(&data, &recording_state_clone).await;
-                        }
-                        Err(e) => {
-                            tracing::error!("[ios-usb] read error: {e}");
-                            break;
-                        }
-                    }
-                }
-                release_guard!();
-                forwarder_handle.abort();
-            });
-
-            Ok(())
-        }
-        Ok(Err(e)) => {
-            release_guard!();
-            forwarder_handle.abort();
-            Err(format!("first frame error: {e}"))
-        }
-        Err(_) => {
-            release_guard!();
-            forwarder_handle.abort();
-            Err("timeout waiting for first frame".into())
-        }
-    }
 }
 
 /// Encrypted video session with E2E encryption and control support.
@@ -225,13 +81,13 @@ pub async fn start_raw_session(
     use tokio::time::timeout;
 
     tracing::info!("[diag] start_raw_session called, port={port}");
-    if !ACTIVE_SERIALS.lock().unwrap().insert(serial.clone()) {
+    if !ACTIVE_SERIALS.lock().unwrap_or_else(|e| e.into_inner()).insert(serial.clone()) {
         tracing::warn!("[diag] start_raw_session: serial {serial} already active");
         return Ok(());
     }
     macro_rules! release_guard {
         () => {
-            ACTIVE_SERIALS.lock().unwrap().remove(&serial);
+            ACTIVE_SERIALS.lock().unwrap_or_else(|e| e.into_inner()).remove(&serial);
         };
     }
     // ponytail: 120s deadline — user may need time to grant permission on phone
@@ -242,8 +98,8 @@ pub async fn start_raw_session(
     loop {
         attempt += 1;
         tracing::info!("[diag] attempt {attempt}: trying to connect to port {port}");
-        let (mut reader, _writer, sas) =
-            match openmirror_core::transport::encrypted_video::connect_and_split(port, &session_id)
+        let (mut reader, writer, sas) =
+            match openmirror_core::transport::encrypted_stream::connect_and_split(port, &session_id)
                 .await
             {
                 Ok(s) => {
@@ -284,8 +140,10 @@ pub async fn start_raw_session(
                     release_guard!();
                     format!("feed_nal: {e}")
                 })?;
+                // Store encrypted control writer for input handlers
+                *state.control_sender.lock().await = Some(ControlSender::Usb(writer.clone()));
                 // Keep writer alive to prevent TCP write-half from closing
-                let _keep_writer_alive = _writer;
+                let _keep_writer_alive = writer;
 
                 // Query and cache device resolution for scroll calculations
                 match adb::get_device_resolution(&serial).await {
@@ -301,25 +159,49 @@ pub async fn start_raw_session(
                 }
 
                 // Wire session lifecycle: insert session into DB
-                let session_id = {
+                let session_id_for_db = {
                     let db_lock = database_state.db.lock().await;
                     match db_lock.as_ref() {
                         Some(db) => {
-                            match db.insert_session(&serial, "usb").await {
-                                Ok(id) => {
-                                    tracing::info!("[db] session {id} started for {serial}");
-                                    *state.current_session_id.lock().await = Some(id);
-                                    id
+                            let session = openmirror_core::storage::sessions::MirrorSession {
+                                id: session_id.clone(),
+                                started_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64,
+                                ended_at: None,
+                                device_id: serial.clone(),
+                                transport: "usb".to_string(),
+                                control_mode: "adb".to_string(),
+                                platform: "android".to_string(),
+                                session_key_fp: sas.clone(), // using SAS fingerprint
+                                encryption_algo: "chacha20-poly1305".to_string(),
+                                kex_algo: "x25519".to_string(),
+                                codec: Some("h264".to_string()),
+                                avg_latency_ms: None,
+                                p95_latency_ms: None,
+                                peak_bitrate_kbps: None,
+                                avg_bitrate_kbps: None,
+                                bytes_received: 0,
+                                bytes_sent: 0,
+                                frames_received: 0,
+                                frames_dropped: 0,
+                                disconnect_reason: None,
+                                error_message: None,
+                                recording_path: None,
+                            };
+                            match db.insert_session(&session) {
+                                Ok(_) => {
+                                    tracing::info!("[db] session {} started for {}", session.id, serial);
+                                    *state.current_session_id.lock().await = Some(session.id.clone());
+                                    Some(session.id)
                                 }
                                 Err(e) => {
                                     tracing::warn!("[db] insert_session failed: {e}");
-                                    0
+                                    None
                                 }
                             }
                         }
                         None => {
                             tracing::warn!("[db] not initialized, skipping session insert");
-                            0
+                            None
                         }
                     }
                 };
@@ -359,26 +241,20 @@ pub async fn start_raw_session(
                     }
                     tracing::warn!("[diag] reader task ended after {frame_count} frames");
                     // Update session end in DB
-                    if session_id > 0 {
+                    if let Some(s_id) = session_id_for_db {
                         let db_lock = db_state_clone.db.lock().await;
                         if let Some(db) = db_lock.as_ref() {
-                            if let Err(e) = db
-                                .update_session_end(
-                                    session_id,
-                                    bytes_received as i64,
-                                    frame_count as i64,
-                                )
-                                .await
-                            {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+                            if let Err(e) = db.update_session_end(&s_id, now, bytes_received as i64, frame_count as i64) {
                                 tracing::warn!("[db] update_session_end failed: {e}");
                             } else {
                                 tracing::info!(
-                                    "[db] session {session_id} ended: {bytes_received}B, {frame_count}frames"
+                                    "[db] session {s_id} ended: {bytes_received}B, {frame_count}frames"
                                 );
                             }
                         }
                     }
-                    ACTIVE_SERIALS.lock().unwrap().remove(&serial_clone);
+                    ACTIVE_SERIALS.lock().unwrap_or_else(|e| e.into_inner()).remove(&serial_clone);
                 });
                 // Store reader task handle for cleanup on stop_session
                 *state.reader_task.lock().await = Some(reader_handle);
@@ -401,4 +277,44 @@ pub async fn start_raw_session(
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
+}
+
+/// Mark the current session's SAS fingerprint as verified by the user.
+/// For WiFi sessions, also persists the peer as trusted (TOFU).
+#[tauri::command]
+#[specta::specta]
+pub async fn verify_fingerprint(state: State<'_, SessionState>) -> Result<(), String> {
+    *state.sas_verified.lock().await = true;
+
+    // Persist peer as trusted (TOFU) if WiFi session
+    if let (Some(serial), Some(pk)) = (
+        state.current_serial.lock().await.clone(),
+        *state.peer_pubkey.lock().await,
+    ) {
+        if let Ok(mut trusted) = openmirror_core::crypto::trusted_peers::TrustedPeers::load() {
+            if let Err(e) = trusted.trust(&serial, &pk) {
+                tracing::warn!("[session] failed to persist trusted peer: {e}");
+            } else {
+                tracing::info!("[session] peer {serial} added to trusted_peers");
+            }
+        }
+    }
+
+    tracing::info!("[session] SAS fingerprint verified by user");
+    Ok(())
+}
+
+/// Reject the SAS fingerprint and disconnect the session.
+#[tauri::command]
+#[specta::specta]
+pub async fn reject_fingerprint(
+    serial: String,
+    state: State<'_, SessionState>,
+    database_state: State<'_, Arc<super::DatabaseState>>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    *state.sas_verified.lock().await = false;
+    let _ = app.emit("session:rejected", &serial);
+    tracing::warn!("[session] SAS fingerprint rejected by user for {serial}");
+    stop_session(serial, state, database_state).await
 }

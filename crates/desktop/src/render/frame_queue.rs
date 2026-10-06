@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use tokio::sync::Notify;
+use tokio::sync::watch;
 
 #[derive(Clone, Debug)]
 pub struct DecodedFrame {
@@ -14,7 +14,7 @@ pub struct DecodedFrame {
 pub struct FrameQueue {
     inner: Mutex<VecDeque<DecodedFrame>>,
     capacity: usize,
-    notify: Notify,
+    notify: watch::Sender<usize>,
 }
 
 impl FrameQueue {
@@ -22,29 +22,30 @@ impl FrameQueue {
         Self {
             inner: Mutex::new(VecDeque::with_capacity(capacity)),
             capacity,
-            notify: Notify::new(),
+            notify: watch::channel(0).0,
         }
     }
 
     /// Wait for a frame to be available.
     pub async fn wait_for_frame(&self) {
-        self.notify.notified().await;
+        let mut rx = self.notify.subscribe();
+        let _ = rx.changed().await;
     }
 
     pub fn push(&self, frame: DecodedFrame) -> Option<DecodedFrame> {
-        let mut q = self.inner.lock().unwrap();
+        let mut q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let dropped = if q.len() >= self.capacity {
             q.pop_front()
         } else {
             None
         };
         q.push_back(frame);
-        self.notify.notify_waiters();
+        let _ = self.notify.send(q.len());
         dropped
     }
 
     pub fn pop_latest(&self) -> Option<DecodedFrame> {
-        let mut q = self.inner.lock().unwrap();
+        let mut q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         // Drain all but the newest frame
         let latest = q.pop_back();
         q.clear();
@@ -52,16 +53,11 @@ impl FrameQueue {
     }
 
     pub fn len(&self) -> usize {
-        self.inner.lock().unwrap().len()
-    }
-
-    #[cfg(test)]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     pub fn peek_latest(&self) -> Option<DecodedFrame> {
-        let q = self.inner.lock().unwrap();
+        let q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         q.back().cloned()
     }
 }
@@ -88,7 +84,7 @@ mod tests {
         assert_eq!(q.len(), 2);
         let latest = q.pop_latest().unwrap();
         assert_eq!(latest.pts, 2);
-        assert!(q.is_empty());
+        assert_eq!(q.len(), 0);
     }
 
     #[test]

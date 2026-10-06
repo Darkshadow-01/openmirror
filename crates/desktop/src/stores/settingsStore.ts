@@ -16,7 +16,7 @@ export const useSettingsStore = create<SettingsStore>()(
       theme: "system",
       autoConnectUsb: true,
       wifiDiscoveryEnabled: true,
-      requireSasVerification: false,
+      requireSasVerification: true,
       defaultScaleMode: "fit",
       defaultCodec: "h264",
       maxBitrateKbps: 20000,

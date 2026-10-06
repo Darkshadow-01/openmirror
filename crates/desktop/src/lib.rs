@@ -1,9 +1,5 @@
 mod commands;
 mod controls;
-mod db;
-#[cfg(feature = "grpc")]
-mod grpc;
-mod recording;
 mod render;
 mod tray;
 
@@ -42,6 +38,8 @@ pub fn run() {
         get_app_info,
         start_raw_session,
         stop_session,
+        verify_fingerprint,
+        reject_fingerprint,
         send_touch,
         send_key,
         send_scroll,
@@ -101,21 +99,48 @@ pub fn run() {
                 }
             });
 
-            // Start gRPC server if feature is enabled
-            #[cfg(feature = "grpc")]
-            {
-                let grpc_port = 50051;
-                tauri::async_runtime::spawn(async move {
-                    tracing::info!("[grpc] starting gRPC server on port {grpc_port}");
-                    if let Err(e) = crate::grpc::run_server(grpc_port).await {
-                        tracing::error!("[grpc] gRPC server error: {e}");
-                    }
-                });
-            }
-
             Ok(())
         })
         .invoke_handler(builder.invoke_handler())
         .run(tauri::generate_context!())
         .expect("error while running OpenMirror");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tauri_specta::{collect_commands, Builder};
+    use specta_typescript::Typescript;
+
+    #[test]
+    fn export_bindings() {
+        let builder = Builder::<tauri::Wry>::new().commands(collect_commands![
+            list_devices,
+            list_ios_devices,
+            forward_port,
+            get_app_info,
+            start_raw_session,
+            stop_session,
+            verify_fingerprint,
+            reject_fingerprint,
+            send_touch,
+            send_key,
+            send_scroll,
+            send_rotate,
+            take_screenshot,
+            start_wifi_discovery,
+            stop_wifi_discovery,
+            connect_wifi,
+            start_recording,
+            stop_recording,
+        ]);
+        
+        let out_dir = std::path::PathBuf::from("../../src");
+        if out_dir.exists() {
+            builder.export(Typescript::default(), "../../src/bindings.ts").unwrap();
+        } else {
+            // Use local if we're not running from workspace root
+            let _ = builder.export(Typescript::default(), "../src/bindings.ts");
+        }
+    }
 }
