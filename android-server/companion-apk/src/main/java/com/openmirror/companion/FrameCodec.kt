@@ -35,6 +35,7 @@ object FrameCodec {
     const val CE_SCROLL: Byte = 2
     const val CE_TEXT: Byte = 3
     const val CE_ROTATE: Byte = 4
+    const val CE_REKEY: Byte = 5
 
     // TouchAction variant indices
     const val TA_DOWN: Byte = 0

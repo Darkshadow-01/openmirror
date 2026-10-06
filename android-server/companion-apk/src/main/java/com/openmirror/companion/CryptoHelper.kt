@@ -100,36 +100,60 @@ object CryptoHelper {
     }
 
     /**
-     * Derive session keys via HKDF-SHA256.
+     * Derive session keys via HKDF-SHA256 at epoch 0 (backward-compatible).
      * Returns (d2s_key, s2d_key) — matches Rust derive_session_keys().
      */
     fun deriveSessionKeys(sharedSecret: ByteArray): Pair<ByteArray, ByteArray> {
+        return deriveSessionKeysEpoch(sharedSecret, 0)
+    }
+
+    /**
+     * Derive session keys for a given epoch.
+     * Epoch 0 uses original info strings. Epoch N>0 uses epoch-tagged info strings.
+     */
+    fun deriveSessionKeysEpoch(sharedSecret: ByteArray, epoch: Int): Pair<ByteArray, ByteArray> {
         val prk = hkdfExtract(HKDF_SALT.toByteArray(), sharedSecret)
-        val d2s = hkdfExpand(prk, HKDF_INFO_D2S.toByteArray(), ENC_KEY_LEN)
-        val s2d = hkdfExpand(prk, HKDF_INFO_S2D.toByteArray(), ENC_KEY_LEN)
+        val d2sInfo = if (epoch == 0) HKDF_INFO_D2S.toByteArray()
+            else "openmirror-v1-d2s-enc-e$epoch".toByteArray()
+        val s2dInfo = if (epoch == 0) HKDF_INFO_S2D.toByteArray()
+            else "openmirror-v1-s2d-enc-e$epoch".toByteArray()
+        val d2s = hkdfExpand(prk, d2sInfo, ENC_KEY_LEN)
+        val s2d = hkdfExpand(prk, s2dInfo, ENC_KEY_LEN)
         return Pair(d2s, s2d)
     }
 
     /**
-     * Encrypt with ChaCha20-Poly1305.
-     * Matches Rust encrypt(key, nonce, aad, plaintext).
+     * Encrypt with ChaCha20-Poly1305 at epoch 0 (backward-compatible).
      */
     fun encrypt(key: ByteArray, seq: Long, streamId: Int, aad: ByteArray, plaintext: ByteArray): EncryptedData {
-        val nonce = makeNonce(seq, streamId)
-        // Use javax.crypto ChaCha20-Poly1305 (Android API 28+)
-        // For API 26-27, fall back to BouncyCastle
-        return tryChaCha20Poly1305Javax(key, nonce, aad, plaintext)
-            ?: encryptBouncyCastle(key, nonce, aad, plaintext)
+        return encryptEpoch(key, 0, seq, streamId, aad, plaintext)
     }
 
     /**
-     * Decrypt with ChaCha20-Poly1305.
-     * Matches Rust decrypt(key, nonce, aad, ciphertext).
+     * Encrypt with ChaCha20-Poly1305 at a given epoch.
      */
-    fun decrypt(key: ByteArray, seq: Long, streamId: Int, aad: ByteArray, ciphertext: EncryptedData): ByteArray {
-        val nonce = makeNonce(seq, streamId)
+    fun encryptEpoch(key: ByteArray, epoch: Int, seq: Long, streamId: Int, aad: ByteArray, plaintext: ByteArray): EncryptedData? {
+        val nonce = if (epoch == 0) makeNonce(seq, streamId)
+            else makeNonceEpoch(epoch, seq, streamId)
+        return tryChaCha20Poly1305Javax(key, nonce, aad, plaintext)
+            ?: tryBouncyCastleEncrypt(key, nonce, aad, plaintext)
+    }
+
+    /**
+     * Decrypt with ChaCha20-Poly1305 at epoch 0 (backward-compatible).
+     */
+    fun decrypt(key: ByteArray, seq: Long, streamId: Int, aad: ByteArray, ciphertext: EncryptedData): ByteArray? {
+        return decryptEpoch(key, 0, seq, streamId, aad, ciphertext)
+    }
+
+    /**
+     * Decrypt with ChaCha20-Poly1305 at a given epoch.
+     */
+    fun decryptEpoch(key: ByteArray, epoch: Int, seq: Long, streamId: Int, aad: ByteArray, ciphertext: EncryptedData): ByteArray? {
+        val nonce = if (epoch == 0) makeNonce(seq, streamId)
+            else makeNonceEpoch(epoch, seq, streamId)
         return tryDecryptChaCha20Poly1305Javax(key, nonce, aad, ciphertext)
-            ?: decryptBouncyCastle(key, nonce, aad, ciphertext)
+            ?: tryBouncyCastleDecrypt(key, nonce, aad, ciphertext)
     }
 
     /**
@@ -173,7 +197,6 @@ object CryptoHelper {
 
     private fun makeNonce(seq: Long, streamId: Int): ByteArray {
         val nonce = ByteArray(NONCE_LEN)
-        // seq as big-endian u64 in bytes 0..8
         nonce[0] = (seq shr 56).toByte()
         nonce[1] = (seq shr 48).toByte()
         nonce[2] = (seq shr 40).toByte()
@@ -182,11 +205,27 @@ object CryptoHelper {
         nonce[5] = (seq shr 16).toByte()
         nonce[6] = (seq shr 8).toByte()
         nonce[7] = seq.toByte()
-        // streamId as big-endian u32 in bytes 8..12
         nonce[8] = (streamId shr 24).toByte()
         nonce[9] = (streamId shr 16).toByte()
         nonce[10] = (streamId shr 8).toByte()
         nonce[11] = streamId.toByte()
+        return nonce
+    }
+
+    private fun makeNonceEpoch(epoch: Int, seq: Long, streamId: Int): ByteArray {
+        val nonce = ByteArray(NONCE_LEN)
+        nonce[0] = (epoch shr 24).toByte()
+        nonce[1] = (epoch shr 16).toByte()
+        nonce[2] = (epoch shr 8).toByte()
+        nonce[3] = epoch.toByte()
+        nonce[4] = (streamId shr 24).toByte()
+        nonce[5] = (streamId shr 16).toByte()
+        nonce[6] = (streamId shr 8).toByte()
+        nonce[7] = streamId.toByte()
+        nonce[8] = (seq shr 24).toByte()
+        nonce[9] = (seq shr 16).toByte()
+        nonce[10] = (seq shr 8).toByte()
+        nonce[11] = seq.toByte()
         return nonce
     }
 
@@ -254,67 +293,74 @@ object CryptoHelper {
     }
 
     // BouncyCastle fallback for ChaCha20-Poly1305
-    private fun encryptBouncyCastle(
+    private fun tryBouncyCastleEncrypt(
         key: ByteArray, nonce: ByteArray, aad: ByteArray, plaintext: ByteArray
-    ): EncryptedData {
-        val engine = org.bouncycastle.crypto.modes.ChaCha20Poly1305()
-        engine.init(true, org.bouncycastle.crypto.params.ParametersWithIV(
-            org.bouncycastle.crypto.params.KeyParameter(key), nonce
-        ))
-        if (aad.isNotEmpty()) {
-            engine.processAADBytes(aad, 0, aad.size)
+    ): EncryptedData? {
+        return try {
+            val engine = org.bouncycastle.crypto.modes.ChaCha20Poly1305()
+            engine.init(true, org.bouncycastle.crypto.params.ParametersWithIV(
+                org.bouncycastle.crypto.params.KeyParameter(key), nonce
+            ))
+            if (aad.isNotEmpty()) {
+                engine.processAADBytes(aad, 0, aad.size)
+            }
+            val ciphertext = ByteArray(plaintext.size)
+            engine.processBytes(plaintext, 0, plaintext.size, ciphertext, 0)
+            val tag = ByteArray(TAG_LEN)
+            engine.doFinal(tag, 0)
+            EncryptedData(ciphertext, tag)
+        } catch (e: Exception) {
+            Log.e(TAG, "BouncyCastle encrypt failed: ${e.message}")
+            null
         }
-        val ciphertext = ByteArray(plaintext.size)
-        engine.processBytes(plaintext, 0, plaintext.size, ciphertext, 0)
-        val tag = ByteArray(TAG_LEN)
-        engine.doFinal(tag, 0)
-        return EncryptedData(ciphertext, tag)
     }
 
-    private fun decryptBouncyCastle(
+    private fun tryBouncyCastleDecrypt(
         key: ByteArray, nonce: ByteArray, aad: ByteArray, ciphertext: EncryptedData
-    ): ByteArray {
-        val engine = org.bouncycastle.crypto.modes.ChaCha20Poly1305()
-        engine.init(false, org.bouncycastle.crypto.params.ParametersWithIV(
-            org.bouncycastle.crypto.params.KeyParameter(key), nonce
-        ))
-        if (aad.isNotEmpty()) {
-            engine.processAADBytes(aad, 0, aad.size)
+    ): ByteArray? {
+        return try {
+            val engine = org.bouncycastle.crypto.modes.ChaCha20Poly1305()
+            engine.init(false, org.bouncycastle.crypto.params.ParametersWithIV(
+                org.bouncycastle.crypto.params.KeyParameter(key), nonce
+            ))
+            if (aad.isNotEmpty()) {
+                engine.processAADBytes(aad, 0, aad.size)
+            }
+            val plaintext = ByteArray(ciphertext.data.size)
+            engine.processBytes(ciphertext.data, 0, ciphertext.data.size, plaintext, 0)
+            engine.processAADByte(0)
+            val tagInput = ciphertext.tag
+            val mac = org.bouncycastle.crypto.macs.Poly1305()
+            mac.init(org.bouncycastle.crypto.params.KeyParameter(key))
+            mac.update(aad, 0, aad.size)
+            mac.update(ciphertext.data, 0, ciphertext.data.size)
+            mac.processAADBytes(byteArrayOf(
+                (aad.size and 0xFF).toByte(),
+                ((aad.size shr 8) and 0xFF).toByte(),
+                ((aad.size shr 16) and 0xFF).toByte(),
+                ((aad.size shr 24) and 0xFF).toByte(),
+                ((aad.size shr 32) and 0xFF).toByte(),
+                ((aad.size shr 40) and 0xFF).toByte(),
+                ((aad.size shr 48) and 0xFF).toByte(),
+                ((aad.size shr 56) and 0xFF).toByte(),
+                (ciphertext.data.size and 0xFF).toByte(),
+                ((ciphertext.data.size shr 8) and 0xFF).toByte(),
+                ((ciphertext.data.size shr 16) and 0xFF).toByte(),
+                ((ciphertext.data.size shr 24) and 0xFF).toByte(),
+                ((ciphertext.data.size shr 32) and 0xFF).toByte(),
+                ((ciphertext.data.size shr 40) and 0xFF).toByte(),
+                ((ciphertext.data.size shr 48) and 0xFF).toByte(),
+                ((ciphertext.data.size shr 56) and 0xFF).toByte(),
+            ), 0, 16)
+            val computedTag = ByteArray(TAG_LEN)
+            mac.doFinal(computedTag, 0)
+            if (!computedTag.contentEquals(tagInput)) {
+                throw javax.crypto.AEADBadTagException("Poly1305 tag mismatch")
+            }
+            plaintext
+        } catch (e: Exception) {
+            Log.e(TAG, "BouncyCastle decrypt failed: ${e.message}")
+            null
         }
-        val plaintext = ByteArray(ciphertext.data.size)
-        engine.processBytes(ciphertext.data, 0, ciphertext.data.size, plaintext, 0)
-        engine.processAADByte(0) // finalize AAD
-        val tagInput = ciphertext.tag
-        val mac = org.bouncycastle.crypto.macs.Poly1305()
-        mac.init(org.bouncycastle.crypto.params.KeyParameter(key))
-        // Process AAD
-        mac.update(aad, 0, aad.size)
-        // Process ciphertext
-        mac.update(ciphertext.data, 0, ciphertext.data.size)
-        // Process length
-        mac.update(byteArrayOf(
-            (aad.size and 0xFF).toByte(),
-            ((aad.size shr 8) and 0xFF).toByte(),
-            ((aad.size shr 16) and 0xFF).toByte(),
-            ((aad.size shr 24) and 0xFF).toByte(),
-            ((aad.size shr 32) and 0xFF).toByte(),
-            ((aad.size shr 40) and 0xFF).toByte(),
-            ((aad.size shr 48) and 0xFF).toByte(),
-            ((aad.size shr 56) and 0xFF).toByte(),
-            (ciphertext.data.size and 0xFF).toByte(),
-            ((ciphertext.data.size shr 8) and 0xFF).toByte(),
-            ((ciphertext.data.size shr 16) and 0xFF).toByte(),
-            ((ciphertext.data.size shr 24) and 0xFF).toByte(),
-            ((ciphertext.data.size shr 32) and 0xFF).toByte(),
-            ((ciphertext.data.size shr 40) and 0xFF).toByte(),
-            ((ciphertext.data.size shr 48) and 0xFF).toByte(),
-            ((ciphertext.data.size shr 56) and 0xFF).toByte(),
-        ), 0, 16)
-        val computedTag = ByteArray(TAG_LEN)
-        mac.doFinal(computedTag, 0)
-        if (!computedTag.contentEquals(tagInput)) {
-            throw javax.crypto.AEADBadTagException("Poly1305 tag mismatch")
-        }
-        return plaintext
     }
 }

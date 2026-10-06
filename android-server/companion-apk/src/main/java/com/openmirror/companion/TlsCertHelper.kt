@@ -11,13 +11,15 @@ import java.security.spec.ECGenParameterSpec
 
 /**
  * Manages EC P-256 keypair persistence in Android Keystore.
+ * Used ONLY for the self-signed TLS certificate — NOT the E2E identity key.
+ * E2E identity is in CryptoHelper.generateKeyPair() (X25519).
  *
  * On API 23+ (Android 6.0), the keypair is hardware-backed (TEE/StrongBox)
  * and survives app restarts. On API 21-22, falls back to ephemeral generation
  * with a warning log.
  */
-object KeyStoreHelper {
-    private const val TAG = "KeyStoreHelper"
+object TlsCertHelper {
+    private const val TAG = "TlsCertHelper"
     private const val KEY_ALIAS = "openmirror-companion-key"
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
 

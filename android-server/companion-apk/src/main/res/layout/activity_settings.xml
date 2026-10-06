@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="24dp"
+    android:background="#1a1a2e">
+
+    <!-- Header -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:layout_marginBottom="24dp">
+
+        <Button
+            android:id="@+id/backButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="← Back"
+            style="?android:attr/buttonBarButtonStyle"
+            android:textColor="#e0e0e0" />
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Settings"
+            android:textColor="#e0e0e0"
+            android:textSize="20sp"
+            android:textStyle="bold"
+            android:gravity="center" />
+
+        <View
+            android:layout_width="60dp"
+            android:layout_height="0dp" />
+    </LinearLayout>
+
+    <!-- Nickname -->
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Device Nickname"
+        android:textColor="#a0a0a0"
+        android:textSize="12sp"
+        android:layout_marginBottom="4dp" />
+
+    <EditText
+        android:id="@+id/nicknameInput"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="e.g. Pixel 8 Pro"
+        android:textColor="#e0e0e0"
+        android:textColorHint="#606060"
+        android:background="@android:drawable/edit_text"
+        android:padding="12dp"
+        android:layout_marginBottom="16dp"
+        android:inputType="text"
+        android:maxLines="1" />
+
+    <!-- Resolution Preference -->
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Resolution"
+        android:textColor="#a0a0a0"
+        android:textSize="12sp"
+        android:layout_marginBottom="4dp" />
+
+    <Spinner
+        android:id="@+id/resolutionSpinner"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:background="#2a2a4a"
+        android:layout_marginBottom="16dp" />
+
+    <!-- Bitrate Cap -->
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Bitrate Cap"
+        android:textColor="#a0a0a0"
+        android:textSize="12sp"
+        android:layout_marginBottom="4dp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:layout_marginBottom="16dp">
+
+        <SeekBar
+            android:id="@+id/bitrateSeekBar"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:max="19"
+            android:progressTint="#4a90d9"
+            android:thumbTint="#4a90d9" />
+
+        <TextView
+            android:id="@+id/bitrateLabel"
+            android:layout_width="60dp"
+            android:layout_height="wrap_content"
+            android:text="10 Mbps"
+            android:textColor="#e0e0e0"
+            android:textSize="12sp"
+            android:gravity="end"
+            android:layout_marginStart="8dp" />
+    </LinearLayout>
+
+    <!-- Trust Section -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="#333355"
+        android:layout_marginVertical="16dp" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Trusted Desktop"
+        android:textColor="#a0a0a0"
+        android:textSize="12sp"
+        android:layout_marginBottom="4dp" />
+
+    <TextView
+        android:id="@+id/trustStatus"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="No desktop trusted"
+        android:textColor="#e0e0e0"
+        android:textSize="14sp"
+        android:layout_marginBottom="8dp" />
+
+    <Button
+        android:id="@+id/forgetTrustButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Forget Desktop"
+        style="?android:attr/buttonBarButtonStyle"
+        android:textColor="#ff6b6b"
+        android:visibility="gone" />
+
+    <!-- Save -->
+    <Button
+        android:id="@+id/saveButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Save Settings"
+        android:layout_marginTop="24dp"
+        android:padding="12dp" />
+
+</LinearLayout>

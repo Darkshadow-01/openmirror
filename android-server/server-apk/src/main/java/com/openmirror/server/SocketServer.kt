@@ -31,7 +31,12 @@ class SocketServer(private val port: Int = 7100) {
     @Volatile private var awaitingKeyframe = false
     @Volatile private var sessionKey: ByteArray? = null
     @Volatile private var controlKey: ByteArray? = null
+    @Volatile private var sharedSecret: ByteArray? = null
+    @Volatile private var epoch: Int = 0
+    @Volatile private var prevSessionKey: ByteArray? = null
+    @Volatile private var prevControlKey: ByteArray? = null
     @Volatile private var lastControlSeq: Long = -1
+    @Volatile private var lastControlEpoch: Int = -1
 
     fun start() {
         running.set(true)
@@ -68,7 +73,12 @@ class SocketServer(private val port: Int = 7100) {
                     awaitingKeyframe = true
                     sessionKey = null
                     controlKey = null
+                    sharedSecret = null
+                    epoch = 0
+                    prevSessionKey = null
+                    prevControlKey = null
                     lastControlSeq = -1
+                    lastControlEpoch = -1
                     Log.i(TAG, "Client connected: ${socket.remoteSocketAddress}")
 
                     val sas = performHandshake(socket)
@@ -111,6 +121,7 @@ class SocketServer(private val port: Int = 7100) {
                 clientSocket = null
                 sessionKey = null
                 controlKey = null
+                sharedSecret = null
                 onDisconnected?.invoke()
                 return
             }
@@ -128,6 +139,7 @@ class SocketServer(private val port: Int = 7100) {
                 clientSocket = null
                 sessionKey = null
                 controlKey = null
+                sharedSecret = null
                 onDisconnected?.invoke()
                 return
             }
@@ -146,63 +158,118 @@ class SocketServer(private val port: Int = 7100) {
 
     /**
      * Parse and handle an encrypted control event frame.
-     * Frame layout after header (16 bytes): [4B ciphertext_len][ciphertext][16B tag]
+     * Wire format: [4B frame_type][4B epoch][8B seq][4B stream_id][4B ciphertext_len][ciphertext][16B tag]
      */
     private fun handleControlFrame(frameData: ByteArray) {
-        val key = controlKey
-        if (key == null) {
-            Log.w(TAG, "Control frame received but no control key")
-            return
-        }
-
         try {
-            // seq is at offset 4, stream_id at offset 12
-            val seq = ByteBuffer.wrap(frameData, 4, 8).order(ByteOrder.LITTLE_ENDIAN).long
-
-            // Replay protection: reject duplicate or out-of-order sequence numbers
-            if (seq <= lastControlSeq) {
-                Log.w(TAG, "Replay attack detected: seq=$seq <= lastSeq=$lastControlSeq")
+            val buf = ByteBuffer.wrap(frameData).order(ByteOrder.LITTLE_ENDIAN)
+            val frameType = buf.int
+            if (frameType != 0x03) {
+                Log.w(TAG, "Unexpected control frame type: $frameType")
                 return
             }
+            val frameEpoch = buf.int
+            val seq = buf.long
+
+            // Replay protection: reject duplicate or out-of-order within same epoch
+            if (frameEpoch == lastControlEpoch && seq <= lastControlSeq) {
+                Log.w(TAG, "Replay attack detected: epoch=$frameEpoch seq=$seq <= lastSeq=$lastControlSeq")
+                return
+            }
+            lastControlEpoch = frameEpoch
             lastControlSeq = seq
 
-            // ciphertext_len at offset 16
-            if (frameData.size < 20) return
-            val cipherLen = ByteBuffer.wrap(frameData, 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
-            if (cipherLen < 16 || frameData.size < 20 + cipherLen) return
+            val streamId = buf.int
+            val cipherLen = buf.int
+            if (cipherLen < 16) return
+            val ciphertext = ByteArray(cipherLen - 16)
+            buf.get(ciphertext)
+            val tag = ByteArray(16)
+            buf.get(tag)
 
-            val ciphertext = frameData.copyOfRange(20, 20 + cipherLen - 16)
-            val tag = frameData.copyOfRange(20 + cipherLen - 16, 20 + cipherLen)
-
-            // Decrypt
-            val nonce = ByteBuffer.allocate(12).order(ByteOrder.BIG_ENDIAN)
-            nonce.putLong(seq)
-            nonce.putInt(2) // CONTROL_STREAM_ID = 2
-
-            val cipher = Cipher.getInstance("ChaCha20-Poly1305")
-            val keySpec = SecretKeySpec(key, "ChaCha20-Poly1305")
-            val ivSpec = IvParameterSpec(nonce.array())
-            cipher.init(Cipher.DECRYPT_MODE, keySpec, ivSpec)
-            cipher.updateAAD(CONTROL_AAD)
-
-            // Java ChaCha20-Poly1305 expects ciphertext + tag concatenated
-            val combined = ciphertext + tag
-            val plaintext = cipher.doFinal(combined)
-
-            // Parse ControlEvent from bincode-serialized plaintext
-            dispatchControlEvent(plaintext)
+            val plaintext = decryptWithEpoch(frameEpoch, seq, streamId, ciphertext, tag)
+            if (plaintext != null) {
+                dispatchControlEvent(plaintext)
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Control frame decrypt/parse failed: ${e.message}")
         }
     }
 
+    private fun decryptWithEpoch(frameEpoch: Int, seq: Long, streamId: Int, ciphertext: ByteArray, tag: ByteArray): ByteArray? {
+        val currentEpoch = epoch
+        val key: ByteArray
+        val ep: Int
+        val aadBytes: ByteArray
+        when {
+            streamId == 2 -> { // control stream
+                when {
+                    frameEpoch == currentEpoch -> {
+                        key = controlKey ?: run { Log.w(TAG, "No control key"); return null }
+                        ep = currentEpoch
+                    }
+                    frameEpoch == currentEpoch - 1 && prevControlKey != null -> {
+                        key = prevControlKey!!
+                        ep = frameEpoch
+                    }
+                    else -> {
+                        Log.w(TAG, "Unknown control epoch: $frameEpoch (current=$currentEpoch)")
+                        return null
+                    }
+                }
+                aadBytes = CONTROL_AAD
+            }
+            else -> { // video stream — shouldn't arrive here but handle gracefully
+                when {
+                    frameEpoch == currentEpoch -> {
+                        key = sessionKey ?: return null
+                        ep = currentEpoch
+                    }
+                    frameEpoch == currentEpoch - 1 && prevSessionKey != null -> {
+                        key = prevSessionKey!!
+                        ep = frameEpoch
+                    }
+                    else -> return null
+                }
+                aadBytes = AAD
+            }
+        }
+
+        return try {
+            val nonce = buildNonce(ep, seq, streamId)
+            val cipher = Cipher.getInstance("ChaCha20-Poly1305")
+            val keySpec = SecretKeySpec(key, "ChaCha20-Poly1305")
+            val ivSpec = IvParameterSpec(nonce)
+            cipher.init(Cipher.DECRYPT_MODE, keySpec, ivSpec)
+            cipher.updateAAD(aadBytes)
+            cipher.doFinal(ciphertext + tag)
+        } catch (e: Exception) {
+            Log.e(TAG, "Decrypt failed: epoch=$frameEpoch seq=$seq: ${e.message}")
+            null
+        }
+    }
+
+    private fun buildNonce(epoch: Int, seq: Long, streamId: Int): ByteArray {
+        val nonce = ByteArray(12)
+        nonce[0] = (epoch shr 24).toByte()
+        nonce[1] = (epoch shr 16).toByte()
+        nonce[2] = (epoch shr 8).toByte()
+        nonce[3] = epoch.toByte()
+        nonce[4] = (streamId shr 24).toByte()
+        nonce[5] = (streamId shr 16).toByte()
+        nonce[6] = (streamId shr 8).toByte()
+        nonce[7] = streamId.toByte()
+        nonce[8] = (seq shr 24).toByte()
+        nonce[9] = (seq shr 16).toByte()
+        nonce[10] = (seq shr 8).toByte()
+        nonce[11] = seq.toByte()
+        return nonce
+    }
+
     /**
      * Dispatch a deserialized control event to the input injector.
-     * Bincode format for ControlEvent enum:
-     *   [4B variant tag] + variant data
-     *   Touch(0): [4B pointer_id][4B action][4B x][4B y][4B pressure][8B timestamp]
-     *   Key(1): [4B keycode][4B action][1B has_char][char?][4B modifiers][8B timestamp]
-     *   Scroll(2): [4B hscroll][4B vscroll][8B timestamp]
+     * Bincode format: [4B variant tag] + variant data
+     * 0=Touch, 1=Key, 2=Scroll, 3=Text, 4=Rotate, 5=Rekey
      */
     private fun dispatchControlEvent(data: ByteArray) {
         if (data.size < 4) return
@@ -228,8 +295,28 @@ class SocketServer(private val port: Int = 7100) {
                 val vscroll = ByteBuffer.wrap(data, 8, 4).order(ByteOrder.LITTLE_ENDIAN).float
                 InputInjector.injectScroll(hscroll, vscroll)
             }
+            5 -> { // Rekey
+                if (data.size < 8) return
+                val newEpoch = ByteBuffer.wrap(data, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                handleRekey(newEpoch)
+            }
             else -> Log.w(TAG, "Unknown control event variant: $variant")
         }
+    }
+
+    private fun handleRekey(newEpoch: Int) {
+        val secret = sharedSecret ?: run {
+            Log.w(TAG, "Rekey: no shared secret")
+            return
+        }
+        val newD2s = hkdfSha256("openmirror-v1".toByteArray(), secret, "openmirror-v1-d2s-enc-e$newEpoch".toByteArray(), 32)
+        val newS2d = hkdfSha256("openmirror-v1".toByteArray(), secret, "openmirror-v1-s2d-enc-e$newEpoch".toByteArray(), 32)
+        prevControlKey = controlKey
+        prevSessionKey = sessionKey
+        controlKey = newD2s
+        sessionKey = newS2d
+        epoch = newEpoch
+        Log.i(TAG, "Rotated to epoch $newEpoch")
     }
 
     private fun readExactFromInput(input: java.io.InputStream, buf: ByteArray, offset: Int, n: Int): Boolean {
@@ -294,6 +381,8 @@ class SocketServer(private val port: Int = 7100) {
                 length = 32
             )
             controlKey = d2s
+            this.sharedSecret = sharedSecret
+            epoch = 0
 
             // Compute SAS fingerprint (order-independent: sort keys lexicographically)
             val rawPub = x509DerToRawX25519(kp.public.encoded)
@@ -416,7 +505,7 @@ class SocketServer(private val port: Int = 7100) {
         if (awaitingKeyframe && !keyframe) return
         if (keyframe) awaitingKeyframe = false
 
-        val encryptedData = encryptIfNeeded(nalData, seq)
+        val encryptedData = encryptIfNeeded(nalData, seq) ?: return
 
         // Build bincode-serialized Frame (matches Rust Frame struct)
         // Frame = [frame_type: u8][seq: u64][timestamp_us: u64][stream_id: u32][payload: FramePayload]
@@ -470,24 +559,22 @@ class SocketServer(private val port: Int = 7100) {
         return buf.array()
     }
 
-    private fun encryptIfNeeded(nalData: ByteArray, seq: Long): ByteArray {
-        val key = sessionKey ?: return nalData
-        if (Build.VERSION.SDK_INT < 28) return nalData
+    private fun encryptIfNeeded(nalData: ByteArray, seq: Long): ByteArray? {
+        val key = sessionKey ?: return null
+        if (Build.VERSION.SDK_INT < 28) return null
 
         return try {
-            val nonce = ByteBuffer.allocate(12).order(ByteOrder.BIG_ENDIAN)
-            nonce.putLong(seq)
-            nonce.putInt(1)
+            val nonce = buildNonce(epoch, seq, 1)
 
             val cipher = Cipher.getInstance("ChaCha20-Poly1305")
             val keySpec = SecretKeySpec(key, "ChaCha20-Poly1305")
-            val ivSpec = IvParameterSpec(nonce.array())
+            val ivSpec = IvParameterSpec(nonce)
             cipher.init(Cipher.ENCRYPT_MODE, keySpec, ivSpec)
             cipher.updateAAD(AAD)
             cipher.doFinal(nalData)
         } catch (e: Exception) {
-            Log.e(TAG, "Encrypt failed: ${e.message}")
-            nalData
+            Log.e(TAG, "Encrypt failed, dropping frame: ${e.message}")
+            null
         }
     }
 
@@ -499,6 +586,7 @@ class SocketServer(private val port: Int = 7100) {
         clientSocket = null
         serverSocket = null
         sessionKey = null
+        sharedSecret = null
         Log.i(TAG, "stop() called, frames sent=$frameCount")
         onDisconnected?.invoke()
     }

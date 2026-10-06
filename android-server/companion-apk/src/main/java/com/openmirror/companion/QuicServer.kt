@@ -1,6 +1,8 @@
 package com.openmirror.companion
 
+import android.content.Context
 import android.util.Log
+import android.util.Base64
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.KeyPairGenerator
@@ -26,7 +28,7 @@ import tech.kwik.core.server.ServerConnector
  * Sends bincode-encoded Frame structs matching the Rust wire protocol.
  * Performs X25519 E2E encryption handshake after QUIC connection.
  */
-class MirrorQuicServer(private val port: Int) {
+class MirrorQuicServer(private val port: Int, private val context: Context? = null) {
     private var connector: ServerConnector? = null
     @Volatile private var running = false
     private val frameSeq = AtomicLong(0)
@@ -34,13 +36,17 @@ class MirrorQuicServer(private val port: Int) {
     // E2E encryption state (established during handshake)
     @Volatile private var txKey: ByteArray? = null
     @Volatile private var rxKey: ByteArray? = null
+    @Volatile private var sharedSecret: ByteArray? = null
+    @Volatile private var epoch: Int = 0
+    @Volatile private var prevTxKey: ByteArray? = null
+    @Volatile private var prevRxKey: ByteArray? = null
     @Volatile private var sas: String? = null
 
     @Volatile private var currentVideoOutputStream: OutputStream? = null
 
     fun start() {
         try {
-            val keyPair = KeyStoreHelper.loadOrGenerate() ?: run {
+            val keyPair = TlsCertHelper.loadOrGenerate() ?: run {
                 Log.w(TAG, "Keystore unavailable, generating ephemeral keypair")
                 val keyPairGen = KeyPairGenerator.getInstance("EC")
                 keyPairGen.initialize(ECGenParameterSpec("secp256r1"))
@@ -82,6 +88,9 @@ class MirrorQuicServer(private val port: Int) {
         currentVideoOutputStream = null
         txKey = null
         rxKey = null
+        sas = ""
+        handshakeDone = false
+        onDisconnected?.invoke()
         Log.i(TAG, "QUIC server stopped")
     }
 
@@ -105,7 +114,8 @@ class MirrorQuicServer(private val port: Int) {
 
         try {
             val seq = frameSeq.getAndIncrement()
-            val encrypted = CryptoHelper.encrypt(key, seq, 1, CryptoHelper.VIDEO_AAD.toByteArray(), frame)
+            val e = epoch
+            val encrypted = CryptoHelper.encryptEpoch(key, e, seq, 1, CryptoHelper.VIDEO_AAD.toByteArray(), frame)
             val wireFrame = buildEncryptedVideoFrame(seq, timestampUs, 1, width, height, isKeyframe, encrypted)
             os.write(wireFrame)
             os.flush()
@@ -115,6 +125,8 @@ class MirrorQuicServer(private val port: Int) {
     }
 
     var onBitrateHint: ((Int) -> Unit)? = null
+    var onConnected: ((String?, Boolean) -> Unit)? = null  // (sas, trusted)
+    var onDisconnected: (() -> Unit)? = null
 
     private inner class MirrorProtocolFactory : ApplicationProtocolConnectionFactory {
         override fun createConnection(protocol: String, quicConnection: QuicConnection): ApplicationProtocolConnection {
@@ -155,7 +167,35 @@ class MirrorQuicServer(private val port: Int) {
                 break
             }
             val frameData = readExactly(input, frameLen) ?: break
-            handleControlEvent(frameData)
+
+            // Wire format: [4B frame_type][4B epoch][8B seq][4B stream_id][4B ciphertext_len][ciphertext][16B tag]
+            try {
+                val buf = ByteBuffer.wrap(frameData).order(ByteOrder.LITTLE_ENDIAN)
+                val frameType = buf.int
+                if (frameType != 0x03) {
+                    Log.w(TAG, "Unexpected control frame type: $frameType")
+                    continue
+                }
+                val frameEpoch = buf.int
+                val seq = buf.long
+                val streamId = buf.int
+                val ciphertextLen = buf.int
+                val ciphertext = ByteArray(ciphertextLen)
+                buf.get(ciphertext)
+                val tag = ByteArray(16)
+                buf.get(tag)
+
+                val plaintext = decryptWithEpoch(frameEpoch, seq, streamId, ciphertext, tag)
+                if (plaintext != null) {
+                    handleDecryptedControlEvent(plaintext)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to decrypt control frame", e)
+            }
+        }
+        if (running) {
+            Log.i(TAG, "Control stream closed, peer disconnected")
+            onDisconnected?.invoke()
         }
     }
 
@@ -185,17 +225,27 @@ class MirrorQuicServer(private val port: Int) {
             val peerPub = readExactly(input, peerLen) ?: return
 
             // Derive session keys via ECDH + HKDF
-            val sharedSecret = CryptoHelper.computeSharedSecret(localKp.privateKey, peerPub)
-            val (d2sKey, s2dKey) = CryptoHelper.deriveSessionKeys(sharedSecret)
+            val secret = CryptoHelper.computeSharedSecret(localKp.privateKey, peerPub)
+            val (d2sKey, s2dKey) = CryptoHelper.deriveSessionKeys(secret)
 
             txKey = s2dKey
             rxKey = d2sKey
+            sharedSecret = secret
+            epoch = 0
 
             val localFp = CryptoHelper.computeFingerprint(localPub)
             val peerFp = CryptoHelper.computeFingerprint(peerPub)
             val combinedFp = CryptoHelper.computeCombinedFingerprint(localFp, peerFp)
             sas = CryptoHelper.fingerprintToSas(combinedFp)
             Log.i(TAG, "E2E handshake complete, SAS: $sas")
+
+            // TOFU: check if desktop is already trusted
+            val trusted = if (context != null) {
+                isDesktopTrusted(context, peerPub)
+            } else {
+                false
+            }
+            onConnected?.invoke(sas, trusted)
 
             // Now create video stream (server→client uni) after handshake
             val videoStream = quicConnection.createStream(false)
@@ -251,6 +301,95 @@ class MirrorQuicServer(private val port: Int) {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to decode control frame", e)
         }
+    }
+
+    /**
+     * Decrypt control frame with epoch-aware key selection and nonce.
+     * Falls back to previous key during grace window.
+     */
+    private fun decryptWithEpoch(frameEpoch: Int, seq: Long, streamId: Int, ciphertext: ByteArray, tag: ByteArray): ByteArray? {
+        val currentEpoch = epoch
+        val key: ByteArray
+        val ep: Int
+        when {
+            frameEpoch == currentEpoch -> {
+                key = rxKey ?: run { Log.w(TAG, "No rxKey"); return null }
+                ep = currentEpoch
+            }
+            frameEpoch == currentEpoch - 1 && prevRxKey != null -> {
+                key = prevRxKey!!
+                ep = frameEpoch
+            }
+            else -> {
+                Log.w(TAG, "Unknown epoch: $frameEpoch (current=$currentEpoch)")
+                return null
+            }
+        }
+        return CryptoHelper.decryptEpoch(key, ep, seq, streamId, CryptoHelper.CONTROL_AAD.toByteArray(), CryptoHelper.EncryptedData(ciphertext, tag))
+    }
+
+    /**
+     * Parse and dispatch a decrypted ControlEvent from plaintext bytes.
+     * Wire format: bincode u32 variant tag + variant fields (matches Rust ControlEvent).
+     * Variant order: 0=Touch, 1=Key, 2=Scroll, 3=Text, 4=Rotate, 5=Rekey.
+     */
+    private fun handleDecryptedControlEvent(plaintext: ByteArray) {
+        try {
+            val buf = ByteBuffer.wrap(plaintext).order(ByteOrder.LITTLE_ENDIAN)
+            val variant = buf.int
+            when (variant) {
+                0 -> { // Touch
+                    val pointerId = buf.int
+                    val action = buf.int
+                    val x = buf.float
+                    val y = buf.float
+                    val pressure = buf.float
+                    val ts = buf.long
+                    InputInjector.injectTouch(action, x, y)
+                }
+                1 -> { // Key
+                    val keycode = buf.int
+                    val action = buf.int
+                    val hasChar = buf.int
+                    if (hasChar == 1) buf.int
+                    val modifiers = buf.int
+                    val ts = buf.long
+                    InputInjector.injectKey(keycode, action)
+                }
+                2 -> { // Scroll
+                    val hscroll = buf.float
+                    val vscroll = buf.float
+                    val ts = buf.long
+                    InputInjector.injectScroll(hscroll, vscroll)
+                }
+                5 -> { // Rekey
+                    val newEpoch = buf.int
+                    handleRekey(newEpoch)
+                }
+                else -> Log.w(TAG, "Unknown control event variant: $variant")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to parse decrypted control event", e)
+        }
+    }
+
+    /**
+     * Handle Rekey event from desktop: rotate keys to new epoch.
+     */
+    private fun handleRekey(newEpoch: Int) {
+        val secret = sharedSecret
+        if (secret == null) {
+            Log.w(TAG, "Rekey: no shared secret")
+            return
+        }
+        val (newD2s, newS2d) = CryptoHelper.deriveSessionKeysEpoch(secret, newEpoch)
+        // Shift current → previous, install new as current
+        prevTxKey = txKey
+        prevRxKey = rxKey
+        txKey = newS2d
+        rxKey = newD2s
+        epoch = newEpoch
+        Log.i(TAG, "Rotated to epoch $newEpoch")
     }
 
     private fun readExactly(input: InputStream, count: Int): ByteArray? {
@@ -336,5 +475,37 @@ class MirrorQuicServer(private val port: Int) {
 
     companion object {
         private const val TAG = "MirrorQuicServer"
+        const val PREFS_NAME = "openmirror_trusted"
+        private const val KEY_TRUSTED_DESKTOP = "trusted_desktop_pubkey"
+
+        /**
+         * Check if a desktop's E25519 public key is trusted (TOFU).
+         */
+        fun isDesktopTrusted(context: Context, desktopPubkey: ByteArray): Boolean {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val stored = prefs.getString(KEY_TRUSTED_DESKTOP, null) ?: return false
+            val storedBytes = Base64.decode(stored, Base64.NO_WRAP)
+            return storedBytes.contentEquals(desktopPubkey)
+        }
+
+        /**
+         * Trust a desktop by storing its E25519 public key.
+         */
+        fun trustDesktop(context: Context, desktopPubkey: ByteArray) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString(KEY_TRUSTED_DESKTOP, Base64.encodeToString(desktopPubkey, Base64.NO_WRAP))
+                .apply()
+            Log.i(TAG, "Desktop trusted and persisted")
+        }
+
+        /**
+         * Remove trusted desktop (forget).
+         */
+        fun forgetDesktop(context: Context) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().remove(KEY_TRUSTED_DESKTOP).apply()
+            Log.i(TAG, "Desktop trust removed")
+        }
     }
 }

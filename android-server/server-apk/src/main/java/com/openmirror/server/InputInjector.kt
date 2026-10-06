@@ -16,6 +16,8 @@ object InputInjector {
     private const val TAG = "OpenMirrorInput"
     private var inputManager: Any? = null
     private var injectMethod: java.lang.reflect.Method? = null
+    private var lastTouchX = 540f
+    private var lastTouchY = 1200f
 
     init {
         try {
@@ -57,6 +59,8 @@ object InputInjector {
             )
 
             method.invoke(im, event, 0) // INJECT_INPUT_EVENT_MODE_ASYNC = 0
+            lastTouchX = x
+            lastTouchY = y
             event.recycle()
             Log.d(TAG, "injectTouch: action=$action x=$x y=$y")
         } catch (e: Exception) {
@@ -111,8 +115,8 @@ object InputInjector {
             val now = SystemClock.uptimeMillis()
 
             // Create a scroll event at screen center
-            val x = 540f
-            val y = 1200f
+            val x = lastTouchX
+            val y = lastTouchY
 
             // Set scroll axes using PointerCoords
             val coords = MotionEvent.PointerCoords().apply {

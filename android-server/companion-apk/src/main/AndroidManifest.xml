@@ -24,6 +24,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:theme="@style/Theme.OpenMirror" />
+
         <service
             android:name=".MirrorService"
             android:foregroundServiceType="mediaProjection"
