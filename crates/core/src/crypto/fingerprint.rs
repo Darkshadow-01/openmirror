@@ -1,7 +1,6 @@
 // SHA256 pubkey fingerprint -> 6-word SAS display string.
 
 use crate::crypto::keypair::PublicKey;
-use crate::error::CryptoError;
 use ring::digest;
 
 /// Length of the fingerprint in bytes (SHA-256 = 32 bytes)
@@ -12,44 +11,10 @@ pub const FINGERPRINT_LEN: usize = 32;
 pub struct Fingerprint(pub [u8; FINGERPRINT_LEN]);
 
 impl Fingerprint {
-    /// Create a Fingerprint from a 32-byte array.
-    pub fn from_bytes(bytes: [u8; FINGERPRINT_LEN]) -> Self {
-        Self(bytes)
-    }
-
-    /// Create a Fingerprint from a byte slice.
-    pub fn from_slice(bytes: &[u8]) -> Result<Self, CryptoError> {
-        if bytes.len() != FINGERPRINT_LEN {
-            return Err(CryptoError::InvalidKeyLength);
-        }
-        let mut fp = [0u8; FINGERPRINT_LEN];
-        fp.copy_from_slice(bytes);
-        Ok(Self(fp))
-    }
-
     /// Get the raw bytes of the fingerprint.
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
-
-    /// Convert to a hex string.
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.0)
-    }
-
-    /// Parse from a hex string.
-    pub fn from_hex(s: &str) -> Result<Self, CryptoError> {
-        let bytes = hex::decode(s).map_err(|_| CryptoError::InvalidKeyLength)?;
-        Self::from_slice(&bytes)
-    }
-}
-
-/// Compute the fingerprint of a public key (SHA-256).
-pub fn compute_fingerprint(public_key: &PublicKey) -> Fingerprint {
-    let digest = digest::digest(&digest::SHA256, public_key.as_bytes());
-    let mut fp = [0u8; FINGERPRINT_LEN];
-    fp.copy_from_slice(digest.as_ref());
-    Fingerprint(fp)
 }
 
 /// Compute the combined fingerprint of two public keys (for SAS verification).
@@ -74,6 +39,4 @@ pub fn compute_combined_fingerprint(
 }
 
 /// Convert a fingerprint to a human-readable 6-word SAS string.
-pub fn fingerprint_to_sas_string(fingerprint: &Fingerprint) -> String {
-    crate::crypto::sas::fingerprint_to_sas_string(fingerprint)
-}
+pub use crate::crypto::sas::fingerprint_to_sas_string;

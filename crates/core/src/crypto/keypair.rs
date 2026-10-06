@@ -1,7 +1,6 @@
 // X25519 keypair generation using x25519-dalek.
 
 use crate::error::CryptoError;
-use base64::Engine;
 use rand::rngs::OsRng;
 use x25519_dalek::{PublicKey as DalekPublicKey, StaticSecret};
 use zeroize::Zeroize;
@@ -13,10 +12,6 @@ pub const PRIVATE_KEY_LEN: usize = 32;
 pub struct PublicKey(pub [u8; PUBLIC_KEY_LEN]);
 
 impl PublicKey {
-    pub fn from_bytes(bytes: [u8; PUBLIC_KEY_LEN]) -> Self {
-        Self(bytes)
-    }
-
     pub fn from_slice(bytes: &[u8]) -> Result<Self, CryptoError> {
         if bytes.len() != PUBLIC_KEY_LEN {
             return Err(CryptoError::InvalidKeyLength);
@@ -29,27 +24,12 @@ impl PublicKey {
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
-
-    pub fn to_base64(&self) -> String {
-        base64::engine::general_purpose::STANDARD.encode(self.0)
-    }
-
-    pub fn from_base64(s: &str) -> Result<Self, CryptoError> {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(s)
-            .map_err(|_| CryptoError::InvalidBase64)?;
-        Self::from_slice(&bytes)
-    }
 }
 
 #[derive(Clone)]
 pub struct PrivateKey(pub [u8; PRIVATE_KEY_LEN]);
 
 impl PrivateKey {
-    pub fn from_bytes(bytes: [u8; PRIVATE_KEY_LEN]) -> Self {
-        Self(bytes)
-    }
-
     pub fn from_slice(bytes: &[u8]) -> Result<Self, CryptoError> {
         if bytes.len() != PRIVATE_KEY_LEN {
             return Err(CryptoError::InvalidKeyLength);
@@ -102,6 +82,17 @@ impl Drop for KeyPair {
 impl KeyPair {
     pub fn generate() -> Self {
         let secret = StaticSecret::random_from_rng(OsRng);
+        let public = DalekPublicKey::from(&secret);
+        KeyPair {
+            private: PrivateKey(secret.to_bytes()),
+            public: PublicKey(*public.as_bytes()),
+        }
+    }
+
+    /// Reconstruct a KeyPair from a raw private key bytes.
+    /// Derives the public key via X25519.
+    pub fn from_private_bytes(bytes: [u8; PRIVATE_KEY_LEN]) -> Self {
+        let secret = StaticSecret::from(bytes);
         let public = DalekPublicKey::from(&secret);
         KeyPair {
             private: PrivateKey(secret.to_bytes()),

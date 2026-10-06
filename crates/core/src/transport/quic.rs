@@ -2,27 +2,24 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use quinn::{ClientConfig, Connection, Endpoint, RecvStream, SendStream};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
-use crate::crypto::aead::{decrypt, Ciphertext, Nonce};
 use crate::crypto::fingerprint::{compute_combined_fingerprint, fingerprint_to_sas_string};
-use crate::crypto::kdf::{derive_session_keys, EncryptionKey};
+use crate::crypto::kdf::derive_session_keys;
 use crate::crypto::kex::compute_shared_secret;
-use crate::crypto::keypair::{KeyPair, PublicKey};
+use crate::crypto::keypair::PublicKey;
 use crate::error::{ProtocolError, TransportError};
 use crate::protocol::control::ControlEvent;
-use crate::protocol::frame::{Frame, FramePayload, FrameType};
-use crate::protocol::frame_codec::{encode_frame, FrameDecoder};
+use crate::protocol::frame_codec::FrameDecoder;
 use crate::protocol::replay_guard::ReplayGuard;
+use crate::transport::common::{decrypt_video_frame, PUBKEY_LEN};
+use crate::transport::key_state::KeyState;
 use crate::transport::{BitrateHint, Transport, VideoFrameData};
-
-const CONTROL_STREAM_ID: u32 = 2;
-const VIDEO_STREAM_ID: u32 = 1;
-const PUBKEY_LEN: usize = 32;
 
 /// QUIC-based transport for WiFi mirroring.
 pub struct QuicTransport {
@@ -31,14 +28,14 @@ pub struct QuicTransport {
     video_decoder: Mutex<FrameDecoder>,
     control_send: Mutex<SendStream>,
     heartbeat_send: Mutex<SendStream>,
-    connected: bool,
+    connected: Arc<AtomicBool>,
     #[allow(dead_code)] // used via Arc in PinnedCertVerifier
     server_fingerprint: Arc<std::sync::Mutex<Option<[u8; 32]>>>,
-    #[allow(dead_code)] // ponytail: reserved for future E2E control encryption
-    tx_key: Option<EncryptionKey>,
-    rx_key: Option<EncryptionKey>,
+    key_state: Arc<Mutex<KeyState>>,
+    control_seq: AtomicU64,
     replay_guard: ReplayGuard,
     sas: String,
+    peer_pubkey: [u8; PUBKEY_LEN],
 }
 
 impl QuicTransport {
@@ -87,7 +84,10 @@ impl QuicTransport {
         tracing::info!("[quic] streams opened, starting E2E handshake");
 
         // E2E handshake: exchange X25519 public keys on bi #1
-        let local_kp = KeyPair::generate();
+        let local_kp = crate::crypto::keystore::IdentityStore::new()
+            .map_err(|_| TransportError::Connection("failed to open keychain".into()))?
+            .load_or_generate()
+            .map_err(|_| TransportError::Connection("failed to load identity key".into()))?;
         let local_pub = local_kp.public().as_bytes().to_vec();
 
         // Send: [4B LE len=32][32B pubkey]
@@ -132,11 +132,6 @@ impl QuicTransport {
             compute_shared_secret(local_kp.private(), &remote_pubkey).map_err(TransportError::Crypto)?;
         let (d2s, s2d) = derive_session_keys(&shared).map_err(TransportError::Crypto)?;
 
-        // d2s = desktop-to-server (control: we send, they receive)
-        // s2d = server-to-desktop (video: they send, we receive)
-        let tx_key = d2s;
-        let rx_key = s2d;
-
         // Compute SAS fingerprint
         let local_pubkey = local_kp.public();
         let combined_fp = compute_combined_fingerprint(&local_pubkey, &remote_pubkey);
@@ -149,24 +144,64 @@ impl QuicTransport {
             .await
             .map_err(|e| TransportError::Connection(format!("open heartbeat stream: {e}")))?;
 
-        Ok(Self {
+        let key_state = Arc::new(Mutex::new(
+            KeyState::from_derived(shared, d2s, s2d).map_err(TransportError::Crypto)?,
+        ));
+
+        let transport = Self {
             connection,
             video_recv: Mutex::new(video_recv),
             video_decoder: Mutex::new(FrameDecoder::new()),
             control_send: Mutex::new(control_send),
             heartbeat_send: Mutex::new(heartbeat_send),
-            connected: true,
+            connected: Arc::new(AtomicBool::new(true)),
             server_fingerprint: fingerprint,
-            tx_key: Some(tx_key),
-            rx_key: Some(rx_key),
+            key_state,
+            control_seq: AtomicU64::new(0),
             replay_guard: ReplayGuard::new(),
             sas,
-        })
+            peer_pubkey: peer_pub,
+        };
+
+        // Monitor connection liveness in background
+        let conn = transport.connection.clone();
+        let connected_flag = transport.connected.clone();
+        tokio::spawn(async move {
+            conn.closed().await;
+            connected_flag.store(false, Ordering::Relaxed);
+            tracing::warn!("[quic] connection closed — transport marked disconnected");
+        });
+
+        Ok(transport)
     }
 
     /// Get the SAS fingerprint string from the E2E handshake.
     pub fn sas(&self) -> &str {
         &self.sas
+    }
+
+    async fn send_control_inner(&self, event: &ControlEvent) -> Result<(), TransportError> {
+        let mut send = self.control_send.lock().await;
+        let seq = self.control_seq.fetch_add(1, Ordering::Relaxed);
+        crate::transport::common::send_control_frame(&mut *send, event, &self.key_state, seq).await
+    }
+
+    async fn do_rekey(&self) -> Result<(), TransportError> {
+        let rekey_event = {
+            let mut ks = self.key_state.lock().await;
+            ks.prepare_rekey().map_err(TransportError::Crypto)?
+        };
+        let new_epoch = match &rekey_event {
+            ControlEvent::Rekey(r) => r.new_epoch,
+            _ => unreachable!(),
+        };
+        self.send_control_inner(&rekey_event).await?;
+        self.key_state
+            .lock()
+            .await
+            .install_rekey(new_epoch)
+            .map_err(TransportError::Crypto)?;
+        Ok(())
     }
 }
 
@@ -174,93 +209,54 @@ impl QuicTransport {
 impl Transport for QuicTransport {
     async fn read_video_frame(&mut self) -> Result<VideoFrameData, TransportError> {
         let mut recv = self.video_recv.lock().await;
-        let mut decoder = self.video_decoder.lock().await;
 
         loop {
-            // Try to decode a frame from buffered data
-            if let Some(frame) = decoder
-                .try_decode()
-                .map_err(|e| TransportError::Protocol(ProtocolError::InvalidFrame(e.to_string())))?
             {
-                let seq = frame.seq;
-                let stream_id = frame.stream_id;
-
-                if !self.replay_guard.check(seq, stream_id) {
-                    let last = self.replay_guard.last_seq(stream_id);
-                    return Err(TransportError::Crypto(crate::error::CryptoError::ReplayDetected(
-                        format!("seq {seq} <= last {last} on stream {stream_id}"),
-                    )));
+                let mut decoder = self.video_decoder.lock().await;
+                if let Some(frame) = decoder
+                    .try_decode()
+                    .map_err(|e| TransportError::Protocol(ProtocolError::InvalidFrame(e.to_string())))?
+                {
+                    let (epoch, rx_key) = {
+                        let ks = self.key_state.lock().await;
+                        (ks.epoch, ks.rx_keys.current.clone())
+                    };
+                    return decrypt_video_frame(&frame, &rx_key, epoch, &mut self.replay_guard);
                 }
-
-                let video = match frame.payload {
-                    FramePayload::Video(v) => v,
-                    _ => continue, // skip non-video frames
-                };
-
-                // Decrypt video data with ChaCha20-Poly1305
-                let rx_key = self.rx_key.as_ref().ok_or_else(|| {
-                    TransportError::Connection("encryption key not established".into())
-                })?;
-
-                let ciphertext = Ciphertext {
-                    data: video.data.data,
-                    tag: video.data.tag,
-                };
-                let nonce = Nonce::from_seq_and_stream(seq, VIDEO_STREAM_ID);
-                let decrypted = decrypt(rx_key, &nonce, b"openmirror-video", &ciphertext)
-                    .map_err(TransportError::Crypto)?;
-
-                return Ok((
-                    seq,
-                    video.timestamp_us,
-                    video.width,
-                    video.height,
-                    video.is_keyframe,
-                    decrypted,
-                ));
             }
 
-            // Need more data
             let mut chunk = [0u8; 8192];
-            match recv.read(&mut chunk).await {
-                Ok(Some(n)) => {
+            match tokio::time::timeout(std::time::Duration::from_secs(10), recv.read(&mut chunk)).await {
+                Ok(Ok(Some(n))) => {
+                    let mut decoder = self.video_decoder.lock().await;
                     decoder.feed(&chunk[..n]);
                 }
-                Ok(None) => {
+                Ok(Ok(None)) => {
                     return Err(TransportError::Connection("connection closed".into()));
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     return Err(TransportError::Connection(format!(
                         "read video data: {e}"
                     )));
+                }
+                Err(_) => {
+                    return Err(TransportError::Connection(
+                        "video read timeout (10s)".into(),
+                    ));
                 }
             }
         }
     }
 
     async fn send_control(&self, event: &ControlEvent) -> Result<(), TransportError> {
-        let mut send = self.control_send.lock().await;
-
-        // ponytail: control events sent unencrypted over QUIC.
-        // TLS already provides strong transport encryption.
-        // E2E encryption for control requires FramePayload::EncryptedControl variant
-        // which doesn't exist yet. Add when defense-in-depth is needed.
-        let seq = 0; // Control events don't need sequence numbering over QUIC
-
-        let frame = Frame {
-            frame_type: FrameType::ControlEvent,
-            seq,
-            timestamp_us: 0,
-            stream_id: CONTROL_STREAM_ID,
-            payload: FramePayload::Control(event.clone()),
+        self.send_control_inner(event).await?;
+        let should_rekey = {
+            let ks = self.key_state.lock().await;
+            ks.rekeying
         };
-
-        let wire = encode_frame(&frame)
-            .map_err(|e| TransportError::Protocol(ProtocolError::InvalidFrame(e.to_string())))?;
-
-        send.write_all(&wire)
-            .await
-            .map_err(|e| TransportError::Connection(format!("write control: {e}")))?;
+        if should_rekey {
+            self.do_rekey().await?;
+        }
         Ok(())
     }
 
@@ -275,13 +271,27 @@ impl Transport for QuicTransport {
         Ok(())
     }
 
+    async fn handshake(&mut self) -> Result<(), TransportError> {
+        // QUIC transport performs E2E handshake during connect()
+        Ok(())
+    }
+
+    async fn heartbeat(&mut self) -> Result<(), TransportError> {
+        // No explicit heartbeat required over QUIC (TCP/TLS keepalives handle it)
+        Ok(())
+    }
+
     fn is_connected(&self) -> bool {
-        self.connected
+        self.connected.load(Ordering::Relaxed)
     }
 
     fn disconnect(&mut self) {
-        self.connected = false;
+        self.connected.store(false, Ordering::Relaxed);
         self.connection.close(0u32.into(), b"disconnect");
+    }
+
+    fn peer_pubkey(&self) -> Option<[u8; 32]> {
+        Some(self.peer_pubkey)
     }
 }
 
@@ -301,6 +311,8 @@ fn make_client_endpoint(
             .map_err(|e| TransportError::Connection(format!("tls config: {e}")))?,
     ));
 
+    // Bind to 0.0.0.0 for connection migration (WiFi roaming).
+    // USB tunnel uses ADB port forwarding, so 0.0.0.0 is safe there too.
     let mut endpoint = Endpoint::client("0.0.0.0:0".parse().unwrap())
         .map_err(|e| TransportError::Connection(format!("endpoint: {e}")))?;
     endpoint.set_default_client_config(client_cfg);
@@ -389,7 +401,7 @@ impl rustls::client::danger::ServerCertVerifier for PinnedCertVerifier {
         }
 
         let fingerprint = Self::cert_fingerprint(end_entity);
-        *self.fingerprint_storage.lock().unwrap() = Some(fingerprint);
+        *self.fingerprint_storage.lock().unwrap_or_else(|e| e.into_inner()) = Some(fingerprint);
         let fp_hex = hex::encode(fingerprint);
 
         match &self.pinned_fingerprint {
@@ -423,20 +435,24 @@ impl rustls::client::danger::ServerCertVerifier for PinnedCertVerifier {
 
     fn verify_tls12_signature(
         &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        let alg = &rustls::crypto::ring::default_provider()
+            .signature_verification_algorithms;
+        rustls::crypto::verify_tls12_signature(message, cert, dss, alg)
     }
 
     fn verify_tls13_signature(
         &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        let alg = &rustls::crypto::ring::default_provider()
+            .signature_verification_algorithms;
+        rustls::crypto::verify_tls13_signature(message, cert, dss, alg)
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
@@ -474,6 +490,16 @@ fn save_pinned_cert(server_name: &str, fingerprint: &[u8; 32]) -> Result<(), Str
 
     let content: String = entries.iter().map(|(k, v)| format!("{k} {v}\n")).collect();
     fs::write(&path, content).map_err(|e| e.to_string())?;
+
+    // Restrict permissions: 0600 for file, 0700 for directory
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        if let Some(parent) = path.parent() {
+            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        }
+    }
 
     tracing::info!(
         "[quic] saved pinned cert for {server_name} to {}",

@@ -32,12 +32,15 @@ rustls-pemfile = { workspace = true }
 mdns-sd = { workspace = true }
 sha2 = { workspace = true }
 dirs = { workspace = true }
+keyring = { workspace = true }
 idevice = { version = "0.1.65", features = ["usbmuxd", "pair"] }
+rusqlite = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
 tempfile = "3"
 serde_json = { workspace = true }
+walkdir = "2"
 
 [features]
 default = []

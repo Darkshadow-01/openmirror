@@ -62,3 +62,18 @@ pub enum TransportError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
+
+#[derive(Error, Debug)]
+pub enum StorageError {
+    #[error("database error: {0}")]
+    Db(#[from] rusqlite::Error),
+
+    #[error("migration error: {0}")]
+    Migration(String),
+
+    #[error("not found: {0}")]
+    NotFound(String),
+
+    #[error("invalid data: {0}")]
+    InvalidData(String),
+}

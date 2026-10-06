@@ -1,6 +1,7 @@
 pub mod adb;
-pub mod encrypted_video;
-pub mod lockdownd;
+pub mod common;
+pub mod encrypted_stream;
+pub mod key_state;
 pub mod quic;
 pub mod usbmuxd;
 
@@ -32,9 +33,20 @@ pub trait Transport: Send + Sync {
         Ok(())
     }
 
+    /// Perform the cryptographic handshake.
+    async fn handshake(&mut self) -> Result<(), TransportError>;
+
+    /// Send a heartbeat ping to verify the connection is alive.
+    async fn heartbeat(&mut self) -> Result<(), TransportError>;
+
     /// Check if the transport is still connected.
     fn is_connected(&self) -> bool;
 
     /// Disconnect and clean up.
     fn disconnect(&mut self);
+
+    /// Return the peer's E25519 public key (WiFi only, 32 bytes).
+    fn peer_pubkey(&self) -> Option<[u8; 32]> {
+        None
+    }
 }

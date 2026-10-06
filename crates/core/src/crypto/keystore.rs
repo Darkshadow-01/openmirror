@@ -1,0 +1,57 @@
+// OS keychain integration for desktop identity persistence (TOFU).
+// Stores the X25519 private key in the OS keychain so the desktop
+// has a stable identity across sessions.
+
+use crate::crypto::keypair::KeyPair;
+use crate::error::CryptoError;
+
+/// Service name for keychain entries.
+const SERVICE: &str = "openmirror";
+/// Username for the desktop identity key.
+const IDENTITY_KEY: &str = "desktop-identity";
+
+/// Persistent desktop identity stored in OS keychain.
+pub struct IdentityStore {
+    entry: keyring::Entry,
+}
+
+impl IdentityStore {
+    /// Open (or create) the keychain entry for the desktop identity.
+    pub fn new() -> Result<Self, CryptoError> {
+        let entry =
+            keyring::Entry::new(SERVICE, IDENTITY_KEY).map_err(|_| CryptoError::KeyDerivationFailed)?;
+        Ok(Self { entry })
+    }
+
+    /// Load the persisted identity, or generate a new one and persist it.
+    pub fn load_or_generate(&self) -> Result<KeyPair, CryptoError> {
+        match self.entry.get_password() {
+            Ok(encoded) => {
+                let bytes = base64::Engine::decode(
+                    &base64::engine::general_purpose::STANDARD,
+                    &encoded,
+                )
+                .map_err(|_| CryptoError::KeyDerivationFailed)?;
+                if bytes.len() != 32 {
+                    return Err(CryptoError::KeyDerivationFailed);
+                }
+                let mut key_bytes = [0u8; 32];
+                key_bytes.copy_from_slice(&bytes);
+                Ok(KeyPair::from_private_bytes(key_bytes))
+            }
+            Err(keyring::Error::NoEntry) => {
+                // No existing key — generate and persist
+                let kp = KeyPair::generate();
+                let encoded = base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    kp.private().as_bytes(),
+                );
+                self.entry
+                    .set_password(&encoded)
+                    .map_err(|_| CryptoError::KeyDerivationFailed)?;
+                Ok(kp)
+            }
+            Err(_) => Err(CryptoError::KeyDerivationFailed),
+        }
+    }
+}

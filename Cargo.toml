@@ -33,24 +33,21 @@ bytes = "1.5"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 base64 = "0.22"
 hex = "0.4"
-sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "derive", "migrate"] }
-keyring = "2"
+rusqlite = { version = "0.31", features = ["bundled"] }
 dirs = "5"
+keyring = "3"
 tauri = { version = "2", features = ["tray-icon"] }
-specta = { version = "=2.0.0-rc.25", features = ["derive", "function"] }
-tauri-specta = { version = "=2.0.0-rc.25", features = ["derive", "typescript"] }
-specta-typescript = "0.0.12"
+specta = { version = "=2.0.0-rc.22", features = ["derive", "function"] }
+tauri-specta = { version = "=2.0.0-rc.21", features = ["derive", "typescript"] }
+specta-typescript = "=0.0.9"
 quinn = "0.11"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { version = "=0.23.45", default-features = false, features = ["ring", "std"] }
 rcgen = "0.13"
 rustls-pemfile = "2"
 mdns-sd = "0.11"
 async-trait = "0.1"
 sha2 = "0.10"
 sentry = "0.34"
-tonic = "0.12"
-prost = "0.13"
-tokio-stream = "0.1"
 
 [workspace.lints]
 rust.unsafe_code = "deny"

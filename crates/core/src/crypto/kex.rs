@@ -10,9 +10,6 @@ pub const SHARED_SECRET_LEN: usize = 32;
 pub struct SharedSecret(pub [u8; SHARED_SECRET_LEN]);
 
 impl SharedSecret {
-    pub fn from_bytes(bytes: [u8; SHARED_SECRET_LEN]) -> Self {
-        Self(bytes)
-    }
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }

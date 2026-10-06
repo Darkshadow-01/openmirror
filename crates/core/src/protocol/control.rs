@@ -1,6 +1,5 @@
-// Input event types: Touch, Key, Scroll, Text, Rotate.
+// Input event types: Touch, Key, Scroll, Rotate, Rekey.
 
-use crate::error::CryptoError;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,15 +43,16 @@ pub struct ScrollEvent {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TextEvent {
-    pub text: String,
-    pub timestamp_us: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RotateEvent {
     pub rotation: i32,
     pub timestamp_us: u64,
+}
+
+/// Key rotation event. Sent encrypted under current epoch's key.
+/// Both sides re-derive keys from shared_secret + new_epoch independently.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RekeyEvent {
+    pub new_epoch: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -60,12 +60,6 @@ pub enum ControlEvent {
     Touch(TouchEvent),
     Key(KeyEvent),
     Scroll(ScrollEvent),
-    Text(TextEvent),
     Rotate(RotateEvent),
-}
-
-impl ControlEvent {
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
-        bincode::deserialize(bytes).map_err(|e| CryptoError::Serialization(e.to_string()))
-    }
+    Rekey(RekeyEvent),
 }

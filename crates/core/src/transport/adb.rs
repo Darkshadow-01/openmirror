@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::fmt;
+use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::process::Command;
@@ -15,29 +15,14 @@ pub struct AdbDevice {
     pub state: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum AdbError {
+    #[error("adb connection failed: {0}")]
     Connection(String),
+    #[error("adb protocol error: {0}")]
     Protocol(String),
-    Io(std::io::Error),
-}
-
-impl fmt::Display for AdbError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Connection(msg) => write!(f, "adb connection failed: {msg}"),
-            Self::Protocol(msg) => write!(f, "adb protocol error: {msg}"),
-            Self::Io(e) => write!(f, "adb io error: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for AdbError {}
-
-impl From<std::io::Error> for AdbError {
-    fn from(e: std::io::Error) -> Self {
-        Self::Io(e)
-    }
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
 }
 
 /// Low-level service request: connect to ADB server, send hex-length + payload,
@@ -129,11 +114,16 @@ pub async fn shell(serial: &str, command: &str) -> Result<String, AdbError> {
     conn.send(&format!("host:transport:{serial}")).await?;
     conn.send(&format!("exec:{command}")).await?;
 
+    const MAX_OUTPUT: usize = 1_048_576; // 1MB cap to prevent OOM
     let mut stdout = Vec::new();
     let mut buf = [0u8; 4096];
     loop {
         let n = conn.stream.read(&mut buf).await?;
         if n == 0 {
+            break;
+        }
+        if stdout.len() + n > MAX_OUTPUT {
+            tracing::warn!("[adb] shell output exceeded {MAX_OUTPUT} bytes, truncating");
             break;
         }
         stdout.extend_from_slice(&buf[..n]);
@@ -258,107 +248,6 @@ pub async fn deploy_and_launch(
 // Frontend polls `list_devices` every 500ms (useDeviceDiscovery.ts), which is sufficient for Phase 2/3.
 // Upgrade to platform hotplug when polling latency or CPU usage becomes an issue.
 
-/// Inject a touch event via `adb shell input tap`.
-pub async fn input_tap(serial: &str, x: f32, y: f32) -> Result<(), AdbError> {
-    let out = Command::new("adb")
-        .args([
-            "-s",
-            serial,
-            "shell",
-            "input",
-            "tap",
-            &format!("{}", x as i32),
-            &format!("{}", y as i32),
-        ])
-        .output()
-        .await
-        .map_err(AdbError::Io)?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(AdbError::Protocol(format!("input tap failed: {stderr}")));
-    }
-    Ok(())
-}
-
-/// Inject a key event via `adb shell input keyevent`.
-pub async fn input_keyevent(serial: &str, keycode: u32) -> Result<(), AdbError> {
-    let out = Command::new("adb")
-        .args([
-            "-s",
-            serial,
-            "shell",
-            "input",
-            "keyevent",
-            &keycode.to_string(),
-        ])
-        .output()
-        .await
-        .map_err(AdbError::Io)?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(AdbError::Protocol(format!(
-            "input keyevent failed: {stderr}"
-        )));
-    }
-    Ok(())
-}
-
-/// Inject a swipe (scroll) event via `adb shell input swipe`.
-pub async fn input_swipe(
-    serial: &str,
-    x1: f32,
-    y1: f32,
-    x2: f32,
-    y2: f32,
-    duration_ms: u32,
-) -> Result<(), AdbError> {
-    let out = Command::new("adb")
-        .args([
-            "-s",
-            serial,
-            "shell",
-            "input",
-            "swipe",
-            &format!("{}", x1 as i32),
-            &format!("{}", y1 as i32),
-            &format!("{}", x2 as i32),
-            &format!("{}", y2 as i32),
-            &duration_ms.to_string(),
-        ])
-        .output()
-        .await
-        .map_err(AdbError::Io)?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(AdbError::Protocol(format!("input swipe failed: {stderr}")));
-    }
-    Ok(())
-}
-
-/// Set device rotation via `adb shell settings put system user_rotation`.
-/// rotation: 0 = portrait, 1 = landscape, 2 = reverse portrait, 3 = reverse landscape
-pub async fn set_rotation(serial: &str, rotation: i32) -> Result<(), AdbError> {
-    let out = Command::new("adb")
-        .args([
-            "-s",
-            serial,
-            "shell",
-            "settings",
-            "put",
-            "system",
-            "user_rotation",
-            &rotation.to_string(),
-        ])
-        .output()
-        .await
-        .map_err(AdbError::Io)?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(AdbError::Protocol(format!("set rotation failed: {stderr}")));
-    }
-    Ok(())
-}
-
 /// Capture a screenshot from the device via `adb shell screencap`.
 /// Returns the PNG bytes of the screenshot.
 pub async fn screenshot(serial: &str) -> Result<Vec<u8>, AdbError> {
@@ -422,7 +311,8 @@ fn parse_dimensions(s: &str) -> Option<(u32, u32)> {
 // ponytail: raw H.264 reader migrated from raw_video.rs. Uses Frame codec (bincode)
 // to match Android SocketServer's wire format.
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
+#[error("raw adb: {0}")]
 pub struct RawAdbError(pub String);
 
 impl From<std::io::Error> for RawAdbError {
@@ -430,14 +320,6 @@ impl From<std::io::Error> for RawAdbError {
         Self(e.to_string())
     }
 }
-
-impl std::fmt::Display for RawAdbError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "raw adb: {}", self.0)
-    }
-}
-
-impl std::error::Error for RawAdbError {}
 
 /// Streaming reader for Android frames over ADB-forwarded TCP.
 /// Uses Frame codec (bincode) to match Android SocketServer.

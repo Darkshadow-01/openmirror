@@ -5,7 +5,7 @@ use openmirror_core::crypto::aead::{encrypt, Nonce, TAG_LEN};
 use openmirror_core::crypto::fingerprint::compute_combined_fingerprint;
 use openmirror_core::crypto::kdf::derive_session_keys;
 use openmirror_core::crypto::kex::compute_shared_secret;
-use openmirror_core::crypto::keypair::{KeyPair, PrivateKey, PublicKey};
+use openmirror_core::crypto::keypair::KeyPair;
 use openmirror_core::crypto::sas::fingerprint_to_sas_string;
 use serde::{Deserialize, Serialize};
 
@@ -34,14 +34,7 @@ struct CryptoVector {
 }
 
 fn make_deterministic_keypair(seed: &[u8; 32]) -> KeyPair {
-    let private = PrivateKey::from_bytes(*seed);
-    let public = PublicKey::from_bytes(
-        x25519_dalek::PublicKey::from(
-            &x25519_dalek::StaticSecret::from(*seed),
-        )
-        .to_bytes(),
-    );
-    KeyPair { private, public }
+    KeyPair::from_private_bytes(*seed)
 }
 
 #[test]
@@ -79,14 +72,14 @@ fn generate_vectors() {
 
     let vector = CryptoVector {
         alice_private_hex: hex::encode(alice_seed),
-        alice_public_base64: alice.public().to_base64(),
+        alice_public_base64: base64::engine::general_purpose::STANDARD.encode(alice.public().as_bytes()),
         bob_private_hex: hex::encode(bob_seed),
-        bob_public_base64: bob.public().to_base64(),
+        bob_public_base64: base64::engine::general_purpose::STANDARD.encode(bob.public().as_bytes()),
         shared_secret_base64: base64::engine::general_purpose::STANDARD
             .encode(shared.as_bytes()),
         d2s_key_base64: base64::engine::general_purpose::STANDARD.encode(d2s.as_bytes()),
         s2d_key_base64: base64::engine::general_purpose::STANDARD.encode(s2d.as_bytes()),
-        combined_fingerprint_hex: combined_fp.to_hex(),
+        combined_fingerprint_hex: hex::encode(combined_fp.as_bytes()),
         sas_words,
         android_sas_hex,
         aead_encrypt: AeadVector {
@@ -123,12 +116,12 @@ fn verify_vectors() {
     let bob = make_deterministic_keypair(&bob_seed);
 
     assert_eq!(
-        alice.public().to_base64(),
+        base64::engine::general_purpose::STANDARD.encode(alice.public().as_bytes()),
         vector.alice_public_base64,
         "alice public key mismatch"
     );
     assert_eq!(
-        bob.public().to_base64(),
+        base64::engine::general_purpose::STANDARD.encode(bob.public().as_bytes()),
         vector.bob_public_base64,
         "bob public key mismatch"
     );
@@ -153,7 +146,7 @@ fn verify_vectors() {
     );
 
     let combined_fp = compute_combined_fingerprint(&alice.public(), &bob.public());
-    assert_eq!(combined_fp.to_hex(), vector.combined_fingerprint_hex, "fingerprint mismatch");
+    assert_eq!(hex::encode(combined_fp.as_bytes()), vector.combined_fingerprint_hex, "fingerprint mismatch");
 
     let sas = fingerprint_to_sas_string(&combined_fp);
     assert_eq!(sas, vector.sas_words, "SAS words mismatch");
