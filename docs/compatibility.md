@@ -32,9 +32,9 @@
 ## Known Issues
 
 ### Universal
-- Touch injection uses ADB `input` command (~50-100ms latency)
-- INJECT_EVENTS permission requires system signature (not available on stock devices)
-- Scroll injection is approximate (swipe-based)
+- Mirror-view control is injected on-device via `InputManager.injectInputEvent()`; the CLI (`openmirror input`) still runs the on-device `input` command over ADB (~50-100ms latency)
+- Input injection requires `INJECT_EVENTS`; failed injections are dropped; logged when the injector is unavailable or throws (logcat tag `OpenMirrorInput`)
+- Scroll is an `ACTION_SCROLL` axis event injected at the device's last touch position
 
 ### Samsung
 - No known issues
@@ -44,6 +44,13 @@
 
 ### OnePlus
 - Not yet tested
+
+## Mirror View Display Notes (D7 validation)
+
+- **DPR (Chromium/Linux verified):** 100 / 125 / 150 / 200% — canvas backing matches CSS×DPR exactly, no canvas↔bezel seams; touch payloads are CSS-based (DPR-independent).
+- **Rounded-corner hit-testing:** the frame's `border-radius` clips pointer events at the outermost corner pixels (they are not device screen) — taps land ~16px inset from a corner; exact-corner math is covered by Rust unit tests (`test_map_touch_corners_and_center`).
+- **Toolbar overlap:** the auto-hide session toolbar spans the frame's top ~32px while visible; taps there reach the toolbar until it hides (3s inactivity).
+- **Not yet verified:** macOS/Windows display paths (CI builds and unit-tests all 3 OSes via `.github/workflows/build.yml`, but no GUI/display automation runs off Linux) and physical-device input (`getevent`) — manual evidence gaps.
 
 ## Testing Your Device
 

@@ -1,5 +1,52 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Device-frame presentation (F4.9): true-aspect device screen inside a rounded bezel (radius 24–48px clamped, 5px shadow ring) centered over a theme backdrop — macOS iPhone Mirroring style
+- Session scale modes: Fit (default) / Native / Integer — toolbar-cyclable, persisted via `defaultScaleMode` (F4.4)
+- iOS read-only banner anchored to the device frame ("iPhone screen — view only | Control requires companion setup →")
+- Pre-first-frame placeholder at the device's last-known aspect (no layout jump when frame 1 arrives)
+
+### Changed
+- Touch mapping: canvas-relative proportional contract — bezel/backdrop/viewport/DPR never enter the transform (pixel-exact in every scale mode, NaN/Inf guarded)
+- Rotation and scale-mode changes animate over 150ms (instant under reduced-motion)
+- Connection/SAS overlays anchor to the device frame instead of the viewport
+
+### Fixed
+- `take_screenshot` always failed ("encoder timebase is not set") — time base set before PNG encode
+- SecurityPanel "I've verified this code" button invisible in light theme (undefined `--color-primary` → `--color-brand`)
+
+## 0.3.0 (2026-09-20)
+
+### Added
+- TOFU trust model: peer identity persistence (desktop: ~/.openmirror/trusted_peers, companion: SharedPreferences)
+- Auto-verify SAS on reconnect for trusted peers (Apple-style, no QR required)
+- Companion settings screen: nickname, resolution preference (Auto/720p/1080p/1440p), bitrate cap (1-20 Mbps)
+- Companion settings: trust management (view/remove trusted desktop)
+- Connection migration: QUIC endpoint binds 0.0.0.0 for WiFi roaming
+- mDNS nickname TXT record (companion settings → network advertisement)
+- TLS handshake signature verification (was: assertion-only)
+- Tauri CSP: Content Security Policy set in tauri.conf.json
+
+### Changed
+- Companion notification: dynamic status text, Stop action button
+- Companion onConnected callback: includes trusted boolean
+- Desktop SecurityPanel: listens for session:auto-trusted event
+- SessionState: tracks current_serial + peer_pubkey for trust persistence
+
+### Fixed
+- BouncyCastle encrypt/decrypt: returns null on failure (was: exception propagation)
+- Mutex lock: .lock().unwrap() → .lock().unwrap_or_else(|e| e.into_inner()) across 27 call sites
+- QUIC video read timeout: 10s deadline prevents hanging on stalled streams
+- GPU converter race condition: atomic flag guards shader compilation
+- FrameQueue: watch channel replaces Notify for reliable wakeup
+
+### Security
+- Trusted peer file permissions: 0600 (file), 0700 (directory)
+- rustls pinned to =0.23.45 (was 0.23.41, RUSTSEC-2026-0285)
+- known_hosts file: SHA-256 cert fingerprint persistence with 0600 perms
+
 ## 1.0.0 (2026-07-09)
 
 ### Added

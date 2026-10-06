@@ -1,55 +1,128 @@
-2.1 Frontend Stack
+# TRD — OpenMirror
 
-Desktop App: Tauri 2.x
+Technical Requirements Document for OpenMirror, an open-source end-to-end encrypted screen mirroring tool (Rust workspace, Tauri desktop app, Android Kotlin server, iOS Swift companion).
 
-The desktop application shell uses Tauri 2.x with a React 18 + TypeScript frontend. The critical architectural choice: video rendering happens in native Rust code (wgpu), not in the WebView. The WebView handles only UI chrome — device list, settings, connection status overlays.
+## 2.1 Frontend Stack
 
-LayerTechnologyVersionPurposeApp shellTauri2.xCross-platform native window, IPC, system trayUI frameworkReact18.xComponent model, state managementLanguageTypeScript5.xType safety, contributor productivityBuild toolVite5.xFast HMR, small bundleState managementZustand4.xLightweight, no Redux boilerplateUI primitivesRadix UI1.xAccessible, unstyled component primitivesStylingTailwind CSS3.xUtility-first, dark mode via dark: prefixIconsLucide React—Consistent icon setType-safe IPCtauri-specta2.xAuto-generates TypeScript bindings from RustForm handlingReact Hook Form7.xPerformant forms for settings panelsToasts/alertsSonner—Non-blocking notification toasts
+### Desktop App: Tauri 2.x
 
-Desktop Video Rendering (Native Rust)
+The desktop application shell uses Tauri 2.x with a React 18 + TypeScript frontend. The critical architectural choice: frame conversion runs in native Rust code (wgpu), not in the WebView — the WebView draws the already-converted RGBA frame to a `<canvas>` and handles UI chrome — device list, settings, connection status overlays.
 
-Video frames are decoded and rendered entirely in native Rust using wgpu. The decoded YUV/NV12 texture is uploaded to the GPU and rendered via a custom WGSL shader performing YUV→RGB color space conversion. The native render surface is embedded as a child window inside the Tauri window.
+| Layer | Technology | Version | Purpose |
+|-------|------------|---------|---------|
+| App shell | Tauri | 2.x | Cross-platform native window, IPC, system tray |
+| UI framework | React | 18.x | Component model, state management |
+| Language | TypeScript | 5.x | Type safety, contributor productivity |
+| Build tool | Vite | 5.x | Fast HMR, small bundle |
+| State management | Zustand | 4.x | Lightweight, no Redux boilerplate |
+| UI primitives | Radix UI | 1.x | Accessible, unstyled component primitives |
+| Styling | Tailwind CSS | 3.x | Utility-first, dark mode via dark: prefix |
+| Icons | Lucide React | — | Consistent icon set |
+| Type-safe IPC | tauri-specta | 2.x | Auto-generates TypeScript bindings from Rust |
+| Form handling | React Hook Form | 7.x | Performant forms for settings panels |
+| Toasts/alerts | Sonner | — | Non-blocking notification toasts |
 
-2.2 Backend Stack
+### Desktop Video Rendering (Native Rust)
 
-Core Engine (Rust)
+Video frames are decoded and GPU-converted in native Rust: FFmpeg decode → NV12 → wgpu compute shader (YUV→RGB) → RGBA → Tauri event → `<canvas>` in the WebView. The WebView draws the frame with Canvas2D.
+
+> **Constraint:** Do **not** add `wgpu::Surface::new()` on the Tauri window (see comment in `crates/desktop/src/render/mod.rs`). All presentation compositing happens in the WebView layer.
+
+### Mirror Presentation (Device-Frame Layout)
+
+The mirror view presents the device like macOS iPhone Mirroring (reference: iPhone displayed inside a device bezel, floating centered on the theme backdrop — dark slate `#0f172a` in dark theme, white `#ffffff` in light):
+
+| Aspect | Specification |
+|---|---|
+| Aspect ratio | True device ratio from frame dimensions (`frame_w × frame_h`); never stretched or cropped |
+| Device frame | Rounded-corner bezel: radius = `clamp(24px, 0.1 × rendered short edge, 48px)`; 5px black bezel ring drawn as a layout-neutral `box-shadow` (never a border — a border would shift the fit aspect), subtle per-theme outer shadow |
+| Placement | Device rect centered in the viewport; backdrop fills remaining area from the `--mirror-backdrop` token (light `#ffffff`, dark `#0f172a`) — solid theme background, not black |
+| Scaling modes | Fit (default), Native 1:1, Integer 2x — matches existing `defaultScaleMode: fit \| native \| integer` setting |
+| Rendering cost | Pure CSS/Canvas compositing around the canvas element; no per-frame cost, no extra GPU passes |
+| Input mapping | Canvas ≡ device rect: the canvas element's CSS box IS the device rect, so `map_touch_coords` (`controls/input.rs`) is the single source of truth — pure proportional `dev = (coord / canvas_css) × frame_size`, clamped, in CSS px. Bezel, backdrop, viewport, and DPR never enter the transform; corners+center and NaN/Inf behavior are unit-tested |
+| Screenshots/recordings | Capture the device rect only (F4.10), excluding backdrop and bezel |
+
+Coordinate conversion lives in one place: `map_touch_coords` (`crates/desktop/src/controls/input.rs`) maps canvas-relative CSS pixels to device pixels — the touch contract's single source of truth. `compute_render_rect` (`crates/desktop/src/render/mod.rs`) is kept as the unit-tested fit-formula reference (CSS reproduces it; no in-crate caller since D1) and is no longer in the touch path. The WebView owns only the CSS fit LAYOUT (presentation: container-query fit, scale modes) and forwards raw canvas-relative coordinates — it must not duplicate coordinate math.
+
+## 2.2 Backend Stack
+
+### Core Engine (Rust)
 
 The heart of OpenMirror. All performance-critical code lives here.
 
-ComponentCrate / LibraryPurposeAsync runtimetokio 1.xAsync I/O, task schedulingQUIC transportquinn 0.11+WiFi/WAN transport with TLS 1.3TLSrustls 0.23+Pure Rust TLS, no OpenSSL dependencyCryptographyring 0.17X25519, HKDF, ChaCha20-Poly1305mDNS discoverymdns-sdPure Rust mDNS/DNS-SDVideo decodeffmpeg-next 7.xFFI to FFmpeg for hwaccel decodeGPU renderingwgpu 22.xVulkan/Metal/D3D12 abstractiongRPC APItonic 0.12gRPC server for CLI/automationHTTP APIaxum 0.7REST API for settings, relay serverSerializationserde + bincodeConfig: JSON; wire protocol: bincodeLocal databasesqlx + SQLitePersistent device registry, session logsLoggingtracing + tracing-subscriberStructured, async-aware loggingError handlinganyhow + thiserrorClean error propagationConfigconfig crateLayered config: defaults, file, env varsADB clientCustom Rust implADB host protocol over TCPlibimobiledevicelibimobiledevice-sys (FFI)iOS USB tunneling
+| Component | Crate / Library | Purpose |
+|-----------|-----------------|---------|
+| Async runtime | tokio 1.x | Async I/O, task scheduling |
+| QUIC transport | quinn 0.11+ | WiFi/WAN transport with TLS 1.3 |
+| TLS | rustls 0.23+ | Pure Rust TLS, no OpenSSL dependency |
+| Cryptography | ring 0.17 | X25519, HKDF, ChaCha20-Poly1305 |
+| mDNS discovery | mdns-sd | Pure Rust mDNS/DNS-SD |
+| Video decode | ffmpeg-next 7.x | FFI to FFmpeg for hwaccel decode |
+| GPU rendering | wgpu 22.x | Vulkan/Metal/D3D12 abstraction |
+| gRPC API | tonic 0.12 | gRPC server for CLI/automation |
+| HTTP API | axum 0.7 | REST API for settings, relay server |
+| Serialization | serde + bincode | Config: JSON; wire protocol: bincode |
+| Local database | sqlx + SQLite | Persistent device registry, session logs |
+| Logging | tracing + tracing-subscriber | Structured, async-aware logging |
+| Error handling | anyhow + thiserror | Clean error propagation |
+| Config | config crate | Layered config: defaults, file, env vars |
+| ADB client | Custom Rust impl | ADB host protocol over TCP |
+| libimobiledevice | libimobiledevice-sys (FFI) | iOS USB tunneling |
 
-Relay Server (Rust, AGPL-3.0)
+### Relay Server (Rust, AGPL-3.0)
 
 Stateless QUIC relay for WAN sessions. Runs as a single binary, Docker-deployable.
 
-ComponentTechnologyPurposeServer frameworkaxum 0.7HTTP signaling endpointsQUIC relayquinnPeer relay, all traffic ciphertextAuthJWT + Ed25519Subscription token verificationDatabasePostgreSQL (via sqlx)Relay token management, usage meteringObservabilitytracing → opentelemetryMetrics + traces export
+| Component | Technology | Purpose |
+|-----------|------------|---------|
+| Server framework | axum 0.7 | HTTP signaling endpoints |
+| QUIC relay | quinn | Peer relay, all traffic ciphertext |
+| Auth | JWT + Ed25519 | Subscription token verification |
+| Database | PostgreSQL (via sqlx) | Relay token management, usage metering |
+| Observability | tracing → opentelemetry | Metrics + traces export |
 
-Android Server APK (Kotlin)
+### Android Server APK (Kotlin)
 
 Server-side process started by ADB. No Play Store installation required for USB mode.
 
-ComponentTechnologyPurposeLanguageKotlin 1.9+JVM target for app_processScreen captureMediaProjection APIAndroid 5.0+ (API 21+)EncodingMediaCodec H.264/H.265Hardware-acceleratedInput injectionInputManager (reflection)Tap, keyboard, scroll injectionTransport (USB)Java NIO socketsADB socket tunnelTransport (WiFi)tech.kwik:kwik 0.11QUIC server for WiFi mirroringCryptoBouncyCastleX25519, ChaCha20-Poly1305 for E2E encryptionBuildGradle + Kotlin DSLSeparate build for server vs companion
+| Component | Technology | Purpose |
+|-----------|------------|---------|
+| Language | Kotlin 1.9+ | JVM target for app_process |
+| Screen capture | MediaProjection API | Android 5.0+ (API 21+) |
+| Encoding | MediaCodec H.264/H.265 | Hardware-accelerated |
+| Input injection | InputManager (reflection) | Tap, keyboard, scroll injection |
+| Transport (USB) | Java NIO sockets | ADB socket tunnel |
+| Transport (WiFi) | tech.kwik:kwik 0.11 | QUIC server for WiFi mirroring |
+| Crypto | BouncyCastle | X25519, ChaCha20-Poly1305 for E2E encryption |
+| Build | Gradle + Kotlin DSL | Separate build for server vs companion |
 
-iOS Companion App (Swift)
+### iOS Companion App (Swift)
 
 App Store distributable. Contains main app + Broadcast Extension.
 
-ComponentTechnologyPurposeLanguageSwift 5.9+Modern iOS developmentScreen captureReplayKit (RPBroadcastUploadExtension)User-initiated screen broadcastEncodingVideoToolbox (VTCompressionSession)H.264 hardware encodeNetworkingNetwork.framework (NWConnection)QUIC and TCP connections (iOS 15+)DiscoveryNetService (Bonjour)mDNS advertisementIPC (ext ↔ app)Darwin socket / App Group containerFrame relay from extension to main appUSB tunnelTransparent via usbmuxd (desktop side)No iOS-side changes needed
+| Component | Technology | Purpose |
+|-----------|------------|---------|
+| Language | Swift 5.9+ | Modern iOS development |
+| Screen capture | ReplayKit (RPBroadcastUploadExtension) | User-initiated screen broadcast |
+| Encoding | VideoToolbox (VTCompressionSession) | H.264 hardware encode |
+| Networking | Network.framework (NWConnection) | QUIC and TCP connections (iOS 15+) |
+| Discovery | NetService (Bonjour) | mDNS advertisement |
+| IPC (ext ↔ app) | Darwin socket / App Group container | Frame relay from extension to main app |
+| USB tunnel | Transparent via usbmuxd (desktop side) | No iOS-side changes needed |
 
-2.3 System Overview
+## 2.3 System Overview
 
 OpenMirror System Components:
 
+```text
 1. openmirror-core          (Rust library crate — shared logic)
-   ├── transport/            USB adapters, QUIC, relay
+   ├── transport/            USB adapters, QUIC, relay (planned)
    ├── crypto/               Key exchange, AEAD, replay protection
    ├── protocol/             Frame framing, wire format, control events
-   ├── video/                Decode pipeline, hardware accel
    └── discovery/            mDNS, USB device enumeration
 
 2. openmirror-desktop       (Tauri app crate)
-   ├── src-tauri/            Rust Tauri backend (calls core)
-   └── src/                  React frontend (UI only)
+   └── src/                  Rust Tauri backend (calls core) + React frontend (UI only)
 
 3. openmirror-cli            (Rust binary crate)
    └── Wraps core via gRPC self-call or direct library
@@ -62,12 +135,13 @@ OpenMirror System Components:
    ├── OpenMirrorApp/        Main app (SwiftUI)
    └── BroadcastExtension/   RPBroadcastUploadExtension
 
-6. relay-server/             (Rust binary, AGPL-3.0)
+6. relay-server/             (Rust binary, AGPL-3.0) — planned, not yet implemented
    └── QUIC relay + HTTP signaling
+```
 
-2.4 Database Choices
+## 2.4 Database Choices
 
-Local Database: SQLite (via sqlx)
+### Local Database: SQLite (via sqlx)
 
 Every desktop installation has a local SQLite database. No sync. No cloud.
 
@@ -75,53 +149,45 @@ Location: $XDG_DATA_HOME/openmirror/openmirror.db (Linux), ~/Library/Application
 
 Schema: See Part 5 for full schema DDL.
 
-Relay Server Database: PostgreSQL
+### Relay Server Database: PostgreSQL
 
 The optional relay server uses PostgreSQL for relay token management and usage metering. Not required for core product operation.
 
-Embedded State (Non-DB)
+### Embedded State (Non-DB)
 
 In-memory session state (active sessions, key material) is never persisted to disk. Key material lives only for the duration of the session in process memory.
 
-2.5 Deployment Model
+## 2.5 Deployment Model
 
-Desktop App
+### Desktop App
 
 Distributed as platform-native installers built by Tauri bundler:
 
+- macOS: .dmg (notarized, signed with Developer ID)
+- Windows: .msi installer (signed with EV certificate for SmartScreen)
+- Linux: .AppImage (universal), .deb (Debian/Ubuntu), .rpm (Fedora/RHEL)
+- Additional channels: winget, homebrew, Arch AUR, Flatpak (future)
 
-macOS: .dmg (notarized, signed with Developer ID)
-Windows: .msi installer (signed with EV certificate for SmartScreen)
-Linux: .AppImage (universal), .deb (Debian/Ubuntu), .rpm (Fedora/RHEL)
-Additional channels: winget, homebrew, Arch AUR, Flatpak (future)
+### Android Server APK
 
+- openmirror-server.apk: Distributed via GitHub Releases, pushed via ADB automatically.
+- openmirror-companion.apk: Google Play Store (requires user MediaProjection grant).
 
-Android Server APK
+### iOS Companion App
 
+- Primary: Apple App Store (requires active developer account)
+- Backup: AltStore (for extended functionality / broader entitlements)
 
-openmirror-server.apk: Distributed via GitHub Releases, pushed via ADB automatically.
-openmirror-companion.apk: Google Play Store (requires user MediaProjection grant).
+### Relay Server
 
+- Docker image: ghcr.io/openmirror/relay:latest
+- Helm chart for Kubernetes deployment
+- Documented single-binary deployment for self-hosters
+- OpenMirror Cloud: managed relay nodes (Year 2 commercial offering)
 
-iOS Companion App
+## 2.6 Architecture Flow
 
-
-Primary: Apple App Store (requires active developer account)
-Backup: AltStore (for extended functionality / broader entitlements)
-
-
-Relay Server
-
-
-Docker image: ghcr.io/openmirror/relay:latest
-Helm chart for Kubernetes deployment
-Documented single-binary deployment for self-hosters
-OpenMirror Cloud: managed relay nodes (Year 2 commercial offering)
-
-
-2.6 Architecture Flow
-
-Android USB Session Flow
+### Android USB Session Flow
 
 1. Desktop detects USB device via ADB host protocol
 2. Desktop checks if openmirror-server.apk is installed and version matches
@@ -129,17 +195,17 @@ Android USB Session Flow
 4. Desktop calls: adb forward tcp:7100 localabstract:openmirror
 5. Desktop opens TCP connection to localhost:7100
 6. Handshake:
-   a. Desktop sends: {version, desktop_pubkey (X25519), caps}
-   b. Server sends: {version, device_pubkey (X25519), device_info, accepted_caps}
-   c. Both compute shared secret: ECDH(priv, peer_pub)
-   d. Both derive session keys: HKDF-SHA256(shared_secret, "openmirror-v1-enc")
+   1. Desktop sends: {version, desktop_pubkey (X25519), caps}
+   2. Server sends: {version, device_pubkey (X25519), device_info, accepted_caps}
+   3. Both compute shared secret: ECDH(priv, peer_pub)
+   4. Both derive session keys: HKDF-SHA256(shared_secret, "openmirror-v1-enc")
 7. Server starts MediaProjection capture → MediaCodec H.264 encode
 8. Frames encrypted (ChaCha20-Poly1305) and written to socket
 9. Desktop reads encrypted frames → decrypt → FFmpeg decode → wgpu render
 10. Desktop sends control events (encrypted) on same socket (multiplexed by frame type)
 11. Server receives control events → InputManager.injectInputEvent()
 
-Android WiFi Session Flow
+### Android WiFi Session Flow
 
 1. Android companion app starts foreground service (MediaProjection granted)
 2. App advertises: _openmirror._tcp.local TXT {version, pubkey_fp, caps=android-rw}
@@ -150,7 +216,7 @@ Android WiFi Session Flow
 7. QUIC stream 1: control events (unidirectional, desktop→device)
 8. QUIC stream 2: heartbeat + REMB feedback (bidirectional)
 
-iOS USB Session Flow
+### iOS USB Session Flow
 
 1. Desktop detects iOS device via usbmuxd (libimobiledevice)
 2. Desktop initiates usbmuxd trust pairing (first connection, requires user tap "Trust")
@@ -164,87 +230,107 @@ iOS USB Session Flow
 10. Frames flow: iOS main app → TCP → iproxy → desktop → decrypt → render
 11. No control events sent to iOS (read-only in Year 1)
 
-2.7 Auth & Security Model
+## 2.7 Auth & Security Model
 
-Device Pairing (Core Auth)
+### Device Pairing (Core Auth)
 
 OpenMirror uses TOFU (Trust On First Use) with optional SAS verification:
 
+- First USB connection: standard ADB trust dialog (Android) or iOS "Trust This Computer" dialog.
+- First WiFi connection: E2E handshake completes → SAS shown on both sides → user confirms "Trust this device" on desktop → peer identity persisted. No QR code required (Apple-style TOFU).
+- Subsequent WiFi connections: peer identity auto-verified from trusted_peers store → SAS auto-verified → no prompt.
+- SAS verification: 6-word SAS (derived from SHA256(desktop_pubkey || device_pubkey)) shown in both desktop and device UI. User visually confirms match to detect MITM on first connection.
 
-First USB connection: standard ADB trust dialog (Android) or iOS "Trust This Computer" dialog.
-First WiFi pairing: QR code displayed on desktop; iOS/Android companion app scans and completes handshake.
-SAS verification: optional 6-word SAS (derived from SHA256(desktop_pubkey || device_pubkey)) shown in both desktop and device UI. User visually confirms match to detect MITM.
+Trust persistence:
 
+- Desktop: ~/.openmirror/trusted_peers (SSH-style, hex-encoded E25519 pubkeys, 0600 perms)
+- Companion: SharedPreferences (Android Keystore-backed, single trusted desktop)
+- iOS Year 1: read-only, no trust persistence needed
 
-Session Key Material
+### Session Key Material
 
+```text
 ECDH shared secret:    SS = X25519(desktop_priv, device_pub)
 Encryption key (D→device): Kenc_d2s = HKDF-SHA256(SS, "openmirror-v1-d2s-enc", 32 bytes)
 Encryption key (device→D): Kenc_s2d = HKDF-SHA256(SS, "openmirror-v1-s2d-enc", 32 bytes)
 Nonce:                 Per-frame sequence number (12 bytes, monotonically increasing)
 Frame AAD:             frame_type || seq_number || timestamp (associated data, not encrypted)
+```
 
-Relay Authentication (WAN Mode, Year 2)
+### Relay Authentication (WAN Mode, Year 2)
 
 Users authenticate to OpenMirror Cloud with email + password (bcrypt, Argon2id for hashing). A JWT (Ed25519-signed, 24h TTL) is issued. The relay verifies this token before allowing relay registration. E2E encryption is unaffected — the relay sees only encrypted ciphertext.
 
-Security Controls
+### Security Controls
 
-ControlImplementationNo plaintext transportAEAD enforced in core; bypass = compile errorReplay protectionMonotonic sequence counter; reject duplicates or out-of-orderKey fingerprintSHA256(pubkey_aRate limitingRelay server: 10 connection attempts/min per IPInput sanitizationControl events validated against screen bounds before injectionADB APK integrityAPK signed with well-known key; SHA256 checksum verified on deploySecure memoryKey material zeroed on session end using zeroize crateAudit logAll session events written to local SQLite; relay events to PostgreSQL
+| Control | Implementation |
+|---------|----------------|
+| No plaintext transport | AEAD enforced in core; bypass = compile error |
+| Replay protection | Monotonic sequence counter; reject duplicates or out-of-order |
+| Key fingerprint | SHA256(pubkey_a |
+| Rate limiting | Relay server: 10 connection attempts/min per IP |
+| Input sanitization | Control events validated against screen bounds before injection |
+| ADB APK integrity | APK signed with well-known key; SHA256 checksum verified on deploy |
+| Secure memory | Key material zeroed on session end using zeroize crate |
+| Audit log | All session events written to local SQLite; relay events to PostgreSQL |
 
-2.8 AI Integrations & APIs
+> **Note:** The "Key fingerprint" Implementation cell is truncated in the source document (it ends mid-expression at `SHA256(pubkey_a`). It is reproduced verbatim; do not treat it as complete.
 
-Year 1: None required
+## 2.8 AI Integrations & APIs
+
+### Year 1: None required
 
 OpenMirror's Year 1 scope doesn't require AI integration. Including AI infrastructure adds complexity and dependency risk incompatible with a 1-year build.
 
-Year 2 Candidates (document, don't implement)
+### Year 2 Candidates (document, don't implement)
 
-Use CaseAPI / ApproachBenefitDevice compatibility diagnosticsLocal LLM (Ollama / llama.cpp)Analyze crash logs, suggest fix stepsTest script generationGPT-4o APINatural language → openmirror CLI commandsAnomaly detection in sessionsEmbedded anomaly detection modelFlag unusual device behavior patternsSmart bitrate predictionRegression modelPredict optimal bitrate from network telemetry
+| Use Case | API / Approach | Benefit |
+|----------|----------------|---------|
+| Device compatibility diagnostics | Local LLM (Ollama / llama.cpp) | Analyze crash logs, suggest fix steps |
+| Test script generation | GPT-4o API | Natural language → openmirror CLI commands |
+| Anomaly detection in sessions | Embedded anomaly detection model | Flag unusual device behavior patterns |
+| Smart bitrate prediction | Regression model | Predict optimal bitrate from network telemetry |
 
-2.9 Engineering Rules
+## 2.9 Engineering Rules
 
-Scalable
+### Scalable
 
+- Rust's async/await with tokio: handles thousands of concurrent I/O operations per session efficiently.
+- Stateless relay server: horizontally scalable; session state is fully in the client.
+- SQLite for local data: zero database server overhead; all data local.
+- Adaptive bitrate: system scales gracefully under network constraints.
 
-Rust's async/await with tokio: handles thousands of concurrent I/O operations per session efficiently.
-Stateless relay server: horizontally scalable; session state is fully in the client.
-SQLite for local data: zero database server overhead; all data local.
-Adaptive bitrate: system scales gracefully under network constraints.
-
-
-Modular
+### Modular
 
 Cargo workspace structure:
+
+```text
 openmirror/
 ├── Cargo.toml          (workspace root)
 ├── crates/
 │   ├── core/           (no binary deps, pure library)
 │   ├── desktop/        (Tauri app, depends on core)
-│   ├── cli/            (binary, depends on core)
-│   └── relay/          (binary, depends on core)
+│   └── cli/            (binary, depends on core)
 ├── android-server/     (Kotlin, separate build)
 └── ios-app/            (Xcode project, separate build)
+```
 
+- New device adapter = new impl of DeviceAdapter trait. Zero changes to core.
+- New transport = new impl of Transport trait. Existing code unaffected.
+- Protocol changes versioned via protocol_version field in every frame.
 
-New device adapter = new impl of DeviceAdapter trait. Zero changes to core.
-New transport = new impl of Transport trait. Existing code unaffected.
-Protocol changes versioned via protocol_version field in every frame.
+### Secure by Default
 
+- Encryption is not optional. The Transport::connect() function always performs the key exchange; there is no plaintext mode.
+- All cryptographic operations use ring (formally verified, audited). No custom crypto.
+- SQLite database encrypted at rest using sqlcipher (Zcash-maintained fork of SQLite).
+- Secure coding practices enforced via cargo clippy (pedantic) in CI.
+- cargo audit runs on every PR to detect vulnerable dependencies.
 
-Secure by Default
+### Observable
 
-
-Encryption is not optional. The Transport::connect() function always performs the key exchange; there is no plaintext mode.
-All cryptographic operations use ring (formally verified, audited). No custom crypto.
-SQLite database encrypted at rest using sqlcipher (Zcash-maintained fork of SQLite).
-Secure coding practices enforced via cargo clippy (pedantic) in CI.
-cargo audit runs on every PR to detect vulnerable dependencies.
-
-
-Observable
-
-rust// Every significant event is traced with structured fields:
+```rust
+// Every significant event is traced with structured fields:
 tracing::info!(
     session_id = %session.id,
     device_id = %device.id,
@@ -252,30 +338,28 @@ tracing::info!(
     latency_ms = latency,
     "video frame decoded"
 );
+```
 
+- OpenTelemetry traces exportable to Jaeger, Zipkin, or any OTLP collector.
+- Prometheus metrics exposed on /metrics endpoint (relay server).
+- Desktop app: local tracing logs written to rolling file appender.
+- Latency breakdown available at: capture → encode → encrypt → transmit → decrypt → decode → render.
 
-OpenTelemetry traces exportable to Jaeger, Zipkin, or any OTLP collector.
-Prometheus metrics exposed on /metrics endpoint (relay server).
-Desktop app: local tracing logs written to rolling file appender.
-Latency breakdown available at: capture → encode → encrypt → transmit → decrypt → decode → render.
+### Maintainable
 
+- API compatibility enforced via #[deprecated] annotations before removal.
+- Semantic versioning: MAJOR.MINOR.PATCH; no breaking changes without MAJOR bump.
+- Wire protocol versioned: protocol_version in handshake; older versions supported for 2 major releases.
+- CHANGELOG maintained with every release.
+- cargo doc generates full API documentation; published at docs.openmirror.dev.
+- Integration tests for every device adapter and transport path.
 
-Maintainable
+## 2.10 DevOps, Logging, Monitoring & Error Handling
 
+### CI/CD Pipeline (GitHub Actions)
 
-API compatibility enforced via #[deprecated] annotations before removal.
-Semantic versioning: MAJOR.MINOR.PATCH; no breaking changes without MAJOR bump.
-Wire protocol versioned: protocol_version in handshake; older versions supported for 2 major releases.
-CHANGELOG maintained with every release.
-cargo doc generates full API documentation; published at docs.openmirror.dev.
-Integration tests for every device adapter and transport path.
-
-
-2.10 DevOps, Logging, Monitoring & Error Handling
-
-CI/CD Pipeline (GitHub Actions)
-
-yaml# On every PR:
+```yaml
+# On every PR:
 - cargo fmt --check
 - cargo clippy --workspace -- -D warnings
 - cargo test --workspace
@@ -289,33 +373,38 @@ yaml# On every PR:
 - Upload to GitHub Releases
 - Trigger Docker image build for relay server
 - Publish docs to docs.openmirror.dev
+```
 
-Logging Strategy
+### Logging Strategy
 
-EnvironmentLog DestinationLog LevelFormatDevelopmentstdoutDEBUGPretty-printedDesktop app (user)Rolling file (10MB × 5)INFOJSONCLIstderrWARNHuman-readableRelay serverstdout (captured by container)INFOJSON (OTLP-compatible)
+| Environment | Log Destination | Log Level | Format |
+|-------------|-----------------|-----------|--------|
+| Development | stdout | DEBUG | Pretty-printed |
+| Desktop app (user) | Rolling file (10MB × 5) | INFO | JSON |
+| CLI | stderr | WARN | Human-readable |
+| Relay server | stdout (captured by container) | INFO | JSON (OTLP-compatible) |
 
-Error Handling Philosophy
+### Error Handling Philosophy
 
+- All errors returned as Result<T, E> via anyhow::Error. No panics in library code.
+- User-visible errors translated to friendly messages in the Tauri frontend.
+- Device-side errors (Android/iOS) sent as structured error frames back to desktop.
+- Critical errors (session failure, crypto error) trigger graceful disconnect + user notification.
+- Non-fatal errors (dropped frame, REMB adjustment) logged at WARN, never surfaced to user.
 
-All errors returned as Result<T, E> via anyhow::Error. No panics in library code.
-User-visible errors translated to friendly messages in the Tauri frontend.
-Device-side errors (Android/iOS) sent as structured error frames back to desktop.
-Critical errors (session failure, crypto error) trigger graceful disconnect + user notification.
-Non-fatal errors (dropped frame, REMB adjustment) logged at WARN, never surfaced to user.
-
-
-rust// Error display pattern in Tauri commands:
+```rust
+// Error display pattern in Tauri commands:
 #[tauri::command]
 async fn connect_device(device_id: String) -> Result<SessionInfo, String> {
     core::connect(&device_id)
         .await
         .map_err(|e| e.to_string()) // Serializable error to frontend
 }
+```
 
-Monitoring (Relay Server)
+### Monitoring (Relay Server)
 
-
-Prometheus metrics: openmirror_relay_active_sessions, openmirror_relay_bytes_forwarded_total, openmirror_relay_connection_errors_total
-Grafana dashboard template included in repository
-Alerting: PagerDuty integration via Alertmanager (self-configurable)
-Uptime: relay server publishes /health JSON endpoint; monitored by Betteruptime or self-hosted Uptime Kuma
+- Prometheus metrics: openmirror_relay_active_sessions, openmirror_relay_bytes_forwarded_total, openmirror_relay_connection_errors_total
+- Grafana dashboard template included in repository
+- Alerting: PagerDuty integration via Alertmanager (self-configurable)
+- Uptime: relay server publishes /health JSON endpoint; monitored by Betteruptime or self-hosted Uptime Kuma

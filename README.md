@@ -18,15 +18,20 @@ v1.0.0: Full-featured screen mirroring with iOS support.
 - Touch input injection (tap, swipe)
 - Keyboard input injection
 - Dashboard with device discovery and session management
+- Device-frame mirror view (true aspect, rounded bezel, theme backdrop — macOS iPhone Mirroring style)
 - CLI automation interface
 - gRPC API for integrations
+
+## Mirror view
+
+![Mirror view: device screen at true aspect inside a rounded bezel, centered over the theme backdrop](docs/screenshots/mirror-view.png)
 
 ## Requirements
 
 ### Desktop
 - **OS**: Linux (X11/Wayland), macOS 12+, or Windows 10+
 - **ADB**: Must be installed and in PATH (for Android)
-- **Rust**: nightly-2026-07-07 toolchain
+- **Rust**: stable toolchain (pinned in `rust-toolchain.toml`)
 
 ### Android
 - Device with USB debugging enabled
@@ -71,7 +76,7 @@ cd ios-app && xcodebuild -scheme OpenMirrorApp
 
 1. Connect your Android device via USB
 2. Run `openmirror devices` to verify connection
-3. Run `openmirror deploy` to install the server APK
+3. Run `openmirror deploy <path/to/server.apk>` to install the server APK
 4. Run `openmirror connect` to start mirroring
 5. Grant screen capture permission on the device
 
@@ -107,9 +112,9 @@ openmirror record --output session.mp4 --duration 30
 
 ## Known Issues
 
-- Touch injection via ADB adds ~50-100ms latency vs native injection
-- INJECT_EVENTS permission requires system signature (not available on stock devices)
-- Scroll injection is approximate (swipe-based, not pixel-precise)
+- CLI input (`openmirror input …`) runs the on-device `input` command over ADB, adding ADB round-trip latency; mirror-view control uses the encrypted control channel with on-device `InputManager` injection instead
+- Input injection requires `INJECT_EVENTS` (signature-level); on failure events are dropped; logged when the injector is unavailable or throws (logcat tag `OpenMirrorInput`)
+- Scroll is delivered as an `ACTION_SCROLL` axis event at the device's last touch position, not under the desktop cursor
 - iOS mirroring is read-only (control coming in future release)
 - WiFi mirroring requires both devices on the same network
 - Some Android devices may require additional configuration for audio forwarding
@@ -149,18 +154,9 @@ openmirror record --output session.mp4 --duration 30
 | `crates/cli` | CLI automation interface |
 | `android-server/` | Kotlin server APK (capture + encode + stream) |
 | `ios-app/` | iOS companion app (ReplayKit capture) |
-| `docs-site/` | Documentation website |
 
 ## License
 
 - Core crates (`crates/core`, `crates/desktop`, `crates/cli`): **Apache 2.0**
-- Relay server (`crates/relay`): **AGPL-3.0**
 - Android server (`android-server/`): **Apache 2.0**
 - iOS app (`ios-app/`): **Apache 2.0**
-
-## Documentation
-
-- [Wire Protocol v1.0](./docs-site/src/protocol.md)
-- [Architecture](./docs-site/src/architecture.md)
-- [API Reference](./docs-site/src/api.md)
-- [Troubleshooting Guide](./docs-site/src/troubleshooting.md)

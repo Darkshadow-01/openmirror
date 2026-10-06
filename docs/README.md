@@ -1,0 +1,28 @@
+# OpenMirror Documentation
+
+Source of truth for the OpenMirror project, read in this order (per `AGENTS.md`):
+
+| # | Document | Purpose |
+|---|----------|---------|
+| 1 | [PRD](PRD) | Product requirements: personas, features (F1–F7), user stories, goals, metrics |
+| 2 | [TRD](TRD) | Technical requirements: stack, architecture flows, auth/security model, engineering rules |
+| 3 | [App_Flow](App_Flow) | UX: user journeys, navigation map, core screens, user states |
+| 4 | [Backend_Schema](Backend_Schema) | SQLite schema (local + relay tables), relationships, key decisions |
+| 5 | [Implementation_Plan](Implementation_Plan) | 12-phase build sequence, deliverables, milestones M1–M12 |
+
+## Working documents
+
+| Document | Purpose |
+|----------|---------|
+| [Build Progress.md](Build%20Progress.md) | Running log of completed work, technical debt, current blockers |
+| [Mirror_View_Plan.md](Mirror_View_Plan.md) | iPhone Mirroring-style device-frame presentation plan, phases D1–D8 — executed and pending release (see `CHANGELOG.md` → `## Unreleased`; the plan's "not approved for execution" header is retained as historical) |
+| [compatibility.md](compatibility.md) | Device compatibility matrix + platform requirements |
+
+## Conventions
+
+- Core docs (`PRD`, `TRD`, `App_Flow`, `Backend_Schema`, `Implementation_Plan`) intentionally have no
+  file extension; newer documents use `.md`.
+- Section numbers (e.g. `2.7`, `3.3`, `6.2`) are cross-referenced between documents — never renumber.
+- Feature IDs (`F4.9`), story IDs (`US-015`), milestones (`M1`) and phase numbers are stable references.
+- Plans in this directory marked "not approved for execution" are planning artifacts only; changing the
+  phase plan in `Implementation_Plan` requires explicit approval (AGENTS.md).
