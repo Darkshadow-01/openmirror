@@ -1,0 +1,155 @@
+# cargo-deny policy — run by test.yml ("License & Advisory Check").
+#
+# Written from the actual dependency tree (`cargo deny list`), not guessed:
+# every entry below is either evidence-backed or carries a written reason.
+# If a new license appears in CI, the check fails on purpose — add it here
+# only after deciding it fits the project's Apache-2.0 posture.
+#
+# NOTE: cargo-audit (build.yml's "Security Audit" job) has a separate ignore
+# list in `.cargo/audit.toml`. The two must agree — update both together.
+
+[graph]
+all-features = false
+# Target-agnostic: we ship Linux/macOS/Windows, and cargo-deny only sees the
+# host's resolved graph otherwise — CI would silently skip the other two.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    # RUSTSEC-2023-0071 — rsa Marvin Attack (timing side-channel).
+    #   Reachability: only via `idevice` (iOS USB pairing, `pair` feature).
+    #   There is NO fixed version upstream, so this cannot be "upgraded away".
+    #   Marvin requires ~2^23 chosen ciphertexts over a local timing channel
+    #   against a key that is used for one pairing handshake, then discarded;
+    #   it is not exposed on the WiFi/QUIC path (that is X25519 + ChaCha20).
+    #   Revisit when: idevice drops rsa, iOS USB ships to users, or a fix
+    #   lands upstream.
+    { id = "RUSTSEC-2023-0071", reason = "no upstream fix; iOS USB pairing only, not the session path" },
+
+    # --- unmaintained (RUSTSEC-2025-0141 & friends) -----------------------
+    # None of these are removable today; each is pinned to its consumer, and
+    # all are compile-time or wire-format dependencies rather than code that
+    # parses attacker input at runtime. Traced with `cargo tree -i`:
+    #
+    # RUSTSEC-2025-0141 bincode — our cross-language wire format. Both shipped
+    #   APKs speak it byte-for-byte (see crates/core/tests/android_wire_contract.rs
+    #   and the Kotlin WireVectorTest), so swapping serializers is a protocol
+    #   migration with a compatibility matrix, not a dependency bump. It
+    #   serializes into an AEAD-encrypted channel, so the known "no schema
+    #   evolution" concern is a maintainability issue, not an attack surface.
+    #   Planned: tracked as its own task (see SECURITY_AUDIT_REPORT).
+    { id = "RUSTSEC-2025-0141", reason = "wire format shared with shipped APKs; migration is a protocol change, not a bump" },
+    # RUSTSEC-2024-0436 paste — proc-macro only, via specta (pinned to
+    #   2.0.0-rc.22 for tauri-specta compat). Runs at compile time; emits no
+    #   runtime code we depend on. Removed when specta moves off it.
+    { id = "RUSTSEC-2024-0436", reason = "compile-time proc-macro via pinned specta rc; no runtime surface" },
+    # RUSTSEC-2024-0370 proc-macro-error — compile-time only, via glib/gtk
+    #   (Linux tray + windowing, themselves pulled by tauri). No runtime code.
+    { id = "RUSTSEC-2024-0370", reason = "compile-time proc-macro via gtk/glib; no runtime surface" },
+    # RUSTSEC-2025-0075/0080/0081/0098/0100 unic-* (5 crates) — Unicode
+    #   character tables consumed by urlpattern inside tauri-utils. Static
+    #   lookup data, no memory-unsafe parsing, no known vulns — only "no
+    #   longer maintained". Upgrades ride tauri releases.
+    { id = "RUSTSEC-2025-0075", reason = "static Unicode tables via tauri urlpattern; rides tauri releases" },
+    { id = "RUSTSEC-2025-0080", reason = "static Unicode tables via tauri urlpattern; rides tauri releases" },
+    { id = "RUSTSEC-2025-0081", reason = "static Unicode tables via tauri urlpattern; rides tauri releases" },
+    { id = "RUSTSEC-2025-0098", reason = "static Unicode tables via tauri urlpattern; rides tauri releases" },
+    { id = "RUSTSEC-2025-0100", reason = "static Unicode tables via tauri urlpattern; rides tauri releases" },
+]
+
+[licenses]
+version = 2
+# Select the license from an OR/AND expression rather than requiring every
+# alternative to be allow-listed (lets `r-efi`'s "MIT OR Apache-2.0 OR LGPL"
+# be taken under MIT instead of dragging in LGPL).
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "0BSD",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "Unlicense",
+    "MIT-0",
+]
+
+# Copyleft in the tree — each was traced to its source and judged:
+#
+# LGPL-2.1-or-later — only `r-efi` (UEFI bindings, unreachable on our
+#   targets), declared as `MIT OR Apache-2.0 OR LGPL-2.1-or-later`, so the
+#   crate is taken under MIT/Apache-2.0 by `allow` above. Listed for the
+#   record so nobody "fixes" it later.
+#
+# MPL-2.0 — `cssparser`, `cssparser-macros`, `dtoa-short`, `selectors`
+#   (all via `tauri-utils` → `dom_query`) and `option-ext` (via `dirs`).
+#   File-level copyleft: we ship them unmodified and do not edit their
+#   files, which is exactly what MPL-2.0 permits when statically linked.
+#   Relicensing only bites if someone patches these crates in-tree.
+#
+# LGPL/GPL system libraries — `libdbus-sys`, `libappindicator-sys` build
+#   against distro-provided .so libraries and declare Apache-2.0/MIT
+#   themselves; the LGPL obligations belong to those shared libraries, and
+#   both are only pulled on Linux where the user's system provides them.
+#
+# None of these crates are taken *under* a copyleft license: v2 treats the
+# `allow` list as the single gate, and no copyleft SPDX id appears in it
+# above — so `r-efi` resolves via its MIT branch, and a crate that ever
+# *requires* copyleft fails the check instead of slipping through.
+#
+# MPL-2.0 is the one license that must be granted, crate by crate. (v2's
+# `exceptions` table accepts only `crate` + `allow`, so the reasoning lives
+# in these comments.) All five are file-level copyleft, shipped unmodified,
+# never edited in-tree — which is exactly the case MPL-2.0 permits. If any
+# of these crates ever gets patched locally, revisit before shipping.
+#
+#   cssparser, cssparser-macros, selectors -> tauri-utils -> dom_query
+#   dtoa-short                             -> cssparser
+#   option-ext                             -> dirs-sys -> dirs
+[[licenses.exceptions]]
+crate = "cssparser"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "cssparser-macros"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "dtoa-short"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "selectors"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "option-ext"
+allow = ["MPL-2.0"]
+
+[[licenses.clarify]]
+crate = "ring"
+expression = "MIT AND ISC AND OpenSSL"
+license-files = [{ path = "LICENSE", hash = 0xbd0eed23 }]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+# Workspace crates must be linked from the workspace, never crates.io.
+deny = []
+skip = []
+skip-tree = []

@@ -1,6 +1,10 @@
 # Rust
 target/
-Cargo.lock
+# Cargo.lock IS committed on purpose: this workspace ships binaries
+# (openmirror-desktop, openmirror-cli), so the lockfile is the artifact that
+# makes builds reproducible and `cargo audit`/`cargo deny` honest — CI must
+# audit the exact dependency set you tested, not a fresh resolution.
+# (Implementation_Plan §Phase 1: "lockfile committed".)
 **/*.rs.bk
 
 # Node / frontend
