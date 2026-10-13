@@ -52,6 +52,8 @@ graphify-out/
 
 # Playwright artifacts
 crates/desktop/test-results/
+crates/desktop/playwright-report/
+crates/desktop/blob-report/
 .playwright-mcp/
 
 # Secrets
