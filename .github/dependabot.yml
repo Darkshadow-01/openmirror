@@ -1,7 +1,9 @@
 version: 2
 updates:
   - package-ecosystem: cargo
-    directory: "/crates"
+    # Workspace manifest is at the repo root; `/crates` has no Cargo.toml,
+    # so every Dependabot cargo run failed with "file fetching; aborting".
+    directory: "/"
     schedule:
       interval: weekly
     open-pull-requests-limit: 10

@@ -7,7 +7,7 @@ All contributors must adhere to the [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md).
 ## Getting Started
 
 1. Fork the repository
-2. Create a feature branch from `main`
+2. Create a feature branch from `master`
 3. Make your changes
 4. Run `cargo test -p openmirror-core` and `cargo clippy -p openmirror-core`
 5. Submit a pull request

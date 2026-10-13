@@ -1,10 +1,13 @@
 name: Build
 
+# Default branch is `master` (no `main` exists). Triggers previously pointed
+# at `main`, so nothing ran on push/PR — only the weekly cron fired, and it
+# failed. Keep both names if `main` is ever reintroduced as a mirror.
 on:
   push:
-    branches: [main, "phase-*"]
+    branches: [master, main, "phase-*"]
   pull_request:
-    branches: [main]
+    branches: [master, main]
 
 # Least privilege for every job below — none of them write to the repo.
 permissions:
