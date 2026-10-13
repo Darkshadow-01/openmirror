@@ -40,7 +40,7 @@ The mirror view presents the device like macOS iPhone Mirroring (reference: iPho
 | Scaling modes | Fit (default), Native 1:1, Integer 2x — matches existing `defaultScaleMode: fit \| native \| integer` setting |
 | Rendering cost | Pure CSS/Canvas compositing around the canvas element; no per-frame cost, no extra GPU passes |
 | Input mapping | Canvas ≡ device rect: the canvas element's CSS box IS the device rect, so `map_touch_coords` (`controls/input.rs`) is the single source of truth — pure proportional `dev = (coord / canvas_css) × frame_size`, clamped, in CSS px. Bezel, backdrop, viewport, and DPR never enter the transform; corners+center and NaN/Inf behavior are unit-tested |
-| Screenshots/recordings | Capture the device rect only (F4.10), excluding backdrop and bezel |
+| Screenshots | Capture the device rect only (F4.10), excluding backdrop and bezel |
 
 Coordinate conversion lives in one place: `map_touch_coords` (`crates/desktop/src/controls/input.rs`) maps canvas-relative CSS pixels to device pixels — the touch contract's single source of truth. `compute_render_rect` (`crates/desktop/src/render/mod.rs`) is kept as the unit-tested fit-formula reference (CSS reproduces it; no in-crate caller since D1) and is no longer in the touch path. The WebView owns only the CSS fit LAYOUT (presentation: container-query fit, scale modes) and forwards raw canvas-relative coordinates — it must not duplicate coordinate math.
 
@@ -57,17 +57,17 @@ The heart of OpenMirror. All performance-critical code lives here.
 | TLS | rustls 0.23+ | Pure Rust TLS, no OpenSSL dependency |
 | Cryptography | ring 0.17 | X25519, HKDF, ChaCha20-Poly1305 |
 | mDNS discovery | mdns-sd | Pure Rust mDNS/DNS-SD |
-| Video decode | ffmpeg-next 7.x | FFI to FFmpeg for hwaccel decode |
-| GPU rendering | wgpu 22.x | Vulkan/Metal/D3D12 abstraction |
-| gRPC API | tonic 0.12 | gRPC server for CLI/automation |
-| HTTP API | axum 0.7 | REST API for settings, relay server |
+| Video decode | ffmpeg-next 8.x (optional `ffmpeg` feature) | FFI to FFmpeg for hwaccel decode |
+| GPU rendering | wgpu 24.x (optional `gpu` feature) | Vulkan/Metal/D3D12 abstraction |
+| gRPC API | tonic 0.12 — **planned, not yet a dependency** | gRPC server for CLI/automation; the CLI currently links core directly as a library |
+| HTTP API | axum 0.7 — **planned, not yet a dependency** | REST API for settings, relay server (relay itself planned, see §6) |
 | Serialization | serde + bincode | Config: JSON; wire protocol: bincode |
-| Local database | sqlx + SQLite | Persistent device registry, session logs |
+| Local database | rusqlite 0.31 (bundled) + SQLite | Persistent device registry, session logs |
 | Logging | tracing + tracing-subscriber | Structured, async-aware logging |
 | Error handling | anyhow + thiserror | Clean error propagation |
-| Config | config crate | Layered config: defaults, file, env vars |
+| Config | dirs + serde (settings in SQLite `app_settings`) | User settings and app directories |
 | ADB client | Custom Rust impl | ADB host protocol over TCP |
-| libimobiledevice | libimobiledevice-sys (FFI) | iOS USB tunneling |
+| iOS USB | custom `usbmuxd` impl (pairing deferred to Year 2) | iOS USB tunneling |
 
 ### Relay Server (Rust, AGPL-3.0)
 
@@ -125,7 +125,7 @@ OpenMirror System Components:
    └── src/                  Rust Tauri backend (calls core) + React frontend (UI only)
 
 3. openmirror-cli            (Rust binary crate)
-   └── Wraps core via gRPC self-call or direct library
+   └── Wraps core as a direct library (gRPC self-call planned — not yet implemented)
 
 4. android-server/           (Kotlin project)
    ├── server-apk/           ADB mode, no UI
@@ -323,7 +323,7 @@ openmirror/
 
 - Encryption is not optional. The Transport::connect() function always performs the key exchange; there is no plaintext mode.
 - All cryptographic operations use ring (formally verified, audited). No custom crypto.
-- SQLite database encrypted at rest using sqlcipher (Zcash-maintained fork of SQLite).
+- SQLite database at rest (rusqlite, bundled) — local-first. SQLCipher at-rest encryption is **planned, not yet implemented** (parity audit P6; tracked as technical debt).
 - Secure coding practices enforced via cargo clippy (pedantic) in CI.
 - cargo audit runs on every PR to detect vulnerable dependencies.
 

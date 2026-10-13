@@ -41,6 +41,12 @@ function expectFitFrame(m: Awaited<ReturnType<typeof getFrameMetrics>>) {
 test.describe("Mirror View — scale modes (D3)", () => {
   test("cycles fit → native → integer → fit with visibly distinct frame sizes", async ({ page }) => {
     const pageErrors = await openMirrorSession(page, "fit");
+    // The single-surface redesign dropped the sidebar/topbar, so at the
+    // default 1280px the 1080px integer frame fits the content box and never
+    // overflows X. Narrow the viewport (AFTER openMirrorSession — the helper
+    // pins 1280×720) to keep this test exercising F4.4's BOTH-axes overflow
+    // path (scrollable + start-aligned in X and Y).
+    await page.setViewportSize({ width: 900, height: 720 });
     await feedFrame(page, FRAME_W, FRAME_H);
     await waitForFrameSettle(page); // D4: sizes animate — assert settled geometry
 
@@ -101,10 +107,9 @@ test.describe("Mirror View — scale modes (D3)", () => {
 
     // Fresh load: the init-script seed must NOT clobber the cycled value
     // (seed guard: only writes when the key is absent), and the session is
-    // re-established through the real connect path again (Dashboard owns
-    // discovery, so go through /dashboard like the app does on startup).
-    await page.goto("/dashboard");
-    await page.waitForURL(/\/session\//, { timeout: 15000 });
+    // re-established through the real connect path again (single surface:
+    // "/" discovers → auto-connects → the canvas swaps in).
+    await page.goto("/");
     await waitForSessionPage(page);
     await feedFrame(page, FRAME_W, FRAME_H);
     await waitForFrameSettle(page); // D4: placeholder → native sizes morph first

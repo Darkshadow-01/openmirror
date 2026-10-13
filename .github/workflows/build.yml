@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+# Least privilege for every job below — none of them write to the repo.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-Dwarnings"
@@ -20,8 +24,21 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # tauri crates need GTK/WebKit headers on Linux runners (they don't ship them)
+      - name: Install Linux desktop build deps
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
+      # tauri::generate_context! panics when frontendDist is missing; dist/
+      # is gitignored, so a fresh checkout must build it first
+      - name: Build frontend (dist/ for tauri codegen)
+        working-directory: crates/desktop
+        run: npm ci && npm run build
       - run: cargo fmt --check
       - run: cargo clippy --workspace -- -D warnings
+      # Privacy-critical: the crash-report consent gate is cfg(feature) —
+      # lint it under the feature too, or the gate can regress silently
+      # (code-reviewer 🟡5: default-feature CI never compiles it).
+      - run: cargo clippy -p openmirror-desktop --features crash-report -- -D warnings
 
   test:
     name: Test (${{ matrix.os }})
@@ -33,7 +50,39 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Install Linux desktop build deps
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
+      - name: Build frontend (dist/ for tauri codegen)
+        working-directory: crates/desktop
+        run: npm ci && npm run build
       - run: cargo test --workspace --verbose
+      - run: cargo test -p openmirror-desktop --features crash-report --verbose
+
+  desktop-ffmpeg:
+    name: Desktop tests (ffmpeg feature)
+    # The render decoder tests (EAGAIN contract, openh264 vectors) live behind
+    # `--features ffmpeg` and were previously untested in CI — a silent gap
+    # flagged by both reviewers (appsec 🟡4 / code-reviewer 💭7). Ubuntu's
+    # libavcodec package pulls the real Cisco libopenh264 runtime.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The crate under test is a Tauri app: it needs GTK/WebKit headers, the
+      # ffmpeg dev libs, and dist/ (gitignored) built by vite before
+      # tauri::generate_context! can compile. Ubuntu runners ship none of these.
+      - run: sudo apt-get update && sudo apt-get install -y clang libclang-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libavfilter-dev libavdevice-dev
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: crates/desktop/package-lock.json
+      - name: Build frontend (dist/ for tauri codegen)
+        working-directory: crates/desktop
+        run: npm ci && npm run build
+      - run: cargo test -p openmirror-desktop --features crash-report,ffmpeg
 
   audit:
     name: Security Audit

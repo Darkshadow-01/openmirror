@@ -6,6 +6,10 @@ on:
   schedule:
     - cron: "0 6 * * 1" # Every Monday 6AM UTC
 
+# Least privilege for every job below — none of them write to the repo.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -27,3 +31,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo install cargo-deny
       - run: cargo deny check
+
+  # M10 latency bench (Mirror_View_Plan U3): prints the per-stage P50 table
+  # for docs/compatibility.md. `--quick` keeps it to a few minutes; no
+  # thresholds — CI runner timings are too noisy to gate on, the table is
+  # the artifact. Device-dependent stages are not run here (honest gaps).
+  #
+  # Core bench only: the desktop bench is LOCAL-ONLY by decision. The runner
+  # image ships no GTK/WebKit, and no job has ever compiled
+  # `openmirror-desktop` on a runner (verified: runner-image package list +
+  # gh run logs — Test (Extended) is the only workflow on the default branch
+  # and its integration step selects no desktop targets). The desktop bench
+  # is run manually instead; commands in docs/compatibility.md ("Reproduce").
+  bench:
+    name: Latency Bench (quick)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo bench -p openmirror-core --bench latency -- --quick

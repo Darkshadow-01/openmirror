@@ -46,8 +46,8 @@ OpenMirror is the definitive open-source, end-to-end encrypted, cross-platform s
 - **Role:** YouTube creator recording iOS/Android app walkthroughs
 - **Stack:** Windows + OBS + Elgato capture cards
 - **Need:** Low-latency, high-quality screen capture of both iOS and Android for recording
-- **Current tool:** Elgato capture card ($150), QuickTime for iOS (Mac only)
-- **Frustration:** $150 hardware, Mac-only iOS option, no interactive control during recording
+- **Current tool:** OBS window-capture of the OpenMirror window (replaces the capture card — see `docs/compatibility.md` "OBS / Streaming Capture"); QuickTime for iOS (Mac only)
+- **Frustration:** Mac-only iOS option, no interactive control during recording
 
 ### Persona E — Priya, Privacy-Conscious Power User (Tertiary)
 
@@ -98,6 +98,7 @@ OpenMirror is the definitive open-source, end-to-end encrypted, cross-platform s
 - **F3.4** Replay-attack protection (sequence number monotonicity)
 - **F3.5** Key fingerprint display (SAS verification) in UI
 - **F3.6** No encryption = no connection; cannot be disabled
+- **F3.7** Desktop display-name frame (G1): right after the authenticated handshake the desktop sends its display name — sanitized and truncated to 64 bytes — inside the encrypted channel (`frame_type` `SESSION_INFO` / 0x05, same envelope, keys, and nonce space as control frames). Trusted devices surface it as their **"In use by &lt;name&gt;"** notification line while the session is live and clear it on disconnect; the name never travels unencrypted and is not retained by the device after the session.
 
 ### Feature Group 4: Desktop Application
 
@@ -110,7 +111,7 @@ OpenMirror is the definitive open-source, end-to-end encrypted, cross-platform s
 - **F4.7** Latency counter overlay
 - **F4.8** Key fingerprint verification panel
 - **F4.9** Device-frame presentation: device screen shown at true native aspect ratio inside a rendered device bezel (rounded corners, subtle shadow), floating centered over the theme backdrop (dark slate in dark theme, white in light) — matching the macOS iPhone Mirroring look. No distortion, no stretching; letterboxing/pillarboxing only when the window aspect differs from the device.
-- **F4.10** Backdrop is part of the presentation, not the capture: screenshots and recordings contain the device frame area only, never the desktop backdrop
+- **F4.10** Backdrop is part of the presentation, not the capture: screenshots contain the device frame area only, never the desktop backdrop
 
 ### Feature Group 5: Device Management
 
@@ -127,7 +128,6 @@ OpenMirror is the definitive open-source, end-to-end encrypted, cross-platform s
 | F6.1 | `openmirror connect <device-id>` | start session |
 | F6.2 | `openmirror input tap <x> <y>` | inject tap event |
 | F6.3 | `openmirror screenshot` | capture frame as PNG |
-| F6.4 | `openmirror record <output.mp4>` | record session |
 | F6.5 | `--json` flag on all commands | machine-readable output |
 | F6.6 | gRPC API server mode | programmatic control |
 
@@ -137,7 +137,6 @@ Example CLI usage:
 openmirror connect <device-id>
 openmirror input tap <x> <y>
 openmirror screenshot
-openmirror record <output.mp4>
 ```
 
 ### Feature Group 7: Security & Privacy
@@ -184,7 +183,6 @@ openmirror record <output.mp4>
 |---|---|---|---|
 | US-014 | As Yuki, I want to mirror my iPhone to my Windows PC for recording app tutorials. | iOS companion app + USB tunnel; mirror visible in Windows app | P0 |
 | US-015 | As Yuki, I want the mirror view to show the phone at its native aspect ratio with no distortion. | Aspect ratio preserved exactly; device rendered in a bezel frame floating centered over the theme backdrop (dark slate in dark theme, white in light; macOS iPhone Mirroring style); letterbox/pillarbox outside the frame when window aspect differs; zero stretching | P0 |
-| US-016 | As Yuki, I want to record the mirrored session to a local MP4 file for editing. | `openmirror record` saves H.264 MP4 with accurate timestamps | P2 |
 | US-017 | As Yuki, I want audio from the iOS app to be forwarded to my PC. | Audio capture via ReplayKit (Year 2); mono 44.1kHz PCM to desktop | P3 |
 
 ### Privacy Power User (Priya)
@@ -200,7 +198,7 @@ openmirror record <output.mp4>
 ### Business Goals (Year 1)
 
 - **G1:** Ship v1.0 by Q1 2027 with Android full-feature support and iOS read-only mirror.
-- **G2:** Reach 5,000 GitHub stars within 60 days of public launch.
+- **G2:** Reach 5,000 GitHub stars within 60 days of public launch. *(Unverified target — no benchmark source; §1.8 Acquisition lists the same 5,000 against the 6-month horizon. Reconcile at the next PRD revision.)*
 - **G3:** Establish three enterprise design partners willing to test and provide feedback.
 - **G4:** Generate first $10K MRR from relay subscriptions within 6 months of launch.
 - **G5:** Build a contributor community of 20+ active GitHub contributors.
@@ -273,7 +271,6 @@ openmirror record <output.mp4>
 | iOS interactive control (WDA) | ❌ | ❌ | ✅ | — |
 | CLI headless mode | ❌ | ✅ | ✅ | — |
 | gRPC automation API | ❌ | ✅ | ✅ | — |
-| Session recording (MP4) | ❌ | ✅ | ✅ | — |
 | Android audio forwarding | ❌ | ✅ | ✅ | — |
 | iOS audio forwarding | ❌ | ❌ | ✅ | — |
 | WAN relay (self-hosted) | ❌ | ❌ | ✅ | — |
@@ -294,7 +291,7 @@ openmirror record <output.mp4>
 
 ### v1.0 (Months 6–12) — Public Launch
 
-- **Scope:** Full Android (USB + WiFi), iOS read-only (USB + WiFi), CLI, session recording, audio (Android), desktop app polished for all 3 platforms.
+- **Scope:** Full Android (USB + WiFi), iOS read-only (USB + WiFi), CLI, audio (Android), desktop app polished for all 3 platforms.
 - **Who uses it:** Public, GitHub community.
 - **Definition of done:** All P0 user stories pass acceptance criteria. NPS > 50 from 30-user survey. Installation instructions work without support for 90% of testers.
 
@@ -310,7 +307,7 @@ openmirror record <output.mp4>
 - Remote access over WAN without self-hosted relay
 - Miracast / Google Cast / Chromecast
 - iOS interactive control via App Store (blocked by Apple sandboxing)
-- Screen recording with cloud sync / sharing
+- Session recording
 - Android emulator support (physical devices only)
 - Bluetooth transport (latency characteristics incompatible with goals)
 - Multi-user collaboration features
@@ -332,7 +329,7 @@ openmirror record <output.mp4>
 
 - **D1:** libimobiledevice (LGPL 2.1) for iOS USB tunneling on desktop — or a native Rust re-implementation of the usbmuxd protocol.
 - **D2:** ffmpeg (LGPL 2.1) for hardware-accelerated video decode on desktop. Dynamic linking required for license compliance.
-- **D3:** Apple App Store acceptance of the iOS companion app. If rejected, fallback is AltStore distribution.
+- **D3:** Apple App Store acceptance of the iOS companion app. **Decision (2026-10-09, user-approved — Option C):** primary = App Store (TestFlight-first for pre-release evidence); fallback = AltStore/sideload distribution, pre-committed — flip the primary label if **(a)** two rejections with no approval path within 30 days of first submission, **(b)** submission slips more than 4 weeks past its Week-28 slot, or **(c)** a policy change blocks ReplayKit→LAN streaming. Sideload is never primary (no official US route; 7-day/3-app limits; fails the usability DoD). Basis: `docs/Competitive_Research.md` thread 5 (Vysor's App-Store-approved iOS companion as live precedent) + the C1 platform-policy brief; submission itself stays gated to Phase 7 (no Xcode project exists yet).
 - **D4:** quinn Rust crate for QUIC transport; track quinn v0.11+ API stability.
 - **D5:** Android's MediaProjection API behavior; must monitor Android 15+ permission changes in beta.
 - **D6:** wgpu Rust crate for GPU rendering; Vulkan/Metal/D3D12 availability on target platforms.

@@ -17,6 +17,9 @@ pub enum CryptoError {
     #[error("invalid key length")]
     InvalidKeyLength,
 
+    #[error("invalid peer name: {0}")]
+    InvalidPeerName(String),
+
     #[error("invalid base64 encoding")]
     InvalidBase64,
 

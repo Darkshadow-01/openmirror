@@ -37,27 +37,56 @@ async function canvasRect(page: Page): Promise<{ w: number; h: number }> {
 }
 
 /**
- * Click an element-relative point once the toolbar stops intercepting it.
- * The floating toolbar is full-width `z-10` over the frame's top ~32 element px
- * and auto-hides 3s after the last mousemove (SessionView `showToolbar`); while
- * visible it intercepts those clicks BY DESIGN. Model real usage: position the
- * cursor, wait until hit-testing resolves to the canvas, then press without
- * moving (any move re-shows the toolbar for another 3s).
+ * Click an element-relative point once the toolbar yields it.
+ *
+ * Toolbar yield contract (HF-8, verdict 2026-10-08): the bar auto-hides 3s
+ * after the last mousemove EVEN with the pointer parked on a control, and
+ * only the actual control boxes take pointer hits while visible. Points under
+ * a control therefore resolve on their own after the hide; points elsewhere
+ * resolve immediately. Model real usage: position the cursor, wait until
+ * hit-testing resolves to the canvas, then press without moving (any move
+ * re-shows the toolbar for another 3s). The feed-first line keeps the U1 HF 1
+ * stalled overlay from covering a slow matrix loop (it blocks hit-testing by
+ * design — it is a blocked state).
  */
-async function tapCanvasPoint(page: Page, ex: number, ey: number): Promise<void> {
+async function tapCanvasPoint(
+  page: Page,
+  ex: number,
+  ey: number,
+  w: number = FRAME_W,
+  h: number = FRAME_H,
+): Promise<void> {
+  // Feed the CALLER's orientation dims: a portrait feed would morph a
+  // landscape frame mid-tap and invalidate the rect/scroll around it.
+  await feedFrame(page, w, h);
   const pt = await page.evaluate(([x, y]) => {
     const r = (document.querySelector("#mirror-canvas") as HTMLCanvasElement).getBoundingClientRect();
     return { x: r.left + (x as number), y: r.top + (y as number) };
   }, [ex, ey]);
   await page.mouse.move(pt.x, pt.y);
-  // 10s: toolbar auto-hide is 3s — if hit-testing never resolves to the canvas
-  // (toolbar regression, overlay regression), fail fast with this rationale
+  // 10s: toolbar yield is 3s — if hit-testing never resolves to the canvas
+  // (toolbar regression, hold regression), fail fast with this rationale
   // instead of burning the 60s test budget on an opaque inherited timeout.
-  await page.waitForFunction(
-    ([x, y]) => document.elementFromPoint(x as number, y as number)?.id === "mirror-canvas",
-    [pt.x, pt.y],
-    { timeout: 10_000 },
-  );
+  // Frames are fed while unresolved: a >2s gap trips the HF 1 stalled
+  // overlay, which also blocks hit-testing and would mask the yield.
+  const deadline = Date.now() + 10_000;
+  let hit: string | null = null;
+  while (Date.now() < deadline && hit !== "mirror-canvas") {
+    hit = await page.evaluate(
+      ([x, y]) => document.elementFromPoint(x as number, y as number)?.id ?? null,
+      [pt.x, pt.y],
+    );
+    if (hit !== "mirror-canvas") {
+      await feedFrame(page, w, h);
+      await page.waitForTimeout(200);
+    }
+  }
+  if (hit !== "mirror-canvas") {
+    throw new Error(
+      `tapCanvasPoint: never resolved to the canvas (last hit: ${hit}) — ` +
+        "toolbar/overlay regression at the yield point",
+    );
+  }
   await page.mouse.down();
   await page.mouse.up();
 }
@@ -222,7 +251,7 @@ test.describe("Mirror View — validation matrix (D7)", () => {
         for (const [ex, ey, label] of pts) {
           await ensureVisible(page, ex, ey);
           const n = (await readTouches(page)).length;
-          await tapCanvasPoint(page, ex, ey);
+          await tapCanvasPoint(page, ex, ey, o.w, o.h);
           const ts = await readTouches(page);
           expect(ts.length, `${mode}/${o.name}/${label}: tap registered`).toBeGreaterThan(n);
           const t = ts[ts.length - 1];

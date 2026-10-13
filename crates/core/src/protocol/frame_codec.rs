@@ -115,7 +115,7 @@ mod tests {
                 seq,
                 timestamp_us: seq * 33_333,
                 codec: 0,
-                is_keyframe: seq % 30 == 0,
+                is_keyframe: seq.is_multiple_of(30),
                 width: 1920,
                 height: 1080,
                 data: Ciphertext {
@@ -178,7 +178,7 @@ mod tests {
         d.feed(&encoded1[10..]);
         assert_eq!(d.try_decode().unwrap().unwrap(), f1);
 
-        d.feed(&encoded2.as_slice());
+        d.feed(encoded2.as_slice());
         assert_eq!(d.try_decode().unwrap().unwrap(), f2);
     }
 

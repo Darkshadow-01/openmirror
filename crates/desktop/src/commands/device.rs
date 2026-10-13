@@ -66,6 +66,19 @@ pub fn get_app_info() -> AppInfo {
     }
 }
 
+/// Re-establish an existing port forward WITHOUT deploying or relaunching the
+/// device app (G4 auto-pause resume): after a pause the service is still
+/// running on the phone — only the adb forward was removed — so resume must
+/// not force-stop it or re-prompt for screen-recording consent.
+#[tauri::command]
+#[specta::specta]
+pub async fn establish_forward(serial: String, port: u16) -> Result<(), String> {
+    tracing::info!("[session] establish_forward {serial}:{port}");
+    adb::forward(&format!("tcp:{port}"), &format!("tcp:{port}"))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Deploy the APK, forward the ADB port, and launch the mirror service.
 #[tauri::command]
 #[specta::specta]

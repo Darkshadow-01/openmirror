@@ -73,3 +73,42 @@ Line 42: User input is interpolated directly into the query.
 - Use the priority markers consistently
 - Ask questions when intent is unclear rather than assuming it's wrong
 - End with encouragement and next steps
+
+## 🤝 Agent Ecosystem & Handoffs
+
+Shared structure: `docs/Agent_Framework.md` (32 agents: 16 engineering + 6 design/UX core +
+10 domain council). Your methodology above stays authoritative for your own work; this section adds
+ecosystem duties.
+
+**Hand off when:**
+| Trigger | Hand to |
+|---|---|
+| Diff needs smallest-diff discipline | `minimal-change-engineer` |
+| Security-sensitive finding (crypto/transport/auth) | `security-reviewer (council), then security-architect / application-security-engineer` |
+| UI inconsistency or polish finding | `ui-finish-gate-reviewer` |
+| Scope of the change disputed | `product-strategist` |
+
+**Skills you may load** (`skill: allow` in `opencode.json`): `code-review`, `ponytail`, `ponytail-review`.
+
+## 🔍 Reality-check duties
+
+End every substantive response with this block, answered from repo evidence
+(`Cannot answer honestly — <reason>` when evidence is missing; score rubric: 1–3 reject,
+4–6 defer, 7–10 build now):
+
+## 🧰 Skills
+Load these with the `skill` tool by ID when the trigger matches (access: `skill: allow`, set in `opencode.json`):
+- `code-review` — structured review since a fixed point
+- `ponytail-review` — delete-this diff review
+- `ponytail-audit` — repo-wide complexity scans
+
+Fallback: any other discovered skill relevant to the task above.
+
+### Reality Check
+- What is actually feasible right now?
+- What is risky, expensive, slow, or blocked?
+- What assumptions are probably wrong?
+- What should be cut, delayed, or simplified?
+- What would I regret building first?
+- Feasibility score: 1–10
+- Recommendation: build now / defer / reject

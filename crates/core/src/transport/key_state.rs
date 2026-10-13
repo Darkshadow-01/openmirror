@@ -9,7 +9,14 @@ use crate::crypto::kex::SharedSecret;
 use crate::error::CryptoError;
 use crate::protocol::control::{ControlEvent, RekeyEvent};
 
-/// Rekey trigger: rotate every 10 million frames (~46h at 60fps).
+/// Rekey trigger: rotate every 10 million **control** frames. Only
+/// `record_tx_frame` callers count — video never calls it — so this is
+/// input-event volume, not frame rate (the old "~46h at 60fps" read was
+/// wrong: at a sustained 1 event/s it's ~116 days, i.e. the counter is a
+/// safety valve, not a routine schedule). Do NOT wire video frames into
+/// the counter: desktop video RX uses only `rx_keys.current` (no epoch
+/// grace window), so a mid-session rekey would fail in-flight video AEAD
+/// and tear the session down — appsec close-out review.
 pub const REKEY_THRESHOLD: u64 = 10_000_000;
 
 /// Grace window: accept old epoch for this many frames after rekey.
@@ -56,10 +63,7 @@ impl KeyState {
     }
 
     /// Derive new keys for the given epoch from the shared secret.
-    fn derive_epoch_keys(
-        &self,
-        epoch: u32,
-    ) -> Result<(EncryptionKey, EncryptionKey), CryptoError> {
+    fn derive_epoch_keys(&self, epoch: u32) -> Result<(EncryptionKey, EncryptionKey), CryptoError> {
         derive_session_keys_epoch(&self.shared_secret, epoch)
     }
 
@@ -77,14 +81,8 @@ impl KeyState {
         let (new_d2s, new_s2d) = self.derive_epoch_keys(new_epoch)?;
 
         // Shift current → previous, install new as current
-        self.tx_keys.previous = Some(std::mem::replace(
-            &mut self.tx_keys.current,
-            new_d2s,
-        ));
-        self.rx_keys.previous = Some(std::mem::replace(
-            &mut self.rx_keys.current,
-            new_s2d,
-        ));
+        self.tx_keys.previous = Some(std::mem::replace(&mut self.tx_keys.current, new_d2s));
+        self.rx_keys.previous = Some(std::mem::replace(&mut self.rx_keys.current, new_s2d));
 
         self.epoch = new_epoch;
         self.rekeying = false;
@@ -100,6 +98,13 @@ impl KeyState {
         self.tx_frame_count >= REKEY_THRESHOLD && !self.rekeying
     }
 
+    /// Test-only: jump the TX frame counter near the rekey threshold
+    /// (sending 10M real frames is not a viable test).
+    #[cfg(test)]
+    pub(crate) fn force_tx_count(&mut self, n: u64) {
+        self.tx_frame_count = n;
+    }
+
     /// Build the nonce for TX at the current epoch.
     pub fn tx_nonce(&self, seq: u64, stream_id: u32) -> Nonce {
         if self.epoch == 0 {
@@ -107,5 +112,44 @@ impl KeyState {
         } else {
             Nonce::from_epoch_seq_stream(self.epoch, seq, stream_id)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_state() -> KeyState {
+        KeyState::from_derived(
+            crate::crypto::kex::SharedSecret([1u8; 32]),
+            EncryptionKey::from_bytes([2u8; 32]),
+            EncryptionKey::from_bytes([3u8; 32]),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn rekey_threshold_fires_exactly_once_per_epoch() {
+        let mut ks = test_state();
+        ks.force_tx_count(REKEY_THRESHOLD - 1);
+        assert!(ks.record_tx_frame(), "crossing the threshold must fire");
+        ks.rekeying = true; // what `send_control_frame` does with the bool (F4③)
+        assert!(
+            !ks.record_tx_frame(),
+            "must not fire again before the rekey installs"
+        );
+        ks.install_rekey(1).unwrap();
+        assert_eq!(ks.epoch, 1, "install must rotate the epoch");
+        assert!(!ks.rekeying, "install must clear the pending flag");
+        ks.force_tx_count(REKEY_THRESHOLD - 1);
+        assert!(ks.record_tx_frame(), "the next epoch arms again");
+    }
+
+    #[test]
+    fn below_threshold_never_arms_rekeying() {
+        let mut ks = test_state();
+        ks.force_tx_count(REKEY_THRESHOLD - 2);
+        assert!(!ks.record_tx_frame());
+        assert!(!ks.rekeying);
     }
 }

@@ -16,7 +16,9 @@ Source of truth for the OpenMirror project, read in this order (per `AGENTS.md`)
 |----------|---------|
 | [Build Progress.md](Build%20Progress.md) | Running log of completed work, technical debt, current blockers |
 | [Mirror_View_Plan.md](Mirror_View_Plan.md) | iPhone Mirroring-style device-frame presentation plan, phases D1–D8 — executed and pending release (see `CHANGELOG.md` → `## Unreleased`; the plan's "not approved for execution" header is retained as historical) |
-| [compatibility.md](compatibility.md) | Device compatibility matrix + platform requirements |
+| [compatibility.md](compatibility.md) | Device compatibility matrix, platform requirements, the M10 latency table (host measurements vs Phase 10 stage-budget targets), and the OBS / streaming capture story (window-capture setup, F4.10 purity scope) |
+| [Agent_Framework.md](Agent_Framework.md) | Agent system: shared 12-section prompt structure, mandatory Reality Check block, handoff matrix, skills map, provenance |
+| [Competitive_Research.md](Competitive_Research.md) | Wave 3 C4 competitive research: scrcpy user evidence, pricing/packaging, GDPR/EU, desktop distribution channels, iOS options — cited + confidence-labeled, feeds C1 and C2 |
 
 ## Conventions
 

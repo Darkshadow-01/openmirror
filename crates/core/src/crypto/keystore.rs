@@ -18,8 +18,8 @@ pub struct IdentityStore {
 impl IdentityStore {
     /// Open (or create) the keychain entry for the desktop identity.
     pub fn new() -> Result<Self, CryptoError> {
-        let entry =
-            keyring::Entry::new(SERVICE, IDENTITY_KEY).map_err(|_| CryptoError::KeyDerivationFailed)?;
+        let entry = keyring::Entry::new(SERVICE, IDENTITY_KEY)
+            .map_err(|_| CryptoError::KeyDerivationFailed)?;
         Ok(Self { entry })
     }
 
@@ -27,11 +27,9 @@ impl IdentityStore {
     pub fn load_or_generate(&self) -> Result<KeyPair, CryptoError> {
         match self.entry.get_password() {
             Ok(encoded) => {
-                let bytes = base64::Engine::decode(
-                    &base64::engine::general_purpose::STANDARD,
-                    &encoded,
-                )
-                .map_err(|_| CryptoError::KeyDerivationFailed)?;
+                let bytes =
+                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &encoded)
+                        .map_err(|_| CryptoError::KeyDerivationFailed)?;
                 if bytes.len() != 32 {
                     return Err(CryptoError::KeyDerivationFailed);
                 }

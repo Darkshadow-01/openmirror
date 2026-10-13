@@ -30,11 +30,22 @@ fn scan_for_telemetry(root: &Path) -> Vec<String> {
         let path = entry.path();
         let rel = path.strip_prefix(root).unwrap_or(path);
         let rel_str = rel.to_string_lossy();
-        if rel_str.contains("target/") || rel_str.contains("node_modules/") || rel_str.contains(".git/") || rel_str.contains("build/") || rel_str.contains("dist/") || rel_str.contains("tests/") {
+        if rel_str.contains("target/")
+            || rel_str.contains("node_modules/")
+            || rel_str.contains(".git/")
+            || rel_str.contains("build/")
+            || rel_str.contains("dist/")
+            || rel_str.contains("tests/")
+        {
             continue;
         }
         // Only scan Rust, TypeScript, Kotlin, Swift source
-        if !rel_str.ends_with(".rs") && !rel_str.ends_with(".ts") && !rel_str.ends_with(".tsx") && !rel_str.ends_with(".kt") && !rel_str.ends_with(".swift") {
+        if !rel_str.ends_with(".rs")
+            && !rel_str.ends_with(".ts")
+            && !rel_str.ends_with(".tsx")
+            && !rel_str.ends_with(".kt")
+            && !rel_str.ends_with(".swift")
+        {
             continue;
         }
 
@@ -42,7 +53,11 @@ fn scan_for_telemetry(root: &Path) -> Vec<String> {
             for (i, line) in content.lines().enumerate() {
                 let trimmed = line.trim();
                 // Skip comments and documentation
-                if trimmed.starts_with("//") || trimmed.starts_with('#') || trimmed.starts_with("*") || trimmed.starts_with("///") {
+                if trimmed.starts_with("//")
+                    || trimmed.starts_with('#')
+                    || trimmed.starts_with("*")
+                    || trimmed.starts_with("///")
+                {
                     continue;
                 }
                 for pattern in &patterns {
@@ -77,7 +92,13 @@ fn scan_for_hardcoded_secrets(root: &Path) -> Vec<String> {
         let path = entry.path();
         let rel = path.strip_prefix(root).unwrap_or(path);
         let rel_str = rel.to_string_lossy();
-        if rel_str.contains("target/") || rel_str.contains("node_modules/") || rel_str.contains(".git/") || rel_str.contains("build/") || rel_str.contains("dist/") || rel_str.contains("test") {
+        if rel_str.contains("target/")
+            || rel_str.contains("node_modules/")
+            || rel_str.contains(".git/")
+            || rel_str.contains("build/")
+            || rel_str.contains("dist/")
+            || rel_str.contains("test")
+        {
             continue;
         }
 
@@ -99,6 +120,10 @@ fn verify_no_plaintext_transport(root: &Path) -> Vec<String> {
         "send_raw(",
         "write_all(&plaintext",
         "std::net::TcpStream::connect(",
+        // F2 gap: the raw adb frame reader and the legacy unserved endpoint
+        // that carried the CLI plaintext path (stream.rs).
+        "RawAdbStream::connect(",
+        "localabstract:openmirror",
     ];
 
     for entry in walkdir::WalkDir::new(root)
@@ -109,7 +134,11 @@ fn verify_no_plaintext_transport(root: &Path) -> Vec<String> {
         let path = entry.path();
         let rel = path.strip_prefix(root).unwrap_or(path);
         let rel_str = rel.to_string_lossy();
-        if rel_str.contains("target/") || rel_str.contains("node_modules/") || rel_str.contains(".git/") || rel_str.contains("tests/") {
+        if rel_str.contains("target/")
+            || rel_str.contains("node_modules/")
+            || rel_str.contains(".git/")
+            || rel_str.contains("tests/")
+        {
             continue;
         }
         if !rel_str.ends_with(".rs") && !rel_str.ends_with(".kt") && !rel_str.ends_with(".swift") {
@@ -136,7 +165,12 @@ fn verify_no_plaintext_transport(root: &Path) -> Vec<String> {
 /// Verify no secrets logged in production code.
 fn scan_for_log_secrets(root: &Path) -> Vec<String> {
     let mut findings = Vec::new();
-    let secret_patterns = ["session_key", "shared_secret", "private_key", "encryption_key"];
+    let secret_patterns = [
+        "session_key",
+        "shared_secret",
+        "private_key",
+        "encryption_key",
+    ];
 
     for entry in walkdir::WalkDir::new(root)
         .into_iter()
@@ -146,16 +180,29 @@ fn scan_for_log_secrets(root: &Path) -> Vec<String> {
         let path = entry.path();
         let rel = path.strip_prefix(root).unwrap_or(path);
         let rel_str = rel.to_string_lossy();
-        if rel_str.contains("target/") || rel_str.contains("node_modules/") || rel_str.contains(".git/") || rel_str.contains("test") {
+        if rel_str.contains("target/")
+            || rel_str.contains("node_modules/")
+            || rel_str.contains(".git/")
+            || rel_str.contains("test")
+        {
             continue;
         }
 
         if let Ok(content) = fs::read_to_string(path) {
             for (i, line) in content.lines().enumerate() {
-                if line.contains("tracing::") || line.contains("log::") || line.contains("println!") || line.contains("eprintln!") {
+                if line.contains("tracing::")
+                    || line.contains("log::")
+                    || line.contains("println!")
+                    || line.contains("eprintln!")
+                {
                     for pattern in &secret_patterns {
                         if line.to_lowercase().contains(pattern) {
-                            findings.push(format!("{}:{}: logs secret '{}'", rel_str, i + 1, pattern));
+                            findings.push(format!(
+                                "{}:{}: logs secret '{}'",
+                                rel_str,
+                                i + 1,
+                                pattern
+                            ));
                         }
                     }
                 }
@@ -209,6 +256,37 @@ fn e2e_encryption_enforced() {
 
     assert!(common.contains("encrypt("), "Transport common must encrypt");
     assert!(common.contains("decrypt("), "Transport common must decrypt");
-    assert!(quic.contains("decrypt_video_frame"), "QUIC must use decrypt_video_frame");
-    assert!(common.contains("send_control_frame"), "Transport common must send encrypted control frames");
+    assert!(
+        quic.contains("decrypt_video_frame"),
+        "QUIC must use decrypt_video_frame"
+    );
+    assert!(
+        common.contains("send_control_frame"),
+        "Transport common must send encrypted control frames"
+    );
+}
+
+/// Council F2: the CLI's stream command carries the video session path —
+/// it must go through the E2E handshake + decryption, never the raw reader.
+#[test]
+fn cli_uses_encrypted_transport() {
+    let cli_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("cli/src");
+    let name = "stream.rs";
+    let content = fs::read_to_string(cli_root.join(name))
+        .unwrap_or_else(|e| panic!("failed to read {name}: {e}"));
+    assert!(
+        content.contains("encrypted_stream"),
+        "crates/cli/src/{name} must use the E2E encrypted transport (council F2)"
+    );
+    assert!(
+        !content.contains("RawAdbStream"),
+        "crates/cli/src/{name} must not use the raw plaintext transport (council F2)"
+    );
+    assert!(
+        !content.contains("localabstract:openmirror"),
+        "crates/cli/src/{name} must not target the legacy plaintext endpoint (council F2)"
+    );
 }

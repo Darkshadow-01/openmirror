@@ -6,6 +6,19 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.INJECT_EVENTS" />
+    <!-- F1: needed so this app itself passes the TRUST broadcast permission
+         check when its notification PendingIntent sends TRUST_DESKTOP. -->
+    <uses-permission android:name="com.openmirror.server.permission.TRUST" />
+
+    <!-- F1: pre-API 33 has no RECEIVER_NOT_EXPORTED, so the trust-confirmation
+         broadcast is gated on this signature permission (registerReceiver's
+         broadcastPermission arg). Only apps signed with this app's key can
+         hold it — any other app's TRUST_DESKTOP broadcast is dropped at
+         delivery instead of granting itself remote control. Declaring it here
+         also reserves the name against a third party squatting it. -->
+    <permission
+        android:name="com.openmirror.server.permission.TRUST"
+        android:protectionLevel="signature" />
 
     <application
         android:allowBackup="false"
@@ -23,9 +36,13 @@
             </intent-filter>
         </activity>
 
+        <!-- F1: never externally startable — only PermissionActivity (same
+             app) grants the projection; the system restarts sticky services
+             regardless of this flag. exported=true let any app start/stop the
+             pipeline with forged extras. -->
         <service
             android:name=".MirrorService"
-            android:exported="true"
+            android:exported="false"
             android:foregroundServiceType="mediaProjection" />
 
     </application>

@@ -17,7 +17,10 @@ import { test, expect, type Page } from "@playwright/test";
 import {
   FRAME_W,
   FRAME_H,
+  installTauriMock,
   openMirrorSession,
+  openConnectPopover,
+  openSessionMenu,
   waitForSessionPage,
   feedFrame,
   getFrameMetrics,
@@ -108,7 +111,8 @@ test.describe("Mirror View — overlays anchored to the device frame (D6)", () =
     await waitForFrameSettle(page);
     await page.waitForSelector('.device-frame [data-overlay="sas"]');
 
-    expect(await page.locator('[data-overlay="sas"]').innerText()).toMatch(/Verification Required/);
+    // (k) pin updated: sentence case ("Verification required").
+    expect(await page.locator('[data-overlay="sas"]').innerText()).toMatch(/Verification required/);
 
     const m = await getFrameMetrics(page);
     const px = m.frameLeft + m.frameW / 2;
@@ -140,7 +144,7 @@ test.describe("Mirror View — overlays anchored to the device frame (D6)", () =
     // undefined --color-primary yields transparent → white-on-white in the light
     // theme and the primary action becomes invisible. (The session-flow panel
     // test is env-blocked AND self-guarded, so it cannot catch this.)
-    await page.getByRole("button", { name: "Open Security Panel" }).click();
+    await page.getByRole("button", { name: "Verify now" }).click();
     const verify = page.getByRole("button", { name: "I've verified this code" });
     await verify.waitFor({ state: "visible" });
     const bg = await verify.evaluate((el) => getComputedStyle(el).backgroundColor);
@@ -177,15 +181,27 @@ test.describe("Mirror View — overlays anchored to the device frame (D6)", () =
     expect(pageErrors).toEqual([]);
   });
 
-  test("toolbar (scale button / badges) stays viewport-level, outside the frame", async ({ page }) => {
+  test("dock + session-menu controls stay viewport-level, outside the frame", async ({ page }) => {
     const pageErrors = await openMirrorSession(page, "fit");
     await waitForSessionPage(page);
+    // The dock is a sibling of the frame (never inside it)…
+    const dock = await page.evaluate(() => {
+      const frame = document.querySelector(".device-frame")!;
+      const el = document.querySelector('[role="toolbar"]');
+      return { found: !!el, inside: !!el && frame.contains(el) };
+    });
+    expect(dock.found).toBe(true); // otherwise "outside the frame" is vacuous
+    expect(dock.inside).toBe(false);
+
+    // …and so is the session-menu Scale row (§2 moved it out of the old
+    // toolbar, but it must never migrate INTO the device frame either).
+    await openSessionMenu(page);
     const scale = await page.evaluate(() => {
       const frame = document.querySelector(".device-frame")!;
       const el = document.querySelector('button[title="Scale"]');
       return { found: !!el, inside: !!el && frame.contains(el) };
     });
-    expect(scale.found).toBe(true); // otherwise "outside the frame" is vacuous
+    expect(scale.found).toBe(true);
     expect(scale.inside).toBe(false);
     expect(pageErrors).toEqual([]);
   });
@@ -193,7 +209,26 @@ test.describe("Mirror View — overlays anchored to the device frame (D6)", () =
 
 test.describe("Mirror View — iOS read-only (plan D6 change 2, App_Flow §3.3)", () => {
   test("bottom banner anchors to the frame; input stays blocked with frames live", async ({ page }) => {
-    const pageErrors = await openMirrorSession(page, "fit", { platform: "ios" });
+    // HF verdict (U1 #3): first-sighting auto-connect is ANDROID-only now —
+    // an iOS serial never rides openMirrorSession's connect path (it parked
+    // on /dashboard forever), so the session opens through the card's own
+    // "Mirror" action — manual connect, exactly as the src change intends.
+    const pageErrors: Error[] = [];
+    page.on("pageerror", (e) => pageErrors.push(e));
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await installTauriMock(page, "fit", { platform: "ios" });
+    await page.goto("/");
+    await expect(page.locator("[data-hint]")).toBeVisible({ timeout: 10000 });
+    // Pin the verdict itself (same shape as HF 2's autoConnectUsb-off test):
+    // the iOS device must WAIT on the surface, never connect itself.
+    await page.waitForTimeout(1500);
+    expect(page.url()).not.toContain("/session/");
+    // Manual connect through the dock's picker (the card's own "Mirror" action).
+    await openConnectPopover(page);
+    await page
+      .locator('[role="dialog"][aria-label="Connect a device"]')
+      .getByRole("button", { name: "Mirror", exact: true })
+      .click();
     await waitForSessionPage(page);
     await page.waitForSelector('.device-frame [data-overlay="readonly"]');
 
@@ -213,7 +248,9 @@ test.describe("Mirror View — iOS read-only (plan D6 change 2, App_Flow §3.3)"
     expect(info.bottomAligned).toBe(true); // bottom banner ON the device
     expect(info.fullSpan).toBe(true);
     expect(info.pointerEvents).toBe("none"); // presentation; guards enforce
-    expect(info.text.trim()).toBe("iPhone screen — view only | Control requires companion setup →");
+    // (k) pin updated: the old banner claimed a companion-setup path to
+    // control (implying iOS control exists); it now states the Year-1 truth.
+    expect(info.text.trim()).toBe("iPhone screen — view only. Control isn't available yet.");
 
     // Enforcement, non-vacuously: frame 1 sets frameSize (sendTouch would fire),
     // the banner is transparent to hit-testing so the click DOES reach the
@@ -309,8 +346,7 @@ test.describe("Mirror View — pre-first-frame placeholder (D6, plan §10 Q4)", 
     // Reconnect through the real path (same pattern as mirror-view.spec's
     // fresh-load test): SessionView remounts, frameSize resets, but the
     // per-device aspect must come back from storage.
-    await page.goto("/dashboard");
-    await page.waitForURL(/\/session\//, { timeout: 15000 });
+    await page.goto("/");
     await waitForSessionPage(page);
     await page.waitForSelector("[data-frame-placeholder]");
 

@@ -1,16 +1,15 @@
 // Security tests: crypto correctness, key handling, replay protection, TOFU trust.
 // These tests verify security properties, not just functionality.
 
-use openmirror_core::crypto::aead::{decrypt, encrypt, Ciphertext, Nonce, TAG_LEN};
+use openmirror_core::crypto::aead::{decrypt, encrypt, Nonce, TAG_LEN};
 use openmirror_core::crypto::fingerprint::{
-    compute_combined_fingerprint, fingerprint_to_sas_string, Fingerprint, FINGERPRINT_LEN,
+    compute_combined_fingerprint, fingerprint_to_sas_string,
 };
-use openmirror_core::crypto::kdf::{derive_session_keys, derive_session_keys_epoch, ENC_KEY_LEN};
+use openmirror_core::crypto::kdf::{derive_session_keys, derive_session_keys_epoch};
 use openmirror_core::crypto::kex::compute_shared_secret;
 use openmirror_core::crypto::keypair::KeyPair;
 use openmirror_core::crypto::trusted_peers::TrustedPeers;
 use openmirror_core::protocol::replay_guard::ReplayGuard;
-use std::path::Path;
 
 // ── Key Exchange Security ──────────────────────────────────────────────────
 

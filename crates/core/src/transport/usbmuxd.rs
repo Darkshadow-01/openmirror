@@ -300,8 +300,6 @@ impl Default for UsbmuxdClient {
     }
 }
 
-
-
 #[repr(C, packed)]
 struct UsbmuxdHeader {
     version: u32,

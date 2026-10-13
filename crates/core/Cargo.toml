@@ -35,12 +35,24 @@ dirs = { workspace = true }
 keyring = { workspace = true }
 idevice = { version = "0.1.65", features = ["usbmuxd", "pair"] }
 rusqlite = { workspace = true }
+# G1: local display name for the session-info frame (already in the tree
+# transitively — pinned to the version Cargo.lock resolves).
+hostname = "0.4.2"
 
 [dev-dependencies]
+# test-util: paused-clock regression tests (#[tokio::test(start_paused)]),
+# additive so production builds don't ship tokio::time::pause.
+tokio = { workspace = true, features = ["test-util"] }
 proptest = { workspace = true }
 tempfile = "3"
 serde_json = { workspace = true }
 walkdir = "2"
+
+# M10 latency bench (Mirror_View_Plan U3): zero-dependency Instant harness,
+# prints a markdown table. `--quick` = CI smoke mode.
+[[bench]]
+name = "latency"
+harness = false
 
 [features]
 default = []

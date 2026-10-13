@@ -8,6 +8,9 @@ interface DeviceCardProps {
   onConnect: (serial: string) => void;
   onRename?: (serial: string) => void;
   onForget?: (serial: string) => void;
+  /** S3 (redesign-spec §1.2): a connect attempt for THIS device is in
+   *  flight — the row swaps its Connect button for a spinner. */
+  connecting?: boolean;
 }
 
 const statusColors: Record<string, string> = {
@@ -29,6 +32,7 @@ export function DeviceCard({
   onConnect,
   onRename,
   onForget,
+  connecting,
 }: DeviceCardProps) {
   const Icon = device.platform === "ios" ? Tablet : Smartphone;
   const isIOS = device.platform === "ios";
@@ -44,7 +48,7 @@ export function DeviceCard({
       )}>
         <Icon className={clsx(
           "h-5 w-5",
-          isIOS ? "text-blue-500" : "text-[rgb(var(--color-brand))]"
+          isIOS ? "text-blue-600" : "text-[rgb(var(--color-brand))]"
         )} />
       </div>
 
@@ -74,17 +78,22 @@ export function DeviceCard({
           </span>
           <span className={clsx(
             "badge text-[10px]",
-            isIOS ? "bg-blue-500/20 text-blue-400" : "bg-green-500/20 text-green-400"
+            // P4 light contrast: text-*-400 on a 20%-alpha pill measured
+            // ~1.5:1 on the light card — dark tone for light theme, the
+            // original bright tone kept for dark (passes on 30 41 59).
+            isIOS
+              ? "bg-blue-500/20 text-blue-800 dark:text-blue-400"
+              : "bg-green-500/20 text-green-800 dark:text-green-400"
           )}>
             {isIOS ? "iOS" : "Android"}
           </span>
           {isIOS && (
-            <span className="badge bg-yellow-500/20 text-yellow-400 text-[10px]">
+            <span className="badge bg-yellow-500/20 text-yellow-800 dark:text-yellow-400 text-[10px]">
               Read-only
             </span>
           )}
           {isIOS && device.status === "connected" && (
-            <span className="badge bg-purple-500/20 text-purple-400 text-[10px]">
+            <span className="badge bg-purple-500/20 text-purple-800 dark:text-purple-400 text-[10px]">
               Mirror only
             </span>
           )}
@@ -92,7 +101,16 @@ export function DeviceCard({
       </div>
 
       <div className="flex items-center gap-2">
-        {device.status === "available" && (
+        {connecting && (
+          /* S3 row state: the attempt is in flight — the dock pill is the
+             cancel affordance, the row just reflects progress. */
+          <span
+            className="spinner h-4 w-4"
+            role="status"
+            aria-label="Connecting"
+          />
+        )}
+        {!connecting && device.status === "available" && (
           <button
             onClick={() => onConnect(device.serial)}
             className={clsx(
@@ -111,14 +129,22 @@ export function DeviceCard({
 
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild>
-            <button className="btn-ghost p-1.5">
+            {/* P4 (axe button-name): icon-only trigger — unnamed (critical). */}
+            <button
+              className="btn-ghost p-1.5"
+              aria-label={`Device actions for ${device.displayName || device.serial}`}
+            >
               <MoreHorizontal className="h-4 w-4" />
             </button>
           </DropdownMenu.Trigger>
 
           <DropdownMenu.Portal>
             <DropdownMenu.Content
-              className="min-w-[140px] rounded-md border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg-secondary))] p-1 shadow-lg"
+              // z-[55]: same portal-vs-dock-layer fix as SessionMenu's wsize
+              // menu — the connect popover lives in the dock's z-[45] stacking
+              // context, so this body portal needs to outrank it or the popover
+              // content intercepts the item clicks.
+              className="z-[55] min-w-[140px] rounded-md border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg-secondary))] p-1 shadow-lg"
               sideOffset={4}
             >
               {onRename && (
@@ -132,7 +158,7 @@ export function DeviceCard({
               {onForget && (
                 <DropdownMenu.Item
                   onClick={() => onForget(device.serial)}
-                  className="cursor-pointer rounded px-2 py-1.5 text-xs text-red-500 hover:bg-red-50 dark:hover:bg-red-950 outline-none"
+                  className="cursor-pointer rounded px-2 py-1.5 text-xs text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950 outline-none"
                 >
                   Forget
                 </DropdownMenu.Item>

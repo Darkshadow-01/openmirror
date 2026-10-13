@@ -6,7 +6,10 @@ export interface AppSettings {
   wifiDiscoveryEnabled: boolean;
   requireSasVerification: boolean;
   defaultScaleMode: "fit" | "native" | "integer";
-  defaultCodec: "h264";
+  defaultCodec: "h264" | "h265";
   maxBitrateKbps: number;
-  controlEventsLogging: boolean;
+  // NOTE: privacy consent flags (control-events logging, crash reporting)
+  // deliberately live in SQLite `app_settings` via the Privacy tab commands —
+  // a privacy flag must not sit in the renderer's localStorage, which the
+  // renderer can write alone.
 }

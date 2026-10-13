@@ -40,17 +40,13 @@ impl ReplayGuard {
 
     /// Get the last accepted sequence number for an (epoch, stream) pair.
     pub fn last_seq(&self, stream_id: u32, epoch: u32) -> u64 {
-        self.last_seq
-            .get(&(epoch, stream_id))
-            .copied()
-            .unwrap_or(0)
+        self.last_seq.get(&(epoch, stream_id)).copied().unwrap_or(0)
     }
 
     /// Reset the guard for all epochs and streams (e.g., on reconnection).
     pub fn reset(&mut self) {
         self.last_seq.clear();
     }
-
 }
 
 impl Default for ReplayGuard {
@@ -64,7 +60,6 @@ mod tests {
     use super::*;
 
     const VIDEO_STREAM: u32 = 1;
-    const CONTROL_STREAM: u32 = 2;
 
     #[test]
     fn test_first_frame_accepted() {

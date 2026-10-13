@@ -20,7 +20,6 @@ v1.0.0: Full-featured screen mirroring with iOS support.
 - Dashboard with device discovery and session management
 - Device-frame mirror view (true aspect, rounded bezel, theme backdrop — macOS iPhone Mirroring style)
 - CLI automation interface
-- gRPC API for integrations
 
 ## Mirror view
 
@@ -105,9 +104,6 @@ openmirror input text "Hello World"
 
 # Capture screenshot
 openmirror screenshot --output screenshot.png
-
-# Record session
-openmirror record --output session.mp4 --duration 30
 ```
 
 ## Known Issues
@@ -157,6 +153,9 @@ openmirror record --output session.mp4 --duration 30
 
 ## License
 
+Full texts: [`LICENSE`](LICENSE) (Apache-2.0) and [`LICENSE-AGPL`](LICENSE-AGPL) (AGPL-3.0); scope summary in [`NOTICE`](NOTICE).
+
 - Core crates (`crates/core`, `crates/desktop`, `crates/cli`): **Apache 2.0**
 - Android server (`android-server/`): **Apache 2.0**
 - iOS app (`ios-app/`): **Apache 2.0**
+- Relay server (`relay-server/`, planned per `docs/TRD`): **AGPL-3.0**

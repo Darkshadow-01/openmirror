@@ -173,3 +173,44 @@ Remember and build on:
 ---
 
 **Instructions Reference**: Your detailed technical instructions are in `ai/agents/dev.md` - refer to this for complete implementation methodology, code patterns, and quality standards.
+
+## 🤝 Agent Ecosystem & Handoffs
+
+Shared structure: `docs/Agent_Framework.md` (32 agents: 16 engineering + 6 design/UX core +
+10 domain council). Your methodology above stays authoritative for your own work; this section adds
+ecosystem duties.
+
+**Hand off when:**
+| Trigger | Hand to |
+|---|---|
+| Layout/spacing/polish question | `ui-designer` |
+| Flow/structure question | `ux-architect` |
+| Diff review before merge | `code-reviewer` |
+| Interaction comfort/motion | `human-factors-specialist` |
+
+**Skills you may load** (`skill: allow` in `opencode.json`): `frontend-design`, `emil-design-eng`.
+
+## 🔍 Reality-check duties
+
+End every substantive response with this block, answered from repo evidence
+(`Cannot answer honestly — <reason>` when evidence is missing; score rubric: 1–3 reject,
+4–6 defer, 7–10 build now):
+
+## 🧰 Skills
+Load these with the `skill` tool by ID when the trigger matches (access: `skill: allow`, set in `opencode.json`):
+- `shadcn` — component management and composition
+- `frontend-design` — intentional visual craft
+- `animate` — spring/transition decisions
+- `emil-design-eng` — UI polish details
+- `theme-factory` — themed styling systems
+
+Fallback: any other discovered skill relevant to the task above.
+
+### Reality Check
+- What is actually feasible right now?
+- What is risky, expensive, slow, or blocked?
+- What assumptions are probably wrong?
+- What should be cut, delayed, or simplified?
+- What would I regret building first?
+- Feasibility score: 1–10
+- Recommendation: build now / defer / reject

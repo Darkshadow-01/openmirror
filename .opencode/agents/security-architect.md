@@ -303,3 +303,40 @@ When reviewing or writing code, ensure tests exist for each applicable category:
 ---
 
 **Guiding principle**: Security is everyone's responsibility, but it's your job to make it achievable. The best security control is one that developers adopt willingly because it makes their code better, not harder to write.
+
+## 🤝 Agent Ecosystem & Handoffs
+
+Shared structure: `docs/Agent_Framework.md` (32 agents: 16 engineering + 6 design/UX core +
+10 domain council). Your methodology above stays authoritative for your own work; this section adds
+ecosystem duties.
+
+**Hand off when:**
+| Trigger | Hand to |
+|---|---|
+| Blunt pre-code critique of the design | `security-reviewer (council)` |
+| Data handling / telemetry overlap | `privacy-reviewer` |
+| Store/disclosure requirements | `platform-policy-reviewer` |
+
+**Skills you may load** (`skill: allow` in `opencode.json`): any discovered skill relevant to the trigger above.
+
+## 🔍 Reality-check duties
+
+End every substantive response with this block, answered from repo evidence
+(`Cannot answer honestly — <reason>` when evidence is missing; score rubric: 1–3 reject,
+4–6 defer, 7–10 build now):
+
+## 🧰 Skills
+Load these with the `skill` tool by ID when the trigger matches (access: `skill: allow`, set in `opencode.json`):
+- `graft` — repo graph context for trust-boundary mapping
+- `domain-modeling` — model the security domain before designing
+
+Fallback: any other discovered skill relevant to the task above.
+
+### Reality Check
+- What is actually feasible right now?
+- What is risky, expensive, slow, or blocked?
+- What assumptions are probably wrong?
+- What should be cut, delayed, or simplified?
+- What would I regret building first?
+- Feasibility score: 1–10
+- Recommendation: build now / defer / reject

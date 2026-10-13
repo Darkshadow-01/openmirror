@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS mirror_sessions (
     control_mode    TEXT NOT NULL,
     platform        TEXT NOT NULL,
     session_key_fp  TEXT NOT NULL,
-    encryption_algo TEXT NOT NULL DEFAULT 'chacha20poly1305',
+    encryption_algo TEXT NOT NULL DEFAULT 'chacha20-poly1305',
     kex_algo        TEXT NOT NULL DEFAULT 'x25519',
     codec           TEXT,
     avg_latency_ms  REAL,
@@ -119,5 +119,4 @@ INSERT OR IGNORE INTO app_settings VALUES
     ('default_codec', '"h264"', 0),
     ('max_bitrate_kbps', '20000', 0),
     ('telemetry_endpoint', 'null', 0),
-    ('control_events_logging', 'false', 0),
-    ('recording_output_dir', 'null', 0);
+    ('control_events_logging', 'false', 0);

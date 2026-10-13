@@ -8,6 +8,22 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.INJECT_EVENTS" />
+    <!-- F1 (appsec 🔴, mirrored from server-apk): needed so this app itself
+         passes the TRUST broadcast permission check when its notification
+         PendingIntent sends TRUST_DESKTOP. -->
+    <uses-permission android:name="com.openmirror.companion.permission.TRUST" />
+
+    <!-- F1 (appsec 🔴): pre-API 33 has no RECEIVER_NOT_EXPORTED, so the
+         trust-confirmation broadcast is gated on this signature permission
+         (registerReceiver's broadcastPermission arg). Without it, any
+         locally installed app could broadcast TRUST_DESKTOP and pin the
+         connected desktop — granting itself remote input control while
+         bypassing the SAS/TOFU confirmation. Only apps signed with this
+         app's key can hold the permission; declaring it also reserves the
+         name against a third party squatting it. -->
+    <permission
+        android:name="com.openmirror.companion.permission.TRUST"
+        android:protectionLevel="signature" />
 
     <application
         android:allowBackup="false"

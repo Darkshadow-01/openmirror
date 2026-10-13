@@ -1,7 +1,6 @@
 use openmirror_core::crypto::aead::{decrypt, encrypt, Ciphertext, Nonce, TAG_LEN};
 use openmirror_core::crypto::fingerprint::{
-    compute_combined_fingerprint, fingerprint_to_sas_string, Fingerprint,
-    FINGERPRINT_LEN,
+    compute_combined_fingerprint, fingerprint_to_sas_string, Fingerprint, FINGERPRINT_LEN,
 };
 use openmirror_core::crypto::kdf::{derive_session_keys, ENC_KEY_LEN};
 use openmirror_core::crypto::kex::compute_shared_secret;
@@ -9,9 +8,7 @@ use openmirror_core::crypto::keypair::{KeyPair, PublicKey, PRIVATE_KEY_LEN, PUBL
 use openmirror_core::protocol::control::{
     ControlEvent, KeyAction, KeyEvent, ScrollEvent, TouchAction, TouchEvent,
 };
-use openmirror_core::protocol::frame::{
-    Frame, FramePayload, FrameType, VideoFrame,
-};
+use openmirror_core::protocol::frame::{Frame, FramePayload, FrameType, VideoFrame};
 use openmirror_core::protocol::frame_codec::FrameDecoder;
 
 fn encode_frame(frame: &Frame) -> Vec<u8> {
@@ -245,7 +242,7 @@ fn test_frame_serialization_round_trip() {
         payload: FramePayload::Video(VideoFrame {
             seq: 42,
             timestamp_us: 12345678,
-                codec: 0,
+            codec: 0,
             is_keyframe: true,
             width: 1920,
             height: 1080,
@@ -270,7 +267,7 @@ fn test_frame_codec_round_trip() {
         payload: FramePayload::Video(VideoFrame {
             seq: 42,
             timestamp_us: 987654321,
-                codec: 0,
+            codec: 0,
             is_keyframe: true,
             width: 1920,
             height: 1080,
@@ -283,15 +280,28 @@ fn test_frame_codec_round_trip() {
     // Wire format: [4B LE payload_len][bincode Frame]
     let payload_len = u32::from_le_bytes(encoded[0..4].try_into().unwrap());
     eprintln!("[bincode-dump] total wire len={}", encoded.len());
-    eprintln!("[bincode-dump] payload_len field (4B LE): {} (0x{:08x})", payload_len, payload_len);
-    eprintln!("[bincode-dump] Frame bytes ({}B): {:?}", payload_len, &encoded[4..]);
+    eprintln!(
+        "[bincode-dump] payload_len field (4B LE): {} (0x{:08x})",
+        payload_len, payload_len
+    );
+    eprintln!(
+        "[bincode-dump] Frame bytes ({}B): {:?}",
+        payload_len,
+        &encoded[4..]
+    );
 
     // Also dump just the Frame payload
     let frame_bytes = &encoded[4..];
     let _offset = 0;
     // FrameType: check what bincode uses
-    eprintln!("[bincode-dump] frame_type bytes[0..4]: {:?}", &frame_bytes[0..4]);
-    eprintln!("[bincode-dump] frame_type bytes[0..1]: {:?}", &frame_bytes[0..1]);
+    eprintln!(
+        "[bincode-dump] frame_type bytes[0..4]: {:?}",
+        &frame_bytes[0..4]
+    );
+    eprintln!(
+        "[bincode-dump] frame_type bytes[0..1]: {:?}",
+        &frame_bytes[0..1]
+    );
 
     let decoded = decode_frame(&encoded);
     assert_eq!(frame, decoded);
@@ -337,6 +347,36 @@ fn test_scroll_event_serialization() {
     };
     let control = ControlEvent::Scroll(event);
     let bytes = bincode::serialize(&control).unwrap();
+    let parsed: ControlEvent = bincode::deserialize(&bytes).unwrap();
+    assert_eq!(control, parsed);
+}
+
+#[test]
+fn test_clipboard_event_serialization() {
+    use openmirror_core::protocol::control::{ClipboardEvent, CLIPBOARD_TEXT_MAX_BYTES};
+
+    // Non-ASCII + astral chars: the length field must count UTF-8 BYTES.
+    let event = ClipboardEvent {
+        text: "héllo wörld ✓ 1234 🚀".to_string(),
+    };
+    let control = ControlEvent::Clipboard(event.clone());
+    let bytes = bincode::serialize(&control).unwrap();
+
+    // Pin the bincode layout the Kotlin arms parse:
+    // [4B LE variant=5][8B LE UTF-8 byte length][bytes].
+    assert_eq!(&bytes[0..4], &5u32.to_le_bytes(), "Clipboard = variant 5");
+    let len = u64::from_le_bytes(bytes[4..12].try_into().unwrap());
+    assert_eq!(len as usize, event.text.len(), "length field = UTF-8 bytes");
+    assert_eq!(
+        &bytes[12..],
+        event.text.as_bytes(),
+        "payload is the raw text"
+    );
+    assert!(
+        event.text.len() <= CLIPBOARD_TEXT_MAX_BYTES,
+        "canonical sample must fit the wire cap"
+    );
+
     let parsed: ControlEvent = bincode::deserialize(&bytes).unwrap();
     assert_eq!(control, parsed);
 }

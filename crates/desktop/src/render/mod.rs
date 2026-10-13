@@ -8,14 +8,19 @@
 // DO NOT add: wgpu::Surface::new() on the Tauri window
 //
 // The only rendering path is:
-//   H.264 → ffmpeg decode → NV12 → wgpu compute shader → RGBA → Tauri event → <canvas>
+//   H.264 → ffmpeg decode → NV12 → wgpu compute shader → RGBA → frame: slot → <canvas>
+// The webview PULLS the bytes over the `frame:` URI scheme (newest-wins slot);
+// the `render:frame` event carries only the {width,height} ping — no base64.
 
 #[cfg(feature = "ffmpeg")]
 mod decoder;
 mod frame_queue;
 pub mod gpu_convert;
 
-pub use frame_queue::FrameQueue;
+// U3 bench seam (benches/latency.rs): surface the render-stage items that
+// are already `pub` inside this module — smallest possible exposure for an
+// app crate with no stable library API.
+pub use frame_queue::{DecodedFrame, FrameQueue};
 
 #[cfg(feature = "ffmpeg")]
 use decoder::FfmpegDecoder;
@@ -62,11 +67,26 @@ pub fn compute_render_rect(
     (x, y, rw, rh)
 }
 
+/// One converted RGBA frame waiting for the WebView to pull it over the
+/// `frame:` URI scheme (Track C — binary frame pipeline, no base64).
+///
+/// Newest-wins by construction: the render loop OVERWRITES the slot, the
+/// protocol handler TAKES it — a stale frame is dropped here instead of
+/// queueing in the WebView. Holds POST-decrypt device RGBA only; the handler
+/// serves exactly this in-memory slot and ignores the request path entirely.
+pub struct FrameSlot {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
 pub struct Renderer {
     #[cfg(feature = "ffmpeg")]
     decoder: std::sync::Mutex<Option<FfmpegDecoder>>,
     gpu_converter: std::sync::Mutex<Option<GpuConvert>>,
     frame_queue: Arc<FrameQueue>,
+    /// Shared with the `frame:` scheme handler (lib.rs) — one slot, one consumer.
+    frame_slot: Arc<std::sync::Mutex<Option<FrameSlot>>>,
     app_handle: AppHandle,
     dropped_frames: std::sync::atomic::AtomicU64,
     frame_count: std::sync::atomic::AtomicU64,
@@ -74,13 +94,17 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub async fn new(app_handle: AppHandle) -> Result<Arc<Self>, String> {
+    pub async fn new(
+        app_handle: AppHandle,
+        frame_slot: Arc<std::sync::Mutex<Option<FrameSlot>>>,
+    ) -> Result<Arc<Self>, String> {
         // ponytail: GPU converter init deferred to first frame — avoids blocking app startup
         let renderer = Arc::new(Self {
             #[cfg(feature = "ffmpeg")]
             decoder: std::sync::Mutex::new(None),
             gpu_converter: std::sync::Mutex::new(None),
             frame_queue: Arc::new(FrameQueue::new(FRAME_QUEUE_CAPACITY)),
+            frame_slot,
             app_handle,
             dropped_frames: std::sync::atomic::AtomicU64::new(0),
             frame_count: std::sync::atomic::AtomicU64::new(0),
@@ -114,7 +138,10 @@ impl Renderer {
                 *dec = Some(FfmpegDecoder::new(width, height)?);
             }
             let decoder = dec.as_mut().unwrap();
-            let decoded = decoder.decode(nal, pts)?;
+            let Some(decoded) = decoder.decode(nal, pts)? else {
+                tracing::debug!("[diag] feed_nal: no frame yet (decoder buffering)");
+                return Ok(());
+            };
 
             tracing::debug!(
                 "[diag] feed_nal: decoded {}x{} key={}",
@@ -208,16 +235,23 @@ impl Renderer {
         };
 
         let encode_us = start.elapsed().as_micros();
+        let rgba_len = rgba.len();
 
-        // Base64 encode RGBA for Tauri event
-        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &rgba);
+        // Track C: overwrite the newest-wins slot the WebView pulls over the
+        // `frame:` scheme (zero-copy move — no base64, no 8 MB JSON eval), then
+        // ping with dims only. Store BEFORE the ping so the fetch triggered by
+        // this ping always sees at least this frame.
+        *self.frame_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(FrameSlot {
+            width: frame.width,
+            height: frame.height,
+            rgba,
+        });
 
         let emit_result = self.app_handle.emit(
             "render:frame",
             serde_json::json!({
                 "width": frame.width,
                 "height": frame.height,
-                "rgba": b64,
             }),
         );
         if let Err(e) = emit_result {
@@ -234,7 +268,7 @@ impl Renderer {
                 "[diag] render_frame #{fc} {}x{} rgba={}B encode={}us",
                 frame.width,
                 frame.height,
-                rgba.len(),
+                rgba_len,
                 encode_us,
             );
         }

@@ -4,6 +4,9 @@ use tokio::sync::watch;
 
 #[derive(Clone, Debug)]
 pub struct DecodedFrame {
+    /// Presentation timestamp — consumed by the ffmpeg feed path (dropped-frame
+    /// logging); unreachable in default (non-ffmpeg) builds.
+    #[cfg_attr(not(feature = "ffmpeg"), allow(dead_code))]
     pub pts: u64,
     pub width: u32,
     pub height: u32,
@@ -13,6 +16,8 @@ pub struct DecodedFrame {
 
 pub struct FrameQueue {
     inner: Mutex<VecDeque<DecodedFrame>>,
+    /// Overflow bound read by `push` — ffmpeg builds only (see above).
+    #[cfg_attr(not(feature = "ffmpeg"), allow(dead_code))]
     capacity: usize,
     notify: watch::Sender<usize>,
 }
@@ -32,6 +37,9 @@ impl FrameQueue {
         let _ = rx.changed().await;
     }
 
+    /// Enqueue a frame, returning the one dropped on overflow. Called from
+    /// `feed_nal` in the ffmpeg pipeline only — not reachable in default builds.
+    #[cfg_attr(not(feature = "ffmpeg"), allow(dead_code))]
     pub fn push(&self, frame: DecodedFrame) -> Option<DecodedFrame> {
         let mut q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let dropped = if q.len() >= self.capacity {
@@ -52,10 +60,14 @@ impl FrameQueue {
         latest
     }
 
+    #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
+    /// Newest frame without draining — used by `screenshot` in ffmpeg builds
+    /// only; not reachable in default builds.
+    #[cfg_attr(not(feature = "ffmpeg"), allow(dead_code))]
     pub fn peek_latest(&self) -> Option<DecodedFrame> {
         let q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         q.back().cloned()

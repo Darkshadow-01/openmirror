@@ -1,5 +1,10 @@
 package com.openmirror.server
 
+import org.bouncycastle.crypto.agreement.X25519Agreement
+import org.bouncycastle.crypto.generators.X25519KeyPairGenerator
+import org.bouncycastle.crypto.params.X25519KeyGenerationParameters
+import org.bouncycastle.crypto.params.X25519PrivateKeyParameters
+import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -71,6 +76,37 @@ class HandshakeVectorTest {
         dec.init(Cipher.DECRYPT_MODE, SecretKeySpec(d2s, "ChaCha20-Poly1305"), IvParameterSpec(nonce))
         dec.updateAAD(aad)
         assertArrayEquals("decrypt", pt, dec.doFinal(out))
+    }
+
+    @Test
+    fun bouncyCastleX25519MatchesVectors() {
+        val v = loadVectors()
+        val alicePriv = decodeHex(v.getString("alice_private_hex"))
+        val alicePub = base64Decode(v.getString("alice_public_base64"))
+        val bobPub = base64Decode(v.getString("bob_public_base64"))
+
+        // SocketServer's on-device handshake uses BouncyCastle (Android JCA has
+        // no X25519): the shared secret must match the cross-generated vectors.
+        val shared = ByteArray(32)
+        X25519Agreement().apply { init(X25519PrivateKeyParameters(alicePriv, 0)) }
+            .calculateAgreement(X25519PublicKeyParameters(bobPub, 0), shared, 0)
+        assertEquals("bc shared_secret", v.getString("shared_secret_base64"), base64Encode(shared))
+
+        // Fresh keypair (as performHandshake generates) must agree symmetrically
+        // with the vector peer -- the exact two-sided computation of the handshake.
+        val generator = X25519KeyPairGenerator()
+        generator.init(X25519KeyGenerationParameters(java.security.SecureRandom()))
+        val kp = generator.generateKeyPair()
+        val ourPub = kp.public as X25519PublicKeyParameters
+        assertEquals("raw pubkey len", 32, ourPub.encoded.size)
+
+        val left = ByteArray(32)
+        X25519Agreement().apply { init(kp.private) }
+            .calculateAgreement(X25519PublicKeyParameters(alicePub, 0), left, 0)
+        val right = ByteArray(32)
+        X25519Agreement().apply { init(X25519PrivateKeyParameters(alicePriv, 0)) }
+            .calculateAgreement(ourPub, right, 0)
+        assertArrayEquals("bc ecdh symmetry", left, right)
     }
 
     private fun ecdh(priv: java.security.PrivateKey, pub: java.security.PublicKey): ByteArray {

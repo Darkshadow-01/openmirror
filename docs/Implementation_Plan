@@ -13,10 +13,10 @@ Part 6: the 12-phase, 48-week build sequence for OpenMirror — per-phase delive
 | Phase 5 | Weeks 17–20 | WiFi Transport — QUIC, mDNS, adaptive bitrate, companion APK |
 | Phase 6 | Weeks 21–24 | Alpha Polish — Bug fixes, device compat matrix, public alpha |
 | Phase 7 | Weeks 25–28 | iOS Companion — ReplayKit app, Broadcast Extension, WiFi mirror |
-| Phase 8 | Weeks 29–32 | iOS USB — libimobiledevice, iproxy integration, Windows drivers |
+| Phase 8 | **Year 2** (re-scoped from Weeks 29–32; approved 2026-10-06) | iOS USB — libimobiledevice, iproxy integration, Windows drivers |
 | Phase 9 | Weeks 33–36 | Audio + CLI — Android audio, headless CLI, gRPC API |
 | Phase 10 | Weeks 37–40 | Performance — Hardware accel, profiling, latency optimization |
-| Phase 11 | Weeks 41–44 | Polish + Enterprise Preview — UI polish, session recording, docs |
+| Phase 11 | Weeks 41–44 | Polish + Enterprise Preview — UI polish, docs |
 | Phase 12 | Weeks 45–48 | v1.0 Release — Hardening, signed binaries, public launch |
 
 ## 6.2 Phase-by-Phase Deliverables
@@ -258,7 +258,7 @@ Part 6: the 12-phase, 48-week build sequence for OpenMirror — per-phase delive
 - iOS device shown distinctly in UI: different icon, read-only badge, no keyboard/mouse capture
 - "How to start iOS mirroring" help drawer in UI
 
-### Phase 8: iOS USB (Weeks 29–32)
+### Phase 8: iOS USB (Weeks 29–32 — **re-scoped to Year 2, approved 2026-10-06**)
 
 **Goal:** iOS mirroring over USB without WiFi dependency.
 
@@ -307,7 +307,6 @@ openmirror input swipe <x1> <y1> <x2> <y2> [--duration-ms 300]
 openmirror input key <keycode>
 openmirror input text "hello world"
 openmirror screenshot [--output path.png]
-openmirror record [--output session.mp4] [--duration-secs 30]
 openmirror sessions list [--since YYYY-MM-DD] [--format json]
 openmirror sessions export
 # --json flag: machine-readable JSON output for all commands
@@ -352,7 +351,7 @@ openmirror sessions export
 
 ### Phase 11: Polish + Enterprise Preview (Weeks 41–44)
 
-**Goal:** v1.0-quality UX. Session recording. Documentation.
+**Goal:** v1.0-quality UX. Documentation.
 
 #### UI Polish Deliverables
 
@@ -363,19 +362,12 @@ openmirror sessions export
 - Light mode: full implementation and QA pass
 - System tray / menu bar: "Connect last device" quick action
 
-#### Session Recording Deliverables
-
-- openmirror record CLI and UI toggle
-- Output: H.264 MP4 container via FFmpeg muxer
-- Frame timestamps from session header → accurate playback speed
-- Output directory configurable in Settings
-- File naming: openmirror-<device>-<timestamp>.mp4
-
 #### Documentation Deliverables
 
 - docs/ directory: quickstart, architecture, protocol spec, API reference
 - docs.openmirror.dev: deployed via GitHub Pages or Vercel
 - Video demo: 90-second screen recording demonstrating Android USB mirror + iOS WiFi
+  (external/OBS capture — in-app session recording was removed in Track C)
 - OpenMirror Wire Protocol v1.0 specification (stable, versioned)
 
 ### Phase 12: v1.0 Release (Weeks 45–48)
@@ -413,8 +405,8 @@ openmirror sessions export
 | M5: WiFi Works | Week 20 | Android WiFi mirror working; QUIC transport; alpha invite |
 | M6: Alpha Release | Week 24 | Public GitHub; signed binaries; community channels |
 | M7: iOS WiFi | Week 28 | iOS companion app submitted to App Store; WiFi mirror working |
-| M8: iOS USB | Week 32 | iOS USB tunnel working on all 3 desktop platforms |
+| M8: iOS USB | **Year 2** (re-scoped from Week 32; approved 2026-10-06) | iOS USB tunnel working on all 3 desktop platforms |
 | M9: Audio + CLI | Week 36 | Android audio working; CLI automation API functional |
 | M10: Performance | Week 40 | USB ≤15ms P50; WiFi ≤55ms P50 on clean LAN |
-| M11: Polished | Week 44 | Session recording; full docs; enterprise preview |
+| M11: Polished | Week 44 | Full docs; enterprise preview |
 | M12: v1.0 | Week 48 | Signed release; public launch; relay waitlist |

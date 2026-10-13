@@ -9,7 +9,7 @@ use tauri::State;
 
 use crate::render::Renderer;
 
-use super::{write_frame_to_recorder, RecordingState, SessionState, WifiDiscoveryState, ACTIVE_SERIALS, ControlSender};
+use super::{ControlSender, SessionState, WifiDiscoveryState, ACTIVE_SERIALS};
 
 /// WiFi device info returned to frontend.
 #[derive(Serialize, Type, Clone)]
@@ -99,20 +99,27 @@ pub async fn connect_wifi(
     state: State<'_, SessionState>,
     wifi_state: State<'_, WifiDiscoveryState>,
     renderer: State<'_, Arc<Renderer>>,
-    recording_state: State<'_, Arc<RecordingState>>,
+    database_state: State<'_, Arc<super::DatabaseState>>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     use openmirror_core::transport::Transport;
     use std::time::Duration;
     use tokio::time::timeout;
 
-    if !ACTIVE_SERIALS.lock().unwrap_or_else(|e| e.into_inner()).insert(serial.clone()) {
+    if !ACTIVE_SERIALS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(serial.clone())
+    {
         return Err("session already active".into());
     }
 
     macro_rules! release_guard {
         () => {
-            ACTIVE_SERIALS.lock().unwrap_or_else(|e| e.into_inner()).remove(&serial);
+            ACTIVE_SERIALS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&serial);
         };
     }
 
@@ -124,6 +131,7 @@ pub async fn connect_wifi(
         .get(&serial)
         .cloned()
         .ok_or_else(|| {
+            tracing::warn!("[wifi] device '{serial}' not in discovery cache, releasing guard");
             release_guard!();
             format!("device '{serial}' not found in discovery cache — is WiFi discovery running?")
         })?;
@@ -142,6 +150,7 @@ pub async fn connect_wifi(
             }
             Err(e) => {
                 if tokio::time::Instant::now() >= deadline {
+                    tracing::warn!("[wifi] QUIC connect gave up after {attempt} attempts: {e}");
                     release_guard!();
                     return Err(format!("QUIC connect failed after {attempt} attempts: {e}"));
                 }
@@ -161,6 +170,14 @@ pub async fn connect_wifi(
     let peer_key = transport.peer_pubkey();
     let _ = app.emit("session:fingerprint", &sas);
 
+    // Store serial and peer pubkey BEFORE the trust check so an overlapping
+    // revoke_trusted_peer (which holds `current_serial` across its file
+    // mutation) serializes cleanly: it either runs before this assignment —
+    // the check below then sees the pin already gone — or after it, clearing
+    // this key. It can no longer land between the check and the store.
+    *state.current_serial.lock().await = Some(serial.clone());
+    *state.peer_pubkey.lock().await = peer_key;
+
     // Check if peer is already trusted (TOFU: Trust On First Use)
     let auto_trusted = if let Some(pk) = peer_key {
         if let Ok(trusted) = openmirror_core::crypto::trusted_peers::TrustedPeers::load() {
@@ -178,10 +195,6 @@ pub async fn connect_wifi(
         let _ = app.emit("session:auto-trusted", &serial);
     }
 
-    // Store serial and peer pubkey for trusted peer persistence on verify
-    *state.current_serial.lock().await = Some(serial.clone());
-    *state.peer_pubkey.lock().await = peer_key;
-
     // Wrap transport in Arc<Mutex> for shared access (control sender + reader task)
     let transport = std::sync::Arc::new(tokio::sync::Mutex::new(transport));
 
@@ -197,10 +210,17 @@ pub async fn connect_wifi(
         Ok(Ok((_seq, _ts, width, height, _is_keyframe, data))) => {
             tracing::info!("[wifi] first frame: {width}x{height}");
             let r = renderer.inner().clone();
-            r.feed_nal(&data, width, height, 0).map_err(|e| {
+            if let Err(e) = r.feed_nal(&data, width, height, 0) {
+                // appsec follow-up: every failure AFTER control_sender was set
+                // must clear it and close the transport — an open QUIC
+                // connection left to the idle timeout keeps the device
+                // streaming into a session we already abandoned.
+                tracing::warn!("[wifi] first-frame feed_nal failed: {e}");
                 release_guard!();
-                format!("feed_nal: {e}")
-            })?;
+                *state.control_sender.lock().await = None;
+                transport.lock().await.disconnect();
+                return Err(format!("feed_nal: {e}"));
+            }
 
             // Cache resolution from first frame
             state.set_resolution(width, height).await;
@@ -209,20 +229,60 @@ pub async fn connect_wifi(
                 serde_json::json!({ "width": width, "height": height }),
             );
 
+            // G1/US-010: audit the WiFi session in local SQLite — same rows
+            // the USB path writes, so session history covers both transports.
+            let wifi_session_id = uuid::Uuid::new_v4().to_string();
+            let db_lock = database_state.db.lock().await;
+            if let Some(db) = db_lock.as_ref() {
+                let session = openmirror_core::storage::sessions::MirrorSession::starting(
+                    wifi_session_id.clone(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs() as i64,
+                    serial.clone(),
+                    "wifi",
+                    "quic",
+                    sas.clone(),
+                );
+                match db.insert_session(&session) {
+                    Ok(_) => {
+                        tracing::info!("[db] wifi session {} started for {}", session.id, serial);
+                        *state.current_session_id.lock().await = Some(session.id.clone());
+                        *state.active_serial.lock().await = Some(serial.clone());
+                        // G4-a: fresh counters for this audit row
+                        state
+                            .session_bytes
+                            .store(0, std::sync::atomic::Ordering::Relaxed);
+                        state
+                            .session_frames
+                            .store(0, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    Err(e) => tracing::warn!("[db] wifi insert_session failed: {e}"),
+                }
+            }
+            drop(db_lock);
+
             // Spawn frame reader task with adaptive bitrate feedback
-            let recording_state_clone: Arc<RecordingState> = recording_state.inner().clone();
+            let db_state_clone = database_state.inner().clone();
             let app_handle = app.clone();
             let serial_clone = serial.clone();
             let transport_clone = transport.clone();
-            tauri::async_runtime::spawn(async move {
-                use openmirror_core::transport::Transport;
+            // G4-a: shared counters survive the abort that kills this task on
+            // user stop / auto-pause — `stop_session`'s fallback reads them.
+            let bytes_counter = state.session_bytes.clone();
+            let frames_counter = state.session_frames.clone();
+            let reader_handle = tokio::spawn(async move {
                 use openmirror_core::transport::BitrateHint;
+                use openmirror_core::transport::Transport;
                 use std::time::Instant;
+
+                let mut frame_count: u64 = 0;
 
                 // ponytail: adaptive bitrate — simple latency-based feedback
                 let mut current_bitrate_bps: u32 = 8_000_000; // 8 Mbps initial
-                let min_bitrate_bps: u32 = 1_000_000;   // 1 Mbps floor
-                let max_bitrate_bps: u32 = 20_000_000;  // 20 Mbps ceiling
+                let min_bitrate_bps: u32 = 1_000_000; // 1 Mbps floor
+                let max_bitrate_bps: u32 = 20_000_000; // 20 Mbps ceiling
                 let mut last_bitrate_update = Instant::now();
                 let mut frame_times: Vec<u128> = Vec::with_capacity(60);
 
@@ -230,6 +290,10 @@ pub async fn connect_wifi(
                     let decode_start = Instant::now();
                     match transport_clone.lock().await.read_video_frame().await {
                         Ok((_seq, _ts, width, height, _is_keyframe, data)) => {
+                            frame_count += 1;
+                            frames_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            bytes_counter
+                                .fetch_add(data.len() as u64, std::sync::atomic::Ordering::Relaxed);
                             let decode_ms = decode_start.elapsed().as_millis();
                             frame_times.push(decode_ms);
                             if frame_times.len() > 120 {
@@ -239,10 +303,11 @@ pub async fn connect_wifi(
                             if let Err(e) = r.feed_nal(&data, width, height, _ts) {
                                 tracing::error!("[wifi] feed_nal error: {e}");
                             }
-                            write_frame_to_recorder(&data, &recording_state_clone).await;
 
                             // Adaptive bitrate: adjust every 500ms
-                            if last_bitrate_update.elapsed().as_millis() >= 500 && frame_times.len() >= 10 {
+                            if last_bitrate_update.elapsed().as_millis() >= 500
+                                && frame_times.len() >= 10
+                            {
                                 let p50_idx = frame_times.len() / 2;
                                 let mut sorted = frame_times.clone();
                                 sorted.sort();
@@ -250,9 +315,13 @@ pub async fn connect_wifi(
 
                                 // Simple PID-ish: increase if latency < 30ms, decrease if > 50ms
                                 let new_bitrate = if p50_ms < 30 {
-                                    current_bitrate_bps.saturating_add(2_000_000).min(max_bitrate_bps)
+                                    current_bitrate_bps
+                                        .saturating_add(2_000_000)
+                                        .min(max_bitrate_bps)
                                 } else if p50_ms > 50 {
-                                    current_bitrate_bps.saturating_sub(3_000_000).max(min_bitrate_bps)
+                                    current_bitrate_bps
+                                        .saturating_sub(3_000_000)
+                                        .max(min_bitrate_bps)
                                 } else {
                                     current_bitrate_bps
                                 };
@@ -266,9 +335,14 @@ pub async fn connect_wifi(
                                     current_bitrate_bps = new_bitrate;
                                 }
 
-                                if let Err(e) = transport_clone.lock().await.send_bitrate_hint(BitrateHint {
-                                    max_bitrate_bps: current_bitrate_bps,
-                                }).await {
+                                if let Err(e) = transport_clone
+                                    .lock()
+                                    .await
+                                    .send_bitrate_hint(BitrateHint {
+                                        max_bitrate_bps: current_bitrate_bps,
+                                    })
+                                    .await
+                                {
                                     tracing::warn!("[wifi] send bitrate hint failed: {e}");
                                 }
                                 last_bitrate_update = Instant::now();
@@ -281,17 +355,63 @@ pub async fn connect_wifi(
                         }
                     }
                 }
-                ACTIVE_SERIALS.lock().unwrap_or_else(|e| e.into_inner()).remove(&serial_clone);
+
+                // G1/US-010: close the audit row (stop_session's fallback
+                // covers aborted tasks — the same split the USB path uses).
+                // The loop only exits on a read error (device gone / QUIC
+                // closed), so the reason is honest: connection_lost (G4-a).
+                {
+                    let bytes_received = bytes_counter.load(std::sync::atomic::Ordering::Relaxed);
+                    let db_lock = db_state_clone.db.lock().await;
+                    if let Some(db) = db_lock.as_ref() {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs() as i64;
+                        if let Err(e) = db.update_session_end(
+                            &wifi_session_id,
+                            now,
+                            bytes_received as i64,
+                            frame_count as i64,
+                            Some("connection_lost"),
+                        ) {
+                            tracing::warn!("[db] wifi update_session_end failed: {e}");
+                        } else {
+                            tracing::info!(
+                                "[db] wifi session {wifi_session_id} ended: {bytes_received}B, {frame_count}frames"
+                            );
+                        }
+                    }
+                }
+                ACTIVE_SERIALS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&serial_clone);
             });
+            // G4/security-reviewer T1: track the WiFi reader like the USB one
+            // so stop_session can abort it. Without this, pause (and manual
+            // disconnect) leave the QUIC session streaming behind the paused
+            // overlay — the reader only breaks on a read error, and the
+            // transport Arc in control_sender is the only other holder.
+            *state.reader_task.lock().await = Some(reader_handle);
 
             Ok(())
         }
         Ok(Err(e)) => {
+            // appsec follow-up: clear the sender AND close the transport —
+            // dropping the Arc alone defers the close to the device's idle
+            // timeout.
+            tracing::warn!("[wifi] first frame read failed: {e}");
             release_guard!();
+            *state.control_sender.lock().await = None;
+            transport.lock().await.disconnect();
             Err(format!("first frame error: {e}"))
         }
         Err(_) => {
+            tracing::warn!("[wifi] timed out waiting for first frame (5s)");
             release_guard!();
+            *state.control_sender.lock().await = None;
+            transport.lock().await.disconnect();
             Err("timeout waiting for first frame".into())
         }
     }

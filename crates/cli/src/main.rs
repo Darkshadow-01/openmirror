@@ -1,9 +1,9 @@
 use clap::Parser;
+use openmirror_core::storage::sessions::MirrorSession;
 use openmirror_core::transport::adb;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::path::PathBuf;
 
-mod record;
 mod stream;
 
 #[derive(Parser)]
@@ -53,34 +53,22 @@ enum Command {
         #[arg(short, long, default_value = "screenshot.png")]
         output: String,
     },
-    /// Record the mirrored session
-    Record {
-        /// Device serial number
-        #[arg(short, long)]
-        serial: Option<String>,
-        /// Output file path (default: openmirror-<device>-<timestamp>.mp4)
-        #[arg(short, long)]
-        output: Option<String>,
-        /// Output directory (default: ~/Videos/OpenMirror)
-        #[arg(short, long)]
-        dir: Option<String>,
-        /// Duration in seconds
-        #[arg(short, long, default_value = "30")]
-        duration: u32,
-    },
     /// Stream live H.264 to ffplay (install ffmpeg first)
     Stream {
         serial: Option<String>,
         #[arg(short, long, default_value = "7100")]
         port: u16,
     },
-    /// List session history
+    /// List or export session history (SQLite audit log)
     Sessions {
+        /// Export action (US-010): `sessions export --format json --since …`
+        #[command(subcommand)]
+        action: Option<SessionsAction>,
         /// Filter by date (YYYY-MM-DD)
-        #[arg(short, long)]
+        #[arg(short, long, global = true)]
         since: Option<String>,
         /// Output format (json or text)
-        #[arg(short, long, default_value = "text")]
+        #[arg(short, long, global = true, default_value = "text")]
         format: String,
     },
     /// Print system and device diagnostics as JSON
@@ -250,38 +238,17 @@ async fn main() -> anyhow::Result<()> {
             std::fs::write(&output_path, &data)?;
             println!("saved to {}", output_path.display());
         }
-        Command::Record {
-            serial,
-            output,
-            dir,
-            duration,
-        } => {
-            let serial = resolve_serial(serial).await?;
-            let output_path = resolve_record_output(&serial, output, dir)?;
-            println!(
-                "recording {duration}s from {serial} to {}...",
-                output_path.display()
-            );
-            record::record(&serial, 7100, &output_path, duration)?;
-        }
         Command::Stream { serial, port } => {
             let serial = resolve_serial(serial).await?;
             println!("streaming from {serial} on port {port}...");
             stream::start(&serial, port)?;
         }
-        Command::Sessions { since, format } => {
-            let sessions = load_sessions(&since)?;
-            if format == "json" {
-                println!("{}", serde_json::to_string_pretty(&sessions)?);
-            } else {
-                if sessions.is_empty() {
-                    println!("no sessions found");
-                } else {
-                    for s in &sessions {
-                        println!("{} | {} | {}s", s.device_serial, s.started, s.duration_secs);
-                    }
-                }
-            }
+        Command::Sessions {
+            action: _,
+            since,
+            format,
+        } => {
+            print_sessions(&since, &format)?;
         }
         Command::Diagnostics => {
             let diag = collect_diagnostics().await?;
@@ -330,30 +297,6 @@ fn resolve_apk_path() -> anyhow::Result<PathBuf> {
     ))
 }
 
-fn resolve_record_output(
-    serial: &str,
-    output: Option<String>,
-    dir: Option<String>,
-) -> anyhow::Result<PathBuf> {
-    if let Some(path) = output {
-        return Ok(PathBuf::from(path));
-    }
-
-    let base_dir = if let Some(d) = dir {
-        PathBuf::from(d)
-    } else {
-        dirs::video_dir()
-            .unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")))
-            .join("OpenMirror")
-    };
-
-    std::fs::create_dir_all(&base_dir)?;
-
-    let timestamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let filename = format!("openmirror-{}-{}.mp4", serial, timestamp);
-    Ok(base_dir.join(filename))
-}
-
 #[derive(Serialize)]
 struct Diagnostics {
     version: String,
@@ -361,32 +304,61 @@ struct Diagnostics {
     devices: Vec<DeviceDiagnostics>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Session {
-    device_serial: String,
-    started: String,
-    duration_secs: u64,
+/// `sessions` subcommands (US-010): `openmirror sessions export --format json
+/// --since 2025-01-01`. Export shares the listing's filters/format.
+#[derive(clap::Subcommand)]
+enum SessionsAction {
+    /// Export session history for audit purposes
+    Export,
 }
 
-fn load_sessions(since: &Option<String>) -> anyhow::Result<Vec<Session>> {
-    let path = dirs::data_local_dir()
+fn print_sessions(since: &Option<String>, format: &str) -> anyhow::Result<()> {
+    let sessions = load_sessions(since)?;
+    if format == "json" {
+        println!("{}", serde_json::to_string_pretty(&sessions)?);
+    } else if sessions.is_empty() {
+        println!("no sessions found");
+    } else {
+        for s in &sessions {
+            let started = chrono::DateTime::from_timestamp(s.started_at, 0)
+                .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
+                .unwrap_or_else(|| s.started_at.to_string());
+            let duration = s.ended_at.map(|e| (e - s.started_at).max(0)).unwrap_or(0);
+            println!("{} | {} | {}s", s.device_id, started, duration);
+        }
+    }
+    Ok(())
+}
+
+/// Load sessions from the local SQLite audit log (G1 — the dead
+/// `sessions.json` file is gone; the desktop writes rows to app.db).
+fn load_sessions(since: &Option<String>) -> anyhow::Result<Vec<MirrorSession>> {
+    let db_path = dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("openmirror")
-        .join("sessions.json");
-
-    if !path.exists() {
+        .join("app.db");
+    if !db_path.exists() {
         return Ok(Vec::new());
     }
 
-    let data = std::fs::read_to_string(&path)?;
-    let mut sessions: Vec<Session> = serde_json::from_str(&data)?;
+    let since_unix = match since {
+        Some(s) => {
+            let date = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                .map_err(|e| anyhow::anyhow!("invalid --since '{s}' (expected YYYY-MM-DD): {e}"))?;
+            Some(
+                date.and_hms_opt(0, 0, 0)
+                    .expect("midnight is valid")
+                    .and_utc()
+                    .timestamp(),
+            )
+        }
+        None => None,
+    };
 
-    if let Some(since_date) = since {
-        sessions.retain(|s| s.started >= *since_date);
-    }
-
-    sessions.sort_by(|a, b| b.started.cmp(&a.started));
-    Ok(sessions)
+    // G1⑥: read-only — an export must never take a write lock on the
+    // desktop's live app.db or run migrations against it.
+    let db = openmirror_core::storage::Database::open_read_only(&db_path)?;
+    Ok(db.list_sessions(since_unix)?)
 }
 
 #[derive(Serialize)]

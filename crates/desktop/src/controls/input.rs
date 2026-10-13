@@ -168,8 +168,14 @@ mod tests {
         // NaN would survive f32::clamp — must never reach the control channel.
         // ±Inf (reachable via JSON for out-of-magnitude values like 1e39) is
         // treated the same: garbage in → origin, not a phantom edge tap.
-        assert_eq!(map_touch_coords(f32::NAN, 100.0, 1280, 720, 1920, 1080), (0.0, 0.0));
-        assert_eq!(map_touch_coords(100.0, f32::NAN, 1280, 720, 1920, 1080), (0.0, 0.0));
+        assert_eq!(
+            map_touch_coords(f32::NAN, 100.0, 1280, 720, 1920, 1080),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            map_touch_coords(100.0, f32::NAN, 1280, 720, 1920, 1080),
+            (0.0, 0.0)
+        );
         assert_eq!(
             map_touch_coords(f32::INFINITY, f32::NEG_INFINITY, 1280, 720, 1920, 1080),
             (0.0, 0.0)
@@ -210,5 +216,14 @@ mod tests {
     fn test_keycode_unmapped() {
         assert_eq!(map_keycode("F1"), None);
         assert_eq!(map_keycode("MediaPlayPause"), None);
+    }
+
+    #[test]
+    fn test_keycode_home_is_text_cursor_not_system_nav() {
+        // U2 modifier guard: DOM "Home" keeps KEYCODE_MOVE_HOME (122 — cursor
+        // to line start, Shift+Home selection). System Home (3) rides the
+        // separate `send_keycode` path for the bare key — remapping this
+        // table would eject users to the launcher mid-edit.
+        assert_eq!(map_keycode("Home"), Some(122));
     }
 }

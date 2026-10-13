@@ -1,6 +1,6 @@
 # Backend Schema — OpenMirror
 
-Part 5 of the OpenMirror documentation: local SQLite tables for the desktop app, relay server PostgreSQL tables, relationship diagrams, auth flows, and schema tech stack.
+Part 5 of the OpenMirror documentation: local SQLite tables for the desktop app, relay server PostgreSQL tables (planned — not yet implemented, Year 2), relationship diagrams, auth flows, and schema tech stack.
 
 ## 5.1 Core Tables (Local SQLite — Desktop App)
 
@@ -57,10 +57,10 @@ CREATE TABLE mirror_sessions (
     ended_at        INTEGER,
     device_id       TEXT NOT NULL REFERENCES devices(id),
     transport       TEXT NOT NULL,             -- 'usb' | 'wifi' | 'wan'
-    control_mode    TEXT NOT NULL,             -- 'read_write' | 'read_only'
+    control_mode    TEXT NOT NULL,             -- transport flavor: 'adb' (USB) | 'quic' (WiFi)
     platform        TEXT NOT NULL,             -- 'android' | 'ios'
     session_key_fp  TEXT NOT NULL,             -- SHA256(desktop_pub || device_pub)
-    encryption_algo TEXT NOT NULL DEFAULT 'chacha20poly1305',
+    encryption_algo TEXT NOT NULL DEFAULT 'chacha20-poly1305',  -- exact hyphenated value the wire uses
     kex_algo        TEXT NOT NULL DEFAULT 'x25519',
     codec           TEXT,                      -- 'h264' | 'h265'
     avg_latency_ms  REAL,
@@ -71,9 +71,9 @@ CREATE TABLE mirror_sessions (
     bytes_sent      INTEGER NOT NULL DEFAULT 0,
     frames_received INTEGER NOT NULL DEFAULT 0,
     frames_dropped  INTEGER NOT NULL DEFAULT 0,
-    disconnect_reason TEXT,                    -- 'user' | 'device_lost' | 'error' | 'timeout'
+    disconnect_reason TEXT,                    -- 'user_stop' | 'auto_pause' | 'connection_lost' | 'sas_rejected' (NULL = unknown/internal)
     error_message   TEXT,
-    recording_path  TEXT                       -- If session was recorded
+    recording_path  TEXT                       -- LEGACY/UNUSED: kept for schema stability; always NULL (recording feature removed in Track C)
 );
 
 CREATE INDEX idx_mirror_sessions_device ON mirror_sessions(device_id);
@@ -86,18 +86,18 @@ CREATE INDEX idx_mirror_sessions_started ON mirror_sessions(started_at DESC);
 CREATE TABLE control_events (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id      TEXT NOT NULL REFERENCES mirror_sessions(id),
-    event_timestamp INTEGER NOT NULL,          -- Unix ms
-    event_type      TEXT NOT NULL,             -- 'tap'|'drag'|'scroll'|'key'|'text'
+    event_timestamp INTEGER NOT NULL,          -- Unix seconds (same clock as every audit column)
+    event_type      TEXT NOT NULL,             -- 'touch' | 'key' | 'scroll' | 'rotate' | 'clipboard'
     x               REAL,
     y               REAL,
     x2              REAL,                      -- End point for drag
     y2              REAL,
     key_code        TEXT,                      -- For key events
-    text_value      TEXT,                      -- For text input events
+    text_value      TEXT,                      -- For text input events; NEVER written (zero writers) — clipboard content is deliberately excluded
     metadata        TEXT                       -- JSON blob for extra data
 );
 
--- Only created if detailed logging is enabled (privacy setting)
+-- Index always exists; rows are only written when the opt-in is on.
 CREATE INDEX idx_control_events_session ON control_events(session_id);
 ```
 
@@ -155,11 +155,21 @@ INSERT INTO app_settings VALUES
     ('default_codec', '"h264"', 0),
     ('max_bitrate_kbps', '20000', 0),
     ('telemetry_endpoint', 'null', 0),
-    ('control_events_logging', 'false', 0),
-    ('recording_output_dir', 'null', 0);
+    ('control_events_logging', 'false', 0);
+
+-- NOTE (Track C): a `('recording_output_dir', 'null', 0)` seed existed here
+-- pre-recording-removal. Installs created before the removal may still carry
+-- the row — inert, no reader, contains no user data; no migration warranted.
 ```
 
-## 5.2 Relay Server Tables (PostgreSQL)
+> `crash_reporting_enabled` is deliberately **absent until set** (off by
+> default, fail-safe: the crash reporter at startup treats "missing key",
+> "corrupt value", and "database unreadable" all as OFF). The Privacy tab's
+> consent toggles read/write `control_events_logging` and
+> `crash_reporting_enabled` (`'true'`/`'false'` strings — only the exact
+> string `'true'` counts as consent).
+
+## 5.2 Relay Server Tables (PostgreSQL) — planned, not yet implemented (Year 2)
 
 ### Relay Users Table
 
@@ -308,12 +318,12 @@ Relay PostgreSQL:
 
 | Layer | Technology | Version | Notes |
 |-------|------------|---------|-------|
-| Local DB | SQLite (via sqlx) | 3.45+ | Bundled with binary |
-| SQLite encryption | SQLCipher | 4.x | At-rest encryption for sensitive data |
-| Migrations | sqlx migrate | — | Embedded migration files in binary |
-| ORM | sqlx (query macros) | 0.8 | Compile-time query checking |
-| Relay DB | PostgreSQL | 16+ | Managed (Supabase/RDS) or self-hosted |
-| Relay ORM | sqlx | 0.8 | Same as local |
+| Local DB | SQLite (via rusqlite 0.31) | 3.x (bundled) | Bundled with binary |
+| SQLite encryption | SQLCipher | — | **Planned, not yet implemented** — at-rest encryption is technical debt (P6 parity audit) |
+| Migrations | Embedded SQL files (`migrations/*.sql`, `execute_batch` at startup) | — | Applied when the DB opens |
+| ORM | None — hand-written rusqlite queries | — | Compile-time checks not used |
+| Relay DB | PostgreSQL | 16+ | **Planned (Year 2)** — relay server not implemented |
+| Relay ORM | sqlx | 0.8 | **Planned (Year 2)** — tied to the relay server |
 | Schema versioning | sqlx migrations | — | Sequential numbered migrations |
 | Connection pooling | sqlx PgPool | — | 5–20 connections for relay |
 
@@ -321,5 +331,5 @@ Relay PostgreSQL:
 
 - **No ORM for local SQLite:** sqlx macros provide compile-time query verification without heavy ORM overhead.
 - **Private keys never in database:** OS keychain only. SQLite holds public key + fingerprint only.
-- **Control events opt-in:** The control_events table is only populated if the user explicitly enables "detailed session logging" in Privacy settings. Off by default.
+- **Control events opt-in (implemented):** `control_events` rows are written only when the user flips **"Log control inputs to session history"** (Settings → Privacy) — stored in `app_settings.control_events_logging`, seeded `'false'`, read once into a cached `AtomicBool` that the input commands check per event (O(1); a failed insert never breaks input). The consent flag lives in SQLite only — never in the renderer's `localStorage` (single source of truth).
 - **Relay blindness:** The relay schema stores no session content — only metadata (IP, bytes, duration). The relay cannot decrypt session content. This is verifiable in source code.

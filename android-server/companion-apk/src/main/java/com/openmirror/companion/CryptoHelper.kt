@@ -1,5 +1,6 @@
 package com.openmirror.companion
 
+import android.util.Log
 import org.bouncycastle.crypto.generators.X25519KeyPairGenerator
 import org.bouncycastle.crypto.params.X25519KeyGenerationParameters
 import org.bouncycastle.crypto.agreement.X25519Agreement
@@ -21,6 +22,7 @@ import javax.crypto.spec.IvParameterSpec
  *   - SHA-256 fingerprint (ring)
  */
 object CryptoHelper {
+    private const val TAG = "CryptoHelper"
     const val PUBKEY_LEN = 32
     const val SHARED_SECRET_LEN = 32
     const val ENC_KEY_LEN = 32
@@ -125,7 +127,7 @@ object CryptoHelper {
     /**
      * Encrypt with ChaCha20-Poly1305 at epoch 0 (backward-compatible).
      */
-    fun encrypt(key: ByteArray, seq: Long, streamId: Int, aad: ByteArray, plaintext: ByteArray): EncryptedData {
+    fun encrypt(key: ByteArray, seq: Long, streamId: Int, aad: ByteArray, plaintext: ByteArray): EncryptedData? {
         return encryptEpoch(key, 0, seq, streamId, aad, plaintext)
     }
 
@@ -292,8 +294,19 @@ object CryptoHelper {
         }
     }
 
-    // BouncyCastle fallback for ChaCha20-Poly1305
-    private fun tryBouncyCastleEncrypt(
+    /**
+     * BouncyCastle fallback for ChaCha20-Poly1305 — the only path on API 26–27
+     * (`javax.crypto` ChaCha20-Poly1305 is API 28+).
+     *
+     * Standard BC AEAD usage (org.bouncycastle.crypto.modes.ChaCha20Poly1305):
+     * processBytes emits output in 64-byte blocks and buffers the tail, so
+     * plaintext tail AND the 16-byte tag both come out of processBytes +
+     * doFinal into one buffer of `plaintext.size + TAG_LEN`. (The old code
+     * sent the tail into a standalone 16-byte tag buffer, which made doFinal
+     * throw OutputLengthException for every plaintext that wasn't a 64-byte
+     * multiple — i.e. almost every frame on API 26–27.)
+     */
+    internal fun tryBouncyCastleEncrypt(
         key: ByteArray, nonce: ByteArray, aad: ByteArray, plaintext: ByteArray
     ): EncryptedData? {
         return try {
@@ -304,18 +317,33 @@ object CryptoHelper {
             if (aad.isNotEmpty()) {
                 engine.processAADBytes(aad, 0, aad.size)
             }
-            val ciphertext = ByteArray(plaintext.size)
-            engine.processBytes(plaintext, 0, plaintext.size, ciphertext, 0)
-            val tag = ByteArray(TAG_LEN)
-            engine.doFinal(tag, 0)
-            EncryptedData(ciphertext, tag)
+            val out = ByteArray(plaintext.size + TAG_LEN)
+            var written = engine.processBytes(plaintext, 0, plaintext.size, out, 0)
+            written += engine.doFinal(out, written)
+            EncryptedData(
+                out.copyOfRange(0, written - TAG_LEN),
+                out.copyOfRange(written - TAG_LEN, written)
+            )
         } catch (e: Exception) {
             Log.e(TAG, "BouncyCastle encrypt failed: ${e.message}")
             null
         }
     }
 
-    private fun tryBouncyCastleDecrypt(
+    /**
+     * BouncyCastle fallback decrypt — standard BC AEAD usage: feed
+     * ciphertext||tag through processBytes, then doFinal, which verifies the
+     * Poly1305 tag in constant time and throws InvalidCipherTextException on
+     * any mismatch (surfaced here as null).
+     *
+     * F5: the old code appended a stray `processAADByte(0)` after the
+     * ciphertext and compared against a manual Poly1305 MAC keyed with the
+     * RAW ChaCha20 key instead of the one-time key ChaCha20 derives from
+     * counter 0 (RFC 8439 §2.6) — honest tags could never match, so every
+     * BC-path decrypt failed closed and API 26–27 devices could never
+     * complete a session.
+     */
+    internal fun tryBouncyCastleDecrypt(
         key: ByteArray, nonce: ByteArray, aad: ByteArray, ciphertext: EncryptedData
     ): ByteArray? {
         return try {
@@ -326,38 +354,11 @@ object CryptoHelper {
             if (aad.isNotEmpty()) {
                 engine.processAADBytes(aad, 0, aad.size)
             }
-            val plaintext = ByteArray(ciphertext.data.size)
-            engine.processBytes(ciphertext.data, 0, ciphertext.data.size, plaintext, 0)
-            engine.processAADByte(0)
-            val tagInput = ciphertext.tag
-            val mac = org.bouncycastle.crypto.macs.Poly1305()
-            mac.init(org.bouncycastle.crypto.params.KeyParameter(key))
-            mac.update(aad, 0, aad.size)
-            mac.update(ciphertext.data, 0, ciphertext.data.size)
-            mac.processAADBytes(byteArrayOf(
-                (aad.size and 0xFF).toByte(),
-                ((aad.size shr 8) and 0xFF).toByte(),
-                ((aad.size shr 16) and 0xFF).toByte(),
-                ((aad.size shr 24) and 0xFF).toByte(),
-                ((aad.size shr 32) and 0xFF).toByte(),
-                ((aad.size shr 40) and 0xFF).toByte(),
-                ((aad.size shr 48) and 0xFF).toByte(),
-                ((aad.size shr 56) and 0xFF).toByte(),
-                (ciphertext.data.size and 0xFF).toByte(),
-                ((ciphertext.data.size shr 8) and 0xFF).toByte(),
-                ((ciphertext.data.size shr 16) and 0xFF).toByte(),
-                ((ciphertext.data.size shr 24) and 0xFF).toByte(),
-                ((ciphertext.data.size shr 32) and 0xFF).toByte(),
-                ((ciphertext.data.size shr 40) and 0xFF).toByte(),
-                ((ciphertext.data.size shr 48) and 0xFF).toByte(),
-                ((ciphertext.data.size shr 56) and 0xFF).toByte(),
-            ), 0, 16)
-            val computedTag = ByteArray(TAG_LEN)
-            mac.doFinal(computedTag, 0)
-            if (!computedTag.contentEquals(tagInput)) {
-                throw javax.crypto.AEADBadTagException("Poly1305 tag mismatch")
-            }
-            plaintext
+            val input = ciphertext.data + ciphertext.tag
+            val out = ByteArray(input.size) // plaintext is input.size - TAG_LEN
+            var written = engine.processBytes(input, 0, input.size, out, 0)
+            written += engine.doFinal(out, written) // throws on tag mismatch
+            out.copyOf(written)
         } catch (e: Exception) {
             Log.e(TAG, "BouncyCastle decrypt failed: ${e.message}")
             null

@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 
 use quinn::{ClientConfig, Connection, Endpoint, RecvStream, SendStream};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -128,8 +128,8 @@ impl QuicTransport {
 
         // Derive session keys via ECDH + HKDF
         let remote_pubkey = PublicKey::from_slice(&peer_pub).map_err(TransportError::Crypto)?;
-        let shared =
-            compute_shared_secret(local_kp.private(), &remote_pubkey).map_err(TransportError::Crypto)?;
+        let shared = compute_shared_secret(local_kp.private(), &remote_pubkey)
+            .map_err(TransportError::Crypto)?;
         let (d2s, s2d) = derive_session_keys(&shared).map_err(TransportError::Crypto)?;
 
         // Compute SAS fingerprint
@@ -172,6 +172,15 @@ impl QuicTransport {
             tracing::warn!("[quic] connection closed — transport marked disconnected");
         });
 
+        // G1: announce the desktop display name ("in use by …") — takes the
+        // first seq from the shared control-stream counter.
+        {
+            let seq = transport.control_seq.fetch_add(1, Ordering::Relaxed);
+            let mut send = transport.control_send.lock().await;
+            crate::transport::common::send_session_info(&mut *send, &transport.key_state, seq)
+                .await?;
+        }
+
         Ok(transport)
     }
 
@@ -213,10 +222,9 @@ impl Transport for QuicTransport {
         loop {
             {
                 let mut decoder = self.video_decoder.lock().await;
-                if let Some(frame) = decoder
-                    .try_decode()
-                    .map_err(|e| TransportError::Protocol(ProtocolError::InvalidFrame(e.to_string())))?
-                {
+                if let Some(frame) = decoder.try_decode().map_err(|e| {
+                    TransportError::Protocol(ProtocolError::InvalidFrame(e.to_string()))
+                })? {
                     let (epoch, rx_key) = {
                         let ks = self.key_state.lock().await;
                         (ks.epoch, ks.rx_keys.current.clone())
@@ -226,23 +234,19 @@ impl Transport for QuicTransport {
             }
 
             let mut chunk = [0u8; 8192];
-            match tokio::time::timeout(std::time::Duration::from_secs(10), recv.read(&mut chunk)).await {
-                Ok(Ok(Some(n))) => {
+            // No read timeout here — same contract as encrypted_stream.rs:
+            // MediaProjection is silent on a static screen; only EOF/Err are
+            // transport death. Silence is surfaced by the UI stall overlay.
+            match recv.read(&mut chunk).await {
+                Ok(Some(n)) => {
                     let mut decoder = self.video_decoder.lock().await;
                     decoder.feed(&chunk[..n]);
                 }
-                Ok(Ok(None)) => {
+                Ok(None) => {
                     return Err(TransportError::Connection("connection closed".into()));
                 }
-                Ok(Err(e)) => {
-                    return Err(TransportError::Connection(format!(
-                        "read video data: {e}"
-                    )));
-                }
-                Err(_) => {
-                    return Err(TransportError::Connection(
-                        "video read timeout (10s)".into(),
-                    ));
+                Err(e) => {
+                    return Err(TransportError::Connection(format!("read video data: {e}")));
                 }
             }
         }
@@ -301,6 +305,12 @@ fn make_client_endpoint(
     fingerprint_storage: Arc<std::sync::Mutex<Option<[u8; 32]>>>,
 ) -> Result<Endpoint, TransportError> {
     let verifier = PinnedCertVerifier::load(server_name, fingerprint_storage);
+    // rustls can't auto-select: the graph unifies `ring` (quinn) and
+    // `aws-lc-rs` (idevice), so builder() panics — install the
+    // workspace-intended ring provider if none is installed yet (if
+    // idevice installed aws-lc-rs first, that's fine: the custom
+    // verifier above uses ring's algorithms explicitly).
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let rustls_client_config = rustls::ClientConfig::builder()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
@@ -401,7 +411,10 @@ impl rustls::client::danger::ServerCertVerifier for PinnedCertVerifier {
         }
 
         let fingerprint = Self::cert_fingerprint(end_entity);
-        *self.fingerprint_storage.lock().unwrap_or_else(|e| e.into_inner()) = Some(fingerprint);
+        *self
+            .fingerprint_storage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(fingerprint);
         let fp_hex = hex::encode(fingerprint);
 
         match &self.pinned_fingerprint {
@@ -439,8 +452,7 @@ impl rustls::client::danger::ServerCertVerifier for PinnedCertVerifier {
         cert: &CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        let alg = &rustls::crypto::ring::default_provider()
-            .signature_verification_algorithms;
+        let alg = &rustls::crypto::ring::default_provider().signature_verification_algorithms;
         rustls::crypto::verify_tls12_signature(message, cert, dss, alg)
     }
 
@@ -450,8 +462,7 @@ impl rustls::client::danger::ServerCertVerifier for PinnedCertVerifier {
         cert: &CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        let alg = &rustls::crypto::ring::default_provider()
-            .signature_verification_algorithms;
+        let alg = &rustls::crypto::ring::default_provider().signature_verification_algorithms;
         rustls::crypto::verify_tls13_signature(message, cert, dss, alg)
     }
 
@@ -511,6 +522,22 @@ fn save_pinned_cert(server_name: &str, fingerprint: &[u8; 32]) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: `rustls::ClientConfig::builder()` inside
+    /// `make_client_endpoint` panics ("Could not automatically determine the
+    /// process-level CryptoProvider") unless a provider is installed first —
+    /// the workspace graph unifies both `ring` (quinn) and `aws-lc-rs`
+    /// (idevice). Async only because `quinn::Endpoint::client` needs a Tokio
+    /// runtime handle; it binds 0.0.0.0:0 and never dials.
+    #[tokio::test]
+    async fn make_client_endpoint_builds_without_provider_panic() {
+        let endpoint = make_client_endpoint("localhost", Arc::new(std::sync::Mutex::new(None)));
+        assert!(
+            endpoint.is_ok(),
+            "endpoint construction failed: {:?}",
+            endpoint.err()
+        );
+    }
 
     #[test]
     fn test_save_and_load_pinned_cert() {

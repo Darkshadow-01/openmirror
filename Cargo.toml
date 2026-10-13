@@ -60,6 +60,14 @@ panic = "abort"
 strip = true
 opt-level = 3
 
+# M10 bench profile: same optimization level as release, but without
+# production LTO/codegen limits — `cargo bench` builds a measurement
+# harness, not a shippable binary, and fat LTO over the tauri/wgpu dep
+# graph multiplies bench build time for no harness-visible gain.
+[profile.bench]
+lto = "thin"
+codegen-units = 16
+
 [profile.dev]
 debug = 2
 opt-level = 0

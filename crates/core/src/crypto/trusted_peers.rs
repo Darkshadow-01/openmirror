@@ -22,19 +22,28 @@ impl TrustedPeers {
     }
 
     /// Load from a specific path.
+    ///
+    /// G2④: only `NotFound` means a fresh install (empty store). Any other IO
+    /// error (permissions, I/O failure) surfaces as `Err` — the previous
+    /// `if let Ok` swallowed everything and presented a lying empty store to
+    /// fail-closed callers (`is_trusted` would silently deny, the Privacy UI
+    /// would silently show "no paired devices").
     pub fn load_from(path: &Path) -> Result<Self, CryptoError> {
         let mut entries = HashMap::new();
 
-        if let Ok(contents) = fs::read_to_string(path) {
-            for line in contents.lines() {
-                let parts: Vec<&str> = line.splitn(2, ' ').collect();
-                if parts.len() == 2 {
-                    if let Ok(bytes) = hex::decode(parts[1]) {
-                        if bytes.len() == 32 {
-                            let mut key = [0u8; 32];
-                            key.copy_from_slice(&bytes);
-                            entries.insert(parts[0].to_string(), key);
-                        }
+        let contents = match fs::read_to_string(path) {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e.into()),
+        };
+        for line in contents.lines() {
+            let parts: Vec<&str> = line.splitn(2, ' ').collect();
+            if parts.len() == 2 {
+                if let Ok(bytes) = hex::decode(parts[1]) {
+                    if bytes.len() == 32 {
+                        let mut key = [0u8; 32];
+                        key.copy_from_slice(&bytes);
+                        entries.insert(parts[0].to_string(), key);
                     }
                 }
             }
@@ -48,13 +57,27 @@ impl TrustedPeers {
 
     /// Check if a peer's public key is trusted.
     pub fn is_trusted(&self, peer_name: &str, pubkey: &[u8; 32]) -> bool {
-        self.entries.get(peer_name).map_or(false, |s| s == pubkey)
+        self.entries.get(peer_name).is_some_and(|s| s == pubkey)
     }
 
     /// Trust a peer: store its public key.
+    ///
+    /// Fails if `peer_name` cannot round-trip through the `name hexkey`
+    /// file format: spaces break the first-space split, newlines would
+    /// inject a forged line, and control characters make the pin silently
+    /// vanish on the next load (mDNS conflict names like `NsdChat (1)` hit
+    /// this — rejecting is fail-closed instead of storing a dead entry).
     pub fn trust(&mut self, peer_name: &str, pubkey: &[u8; 32]) -> Result<(), CryptoError> {
+        Self::validate_peer_name(peer_name)?;
         self.entries.insert(peer_name.to_string(), *pubkey);
         self.save()
+    }
+
+    fn validate_peer_name(name: &str) -> Result<(), CryptoError> {
+        if name.is_empty() || name.len() > 128 || name.chars().any(|c| c == ' ' || c.is_control()) {
+            return Err(CryptoError::InvalidPeerName(name.to_string()));
+        }
+        Ok(())
     }
 
     /// Remove a peer from trusted list.
@@ -149,7 +172,10 @@ mod tests {
         assert_eq!(peers.list().len(), 1);
         assert!(peers.is_trusted(
             "valid",
-            &hex::decode("aabbccdd00112233aabbccdd00112233aabbccdd00112233aabbccdd00112233").unwrap()[..].try_into().unwrap()
+            &hex::decode("aabbccdd00112233aabbccdd00112233aabbccdd00112233aabbccdd00112233")
+                .unwrap()[..]
+                .try_into()
+                .unwrap()
         ));
     }
 
@@ -167,5 +193,42 @@ mod tests {
         let path = dir.path().join("nonexistent");
         let peers = TrustedPeers::load_from(&path).unwrap();
         assert!(peers.list().is_empty());
+    }
+
+    #[test]
+    fn test_unreadable_store_is_an_error_not_an_empty_store() {
+        // G2④: only NotFound is a fresh install. Any other IO failure must
+        // surface — a directory in the store's path reads as a hard error,
+        // where the old `if let Ok` silently returned a lying empty store.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("trusted_peers")).unwrap();
+        let result = TrustedPeers::load_from(&dir.path().join("trusted_peers"));
+        assert!(result.is_err(), "IO error must not become an empty store");
+    }
+
+    #[test]
+    fn test_trust_rejects_unroundtrippable_names() {
+        let (_dir, path) = temp_peers();
+        let mut peers = TrustedPeers::load_from(&path).unwrap();
+        let key = [0xAB; 32];
+
+        // Names the `name hexkey` line format can't round-trip are rejected
+        // before any insert (no half-written entries).
+        assert!(peers.trust("has space", &key).is_err());
+        assert!(peers.trust("line\nbreak", &key).is_err());
+        assert!(peers.trust("carriage\rreturn", &key).is_err());
+        assert!(peers.trust("", &key).is_err());
+        assert!(peers.list().is_empty());
+
+        // Space-free names — mDNS full names, parens, UTF-8 — persist and
+        // reload exactly.
+        peers.trust("OpenMirror-Pixel8.local.", &key).unwrap();
+        peers.trust("NsdChat(1)", &key).unwrap();
+        peers.trust("iPhône", &key).unwrap();
+        let reloaded = TrustedPeers::load_from(&path).unwrap();
+        assert_eq!(reloaded.list().len(), 3);
+        assert!(reloaded.is_trusted("OpenMirror-Pixel8.local.", &key));
+        assert!(reloaded.is_trusted("NsdChat(1)", &key));
+        assert!(reloaded.is_trusted("iPhône", &key));
     }
 }

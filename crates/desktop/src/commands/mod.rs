@@ -7,20 +7,26 @@ use tokio::sync::Mutex;
 
 use openmirror_core::protocol::control::ControlEvent;
 use openmirror_core::storage::Database;
-use openmirror_core::recording::Recorder;
 use openmirror_core::transport::Transport;
 
 pub mod device;
 pub mod input;
-pub mod recording;
+pub mod privacy;
 pub mod session;
+pub mod trust;
 pub mod wifi;
 
 // Re-export all commands for Tauri registration
 pub use device::*;
 pub use input::*;
-pub use recording::{start_recording, stop_recording, write_frame_to_recorder};
+pub use privacy::{
+    clear_session_history, get_auto_pause_minutes, get_control_events_logging,
+    get_crash_reporting_enabled, get_retention_days, recordings_dir, run_retention_sweep,
+    set_auto_pause_minutes, set_control_events_logging, set_crash_reporting_enabled,
+    set_retention_days,
+};
 pub use session::*;
+pub use trust::*;
 pub use wifi::*;
 
 use std::sync::LazyLock;
@@ -36,10 +42,9 @@ pub enum ControlSender {
 impl ControlSender {
     pub async fn send_control_event(&self, event: &ControlEvent) -> Result<(), String> {
         match self {
-            ControlSender::Usb(writer) => writer
-                .send_control(event)
-                .await
-                .map_err(|e| e.to_string()),
+            ControlSender::Usb(writer) => {
+                writer.send_control(event).await.map_err(|e| e.to_string())
+            }
             ControlSender::Wifi(transport) => transport
                 .lock()
                 .await
@@ -50,12 +55,13 @@ impl ControlSender {
     }
 }
 
-pub struct RecordingState {
-    pub recorder: Mutex<Option<Recorder>>,
-}
-
 pub struct DatabaseState {
     pub db: Mutex<Option<Database>>,
+    /// Cached `app_settings.control_events_logging` (scorecard: default-off
+    /// opt-in) — input commands check this per event (O(1)) instead of
+    /// querying SQLite; `init` seeds it and `set_control_events_logging`
+    /// flips it alongside the stored value.
+    pub control_events_enabled: std::sync::atomic::AtomicBool,
 }
 
 pub struct WifiDiscoveryState {
@@ -81,6 +87,16 @@ pub struct SessionState {
     pub current_serial: Mutex<Option<String>>,
     /// Peer's E25519 public key from E2E handshake (for trusted peer storage).
     pub peer_pubkey: Mutex<Option<[u8; 32]>>,
+    /// Serial of the session whose audit row is open (USB and WiFi alike —
+    /// `current_serial` is WiFi-only trusted-peer state). Lets Settings offer
+    /// "Revoke & disconnect" for the live session (G2②).
+    pub active_serial: Mutex<Option<String>>,
+    /// Shared live stats for the active session (G4-a): the readers bump
+    /// these per frame so `stop_session`'s fallback can close the audit row
+    /// with real numbers + a reason even after the abort killed the reader.
+    /// `Arc` so the reader tasks hold a handle across the spawn boundary.
+    pub session_bytes: Arc<std::sync::atomic::AtomicU64>,
+    pub session_frames: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl SessionState {
@@ -94,6 +110,9 @@ impl SessionState {
             control_sender: Mutex::new(None),
             current_serial: Mutex::new(None),
             peer_pubkey: Mutex::new(None),
+            active_serial: Mutex::new(None),
+            session_bytes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            session_frames: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -102,18 +121,11 @@ impl SessionState {
     }
 }
 
-impl RecordingState {
-    pub fn new() -> Self {
-        Self {
-            recorder: Mutex::new(None),
-        }
-    }
-}
-
 impl DatabaseState {
     pub fn new() -> Self {
         Self {
             db: Mutex::new(None),
+            control_events_enabled: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -123,12 +135,16 @@ impl DatabaseState {
             .unwrap_or_else(|| std::path::PathBuf::from("."))
             .join("openmirror")
             .join("app.db");
-            
+
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
 
         let db = Database::new(db_path).map_err(|e| e.to_string())?;
+        self.control_events_enabled.store(
+            db.is_control_events_enabled(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let mut db_lock = self.db.lock().await;
         *db_lock = Some(db);
         Ok(())

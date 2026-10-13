@@ -2,6 +2,7 @@
 
 > **Status:** PLAN ONLY — not approved for execution. No code changes are authorized by this document.
 > **Execution status (2026-10-06):** Phases D1–D8 have since been executed; changes sit pending release under `CHANGELOG.md` → `## Unreleased`. This document is retained as the planning record — acceptance boxes are ticked only where repo evidence exists.
+> **Superseding plan (2026-10-06):** §11 below is the active execution plan — the "Path to 9/10" program from the 10-seat domain council review. It extends beyond presentation into prerequisites, security, privacy, a11y, performance and competitive work. §1–§10 remain the planning record for the presentation work.
 > **Scope:** Desktop mirror view presentation (Rust layout math + React/Canvas presentation + input mapping).
 > **Reference:** macOS iPhone Mirroring — device shown at true native aspect ratio inside a rounded-corner
 > bezel with a subtle shadow, floating centered over a dark backdrop *(superseded — shipped: theme backdrop)*. Zero distortion. (See PRD F4.9/F4.10,
@@ -20,7 +21,7 @@ Replace the current full-viewport black-letterbox canvas with a device-frame pre
 | Placement | Device rect centered; backdrop (theme background `#0f172a` dark / `#ffffff` light) fills the rest |
 | Scale modes | Fit (default) / Native 1:1 / Integer 2x — wired to existing `defaultScaleMode` setting |
 | Input | Taps/drags land pixel-exact on device coordinates under every mode, including bezel offset *(superseded — shipped: the bezel never enters the transform; canvas ≡ device frame, pure proportional mapping — D1, TRD §2.1)* |
-| Capture purity | Screenshots/recordings contain device frame only — never backdrop or bezel (F4.10) |
+| Capture purity | Screenshots contain device frame only — never backdrop or bezel (F4.10) |
 | Cost | Zero added per-frame cost: presentation is CSS compositing, not shader/render work |
 
 ## 2. Non-goals (explicit)
@@ -46,7 +47,6 @@ Replace the current full-viewport black-letterbox canvas with a device-frame pre
 | 6 | Settings store already persists `defaultScaleMode: "fit"\|"native"\|"integer"` — also never read by draw path | `types/settings.ts:8`, `settingsStore.ts:20` |
 | 7 | Toolbar Scale button exists, cycles dead state | `Toolbar.tsx:124-128` |
 | 8 | Screenshot = Rust raw-frame PNG (device-only, unaffected by CSS) | `render/mod.rs:259-290` |
-| 9 | Recording = raw H.264 piped to system ffmpeg (device-only, unaffected by CSS) | `crates/core/src/recording.rs` |
 | 10 | Canvas resolution synced to CSS size × DPR | `SessionView.tsx:162-176` |
 | 11 | Rotation sends `ControlEvent::Rotate`; toolbar button wired | `commands/input.rs:224`, `Toolbar.tsx:115-118` |
 | 12 | Test infra exists: Rust unit tests, Playwright (`tests/{flows,accessibility,security}`), Maestro | `crates/desktop/playwright.config.ts`, `maestro/flows/` |
@@ -151,7 +151,7 @@ touch sender in `SessionView.tsx` (coordinate origin only — no visual change).
 **Acceptance criteria:**
 - [x] Device centered over theme backdrop, exact aspect ratio, rounded corners, shadow — matches reference. *(structural properties verified by Playwright; visual side-by-side vs reference = D6 AC, unchecked)*
 - [x] No black letterbox bars (backdrop shows instead); no stretching in any window resize.
-- [x] Zero change to screenshot/recording output (both are Rust-side; verify by capture in D7).
+- [x] Zero change to screenshot output (Rust-side; verify by capture in D7).
 - [ ] Existing Playwright flows + `maestro/flows/desktop_toolbar.yaml` still pass.
 - [x] No new dependencies.
 
@@ -214,16 +214,15 @@ no animation, just correct re-layout — degrade gracefully).
 
 ### D5 — Capture purity regression guard (F4.10)
 
-**Goal:** Prove backdrop/bezel can never enter screenshots or recordings.
+**Goal:** Prove backdrop/bezel can never enter screenshots.
 
 **Changes:**
-1. Document in code: `Renderer::screenshot` and `Recorder` capture the raw device frame by design;
-   presentation is WebView-only and must never be added to these paths.
+1. Document in code: `Renderer::screenshot` captures the raw device frame by design;
+   presentation is WebView-only and must never be added to this path.
 2. Add integration test: start a mock frame feed → `take_screenshot` → assert PNG dimensions ==
    `frame_w × frame_h` (proves no viewport/backdrop included).
-3. Recording: assert `Recorder` stdin receives Annex-B NALs of frame size (existing behavior — pin it).
 
-**Files:** `crates/desktop/tests/` (new test file), comment in `render/mod.rs`, `recording.rs`.
+**Files:** `crates/desktop/tests/` (new test file), comment in `render/mod.rs`.
 
 **Acceptance criteria:**
 - [x] Screenshot dimensions == device frame dimensions (automated).
@@ -252,7 +251,7 @@ no animation, just correct re-layout — degrade gracefully).
 **Acceptance criteria:**
 - [ ] Screenshot vs reference side-by-side in PR description (dark + light).
 - [x] All overlays correct in both themes; no overlay escapes the frame bounds.
-- [ ] `cargo clippy` + Playwright a11y suite green.
+- [x] `cargo clippy` + Playwright a11y suite green. *(P6, 2026-10-06: `cargo clippy --workspace --all-targets -- -D warnings` green; a11y suite 16/16)*
 
 **Estimate:** 1 day. **Risk:** low.
 
@@ -268,7 +267,7 @@ no animation, just correct re-layout — degrade gracefully).
 2. **DPR:** 100% / 125% / 150% (Windows) / 200% — no seams, no blurry canvas.
 3. **Input:** tap accuracy at corners+center in all 3 modes × 2 orientations (use Playwright click +
    device-side `getevent`-style verification if available, else unit tests + manual log evidence).
-4. **Capture:** screenshot PNG dims == frame dims; recording MP4 plays, shows device frame only.
+4. **Capture:** screenshot PNG dims == frame dims.
 5. **Perf:** no regression in frame timing — `render:metrics` `encode_us` + queue depth before/after
    within noise; presentation adds 0 Rust-side work (by construction — verify no new per-frame emits).
 6. **Platforms:** Linux X11 + Wayland, macOS, Windows (CI matrix build at minimum; manual smoke where CI
@@ -334,7 +333,7 @@ no animation, just correct re-layout — degrade gracefully).
 1. Reference look reproduced (dark + light) per PRD F4.9.
 2. Three scale modes functional and persisted; zero dead scale state.
 3. Touch pixel-exact in every mode × orientation (automated where possible).
-4. Screenshots/recordings device-frame-only, proven by test (F4.10).
+4. Screenshots device-frame-only, proven by test (F4.10).
 5. Rotation transition smooth, reduced-motion respected.
 6. All CI gates green; no new crates; no per-frame cost added.
 7. Docs (PRD/TRD/App_Flow/compatibility/CHANGELOG) reflect shipped behavior.
@@ -354,5 +353,116 @@ no animation, just correct re-layout — degrade gracefully).
 
 ---
 
-*Plan authored for OpenMirror per AGENTS.md (smallest correct implementation; no new architecture beyond
-what docs require; phased PRs). Execution requires explicit approval of this plan.*
+## 11. Execution Plan — "Path to 9/10" (Council Synthesis, 2026-10-06)
+
+> **Status:** PLAN ONLY — requires explicit approval before execution (AGENTS.md: phase-plan
+> changes need approval). Source: 10-seat domain council review (`/council`) + competitive
+> deep research (scrcpy v5.0 README verified 2026-10-06; Apple support 120421; App Store
+> Review Guidelines; RayrenSX/iPhoneMirror README). Scores below are council-derived, not
+> measured — each has an evidence anchor.
+
+### 11.1 Positioning — the unfair advantage (why this plan exists)
+
+Cross the field with "E2E-encrypted session, no cloud by default, no account, Android **and**
+iOS, Windows/macOS/Linux, audit trail, GDPR-native" — **the intersection is empty**. scrcpy's
+TCP/IP mode is plaintext; Vysor/AirDroid/TeamViewer route through vendor clouds; RayrenSX uses
+unauthenticated private protocols; Apple's feature is closed and EU-unavailable. OpenMirror
+owns the trust × coverage × polish intersection. The plan below buys that position with
+evidence, in the order the council's lowest scores dictate.
+
+**Do NOT fight on:** raw perf vs scrcpy (their 35–70ms is 10 years of tuning; our budget beats
+every cloud player), consumer brand (Apple), feature breadth (camera/gamepad/virtual-display),
+IT management (TeamViewer). Out-*scrcpy-ing* scrcpy is the trap the council flagged.
+
+### 11.2 Domain scorecard (target: ≥9/10 in every domain we control)
+
+| # | Domain | Now | What ≥9/10 requires | Owner (agent) |
+|---|---|---|---|---|
+| 1 | Security | 5 | Fix F1 (device-side trusted-peer enforcement before control dispatch) + F2 (CLI plaintext path + privacy-test pattern gap); published threat model; SBOM + signed releases | `@application-security-engineer` |
+| 2 | Privacy | 6 | Retention/deletion clocks for sessions/logs; consent UI driving opt-in (SQLite vs localStorage single source); privacy policy text; `control_events` implemented with default-off opt-in; crash-reporter opt-in gate | `@privacy-engineer` |
+| 3 | Performance | 5 | Kill per-frame React render storm (~10-line fix: compare-before-set + 4 Hz metrics); M10 measured latency table (≤15ms USB / ≤55ms WiFi) published in `compatibility.md`; bench harness in CI; frame-pipeline base64 debt scheduled | `@performance-benchmarker` + `@frontend-developer` |
+| 4 | Architecture | 4 | Green clippy gate (2 pre-existing errors); docs-vs-code parity audit (SQLCipher/gRPC/relay claims); ADRs for session model + protocol versioning; resolve M8/iOS phase drift with explicit approval | `@technical-architect` + `@rust-refactoring-specialist` |
+| 5 | Accessibility | measured fail | 5 before-release blockers: canvas keyboard trap, toolbar focus reveal + roving tabindex, light-theme contrast ≥4.5:1, named icon controls + Radix dialog promotion, rebuilt real axe suite | `@accessibility-specialist` → `@frontend-developer` |
+| 6 | Human factors / premium feel | 7 | All 12 HF findings (frozen-frame feedback, device-choice hijack, lost-pointer cancel, persistent status chip, scale state visible, modifier guard, success-gated actions, top-edge toolbar, reduced-motion sweep, Rotate semantics, Esc mapping, shortcut parity); spring-based motion with reduced-motion parity | `@human-factors-specialist` + `@ui-designer` + `@apple-design` skill |
+| 7 | Platform & distribution | 6 | Real license texts (LICENSE/LICENSE-AGPL are abbreviated — non-conforming today); signing/notarization wired (`tauri.conf` bundle is empty); iOS distribution decided (TestFlight/sideload/D3-failure fallback); GPL-free dependency tree; store copy with trademark disclaimer | `@platform-policy-reviewer` + `@desktop-app-engineer` |
+| 8 | Competitive position | 4.85 | iOS ships (existential — competitors already have it); measured perf table; OBS-ready capture story; Android clipboard + nav parity; EU positioning; no "unified" marketing claim before iOS evidence | council + `@mobile-engineer` + `@competitive-intelligence-researcher` |
+| 9 | Phase-plan integrity | drift | M8/iOS contradiction resolved (Build Progress says Year 2, Implementation Plan says M8); G2 star targets sourced or marked unverified; one source of truth | you + `@product-strategist` |
+| 10 | Evidence & testing | mixed | Multi-device real-device matrix (1 phone today); e2e CI green; latency regression gates; screenshot evidence pack for every public claim | `@test-automation-engineer` |
+
+Honesty labels: two domains are externally capped — App Store acceptance cannot be forced to 9
+(mitigation: decided distribution path, §11.3 P7), and scrcpy perf leadership is unneeded
+(our budget targets already beat every cloud player). "Premium" = the quality of what we do,
+not the quantity of features.
+
+### 11.3 Sequencing (prerequisites gate everything — council lowest scores first)
+
+One task, one phase, one PR. Each phase lands green on `cargo test --workspace`,
+`cargo clippy --workspace -- -D warnings`, and existing Playwright suites.
+
+**Wave 0 — Prerequisites (defect repairs, no plan change needed):**
+
+| ID | Item | Domain | Depends on |
+|---|---|---|---|
+| P1 | Device-side trusted-peer enforcement before control dispatch (security F1) + negative handshake test | #1 | — |
+| P2 | CLI encrypted-transport fix + privacy-test pattern gap (security F2) | #1, #2 | — |
+| P3 | Real license texts + NOTICE | #7 | — |
+| P4 | A11y before-release bundle (6 blockers) + rebuilt axe/keyboard suite | #5 | — |
+| P5 | Per-frame render storm fix + metrics throttle | #3 | — |
+| P6 | Docs-vs-code parity audit + clippy green + M8/iOS drift resolution | #4, #9 | your approval for drift decision |
+
+**Wave 1 — Trust & privacy layer (the moat, per Apple-pattern adoption):**
+
+| ID | Item | Depends on |
+|---|---|---|
+| G0 | **Wire repair** (added 2026-10-07, user-approved): device→desktop video framing is rejected by Rust's bincode `FrameDecoder` (both APKs write legacy 1-byte-variant/4-byte-Vec layout), USB/LAN control decrypt is dead (`ciphertext_len` tag-inclusive vs ct-only + epoch-0 nonce layout), and both APKs' `ControlEvent` variant table is stale (`Rekey` armed at 5, Rust sends 4). Align both APKs to the Rust contract + cross-language frame vectors (extends `gen_vectors.rs`) | — |
+| G1 | Device-side "in use" indicator naming the desktop + session audit history (local SQLite, US-010) | P1, G0 |
+| G2 | Desktop revoke-trust UI (core `remove`/list exists; no Tauri command/UI today) | — |
+| G3 | Retention/deletion clocks + Privacy settings section + privacy policy text | P2, P6 |
+| G4 | Inactivity auto-pause — **opt-in only** (council conflict: security wants default-on, HF says it breaks the live-window promise; persona E opt-in, default off) | G1 |
+
+**Wave 2 — Premium UX & evidence:**
+
+| ID | Item | Depends on |
+|---|---|---|
+| U1 | HF findings 1–12 + a11y parity + spring motion (skills: `apple-design`, `animate`, `emil-design-eng`) | P4, P5 |
+| U2 | Preset sizes + `send_keycode` nav (Home/Back/Recents — fix DOM `Home`=122 vs Android 3) + toolbar drag-region + modifier guard | P5 |
+| U3 | Measured latency table + bench harness in CI + `compatibility.md` refresh | P5 |
+| U4 | OBS capture story (window-capture main window now — F4.10 purity; detached window **deferred** pending frame-id demux ADR) | U3 |
+
+**Wave 3 — Competitive (requires approval where PRD changes):**
+
+| ID | Item | Depends on |
+|---|---|---|
+| C1 | iOS distribution decision + M8 re-scope approval (existential) | P6, your call |
+| C2 | EU positioning + store copy + trademark disclaimer | P3, P6 |
+| C3 | Android clipboard + nav parity | U2 |
+| C4 | Research program via `@competitive-intelligence-researcher` (user-evidence on scrcpy complaints, pricing/packaging, GDPR angle, distribution channels, iOS options) | — (can run in parallel with Wave 0) |
+
+**Explicitly cut / deferred (council consensus):** BLE HID reverse control (Year-1 blocker),
+AirPlay receiver (PRD non-goal + GPL + E2E conflict), notification forwarding (Year 2, after
+P1+G3), drag & drop (contested — privacy keep vs strategist cut; decision pending), multi-device
+sessions (Year 2 F5.5 + session-model ADR first), per-device corner profiles (contradicts §2
+non-goals), all RayrenSX *code* borrowing (GPL-3.0 contamination).
+
+### 11.4 Agent & skill routing
+
+Council seats: `@product-strategist`, `@technical-architect`, `@frontend-engineer`,
+`@mobile-engineer`, `@accessibility-specialist`, `@human-factors-specialist`,
+`@security-reviewer`, `@privacy-reviewer`, `@platform-policy-reviewer`,
+`@competitive-reality-checker`, and now `@competitive-intelligence-researcher` (market intel,
+feeds C4). Each agent's `## 🧰 Skills` section lists its loadable skills (theme-factory,
+canvas-design, apple-design, ponytail, deep-research, etc. — see `docs/Agent_Framework.md` §7).
+
+### 11.5 Definition of Done (program-level)
+
+1. Every wave-0 prerequisite merged with evidence (tests for P1/P2, text diffs for P3, a11y
+   re-audit result for P4, bench numbers for P5, parity report for P6).
+2. Scorecard domains ≥9 re-scored by their owner agent on evidence, not opinion.
+3. No AGENTS.md non-negotiable violated: E2E preserved, no cloud for USB/LAN, local-first
+   SQLite, iOS Year 1 read-only, Android control Year 1 only, no Apple branding copied.
+4. Competitive claims in marketing docs carry `verified @` labels or are removed.
+
+---
+
+*Plan authored for OpenMirror per AGENTS.md (smallest correct implementation; no new architecture
+beyond what docs require; phased PRs). §11 requires explicit approval before execution.*
