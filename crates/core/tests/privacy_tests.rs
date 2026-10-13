@@ -3,6 +3,15 @@
 use std::fs;
 use std::path::Path;
 
+/// Normalize a relative path to forward slashes so the exclusion filters
+/// (which match substrings like `node_modules/` and `tests/`) work on
+/// Windows too, where `to_string_lossy()` yields backslashes. Without this
+/// the filters silently fail on Windows and the scan reads vendored trees —
+/// including the scanner's own `tests/` source, producing false positives.
+fn normalized_rel(rel: &Path) -> String {
+    rel.to_string_lossy().replace('\\', "/")
+}
+
 /// Scan source code for telemetry/phone-home patterns in production code.
 fn scan_for_telemetry(root: &Path) -> Vec<String> {
     let mut findings = Vec::new();
@@ -29,7 +38,7 @@ fn scan_for_telemetry(root: &Path) -> Vec<String> {
     {
         let path = entry.path();
         let rel = path.strip_prefix(root).unwrap_or(path);
-        let rel_str = rel.to_string_lossy();
+        let rel_str = normalized_rel(rel);
         if rel_str.contains("target/")
             || rel_str.contains("node_modules/")
             || rel_str.contains(".git/")
@@ -91,7 +100,7 @@ fn scan_for_hardcoded_secrets(root: &Path) -> Vec<String> {
     {
         let path = entry.path();
         let rel = path.strip_prefix(root).unwrap_or(path);
-        let rel_str = rel.to_string_lossy();
+        let rel_str = normalized_rel(rel);
         if rel_str.contains("target/")
             || rel_str.contains("node_modules/")
             || rel_str.contains(".git/")
@@ -133,7 +142,7 @@ fn verify_no_plaintext_transport(root: &Path) -> Vec<String> {
     {
         let path = entry.path();
         let rel = path.strip_prefix(root).unwrap_or(path);
-        let rel_str = rel.to_string_lossy();
+        let rel_str = normalized_rel(rel);
         if rel_str.contains("target/")
             || rel_str.contains("node_modules/")
             || rel_str.contains(".git/")
@@ -179,7 +188,7 @@ fn scan_for_log_secrets(root: &Path) -> Vec<String> {
     {
         let path = entry.path();
         let rel = path.strip_prefix(root).unwrap_or(path);
-        let rel_str = rel.to_string_lossy();
+        let rel_str = normalized_rel(rel);
         if rel_str.contains("target/")
             || rel_str.contains("node_modules/")
             || rel_str.contains(".git/")
