@@ -36,19 +36,29 @@ pub struct IosDeviceInfo {
 #[tauri::command]
 #[specta::specta]
 pub async fn list_ios_devices() -> Result<Vec<IosDeviceInfo>, String> {
-    use openmirror_core::transport::usbmuxd::UsbmuxdClient;
+    // usbmuxd (Unix sockets) is unavailable on Windows — core gates the
+    // module behind cfg(unix). Surface why instead of failing to compile.
+    #[cfg(not(unix))]
+    {
+        return Err("iOS USB discovery requires usbmuxd (macOS/Linux only)".into());
+    }
 
-    let mut client = UsbmuxdClient::new();
-    client.connect().await.map_err(|e| e.to_string())?;
-    let devices = client.list_devices().await.map_err(|e| e.to_string())?;
-    Ok(devices
-        .into_iter()
-        .map(|d| IosDeviceInfo {
-            device_id: d.device_id,
-            serial: d.serial,
-            product_id: d.product_id,
-        })
-        .collect())
+    #[cfg(unix)]
+    {
+        use openmirror_core::transport::usbmuxd::UsbmuxdClient;
+
+        let mut client = UsbmuxdClient::new();
+        client.connect().await.map_err(|e| e.to_string())?;
+        let devices = client.list_devices().await.map_err(|e| e.to_string())?;
+        Ok(devices
+            .into_iter()
+            .map(|d| IosDeviceInfo {
+                device_id: d.device_id,
+                serial: d.serial,
+                product_id: d.product_id,
+            })
+            .collect())
+    }
 }
 
 #[derive(Serialize, Type)]

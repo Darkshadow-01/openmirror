@@ -15,6 +15,13 @@ fn is_eagain(e: &ffmpeg_next::util::error::Error) -> bool {
     )
 }
 
+/// `AVERROR_INVALIDDATA` — newer libavcodec (FFmpeg ≥ 6) rejects packets
+/// with no VCL NAL (e.g. a lone SPS) that older versions buffered. Used by
+/// tests to accept both version behaviours.
+fn is_invalid_data(e: &ffmpeg_next::util::error::Error) -> bool {
+    matches!(e, ffmpeg_next::util::error::Error::InvalidData)
+}
+
 /// Receive frames until `EAGAIN`, collecting every one. Non-EAGAIN errors
 /// are fatal. Shared by both drain sites in `FfmpegDecoder::decode` so the
 /// send-retry backlog is never discarded.
@@ -219,8 +226,16 @@ mod tests {
     #[test]
     fn test_buffered_nal_returns_ok_none() {
         let mut dec = FfmpegDecoder::new(128, 128).unwrap();
-        let out = dec.decode(SPS, 0).unwrap();
-        assert!(out.is_none(), "SPS-only NAL must buffer, not error");
+        // Older libavcodec buffers a config-only NAL (Ok(None)); FFmpeg ≥ 6
+        // rejects a packet with no VCL NAL as invalid data instead. Both are
+        // the same contract — no frame, no crash — so accept either, but
+        // nothing else (a decoded frame from an SPS, or any other error,
+        // still fails).
+        match dec.decode(SPS, 0) {
+            Ok(None) => {}
+            Err(ref e) if is_invalid_data(e) => {}
+            other => panic!("SPS-only NAL must buffer or be rejected as invalid data: {other:?}"),
+        }
     }
 
     #[test]
@@ -302,7 +317,10 @@ mod tests {
                 break;
             }
         }
-        let out = dec.decode(SPS, 2).expect("backlog must never be fatal");
+        // Feed a known-good AU, not a lone SPS: FFmpeg ≥ 6 rejects
+        // config-only packets outright, which would error before the drain
+        // path this test pins gets a chance to run.
+        let out = dec.decode(&au, 2).expect("backlog must never be fatal");
         assert!(
             out.is_some(),
             "draining a loaded decoder must surface a frame"
