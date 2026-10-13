@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Switch from "@radix-ui/react-switch";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/ipc";
 import { useSessionStore } from "@/stores/sessionStore";
 
 /**
@@ -37,7 +37,7 @@ export function PrivacySettings() {
   const [crashReporting, setCrashReporting] = useState<boolean | null>(null);
 
   useEffect(() => {
-    invoke<number>("get_retention_days")
+    invoke("get_retention_days")
       .then((days) => {
         setRetention(days);
         setLoadFailed(false);
@@ -48,10 +48,10 @@ export function PrivacySettings() {
         setError(String(e));
       });
     // Fail soft: a load failure shows the switch off (the safe reading).
-    invoke<boolean>("get_control_events_logging")
+    invoke("get_control_events_logging")
       .then(setControlEvents)
       .catch(() => setControlEvents(false));
-    invoke<boolean>("get_crash_reporting_enabled")
+    invoke("get_crash_reporting_enabled")
       .then(setCrashReporting)
       .catch(() => setCrashReporting(false));
   }, []);
@@ -74,7 +74,7 @@ export function PrivacySettings() {
   const handleClear = async () => {
     setClearing(true);
     try {
-      const removed = await invoke<number>("clear_session_history");
+      const removed = await invoke("clear_session_history");
       // The dashboard's recent list is in-memory — clear it too so "every
       // session record" is true for what's on screen right now.
       useSessionStore.getState().clearRecentSessions();

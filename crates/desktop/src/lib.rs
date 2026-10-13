@@ -75,18 +75,18 @@ pub fn run() {
         connect_wifi,
     ]);
 
-    // G2⑤: repo-root `src/` and `crates/src/` are BOTH tracked copies of this
-    // artifact — the runtime debug export must write each that exists, or the
-    // two drift (the export test already did this; the runtime path did not).
+    // H2/M1: `crates/desktop/src/bindings.ts` is the single tracked copy of
+    // this artifact (inside the frontend tsconfig `include`, so `tsc`
+    // typechecks it and the typed `invoke` wrapper derives from it).
+    // `CARGO_MANIFEST_DIR` keeps the path CWD-independent when a debug build
+    // regenerates it at startup; the `@ts-nocheck` header keeps
+    // tauri-specta's unused boilerplate (`TAURI_CHANNEL`, `__makeEvents__`)
+    // from failing the frontend's strict `noUnusedLocals`.
     #[cfg(debug_assertions)]
-    for path in ["../../src/bindings.ts", "../src/bindings.ts"] {
-        if std::path::Path::new(path)
-            .parent()
-            .is_some_and(|p| p.exists())
-        {
-            if let Err(e) = builder.export(Typescript::default(), path) {
-                tracing::warn!("specta export failed for {path}: {e}");
-            }
+    {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/bindings.ts");
+        if let Err(e) = builder.export(Typescript::default().header("// @ts-nocheck"), path) {
+            tracing::warn!("specta export failed for {path}: {e}");
         }
     }
 
@@ -259,16 +259,16 @@ mod tests {
             connect_wifi,
         ]);
 
-        // Repo-root src/ and crates/src/ are BOTH tracked copies of this
-        // artifact — export to each that exists so they can't drift (G2).
-        for path in ["../../src/bindings.ts", "../src/bindings.ts"] {
-            if std::path::Path::new(path)
-                .parent()
-                .is_some_and(|p| p.exists())
-            {
-                builder.export(Typescript::default(), path).unwrap();
-            }
-        }
+        // H2/M1: `crates/desktop/src/bindings.ts` is the single tracked copy
+        // (inside the frontend tsconfig `include`, so `tsc` typechecks it and
+        // the typed `invoke` wrapper derives from it). `CARGO_MANIFEST_DIR`
+        // keeps the write CWD-independent; the `@ts-nocheck` header keeps
+        // tauri-specta's unused boilerplate from failing strict
+        // `noUnusedLocals`.
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/bindings.ts");
+        builder
+            .export(Typescript::default().header("// @ts-nocheck"), path)
+            .unwrap();
     }
 }
 

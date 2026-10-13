@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 
 /** §4.1 / S4 — the two fingerprint actions, ONE implementation with two
  *  entries (the sheet's §4.1 block and the on-frame S4 prompt) — the same

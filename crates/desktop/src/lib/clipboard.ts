@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./ipc";
 import { toast } from "sonner";
 
 /** C3 — client-side mirror of Rust `protocol::control::CLIPBOARD_TEXT_MAX_BYTES`

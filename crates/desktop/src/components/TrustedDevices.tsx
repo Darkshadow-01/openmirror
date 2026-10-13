@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/ipc";
 import { useSessionStore } from "@/stores/sessionStore";
 
 /**
@@ -27,7 +27,7 @@ export function TrustedDevices() {
   const [activeSerial, setActiveSerial] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
-    invoke<unknown>("list_trusted_peers")
+    invoke("list_trusted_peers")
       .then((data) => {
         setSerials(Array.isArray(data) ? (data as string[]) : []);
         setError(null);
@@ -42,7 +42,7 @@ export function TrustedDevices() {
     refresh();
     // Fail soft: no answer reads as "no live session" (the plain Revoke
     // dialog shows — the conservative offer).
-    invoke<string | null>("active_session_serial")
+    invoke("active_session_serial")
       .then(setActiveSerial)
       .catch(() => setActiveSerial(null));
   }, [refresh]);

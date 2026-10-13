@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/ipc";
 import { toast } from "sonner";
 import SessionView from "@/pages/SessionView";
 import { useSessionStore } from "@/stores/sessionStore";

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/ipc";
 import { listen } from "@tauri-apps/api/event";
 import { useDeviceStore } from "@/stores/deviceStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -60,8 +60,8 @@ export function useDeviceDiscovery(onAutoConnect?: (d: AutoConnectCandidate) => 
       setPolling(true);
       try {
         const [adbDevices, iosDevices] = await Promise.all([
-          invoke<AdbDevice[]>("list_devices"),
-          invoke<IosDeviceInfo[]>("list_ios_devices").catch(() => [] as IosDeviceInfo[]),
+          invoke("list_devices"),
+          invoke("list_ios_devices").catch(() => [] as IosDeviceInfo[]),
         ]);
         if (cancelled) return;
 

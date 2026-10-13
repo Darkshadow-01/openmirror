@@ -1,7 +1,8 @@
 import { useEffect, useRef, useCallback, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { listen } from "@tauri-apps/api/event";
-import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { invoke } from "../lib/ipc";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { LogicalSize } from "@tauri-apps/api/dpi";
 import { toast } from "sonner";
@@ -151,7 +152,7 @@ export default function SessionView() {
   const [sessionEpoch, setSessionEpoch] = useState(0);
 
   useEffect(() => {
-    invoke<number>("get_auto_pause_minutes")
+    invoke("get_auto_pause_minutes")
       .then(setAutoPauseMin)
       .catch((e) => console.error("auto_pause:", e));
   }, []);
@@ -173,6 +174,11 @@ export default function SessionView() {
 
   useEffect(() => {
     if (!serial) return;
+    // Narrowed copy: `serial` is `string | undefined`, and the hoisted
+    // `tryConnect` closure below can't see the guard's narrowing. Capturing a
+    // `const` here satisfies start_raw_session's `serial: string` arg (the
+    // typed `invoke` wrapper surfaced this) without changing runtime behaviour.
+    const devSerial = serial;
     cancelledRef.current = false;
     setHasReceivedFrame(false);
     let cancelled = false;
@@ -180,7 +186,7 @@ export default function SessionView() {
       while (!cancelled) {
         try {
           setConnStatus("connecting");
-          await invoke("start_raw_session", { serial, port: 7100 });
+          await invoke("start_raw_session", { serial: devSerial, port: 7100 });
           if (!cancelled) setConnStatus("connected");
           return;
         } catch (e) {
@@ -661,7 +667,7 @@ export default function SessionView() {
   const handleScreenshot = useCallback(async () => {
     if (!session || !captureEnabled) return;
     try {
-      const pngData = await invoke<number[]>("take_screenshot", { serial: session.deviceSerial });
+      const pngData = await invoke("take_screenshot", { serial: session.deviceSerial });
       const blob = new Blob([new Uint8Array(pngData)], { type: "image/png" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");

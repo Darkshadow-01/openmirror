@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/ipc";
 import { DeviceCard } from "@/components/DeviceCard";
 import { useDeviceStore } from "@/stores/deviceStore";
 import { useSessionStore } from "@/stores/sessionStore";
