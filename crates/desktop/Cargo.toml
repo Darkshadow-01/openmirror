@@ -16,7 +16,9 @@ name = "openmirror-desktop"
 path = "src/main.rs"
 
 [dependencies]
-openmirror-core = { path = "../core" }
+# `version` pins the path dep so cargo-deny's wildcard check passes (a bare
+# path dep is treated as `*`); it also keeps the pair honest if republished.
+openmirror-core = { path = "../core", version = "0.2.0" }
 tauri = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -27,27 +29,28 @@ base64 = { workspace = true }
 specta = { workspace = true }
 tauri-specta = { workspace = true }
 specta-typescript = { workspace = true }
-ffmpeg-next = "8"
+ffmpeg-next = { version = "8", optional = true }
 uuid = { version = "1", features = ["v4"] }
 sentry = { workspace = true, optional = true }
-cpal = "0.15"
-opus = "0.3"
-clap = { workspace = true }
-tonic = { workspace = true, optional = true }
-prost = { workspace = true, optional = true }
-tokio-stream = { workspace = true, optional = true }
-sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "derive", "migrate"] }
 dirs = "5"
 wgpu = { version = "24", optional = true }
 bytemuck = { version = "1", features = ["derive"], optional = true }
 
 [build-dependencies]
 tauri-build = { version = "2.0", features = [] }
-tonic-build = { version = "0.12", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+# M10 latency bench (Mirror_View_Plan U3): zero-dependency Instant harness,
+# prints a markdown table. `--quick` = CI smoke mode.
+[[bench]]
+name = "latency"
+harness = false
 
 [features]
 default = ["custom-protocol", "gpu"]
 custom-protocol = ["tauri/custom-protocol"]
 crash-report = ["sentry"]
-grpc = ["tonic", "prost", "tokio-stream", "tonic-build"]
 gpu = ["wgpu", "bytemuck"]
+ffmpeg = ["dep:ffmpeg-next"]

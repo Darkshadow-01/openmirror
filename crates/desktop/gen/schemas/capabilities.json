@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Default permissions for OpenMirror","local":true,"windows":["*"],"permissions":["core:default","core:event:default","core:event:allow-listen","core:event:allow-emit","core:event:allow-emit-to"]}}
+{"default":{"identifier":"default","description":"Default permissions for OpenMirror","local":true,"windows":["*"],"permissions":["core:default","core:event:default","core:event:allow-listen","core:event:allow-emit","core:event:allow-emit-to","core:window:allow-set-size","core:window:allow-start-dragging"]}}

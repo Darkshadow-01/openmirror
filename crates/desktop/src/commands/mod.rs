@@ -5,32 +5,63 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 
-use crate::db::Database;
-use crate::recording::Recorder;
+use openmirror_core::protocol::control::ControlEvent;
+use openmirror_core::storage::Database;
+use openmirror_core::transport::Transport;
 
 pub mod device;
 pub mod input;
-pub mod recording;
+pub mod privacy;
 pub mod session;
+pub mod trust;
 pub mod wifi;
 
 // Re-export all commands for Tauri registration
 pub use device::*;
 pub use input::*;
-pub use recording::{start_recording, stop_recording, write_frame_to_recorder};
+pub use privacy::{
+    clear_session_history, get_auto_pause_minutes, get_control_events_logging,
+    get_crash_reporting_enabled, get_retention_days, recordings_dir, run_retention_sweep,
+    set_auto_pause_minutes, set_control_events_logging, set_crash_reporting_enabled,
+    set_retention_days,
+};
 pub use session::*;
+pub use trust::*;
 pub use wifi::*;
 
 use std::sync::LazyLock;
 pub static ACTIVE_SERIALS: LazyLock<std::sync::Mutex<HashSet<String>>> =
     LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
 
-pub struct RecordingState {
-    pub recorder: Mutex<Option<Recorder>>,
+/// Encrypted control sender — enum dispatch avoids dyn + async trait incompatibility.
+pub enum ControlSender {
+    Usb(Arc<openmirror_core::transport::encrypted_stream::ControlWriter>),
+    Wifi(Arc<Mutex<openmirror_core::transport::quic::QuicTransport>>),
+}
+
+impl ControlSender {
+    pub async fn send_control_event(&self, event: &ControlEvent) -> Result<(), String> {
+        match self {
+            ControlSender::Usb(writer) => {
+                writer.send_control(event).await.map_err(|e| e.to_string())
+            }
+            ControlSender::Wifi(transport) => transport
+                .lock()
+                .await
+                .send_control(event)
+                .await
+                .map_err(|e| e.to_string()),
+        }
+    }
 }
 
 pub struct DatabaseState {
     pub db: Mutex<Option<Database>>,
+    /// Cached `app_settings.control_events_logging` (scorecard: default-off
+    /// opt-in) — input commands check this per event (O(1)) instead of
+    /// querying SQLite; `init` seeds it and `set_control_events_logging`
+    /// flips it alongside the stored value.
+    pub control_events_enabled: std::sync::atomic::AtomicBool,
 }
 
 pub struct WifiDiscoveryState {
@@ -45,9 +76,27 @@ pub struct SessionState {
     /// Cached device resolution (width, height) from `adb shell wm size`.
     pub resolution: Mutex<Option<(u32, u32)>>,
     /// Active session ID for lifecycle tracking.
-    pub current_session_id: Mutex<Option<i64>>,
+    pub current_session_id: Mutex<Option<String>>, // Change to String for UUID
     /// Active reader task handle for cleanup on session stop.
     pub reader_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Whether user has verified the SAS fingerprint.
+    pub sas_verified: Mutex<bool>,
+    /// Encrypted control sender for the active session (USB or WiFi).
+    pub control_sender: Mutex<Option<ControlSender>>,
+    /// Serial (mDNS name) of the current WiFi session (for trusted peer storage).
+    pub current_serial: Mutex<Option<String>>,
+    /// Peer's E25519 public key from E2E handshake (for trusted peer storage).
+    pub peer_pubkey: Mutex<Option<[u8; 32]>>,
+    /// Serial of the session whose audit row is open (USB and WiFi alike —
+    /// `current_serial` is WiFi-only trusted-peer state). Lets Settings offer
+    /// "Revoke & disconnect" for the live session (G2②).
+    pub active_serial: Mutex<Option<String>>,
+    /// Shared live stats for the active session (G4-a): the readers bump
+    /// these per frame so `stop_session`'s fallback can close the audit row
+    /// with real numbers + a reason even after the abort killed the reader.
+    /// `Arc` so the reader tasks hold a handle across the spawn boundary.
+    pub session_bytes: Arc<std::sync::atomic::AtomicU64>,
+    pub session_frames: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl SessionState {
@@ -57,23 +106,18 @@ impl SessionState {
             resolution: Mutex::new(None),
             current_session_id: Mutex::new(None),
             reader_task: Mutex::new(None),
+            sas_verified: Mutex::new(false),
+            control_sender: Mutex::new(None),
+            current_serial: Mutex::new(None),
+            peer_pubkey: Mutex::new(None),
+            active_serial: Mutex::new(None),
+            session_bytes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            session_frames: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
     pub async fn set_resolution(&self, w: u32, h: u32) {
         *self.resolution.lock().await = Some((w, h));
-    }
-
-    pub async fn get_resolution(&self) -> Option<(u32, u32)> {
-        *self.resolution.lock().await
-    }
-}
-
-impl RecordingState {
-    pub fn new() -> Self {
-        Self {
-            recorder: Mutex::new(None),
-        }
     }
 }
 
@@ -81,11 +125,26 @@ impl DatabaseState {
     pub fn new() -> Self {
         Self {
             db: Mutex::new(None),
+            control_events_enabled: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
     pub async fn init(&self) -> Result<(), String> {
-        let db = Database::new().await?;
+        // Initialize SQLite DB in user data dir
+        let db_path = dirs::data_local_dir()
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+            .join("openmirror")
+            .join("app.db");
+
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+
+        let db = Database::new(db_path).map_err(|e| e.to_string())?;
+        self.control_events_enabled.store(
+            db.is_control_events_enabled(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let mut db_lock = self.db.lock().await;
         *db_lock = Some(db);
         Ok(())

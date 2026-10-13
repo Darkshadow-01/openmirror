@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::fmt;
+use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::process::Command;
@@ -9,40 +9,39 @@ use crate::protocol::frame_codec::FrameDecoder;
 
 const ADB_SERVER_PORT: u16 = 5037;
 
+/// Bound on length-prefixed ADB responses. The wire field is 4 hex digits
+/// (max `0xFFFF`), so today's parser can't exceed this — the cap is
+/// defense-in-depth so a future framing change can't turn a hostile length
+/// claim into an unbounded allocation.
+const MAX_HOST_PAYLOAD: usize = 1 << 20;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AdbDevice {
     pub serial: String,
     pub state: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum AdbError {
+    #[error("adb connection failed: {0}")]
     Connection(String),
+    #[error("adb protocol error: {0}")]
     Protocol(String),
-    Io(std::io::Error),
-}
-
-impl fmt::Display for AdbError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Connection(msg) => write!(f, "adb connection failed: {msg}"),
-            Self::Protocol(msg) => write!(f, "adb protocol error: {msg}"),
-            Self::Io(e) => write!(f, "adb io error: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for AdbError {}
-
-impl From<std::io::Error> for AdbError {
-    fn from(e: std::io::Error) -> Self {
-        Self::Io(e)
-    }
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
 }
 
 /// Low-level service request: connect to ADB server, send hex-length + payload,
 /// read OKAY/FAIL response, return the payload.
 async fn service(stream: &mut TcpStream, svc: &str) -> Result<Vec<u8>, AdbError> {
+    // `{:04X}` length framing cannot express more than 4 hex digits — a
+    // longer name would be silently truncated on the wire.
+    if svc.len() > 0xFFFF {
+        return Err(AdbError::Protocol(format!(
+            "service name too long: {} bytes",
+            svc.len()
+        )));
+    }
     let hex_len = format!("{:04X}", svc.len());
     stream.write_all(hex_len.as_bytes()).await?;
     stream.write_all(svc.as_bytes()).await?;
@@ -54,6 +53,9 @@ async fn service(stream: &mut TcpStream, svc: &str) -> Result<Vec<u8>, AdbError>
         stream.read_exact(&mut lb).await?;
         let len = u32::from_str_radix(std::str::from_utf8(&lb).unwrap_or("0000"), 16).unwrap_or(0)
             as usize;
+        if len > MAX_HOST_PAYLOAD {
+            return Err(AdbError::Protocol("oversized response".into()));
+        }
         let mut msg = vec![0u8; len];
         if len > 0 {
             stream.read_exact(&mut msg).await?;
@@ -68,10 +70,28 @@ async fn service(stream: &mut TcpStream, svc: &str) -> Result<Vec<u8>, AdbError>
             ok_buf
         )));
     }
+    // Verified against a live adb server: `host:transport:` replies OKAY and
+    // then waits for the next request on the same socket, and `exec:` replies
+    // OKAY then streams raw stdout until EOF — neither sends the
+    // length-prefixed trailer below. Reading one here blocks forever (the
+    // session's device-resolution probe hung exactly there, so the frame
+    // reader never spawned).
+    // `host:forward:` gets a DIFFERENT reply: AOSP sends two OKAYs
+    // (`OKAYOKAY`) and no length trailer — the read below consumes the 2nd
+    // `OKAY` as a length, `from_str_radix` fails, len falls back to 0, and
+    // the result is empty by accident. Pinned by
+    // `test_service_forward_double_okay_returns_empty`; don't change that
+    // parse without handling the double-OKAY reply shape.
+    if svc.starts_with("host:transport:") || svc.starts_with("exec:") {
+        return Ok(Vec::new());
+    }
     let mut lb = [0u8; 4];
     stream.read_exact(&mut lb).await?;
     let len =
         u32::from_str_radix(std::str::from_utf8(&lb).unwrap_or("0000"), 16).unwrap_or(0) as usize;
+    if len > MAX_HOST_PAYLOAD {
+        return Err(AdbError::Protocol("oversized response".into()));
+    }
     let mut data = vec![0u8; len];
     if len > 0 {
         stream.read_exact(&mut data).await?;
@@ -123,17 +143,24 @@ pub async fn list_devices() -> Result<Vec<AdbDevice>, AdbError> {
 /// then sends `exec:<command>` and reads the output until the stream closes.
 /// Uses `exec:` instead of `shell:` so ADB closes the connection when done
 /// (unlike `shell:` which keeps the shell alive with no EOF).
+/// Note: `exec:` (protocol v1) carries no exit status — callers must validate
+/// the returned output themselves; empty/garbage output is not an error here.
 /// ponytail: `shell:` variant available if interactive shell needed later.
 pub async fn shell(serial: &str, command: &str) -> Result<String, AdbError> {
     let mut conn = AdbConn::connect().await?;
     conn.send(&format!("host:transport:{serial}")).await?;
     conn.send(&format!("exec:{command}")).await?;
 
+    const MAX_OUTPUT: usize = 1_048_576; // 1MB cap to prevent OOM
     let mut stdout = Vec::new();
     let mut buf = [0u8; 4096];
     loop {
         let n = conn.stream.read(&mut buf).await?;
         if n == 0 {
+            break;
+        }
+        if stdout.len() + n > MAX_OUTPUT {
+            tracing::warn!("[adb] shell output exceeded {MAX_OUTPUT} bytes, truncating");
             break;
         }
         stdout.extend_from_slice(&buf[..n]);
@@ -258,107 +285,6 @@ pub async fn deploy_and_launch(
 // Frontend polls `list_devices` every 500ms (useDeviceDiscovery.ts), which is sufficient for Phase 2/3.
 // Upgrade to platform hotplug when polling latency or CPU usage becomes an issue.
 
-/// Inject a touch event via `adb shell input tap`.
-pub async fn input_tap(serial: &str, x: f32, y: f32) -> Result<(), AdbError> {
-    let out = Command::new("adb")
-        .args([
-            "-s",
-            serial,
-            "shell",
-            "input",
-            "tap",
-            &format!("{}", x as i32),
-            &format!("{}", y as i32),
-        ])
-        .output()
-        .await
-        .map_err(AdbError::Io)?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(AdbError::Protocol(format!("input tap failed: {stderr}")));
-    }
-    Ok(())
-}
-
-/// Inject a key event via `adb shell input keyevent`.
-pub async fn input_keyevent(serial: &str, keycode: u32) -> Result<(), AdbError> {
-    let out = Command::new("adb")
-        .args([
-            "-s",
-            serial,
-            "shell",
-            "input",
-            "keyevent",
-            &keycode.to_string(),
-        ])
-        .output()
-        .await
-        .map_err(AdbError::Io)?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(AdbError::Protocol(format!(
-            "input keyevent failed: {stderr}"
-        )));
-    }
-    Ok(())
-}
-
-/// Inject a swipe (scroll) event via `adb shell input swipe`.
-pub async fn input_swipe(
-    serial: &str,
-    x1: f32,
-    y1: f32,
-    x2: f32,
-    y2: f32,
-    duration_ms: u32,
-) -> Result<(), AdbError> {
-    let out = Command::new("adb")
-        .args([
-            "-s",
-            serial,
-            "shell",
-            "input",
-            "swipe",
-            &format!("{}", x1 as i32),
-            &format!("{}", y1 as i32),
-            &format!("{}", x2 as i32),
-            &format!("{}", y2 as i32),
-            &duration_ms.to_string(),
-        ])
-        .output()
-        .await
-        .map_err(AdbError::Io)?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(AdbError::Protocol(format!("input swipe failed: {stderr}")));
-    }
-    Ok(())
-}
-
-/// Set device rotation via `adb shell settings put system user_rotation`.
-/// rotation: 0 = portrait, 1 = landscape, 2 = reverse portrait, 3 = reverse landscape
-pub async fn set_rotation(serial: &str, rotation: i32) -> Result<(), AdbError> {
-    let out = Command::new("adb")
-        .args([
-            "-s",
-            serial,
-            "shell",
-            "settings",
-            "put",
-            "system",
-            "user_rotation",
-            &rotation.to_string(),
-        ])
-        .output()
-        .await
-        .map_err(AdbError::Io)?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(AdbError::Protocol(format!("set rotation failed: {stderr}")));
-    }
-    Ok(())
-}
-
 /// Capture a screenshot from the device via `adb shell screencap`.
 /// Returns the PNG bytes of the screenshot.
 pub async fn screenshot(serial: &str) -> Result<Vec<u8>, AdbError> {
@@ -422,7 +348,8 @@ fn parse_dimensions(s: &str) -> Option<(u32, u32)> {
 // ponytail: raw H.264 reader migrated from raw_video.rs. Uses Frame codec (bincode)
 // to match Android SocketServer's wire format.
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
+#[error("raw adb: {0}")]
 pub struct RawAdbError(pub String);
 
 impl From<std::io::Error> for RawAdbError {
@@ -430,14 +357,6 @@ impl From<std::io::Error> for RawAdbError {
         Self(e.to_string())
     }
 }
-
-impl std::fmt::Display for RawAdbError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "raw adb: {}", self.0)
-    }
-}
-
-impl std::error::Error for RawAdbError {}
 
 /// Streaming reader for Android frames over ADB-forwarded TCP.
 /// Uses Frame codec (bincode) to match Android SocketServer.
@@ -457,7 +376,11 @@ impl RawAdbStream {
 
     pub async fn read_frame(&mut self) -> Result<Frame, RawAdbError> {
         loop {
-            if let Some(frame) = self.decoder.try_decode().map_err(|e| RawAdbError(e.to_string()))? {
+            if let Some(frame) = self
+                .decoder
+                .try_decode()
+                .map_err(|e| RawAdbError(e.to_string()))?
+            {
                 return Ok(frame);
             }
             let mut chunk = [0u8; 8192];
@@ -510,5 +433,155 @@ mod tests {
         assert_eq!(parse_dimensions("720x1280"), Some((720, 1280)));
         assert_eq!(parse_dimensions("abc"), None);
         assert_eq!(parse_dimensions("1080"), None);
+    }
+
+    /// Read one hex-length-prefixed request (mock adb server side).
+    async fn read_request(sock: &mut tokio::net::TcpStream) -> String {
+        let mut lb = [0u8; 4];
+        sock.read_exact(&mut lb).await.unwrap();
+        let len = usize::from_str_radix(std::str::from_utf8(&lb).unwrap(), 16).unwrap();
+        let mut req = vec![0u8; len];
+        sock.read_exact(&mut req).await.unwrap();
+        String::from_utf8(req).unwrap()
+    }
+
+    // The transport server replies OKAY and nothing else until the next
+    // request. Regression: service() used to read a length trailer here and
+    // block forever, so shell()/get_device_resolution never returned.
+    #[tokio::test]
+    async fn test_service_transport_okay_without_trailer() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            assert_eq!(read_request(&mut sock).await, "host:transport:RFCR90X7R5Z");
+            sock.write_all(b"OKAY").await.unwrap();
+            // Hold the connection open: a client reading a phantom trailer
+            // must time out instead of returning.
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        });
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let data = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            service(&mut stream, "host:transport:RFCR90X7R5Z"),
+        )
+        .await
+        .expect("service() blocked reading a trailer the server never sends")
+        .unwrap();
+        assert!(data.is_empty());
+        server.await.unwrap();
+    }
+
+    // exec: replies OKAY then raw stdout until EOF — the body must stay
+    // unread on the socket for the caller's read loop.
+    #[tokio::test]
+    async fn test_service_exec_returns_before_raw_stream() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            assert_eq!(read_request(&mut sock).await, "exec:wm size");
+            sock.write_all(b"OKAY").await.unwrap();
+            sock.write_all(b"Physical size: 1080x2400\n").await.unwrap();
+            sock.shutdown().await.unwrap();
+        });
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let data = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            service(&mut stream, "exec:wm size"),
+        )
+        .await
+        .expect("service() blocked on exec: response")
+        .unwrap();
+        assert!(data.is_empty());
+
+        let mut out = Vec::new();
+        let mut buf = [0u8; 64];
+        loop {
+            let n = stream.read(&mut buf).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(out, b"Physical size: 1080x2400\n");
+        server.await.unwrap();
+    }
+
+    // Host-level services with payloads (host:devices, host:version, …)
+    // still read the length-prefixed trailer after OKAY. (host:forward: is
+    // NOT one of them — it answers OKAYOKAY, pinned below.)
+    #[tokio::test]
+    async fn test_service_host_payload_still_read() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            assert_eq!(read_request(&mut sock).await, "host:devices");
+            sock.write_all(b"OKAY0004X\ty\n").await.unwrap();
+        });
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let data = service(&mut stream, "host:devices").await.unwrap();
+        assert_eq!(data, b"X\ty\n");
+        server.await.unwrap();
+    }
+
+    // AOSP answers `host:forward:` with TWO OKAYs and no length trailer.
+    // service() reads the 2nd `OKAY` as a length, from_str_radix fails → 0
+    // → empty payload: correct only by accident. This pins that contract —
+    // the server holds the connection open, so a regression that reads past
+    // `OKAYOKAY` times out instead of returning.
+    #[tokio::test]
+    async fn test_service_forward_double_okay_returns_empty() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            assert_eq!(
+                read_request(&mut sock).await,
+                "host:forward:tcp:5555;tcp:5555"
+            );
+            sock.write_all(b"OKAYOKAY").await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        });
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let data = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            service(&mut stream, "host:forward:tcp:5555;tcp:5555"),
+        )
+        .await
+        .expect("service() blocked past the double OKAY")
+        .unwrap();
+        assert!(data.is_empty());
+        server.await.unwrap();
+    }
+
+    // Item-1 note (review follow-up): MAX_HOST_PAYLOAD is applied at both
+    // length-read sites, but a test provoking it through the wire is
+    // IMPOSSIBLE — the length field is 4 hex digits, so the largest claim a
+    // server can make is "FFFF" (65535 B) < the 1 MiB cap. The original
+    // "0xFFFFFFFF → ~4 GiB alloc" premise was factually wrong; no test was
+    // fabricated to pretend otherwise.
+
+    // The `{:04X}` request framing breaks above 0xFFFF — reject before
+    // writing anything to the socket.
+    #[tokio::test]
+    async fn test_service_name_too_long_rejected() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let long = "a".repeat(0x1_0000);
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            service(&mut stream, &long),
+        )
+        .await
+        .expect("service() accepted a service name longer than 0xFFFF bytes")
+        .unwrap_err();
+        assert!(
+            matches!(&err, AdbError::Protocol(m) if m.starts_with("service name too long")),
+            "unexpected error: {err:?}"
+        );
+        drop(listener);
     }
 }

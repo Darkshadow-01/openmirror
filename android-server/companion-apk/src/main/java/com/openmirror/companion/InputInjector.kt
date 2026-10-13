@@ -16,6 +16,8 @@ object InputInjector {
     private const val TAG = "OpenMirrorCompanionInput"
     private var inputManager: Any? = null
     private var injectMethod: java.lang.reflect.Method? = null
+    private var lastTouchX = 540f
+    private var lastTouchY = 1200f
 
     init {
         try {
@@ -51,6 +53,8 @@ object InputInjector {
             val event = MotionEvent.obtain(now, now, motionAction, x, y, 0)
 
             method.invoke(im, event, 0)
+            lastTouchX = x
+            lastTouchY = y
             event.recycle()
             Log.d(TAG, "injectTouch: action=$action x=$x y=$y")
         } catch (e: Exception) {
@@ -96,8 +100,8 @@ object InputInjector {
 
         try {
             val now = SystemClock.uptimeMillis()
-            val x = 540f
-            val y = 1200f
+            val x = lastTouchX
+            val y = lastTouchY
 
             val coords = MotionEvent.PointerCoords().apply {
                 this.x = x

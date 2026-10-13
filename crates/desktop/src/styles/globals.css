@@ -8,22 +8,73 @@
     --color-bg-secondary: 255 255 255;
     --color-bg-tertiary: 243 244 246;
     --color-text: 17 24 39;
-    --color-text-secondary: 107 114 128;
+    --color-text-secondary: 75 85 99; /* Track C: was 107 114 128 = 4.0:1 on --color-bg-tertiary (fails AA at 10px dock chip / session-menu badges); 75 85 99 ≈ 6.1:1 on tertiary, ≥4.5:1 on 250/255 */
     --color-border: 229 231 235;
-    --color-brand: 59 130 246;
-    --color-success: 34 197 94;
+    /* P4 light-theme contrast (WCAG AA ≥4.5:1 as text on 250/255 bgs):
+       brand 59 130 246 = 3.67:1 → 37 99 235 = 4.67–4.87:1
+       success 34 197 94 = 2.28:1 → 21 128 61 = 5.01:1
+       error 239 68 68 = 3.76:1 → 220 38 38 = 4.83:1
+       Dark theme (.dark below) keeps the lighter values — they pass on 15 23 42. */
+    --color-brand: 37 99 235;
+    /* Hover must NOT be an opacity fade: a 0.9 alpha blends white label over
+       the brand fill to #edf2fd/#3b73ed = 3.85:1 (axe color-contrast on the
+       S4 Verify / Disconnect primaries while the cursor rests on them) — a
+       solid step keeps hover above AA. blue-700 white = 6.7:1. */
+    --color-brand-hover: 29 78 216;
+    --color-success: 21 128 61;
     --color-warning: 234 179 8;
-    --color-error: 239 68 68;
+    --color-error: 220 38 38;
+
+    /* Mirror View device frame (D2, tuned in D6). */
+    --bezel-width: 5px;
+    /* D6 light pass (plan §10 Q3): dedicated mirror-backdrop token — flat, no
+       gradient. Deliberately NOT --color-bg (light app bg is 250 250 250; the
+       reference mirror backdrop is pure #ffffff). */
+    --mirror-backdrop: 255 255 255;
+    /* Light theme: a .45-alpha shadow reads as a smudge on white — softer here,
+       strengthened in .dark. The bezel ring stays #000 in both themes (a
+       device bezel, not UI chrome). */
+    --frame-shadow: 0 18px 48px rgba(0, 0, 0, 0.22);
+    /* (v) Concept-A glass for the dock chrome. Light glass is a whisper of
+       white over the backdrop; the dock's own drop shadow stays soft on
+       white. The inset top highlight is the single "lit edge" moment. */
+    --glass-fill: rgba(255, 255, 255, 0.6);
+    --glass-edge: rgba(255, 255, 255, 0.7);
+    --glass-shadow: 0 8px 24px rgba(15, 23, 42, 0.1);
+    --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+    /* Chip: a denser glass than the dock shell. 10px text rides on this, so
+       it stays near-opaque — translucent enough to read as glass, opaque
+       enough that the (d) contrast lift keeps clearing AA over a live frame. */
+    --glass-chip: rgba(255, 255, 255, 0.85);
   }
 
   .dark {
+    --mirror-backdrop: 15 23 42;
+    --frame-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+    /* Dark glass: near-transparent slate with a brighter lit edge so the
+       dock reads as glass, not a solid bar, over a live frame. */
+    --glass-fill: rgba(30, 41, 59, 0.55);
+    --glass-edge: rgba(148, 163, 184, 0.28);
+    --glass-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+    --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    --glass-chip: rgba(15, 23, 42, 0.82);
     --color-bg: 15 23 42;
     --color-bg-secondary: 30 41 59;
     --color-bg-tertiary: 51 65 85;
     --color-text: 248 250 252;
-    --color-text-secondary: 148 163 184;
+    /* (d) lifted from #94a3b8 (148 163 184): that value is 4.03:1 on
+       --color-bg-tertiary (#334155) — below AA for the 10-11px secondary
+       text sitting there (transport badge, scale chip, preset chips, dock
+       chip + latency). #cbd5e1 is ≈7.5:1 on tertiary and 9.8:1 on
+       --color-bg-secondary — it only ever RAISES contrast, and one token
+       fixes every site (a per-element override class would have lost to
+       Tailwind's utilities layer anyway). */
+    --color-text-secondary: 203 213 225;
     --color-border: 51 65 85;
     --color-brand: 96 165 250;
+    /* Dark counterpart of the light hover token (see :root) — solid step, no
+       alpha fade. blue-400 on slate-900 label = 9.9:1. */
+    --color-brand-hover: 147 197 253;
     --color-success: 74 222 128;
     --color-warning: 250 204 21;
     --color-error: 248 113 113;
@@ -45,7 +96,12 @@
   }
 
   .btn-primary {
-    @apply btn bg-[rgb(var(--color-brand))] text-white hover:opacity-90;
+    /* P4 dark contrast: white on dark-theme brand (96 165 250) = 2.54:1.
+       Dark text on the light-blue brand = 6.46:1; light theme keeps white
+       (on 37 99 235 = 4.87:1). */
+    /* hover: solid brand step, not opacity-90 — an alpha fade on the fill
+       drops the label under AA while hovered (see --color-brand-hover). */
+    @apply btn bg-[rgb(var(--color-brand))] text-white dark:text-slate-900 hover:bg-[rgb(var(--color-brand-hover))];
   }
 
   .btn-secondary {
@@ -95,6 +151,346 @@
   .animate-scale-in {
     @apply animate-[scaleIn_150ms_ease-out];
   }
+
+  /* HF spring motion (U1): dialog entry uses the `scale` INDEPENDENT
+     property so it composes with each dialog's -translate-x/y centering
+     instead of fighting it. 240ms decelerate (apple-design: arrive, don't
+     bounce — dialogs are UI chrome, not playful surfaces). */
+  .animate-dialog-in {
+    @apply animate-[dialogIn_240ms_cubic-bezier(0.22,1,0.36,1)];
+  }
+
+  /* HF finding 4: status-chip first appearance (mounts once per session on
+     frame 1 — the animation is an entrance, not a loop). */
+  .animate-chip-in {
+    @apply animate-[chipIn_200ms_cubic-bezier(0.22,1,0.36,1)];
+  }
+
+  /* Settings sheet (§4 / Concept A #sheet): rises from the bottom edge,
+     320ms decelerate. translate composes with the Radix Dialog -50%
+     centering via the keyframe's own translateX(-50%) (same trick as
+     .animate-dialog-in uses `scale`). RM override in the house block. */
+  .sheet-in {
+    animation: sheetIn 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* apple-design touch feedback: pointer-down response on every house
+     button. Press animates in (transition declared on the active state);
+     release snaps back — invisible at 3%, and keeping base transitions
+     color-only avoids touching all four .btn* recipes. */
+  .btn:active,
+  .btn-primary:active,
+  .btn-secondary:active,
+  .btn-ghost:active {
+    transform: scale(0.97);
+    transition: transform 100ms ease-out;
+  }
+
+  /* Device frame (Mirror View D2). CSS is the single fit engine: the viewport div
+   is the size container (`[container-type:size]`), and
+   paired formulas `width: min(100cqw, 100cqh * ratio)` +
+   `height: min(100cqh, 100cqw / ratio)` reproduce Rust
+   `compute_render_rect`'s `scale = min(VW/FW, VH/FH)` exactly (unit-tested for
+   parity in render/mod.rs). The pair is equivalent to the old
+   width + aspect-ratio derivation (each picks the same binding constraint, so
+   the axes cannot disagree) but BOTH sizes are explicit computed values — D4
+   needs that so a --frame-ratio swap transitions both (a derived height from a
+   snapping aspect-ratio jump-cuts the morph). Plain `aspect-ratio` +
+   `max-width/max-height:100%`
+   does NOT work: browsers don't transfer max constraints back through the ratio,
+   so the clamped axis distorts (verified in Chromium/WebKit).
+   Bezel is a box-shadow spread ring, NOT a border: with `box-sizing:border-box`
+   (Tailwind preflight) a real border would shrink the content box and break the
+   device aspect ratio — the ring must be layout-neutral to keep aspect purity.
+   box-shadow also follows the radius for free. */
+  .device-frame {
+    /* D6 / plan §10 Q1 (radius scales): ONE clamped formula — ~10% of the
+       frame's rendered min(w, h), clamped 24–48px. The nested min() is the
+       SAME fit engine as the width/height formulas below, so the radius tracks
+       the frame's actual rendered size in fit (small window → small corner,
+       big window → big corner) with no lookup table. Reference: macOS iPhone
+       Mirroring shows device-like corners (~10–12% of the short edge — an
+       iPhone's continuous corner radius is ≈47pt on a 390pt-wide screen); 0.10
+       sits mid-range and the 48px cap stops large frames from going pill-shaped.
+       ponytail: native/integer override the size with inline device-px dims the
+       container query can't see, so there the radius is the fit-size proxy —
+       bounded by the clamp either way; an exact device-px radius would need a
+       second source (skip until it visibly bites). */
+    --frame-radius: clamp(
+      24px,
+      calc(
+        min(
+          min(100cqw, calc(100cqh * var(--frame-ratio))),
+          min(100cqh, calc(100cqw / var(--frame-ratio)))
+        ) * 0.10
+      ),
+      48px
+    );
+    position: relative;
+    width: min(100cqw, calc(100cqh * var(--frame-ratio)));
+    height: min(100cqh, calc(100cqw / var(--frame-ratio)));
+    /* Inert while both axes are definite (kept as declared intent + fallback if
+       a size ever goes auto); the two formulas above are the actual fit engine. */
+    aspect-ratio: var(--frame-ratio);
+    max-width: 100%;
+    max-height: 100%;
+    border-radius: var(--frame-radius);
+    overflow: hidden;
+    box-shadow:
+      0 0 0 var(--bezel-width) #000,
+      var(--frame-shadow);
+    /* D4 rotation morph: animate width/height, NOT aspect-ratio — a height
+       DERIVED from aspect-ratio follows the ratio at the moment it changes and
+       jump-cuts the shape (measured: 688px → 217.7px on the first frame of a
+       portrait→landscape swap), and aspect-ratio isn't transitionable on all
+       engines (plan §5 D4 assumes not; even Chromium, which does interpolate
+       it, would leave other engines jump-cutting). Both sizes here are explicit
+       computed values from the formulas above, so on a --frame-ratio swap BOTH
+       interpolate for 150ms: the frame's aspect deviates only transiently, then
+       converges exactly on the final ratio (verified live in Chromium — smooth
+       mid-transition samples on both the width-bound and height-bound fit
+       branches).
+       Correctness > animation (plan §5 D4): if a platform ever renders this
+       wrong, deleting this declaration — instant re-layout — is the acceptable
+       fallback; nothing else depends on the motion.
+       Rapid landscape↔portrait flapping needs no debounce timer: CSS transition
+       retargeting is latest-wins (each swap restarts from the current
+       interpolated value; the final target always wins), and SessionView's
+       transitionend sync follows whichever transition ends last. */
+    transition: width 150ms ease-out, height 150ms ease-out;
+  }
+
+  /* D4 a11y: prefers-reduced-motion → instant re-layout, no morph. A
+     zero-duration transition never runs (so no transitionend either) —
+     SessionView's frameSize effect is the canvas-sync path in that case. */
+  @media (prefers-reduced-motion: reduce) {
+    .device-frame {
+      transition: none;
+    }
+  }
+
+  /* D3 native/integer: the frame is device-px sized (2× for integer) and may
+   exceed the viewport, so the viewport container scrolls (overflow:auto, set in
+   SessionView). margin:auto — NOT justify-content:center on the container — is
+   the scroll-safe centering pattern: auto margins collapse to 0 when content
+   overflows (negative free space), start-aligning the frame so the top-left
+   corner stays reachable; when it fits they split the free space and center
+   exactly (same visual result as justify-center in fit). flex-shrink:0 stops
+   the flex layout from shrinking the frame down to the viewport (which would
+   silently turn native into fit); max-width/max-height:none drops the fit-mode
+   caps so the frame is allowed to overflow instead. */
+  .device-frame[data-scale="native"],
+  .device-frame[data-scale="integer"] {
+    margin: auto;
+    flex-shrink: 0;
+    max-width: none;
+    max-height: none;
+  }
+
+  /* ── Top icon dock (redesign-spec §1.1 / Concept A .rail) ───────────────
+     Glass pills over the backdrop, above the frame band (wrap sits at
+     top:18px; the viewport keeps pt-20 so the frame never enters it).
+     Motion follows Concept A: hover 170ms, press 90ms scale .965, state
+     flips transform/opacity only — every RM override ships in the house
+     block below. */
+  .dock-pill {
+    position: relative;
+    width: 40px;
+    height: 40px;
+    display: grid;
+    place-items: center;
+    border-radius: 999px;
+    /* (v) glass pills: the solid slate fill was the loudest Concept-A
+       deviation — translucent fill, brighter edge, one lit top highlight. */
+    background: var(--glass-fill);
+    border: 1px solid rgb(var(--glass-edge));
+    box-shadow: var(--glass-highlight);
+    color: rgb(var(--color-text));
+    cursor: pointer;
+    appearance: none;
+    transition:
+      background-color 170ms ease,
+      border-color 170ms ease,
+      color 170ms ease,
+      opacity 240ms ease,
+      transform 90ms ease,
+      box-shadow 170ms ease;
+  }
+  @media (hover: hover) {
+    .dock-pill:hover {
+      background: rgb(var(--color-brand)) / 0.1;
+      border-color: rgb(var(--color-brand)) / 0.4;
+      transform: translateY(-1px);
+    }
+  }
+  .dock-pill:active {
+    transform: scale(0.965);
+    transition-duration: 90ms;
+  }
+  /* Connect is the single confident accent moment when there is no link. */
+  .dock-pill.is-primary {
+    background: rgb(var(--color-brand));
+    border-color: transparent;
+    color: #fff;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  }
+  .dark .dock-pill.is-primary {
+    color: #0f172a; /* dark-theme brand is light — dark ink keeps AA */
+  }
+
+  /* Connected: the accent relaxes into a tint (opens the session menu). */
+  .dock-pill.is-linked {
+    background: rgb(var(--color-brand)) / 0.16;
+    border-color: rgb(var(--color-brand)) / 0.44;
+    color: rgb(var(--color-brand));
+    box-shadow: none;
+  }
+
+  /* Honest-disabled (§3.2): aria-disabled + reason, never `disabled`. */
+  .dock-pill.is-off,
+  .dock-ibtn.is-off {
+    opacity: 0.42;
+    cursor: not-allowed;
+    background: rgb(var(--color-bg-tertiary)) / 0.5;
+    box-shadow: none;
+    color: rgb(var(--color-text-secondary));
+  }
+
+  /* WCAG 2.4.7 (a11y #2): keyboard focus must be VISIBLE on the dock —
+     same ring token as the house .btn recipes. Declared AFTER the
+     is-primary/is-linked/is-off state rules: same specificity, so source
+     order decides — before them the state `box-shadow: none` won and the
+     focused pill showed no ring. */
+  .dock-pill:focus-visible,
+  .dock-ibtn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px rgb(var(--color-bg-secondary)),
+      0 0 0 4px rgb(var(--color-brand));
+  }
+
+  .dock-ibtn {
+    position: relative;
+    width: 32px;
+    height: 32px;
+    display: grid;
+    place-items: center;
+    border-radius: 999px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: rgb(var(--color-text-secondary));
+    cursor: pointer;
+    appearance: none;
+    transition:
+      background-color 170ms ease,
+      color 170ms ease,
+      border-color 170ms ease,
+      opacity 240ms ease,
+      transform 90ms ease;
+  }
+  @media (hover: hover) {
+    .dock-ibtn:hover {
+      background: rgb(var(--color-bg-tertiary));
+      border-color: rgb(var(--color-border));
+      color: rgb(var(--color-text));
+    }
+  }
+  .dock-ibtn:active {
+    transform: scale(0.92);
+    transition-duration: 90ms;
+  }
+
+  /* (d) contrast lift now lives in the dark --color-text-secondary TOKEN
+     (see the .dark block) rather than a per-element override class: this
+     rule sat in @layer components, so Tailwind's text-[…] utilities — a
+     later layer — silently won and the class did nothing. One token, no
+     layer fight. */
+
+  /* (v) the separator is a hairline that fades at BOTH ends — a solid 1px
+     stub read as a stray tick against the glass. Default axis is vertical
+     (the dock's own 1×22 divider). */
+  .dock-rule {
+    width: 1px;
+    height: 22px;
+    margin: 0 3px;
+    background: linear-gradient(
+      to bottom,
+      transparent,
+      rgb(var(--color-border)) 35%,
+      rgb(var(--color-border)) 65%,
+      transparent
+    );
+  }
+  /* The session menu's dividers reuse this class rotated to a horizontal
+     hairline (h-px w-auto): same fade, flipped axis so it runs along the
+     rule's length instead of across its 1px thickness. */
+  .dock-rule.h-px {
+    background: linear-gradient(
+      to right,
+      transparent,
+      rgb(var(--color-border)) 35%,
+      rgb(var(--color-border)) 65%,
+      transparent
+    );
+  }
+
+  /* Chip dot state machine (§1.1): off → connecting → on. */
+  [data-status-chip][data-conn="on"] {
+    color: rgb(var(--color-brand));
+    background: rgb(var(--color-brand)) / 0.12;
+    border-color: rgb(var(--color-brand)) / 0.4;
+  }
+  [data-status-chip][data-conn="on"] .chip-dot {
+    background: rgb(var(--color-brand));
+    box-shadow: 0 0 8px rgb(var(--color-brand)) / 0.9;
+  }
+  [data-status-chip][data-conn="connecting"] .chip-dot {
+    background: rgb(var(--color-warning));
+  }
+
+  /* Concept A spinner — 900ms linear (motion spec #5). RM house rule below
+     makes it a static ring (loops never run under reduced motion). */
+  .spinner {
+    border-radius: 50%;
+    border: 2px solid rgb(var(--color-border));
+    border-top-color: rgb(var(--color-brand));
+    animation: spin 900ms linear infinite;
+  }
+
+  /* Tooltips (Concept A [data-tip]) — enabled controls show their name,
+     honest-disabled controls show the reason; a disabled CLICK adds
+     .tip-show transiently (motion #22) — never a silent no-op. */
+  [data-tip]::after {
+    content: attr(data-tip);
+    position: absolute;
+    left: 50%;
+    top: calc(100% + 10px);
+    transform: translateX(-50%) translateY(-5px);
+    z-index: 60;
+    padding: 7px 11px;
+    border-radius: 10px;
+    background: rgb(var(--color-bg-secondary));
+    border: 1px solid rgb(var(--color-border));
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
+    color: rgb(var(--color-text));
+    font-size: 11.5px;
+    font-weight: 550;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition:
+      opacity 180ms ease,
+      transform 180ms ease,
+      visibility 180ms;
+  }
+  [data-tip]:hover::after,
+  [data-tip]:focus-visible::after,
+  [data-tip].tip-show::after {
+    opacity: 1;
+    visibility: visible;
+    transform: translateX(-50%) translateY(0);
+  }
 }
 
 @keyframes fadeIn {
@@ -125,5 +521,89 @@
   to {
     opacity: 1;
     transform: scale(1);
+  }
+}
+
+@keyframes dialogIn {
+  from {
+    opacity: 0;
+    scale: 0.96;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes chipIn {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+/* Settings sheet rise (Concept A #sheet). RM override in the house block. */
+@keyframes sheetIn {
+  from {
+    opacity: 0.4;
+    transform: translateX(-50%) translateY(101%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ── HF finding 9 (reduced-motion sweep) — HOUSE RULE ─────────────────────
+   Any NEW translate/scale/spring animation MUST ship its override in this
+   block; opacity-only cross-fades ≤150ms (.animate-fade-in) may run; LOOPING
+   animation is never allowed (WCAG 2.3.3 — recording dot, skeletons,
+   spinners). The D4 device-frame morph keeps its own override above. */
+@media (prefers-reduced-motion: reduce) {
+  .animate-dialog-in,
+  .animate-chip-in,
+  .animate-slide-up,
+  .animate-scale-in,
+  .sheet-in,
+  .animate-pulse {
+    animation: none !important;
+  }
+  .btn:active,
+  .btn-primary:active,
+  .btn-secondary:active,
+  .btn-ghost:active {
+    transform: none;
+    transition: none;
+  }
+  /* Dock (new — ships its override per the house rule above). The spinner
+     loop is spec-mandated (Concept A #5, 900ms linear) but a LOOP under RM
+     is not: it becomes a static ring (Concept A motion #23), press-scale
+     snaps off, and the disabled tooltip swaps visibility with no travel. */
+  .spinner {
+    animation: none !important;
+  }
+  .dock-pill:active,
+  .dock-ibtn:active {
+    transform: none;
+    transition: none;
+  }
+  [data-tip]::after {
+    transition: none;
+    transform: translateX(-50%) translateY(0);
+  }
+  [data-tip]:hover::after,
+  [data-tip]:focus-visible::after,
+  [data-tip].tip-show::after {
+    transform: translateX(-50%) translateY(0);
   }
 }

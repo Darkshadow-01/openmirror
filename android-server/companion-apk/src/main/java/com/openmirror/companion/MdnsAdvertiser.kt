@@ -13,18 +13,19 @@ class MdnsAdvertiser(private val context: Context) {
     private val nsdManager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var isRegistered = false
+    private var autoStop: android.os.Handler? = null
 
-    fun advertise(port: Int) {
+    fun advertise(port: Int, nickname: String = "") {
         val serviceInfo = NsdServiceInfo().apply {
-            serviceName = "OpenMirror-${android.os.Build.MODEL}"
+            serviceName = "OpenMirror"
             serviceType = "_openmirror._tcp"
             setPort(port)
 
-            // TXT records
+            // TXT records — minimal, no device metadata
             setAttribute("version", "0.2.0")
-            setAttribute("caps", "android-rw")
-            setAttribute("model", android.os.Build.MODEL)
-            setAttribute("sdk", android.os.Build.VERSION.SDK_INT.toString())
+            if (nickname.isNotBlank()) {
+                setAttribute("nick", nickname)
+            }
         }
 
         registrationListener = object : NsdManager.RegistrationListener {
@@ -54,7 +55,17 @@ class MdnsAdvertiser(private val context: Context) {
         }
     }
 
+    /** Schedule automatic unregistration after timeoutMs. Prevents stale mDNS if process hangs. */
+    fun stopAfter(timeoutMs: Long) {
+        autoStop?.removeCallbacksAndMessages(null)
+        autoStop = android.os.Handler(android.os.Looper.getMainLooper()).apply {
+            postDelayed({ unadvertise() }, timeoutMs)
+        }
+    }
+
     fun unadvertise() {
+        autoStop?.removeCallbacksAndMessages(null)
+        autoStop = null
         registrationListener?.let {
             try {
                 nsdManager.unregisterService(it)

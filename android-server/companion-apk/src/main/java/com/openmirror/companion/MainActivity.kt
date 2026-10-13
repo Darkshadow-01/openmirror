@@ -15,11 +15,12 @@ class MainActivity : Activity() {
     private var isMirroring = false
     private lateinit var statusText: TextView
     private lateinit var toggleButton: Button
+    private lateinit var settingsButton: Button
 
     private val debugReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == "com.openmirror.DEBUG_DELETE_KEY") {
-                val deleted = KeyStoreHelper.delete()
+                val deleted = TlsCertHelper.delete()
                 Log.i("MainActivity", "Debug key delete: $deleted")
             }
         }
@@ -31,6 +32,7 @@ class MainActivity : Activity() {
 
         statusText = findViewById(R.id.statusText)
         toggleButton = findViewById(R.id.toggleButton)
+        settingsButton = findViewById(R.id.settingsButton)
 
         toggleButton.setOnClickListener {
             if (isMirroring) {
@@ -38,6 +40,10 @@ class MainActivity : Activity() {
             } else {
                 requestScreenCapture()
             }
+        }
+
+        settingsButton.setOnClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
         }
 
         val filter = IntentFilter("com.openmirror.DEBUG_DELETE_KEY")

@@ -1,7 +1,16 @@
-use crate::render::{compute_render_rect, ScaleMode};
-
-/// Map canvas-relative pixel coordinates to device screen coordinates,
-/// inverting the letterbox transform done by `compute_render_rect`.
+/// Map canvas-relative coordinates to device frame coordinates.
+///
+/// Contract: the canvas element exactly equals the device frame (canvas ≡ device
+/// rect) — bezel, backdrop, and viewport never enter the equation. The mapping is
+/// the pure proportional scale `dev = (canvas_coord / canvas_size) * frame_size`,
+/// clamped to `[0, frame_size]`.
+///
+/// Inputs are CSS pixels: `canvas_x`/`canvas_y` relative to the canvas element,
+/// `canvas_w`/`canvas_h` the canvas CSS size. DPR/backing-store size never enters.
+///
+/// If any canvas or frame dimension is zero there is no defined scale, or a
+/// coordinate is non-finite (NaN would survive `clamp` and reach the control
+/// channel); returns `(0.0, 0.0)` rather than NaN/inf.
 pub fn map_touch_coords(
     canvas_x: f32,
     canvas_y: f32,
@@ -9,30 +18,19 @@ pub fn map_touch_coords(
     canvas_h: u32,
     frame_w: u32,
     frame_h: u32,
-    scale: ScaleMode,
 ) -> (f32, f32) {
-    if frame_w == 0 || frame_h == 0 {
-        return (canvas_x, canvas_y);
+    if canvas_w == 0
+        || canvas_h == 0
+        || frame_w == 0
+        || frame_h == 0
+        || !canvas_x.is_finite()
+        || !canvas_y.is_finite()
+    {
+        return (0.0, 0.0);
     }
 
-    let (render_x, render_y, render_w, render_h) =
-        compute_render_rect(canvas_w, canvas_h, frame_w, frame_h, scale);
-
-    if render_w == 0 || render_h == 0 {
-        return (canvas_x, canvas_y);
-    }
-
-    // Canvas coords relative to the rendered video rect
-    let rel_x = canvas_x - render_x as f32;
-    let rel_y = canvas_y - render_y as f32;
-
-    // Clamp to video rect
-    let rel_x = rel_x.clamp(0.0, render_w as f32);
-    let rel_y = rel_y.clamp(0.0, render_h as f32);
-
-    // Scale to device coordinates
-    let dev_x = (rel_x / render_w as f32) * frame_w as f32;
-    let dev_y = (rel_y / render_h as f32) * frame_h as f32;
+    let dev_x = (canvas_x / canvas_w as f32) * frame_w as f32;
+    let dev_y = (canvas_y / canvas_h as f32) * frame_h as f32;
 
     (
         dev_x.clamp(0.0, frame_w as f32),
@@ -90,34 +88,110 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_map_touch_center_fit() {
-        // 1920x1080 frame letterboxed into 1280x720 canvas
-        let (x, y) = map_touch_coords(640.0, 360.0, 1280, 720, 1920, 1080, ScaleMode::Fit);
-        // At fit with same aspect ratio, canvas center = frame center
+    fn test_map_touch_center() {
+        // Canvas ≡ frame: canvas center = frame center
+        let (x, y) = map_touch_coords(640.0, 360.0, 1280, 720, 1920, 1080);
         assert!((x - 960.0).abs() < 1.0);
         assert!((y - 540.0).abs() < 1.0);
     }
 
     #[test]
-    fn test_map_touch_top_left_fit() {
-        let (x, y) = map_touch_coords(0.0, 0.0, 1280, 720, 1920, 1080, ScaleMode::Fit);
+    fn test_map_touch_top_left() {
+        let (x, y) = map_touch_coords(0.0, 0.0, 1280, 720, 1920, 1080);
         assert!((x - 0.0).abs() < 1.0);
         assert!((y - 0.0).abs() < 1.0);
     }
 
     #[test]
     fn test_map_touch_outside_clamped() {
-        // Touch outside rendered rect is clamped to device edges
-        let (x, y) = map_touch_coords(-100.0, -100.0, 1280, 720, 1920, 1080, ScaleMode::Fit);
-        assert!(x >= 0.0);
-        assert!(y >= 0.0);
+        // Coords outside the canvas are clamped to the frame edges
+        let (x, y) = map_touch_coords(2000.0, 900.0, 1280, 720, 1920, 1080);
+        assert!((x - 1920.0).abs() < 1.0);
+        assert!((y - 1080.0).abs() < 1.0);
     }
 
     #[test]
-    fn test_map_touch_wide_aspect() {
-        // 16:9 frame in a 4:3 canvas → letterboxed horizontally
-        let (x, y) = map_touch_coords(0.0, 0.0, 800, 600, 1920, 1080, ScaleMode::Fit);
-        assert!(x >= 0.0 && y >= 0.0);
+    fn test_map_touch_aspect_mismatch_scales_proportionally() {
+        // Under canvas ≡ frame there is no letterbox: a canvas whose aspect
+        // differs from the frame still scales as a pure ratio, so the canvas
+        // bottom-right corner maps to the frame bottom-right corner.
+        let (x, y) = map_touch_coords(800.0, 600.0, 800, 600, 1920, 1080);
+        assert!((x - 1920.0).abs() < 1.0);
+        assert!((y - 1080.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn test_map_touch_corners_and_center() {
+        let (w, h, fw, fh) = (1280.0f32, 720.0f32, 1080.0f32, 2400.0f32);
+        let cases = [
+            (0.0, 0.0, 0.0, 0.0),
+            (w, 0.0, fw, 0.0),
+            (0.0, h, 0.0, fh),
+            (w, h, fw, fh),
+            (w / 2.0, h / 2.0, fw / 2.0, fh / 2.0),
+        ];
+        for (cx, cy, ex, ey) in cases {
+            let (x, y) = map_touch_coords(cx, cy, w as u32, h as u32, fw as u32, fh as u32);
+            assert!((x - ex).abs() < 1.0, "x: {x} vs {ex}");
+            assert!((y - ey).abs() < 1.0, "y: {y} vs {ey}");
+        }
+    }
+
+    #[test]
+    fn test_map_touch_negative_clamped() {
+        let (x, y) = map_touch_coords(-100.0, -50.0, 1280, 720, 1920, 1080);
+        assert_eq!((x, y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn test_map_touch_zero_size_returns_origin() {
+        assert_eq!(
+            map_touch_coords(100.0, 100.0, 0, 720, 1920, 1080),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            map_touch_coords(100.0, 100.0, 1280, 0, 1920, 1080),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            map_touch_coords(100.0, 100.0, 1280, 720, 0, 1080),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            map_touch_coords(100.0, 100.0, 1280, 720, 1920, 0),
+            (0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn test_map_touch_non_finite_returns_origin() {
+        // NaN would survive f32::clamp — must never reach the control channel.
+        // ±Inf (reachable via JSON for out-of-magnitude values like 1e39) is
+        // treated the same: garbage in → origin, not a phantom edge tap.
+        assert_eq!(
+            map_touch_coords(f32::NAN, 100.0, 1280, 720, 1920, 1080),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            map_touch_coords(100.0, f32::NAN, 1280, 720, 1920, 1080),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            map_touch_coords(f32::INFINITY, f32::NEG_INFINITY, 1280, 720, 1920, 1080),
+            (0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn test_map_touch_dpr_independent() {
+        // Mapping is a pure CSS-px ratio: the same point expressed in CSS px
+        // (DPR 1) and in backing-store px (DPR 3) scales identically — the
+        // backing-store size never enters the equation.
+        let css = map_touch_coords(135.0, 600.0, 540, 1200, 1080, 2400);
+        let backing = map_touch_coords(405.0, 1800.0, 1620, 3600, 1080, 2400);
+        assert_eq!(css, backing);
+        assert!((css.0 - 270.0).abs() < 1.0);
+        assert!((css.1 - 1200.0).abs() < 1.0);
     }
 
     #[test]
@@ -142,5 +216,14 @@ mod tests {
     fn test_keycode_unmapped() {
         assert_eq!(map_keycode("F1"), None);
         assert_eq!(map_keycode("MediaPlayPause"), None);
+    }
+
+    #[test]
+    fn test_keycode_home_is_text_cursor_not_system_nav() {
+        // U2 modifier guard: DOM "Home" keeps KEYCODE_MOVE_HOME (122 — cursor
+        // to line start, Shift+Home selection). System Home (3) rides the
+        // separate `send_keycode` path for the bare key — remapping this
+        // table would eject users to the launcher mid-edit.
+        assert_eq!(map_keycode("Home"), Some(122));
     }
 }

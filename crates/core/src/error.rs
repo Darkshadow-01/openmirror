@@ -17,6 +17,9 @@ pub enum CryptoError {
     #[error("invalid key length")]
     InvalidKeyLength,
 
+    #[error("invalid peer name: {0}")]
+    InvalidPeerName(String),
+
     #[error("invalid base64 encoding")]
     InvalidBase64,
 
@@ -61,4 +64,19 @@ pub enum TransportError {
 
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+#[derive(Error, Debug)]
+pub enum StorageError {
+    #[error("database error: {0}")]
+    Db(#[from] rusqlite::Error),
+
+    #[error("migration error: {0}")]
+    Migration(String),
+
+    #[error("not found: {0}")]
+    NotFound(String),
+
+    #[error("invalid data: {0}")]
+    InvalidData(String),
 }

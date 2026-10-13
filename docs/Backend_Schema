@@ -1,10 +1,13 @@
-Part 5: Backend Schema
+# Backend Schema — OpenMirror
 
-5.1 Core Tables (Local SQLite — Desktop App)
+Part 5 of the OpenMirror documentation: local SQLite tables for the desktop app, relay server PostgreSQL tables (planned — not yet implemented, Year 2), relationship diagrams, auth flows, and schema tech stack.
 
-Users Table
+## 5.1 Core Tables (Local SQLite — Desktop App)
 
-sqlCREATE TABLE users (
+### Users Table
+
+```sql
+CREATE TABLE users (
     id              TEXT PRIMARY KEY,           -- UUID v4
     created_at      INTEGER NOT NULL,           -- Unix timestamp ms
     updated_at      INTEGER NOT NULL,
@@ -15,10 +18,12 @@ sqlCREATE TABLE users (
     theme_preference TEXT NOT NULL DEFAULT 'system', -- 'system'|'light'|'dark'
     onboarding_completed INTEGER NOT NULL DEFAULT 0
 );
+```
 
-Devices Table
+### Devices Table
 
-sqlCREATE TABLE devices (
+```sql
+CREATE TABLE devices (
     id              TEXT PRIMARY KEY,           -- UUID v4
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL,
@@ -41,19 +46,21 @@ sqlCREATE TABLE devices (
 CREATE INDEX idx_devices_serial ON devices(serial);
 CREATE INDEX idx_devices_platform ON devices(platform);
 CREATE INDEX idx_devices_last_seen ON devices(last_seen_at DESC);
+```
 
-Mirror Sessions Table
+### Mirror Sessions Table
 
-sqlCREATE TABLE mirror_sessions (
+```sql
+CREATE TABLE mirror_sessions (
     id              TEXT PRIMARY KEY,           -- UUID v4
     started_at      INTEGER NOT NULL,
     ended_at        INTEGER,
     device_id       TEXT NOT NULL REFERENCES devices(id),
     transport       TEXT NOT NULL,             -- 'usb' | 'wifi' | 'wan'
-    control_mode    TEXT NOT NULL,             -- 'read_write' | 'read_only'
+    control_mode    TEXT NOT NULL,             -- transport flavor: 'adb' (USB) | 'quic' (WiFi)
     platform        TEXT NOT NULL,             -- 'android' | 'ios'
     session_key_fp  TEXT NOT NULL,             -- SHA256(desktop_pub || device_pub)
-    encryption_algo TEXT NOT NULL DEFAULT 'chacha20poly1305',
+    encryption_algo TEXT NOT NULL DEFAULT 'chacha20-poly1305',  -- exact hyphenated value the wire uses
     kex_algo        TEXT NOT NULL DEFAULT 'x25519',
     codec           TEXT,                      -- 'h264' | 'h265'
     avg_latency_ms  REAL,
@@ -64,36 +71,40 @@ sqlCREATE TABLE mirror_sessions (
     bytes_sent      INTEGER NOT NULL DEFAULT 0,
     frames_received INTEGER NOT NULL DEFAULT 0,
     frames_dropped  INTEGER NOT NULL DEFAULT 0,
-    disconnect_reason TEXT,                    -- 'user' | 'device_lost' | 'error' | 'timeout'
+    disconnect_reason TEXT,                    -- 'user_stop' | 'auto_pause' | 'connection_lost' | 'sas_rejected' (NULL = unknown/internal)
     error_message   TEXT,
-    recording_path  TEXT                       -- If session was recorded
+    recording_path  TEXT                       -- LEGACY/UNUSED: kept for schema stability; always NULL (recording feature removed in Track C)
 );
 
 CREATE INDEX idx_mirror_sessions_device ON mirror_sessions(device_id);
 CREATE INDEX idx_mirror_sessions_started ON mirror_sessions(started_at DESC);
+```
 
-Control Events Table (Session-Level Input Log)
+### Control Events Table (Session-Level Input Log)
 
-sqlCREATE TABLE control_events (
+```sql
+CREATE TABLE control_events (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id      TEXT NOT NULL REFERENCES mirror_sessions(id),
-    event_timestamp INTEGER NOT NULL,          -- Unix ms
-    event_type      TEXT NOT NULL,             -- 'tap'|'drag'|'scroll'|'key'|'text'
+    event_timestamp INTEGER NOT NULL,          -- Unix seconds (same clock as every audit column)
+    event_type      TEXT NOT NULL,             -- 'touch' | 'key' | 'scroll' | 'rotate' | 'clipboard'
     x               REAL,
     y               REAL,
     x2              REAL,                      -- End point for drag
     y2              REAL,
     key_code        TEXT,                      -- For key events
-    text_value      TEXT,                      -- For text input events
+    text_value      TEXT,                      -- For text input events; NEVER written (zero writers) — clipboard content is deliberately excluded
     metadata        TEXT                       -- JSON blob for extra data
 );
 
--- Only created if detailed logging is enabled (privacy setting)
+-- Index always exists; rows are only written when the opt-in is on.
 CREATE INDEX idx_control_events_session ON control_events(session_id);
+```
 
-Key Pairs Table (Desktop Identity)
+### Key Pairs Table (Desktop Identity)
 
-sqlCREATE TABLE key_pairs (
+```sql
+CREATE TABLE key_pairs (
     id              TEXT PRIMARY KEY,           -- UUID v4
     created_at      INTEGER NOT NULL,
     algorithm       TEXT NOT NULL DEFAULT 'x25519',
@@ -103,10 +114,12 @@ sqlCREATE TABLE key_pairs (
     bip39_words     TEXT NOT NULL,             -- 6-word SAS for display
     is_active       INTEGER NOT NULL DEFAULT 1
 );
+```
 
-Notifications Table
+### Notifications Table
 
-sqlCREATE TABLE notifications (
+```sql
+CREATE TABLE notifications (
     id              TEXT PRIMARY KEY,           -- UUID v4
     created_at      INTEGER NOT NULL,
     read_at         INTEGER,
@@ -122,10 +135,12 @@ sqlCREATE TABLE notifications (
 
 CREATE INDEX idx_notifications_unread ON notifications(read_at) WHERE read_at IS NULL;
 CREATE INDEX idx_notifications_created ON notifications(created_at DESC);
+```
 
-App Settings Table
+### App Settings Table
 
-sqlCREATE TABLE app_settings (
+```sql
+CREATE TABLE app_settings (
     key             TEXT PRIMARY KEY,
     value           TEXT NOT NULL,             -- JSON-serialized value
     updated_at      INTEGER NOT NULL
@@ -140,14 +155,26 @@ INSERT INTO app_settings VALUES
     ('default_codec', '"h264"', 0),
     ('max_bitrate_kbps', '20000', 0),
     ('telemetry_endpoint', 'null', 0),
-    ('control_events_logging', 'false', 0),
-    ('recording_output_dir', 'null', 0);
+    ('control_events_logging', 'false', 0);
 
-5.2 Relay Server Tables (PostgreSQL)
+-- NOTE (Track C): a `('recording_output_dir', 'null', 0)` seed existed here
+-- pre-recording-removal. Installs created before the removal may still carry
+-- the row — inert, no reader, contains no user data; no migration warranted.
+```
 
-Relay Users Table
+> `crash_reporting_enabled` is deliberately **absent until set** (off by
+> default, fail-safe: the crash reporter at startup treats "missing key",
+> "corrupt value", and "database unreadable" all as OFF). The Privacy tab's
+> consent toggles read/write `control_events_logging` and
+> `crash_reporting_enabled` (`'true'`/`'false'` strings — only the exact
+> string `'true'` counts as consent).
 
-sqlCREATE TABLE relay_users (
+## 5.2 Relay Server Tables (PostgreSQL) — planned, not yet implemented (Year 2)
+
+### Relay Users Table
+
+```sql
+CREATE TABLE relay_users (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -161,10 +188,12 @@ sqlCREATE TABLE relay_users (
 );
 
 CREATE INDEX idx_relay_users_email ON relay_users(email);
+```
 
-Relay Tokens Table
+### Relay Tokens Table
 
-sqlCREATE TABLE relay_tokens (
+```sql
+CREATE TABLE relay_tokens (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     expires_at      TIMESTAMPTZ NOT NULL,
@@ -178,10 +207,12 @@ sqlCREATE TABLE relay_tokens (
 
 CREATE INDEX idx_relay_tokens_user ON relay_tokens(user_id);
 CREATE INDEX idx_relay_tokens_hash ON relay_tokens(token_hash);
+```
 
-Relay Sessions Table
+### Relay Sessions Table
 
-sqlCREATE TABLE relay_sessions (
+```sql
+CREATE TABLE relay_sessions (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     started_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     ended_at        TIMESTAMPTZ,
@@ -196,10 +227,12 @@ sqlCREATE TABLE relay_sessions (
 
 CREATE INDEX idx_relay_sessions_user ON relay_sessions(user_id);
 CREATE INDEX idx_relay_sessions_started ON relay_sessions(started_at DESC);
+```
 
-Bandwidth Usage Table
+### Bandwidth Usage Table
 
-sqlCREATE TABLE bandwidth_usage (
+```sql
+CREATE TABLE bandwidth_usage (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id         UUID NOT NULL REFERENCES relay_users(id),
     period_start    DATE NOT NULL,
@@ -207,9 +240,11 @@ sqlCREATE TABLE bandwidth_usage (
     bytes_forwarded BIGINT NOT NULL DEFAULT 0,
     UNIQUE(user_id, period_start)
 );
+```
 
-5.3 Relationships Diagram
+## 5.3 Relationships Diagram
 
+```text
 Local SQLite:
   users ────────── (1 desktop = 1 implicit user)
   devices ──────── mirror_sessions (1 device : many sessions)
@@ -222,10 +257,11 @@ Relay PostgreSQL:
   relay_users ─────── relay_tokens (1 user : many tokens)
   relay_users ─────── relay_sessions (1 user : many relay sessions)
   relay_users ─────── bandwidth_usage (1 user : many billing periods)
+```
 
-5.4 Auth Flow
+## 5.4 Auth Flow
 
-Desktop Identity (No Account)
+### Desktop Identity (No Account)
 
 1. On first launch: desktop generates X25519 keypair
 2. Private key stored in OS keychain (Keychain Services on macOS,
@@ -234,28 +270,40 @@ Desktop Identity (No Account)
 4. key fingerprint = SHA256(pubkey) displayed as BIP39 6-word phrase
 5. No password, no account, no server required
 
-Device Pairing
+### Device Pairing
 
-Android USB:
-  1. ADB trust dialog on device (one-time)
-  2. OpenMirror X25519 handshake (every session)
-  3. Device pubkey fingerprint stored in devices.pubkey_fp
+#### Android USB
 
-Android WiFi:
-  1. Desktop shows QR code containing: {desktop_pubkey, nonce}
-  2. Companion app scans QR → computes shared secret
-  3. Completes handshake → stored in devices table
+1. ADB trust dialog on device (one-time)
+2. OpenMirror X25519 handshake (every session)
+3. Device pubkey fingerprint stored in devices.pubkey_fp
 
-iOS USB:
-  1. iOS "Trust This Computer" dialog (one-time, stored by iOS)
-  2. Companion app must be open and Screen Recording active
-  3. OpenMirror handshake via iproxy tunnel
+#### Android WiFi
 
-iOS WiFi:
-  1. Companion app and desktop on same LAN
-  2. mDNS discovery → QUIC connection → handshake
+1. mDNS discovery → QUIC connection → E2E handshake
+2. SAS shown on both sides → user confirms "Trust" on desktop
+3. Desktop stores peer pubkey in ~/.openmirror/trusted_peers
+4. Companion stores desktop pubkey in SharedPreferences
+5. Subsequent connections auto-trust (no prompt)
 
-Relay Authentication (Year 2)
+#### iOS USB
+
+1. iOS "Trust This Computer" dialog (one-time, stored by iOS)
+2. Companion app must be open and Screen Recording active
+3. OpenMirror handshake via iproxy tunnel
+
+#### iOS WiFi
+
+1. Companion app and desktop on same LAN
+2. mDNS discovery → QUIC connection → handshake
+
+#### Trust Persistence
+
+- Desktop: ~/.openmirror/trusted_peers (SSH-style, hex E25519 pubkeys, 0600 perms)
+- Companion: SharedPreferences (single trusted desktop per device)
+- iOS Year 1: read-only, no trust persistence
+
+### Relay Authentication (Year 2)
 
 1. User creates account at relay.openmirror.dev
 2. POST /auth/login → {email, password}
@@ -266,14 +314,22 @@ Relay Authentication (Year 2)
 7. Relay server verifies JWT signature → allows relay session
 8. JWT TTL: 24 hours; refresh token: 30 days
 
-5.5 Schema Tech Stack
+## 5.5 Schema Tech Stack
 
-LayerTechnologyVersionNotesLocal DBSQLite (via sqlx)3.45+Bundled with binarySQLite encryptionSQLCipher4.xAt-rest encryption for sensitive dataMigrationssqlx migrate—Embedded migration files in binaryORMsqlx (query macros)0.8Compile-time query checkingRelay DBPostgreSQL16+Managed (Supabase/RDS) or self-hostedRelay ORMsqlx0.8Same as localSchema versioningsqlx migrations—Sequential numbered migrationsConnection poolingsqlx PgPool—5–20 connections for relay
+| Layer | Technology | Version | Notes |
+|-------|------------|---------|-------|
+| Local DB | SQLite (via rusqlite 0.31) | 3.x (bundled) | Bundled with binary |
+| SQLite encryption | SQLCipher | — | **Planned, not yet implemented** — at-rest encryption is technical debt (P6 parity audit) |
+| Migrations | Embedded SQL files (`migrations/*.sql`, `execute_batch` at startup) | — | Applied when the DB opens |
+| ORM | None — hand-written rusqlite queries | — | Compile-time checks not used |
+| Relay DB | PostgreSQL | 16+ | **Planned (Year 2)** — relay server not implemented |
+| Relay ORM | sqlx | 0.8 | **Planned (Year 2)** — tied to the relay server |
+| Schema versioning | sqlx migrations | — | Sequential numbered migrations |
+| Connection pooling | sqlx PgPool | — | 5–20 connections for relay |
 
-Key Schema Decisions
+### Key Schema Decisions
 
-
-No ORM for local SQLite: sqlx macros provide compile-time query verification without heavy ORM overhead.
-Private keys never in database: OS keychain only. SQLite holds public key + fingerprint only.
-Control events opt-in: The control_events table is only populated if the user explicitly enables "detailed session logging" in Privacy settings. Off by default.
-Relay blindness: The relay schema stores no session content — only metadata (IP, bytes, duration). The relay cannot decrypt session content. This is verifiable in source code.
+- **No ORM for local SQLite:** sqlx macros provide compile-time query verification without heavy ORM overhead.
+- **Private keys never in database:** OS keychain only. SQLite holds public key + fingerprint only.
+- **Control events opt-in (implemented):** `control_events` rows are written only when the user flips **"Log control inputs to session history"** (Settings → Privacy) — stored in `app_settings.control_events_logging`, seeded `'false'`, read once into a cached `AtomicBool` that the input commands check per event (O(1); a failed insert never breaks input). The consent flag lives in SQLite only — never in the renderer's `localStorage` (single source of truth).
+- **Relay blindness:** The relay schema stores no session content — only metadata (IP, bytes, duration). The relay cannot decrypt session content. This is verifiable in source code.

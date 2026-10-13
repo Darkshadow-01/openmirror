@@ -20,11 +20,23 @@ class ScreenCapture(
     private val width: Int,
     private val height: Int,
     private val densityDpi: Int,
+    private val onProjectionStopped: () -> Unit,
 ) {
     private var virtualDisplay: VirtualDisplay? = null
 
+    // API 34+ throws unless a callback is registered before createVirtualDisplay();
+    // it also delivers projection-state changes (system "Stop sharing" / revocation).
+    private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onStop() {
+            Log.i(TAG, "projection stopped, releasing virtual display")
+            releaseDisplay()
+            onProjectionStopped()
+        }
+    }
+
     fun start() {
         Log.i(TAG, "VirtualDisplay: ${width}x${height} dpi=$densityDpi")
+        mediaProjection.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
         virtualDisplay = mediaProjection.createVirtualDisplay(
             "OpenMirrorCapture",
             width, height, densityDpi,
@@ -36,8 +48,14 @@ class ScreenCapture(
     }
 
     fun stop() {
+        releaseDisplay()
+        mediaProjection.stop()
+    }
+
+    private fun releaseDisplay() {
         virtualDisplay?.release()
         virtualDisplay = null
+        mediaProjection.unregisterCallback(projectionCallback)
     }
 
     companion object {

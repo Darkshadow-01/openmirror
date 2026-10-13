@@ -1,29 +1,489 @@
 {
-  "$schema": "https://opencode.ai/config.json",
-  "plugin": [
-    "opencode-conductor-plugin",
-    "@openspoon/subtask2",
-    "opencode-pty",
-    "opencode-supermemory",
-    "opencode-background-agents",
-    "opencode-websearch-cited@1.2.0"
-  ],
-  "agent": {
-    "build": {
-      "instructions": "AGENTS.md"
+ "$schema": "https://opencode.ai/config.json",
+ "agents": {
+  "explore": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
     },
-    "conductor": {
-      "model": "opencode/claude-opus-4-5"
+    {
+     "action": "graft_*",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "agentmemory_*",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "playwright_*",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "firecrawl_*",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "browser",
+     "resource": "*",
+     "effect": "allow"
     }
+   ]
   },
-  "permission": {
-    "bash": "deny",
-    "read": "allow",
-    "write": "allow",
-    "edit": "allow",
-    "glob": "allow",
-    "grep": "allow",
-    "task": "allow"
+  "general": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "graft_*",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "agentmemory_*",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "playwright_*",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "firecrawl_*",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "browser",
+     "resource": "*",
+     "effect": "allow"
+    }
+   ]
   },
-  "model": "opencode/claude-opus-4-5"
+  "rust-refactoring-specialist": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    }
+   ]
+  },
+  "desktop-app-engineer": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    }
+   ]
+  },
+  "mobile-app-builder": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    }
+   ]
+  },
+  "video-streaming-engineer": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    }
+   ]
+  },
+  "software-architect": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    }
+   ]
+  },
+  "code-reviewer": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    }
+   ]
+  },
+  "security-architect": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    }
+   ]
+  },
+  "application-security-engineer": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    }
+   ]
+  },
+  "privacy-engineer": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    }
+   ]
+  },
+  "performance-benchmarker": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    }
+   ]
+  },
+  "test-automation-engineer": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    }
+   ]
+  },
+  "reality-checker": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    }
+   ]
+  },
+  "technical-writer": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    }
+   ]
+  },
+  "minimal-change-engineer": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    }
+   ]
+  },
+  "frontend-developer": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    }
+   ]
+  },
+  "senior-developer": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    }
+   ]
+  },
+  "ui-designer": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "edit",
+     "resource": "*",
+     "effect": "deny"
+    }
+   ]
+  },
+  "ux-researcher": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "edit",
+     "resource": "*",
+     "effect": "deny"
+    }
+   ]
+  },
+  "ux-architect": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "edit",
+     "resource": "*",
+     "effect": "deny"
+    }
+   ]
+  },
+  "brand-guardian": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "edit",
+     "resource": "*",
+     "effect": "deny"
+    }
+   ]
+  },
+  "ui-finish-gate-reviewer": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "edit",
+     "resource": "*",
+     "effect": "deny"
+    }
+   ]
+  },
+  "persona-walkthrough-specialist": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "edit",
+     "resource": "*",
+     "effect": "deny"
+    }
+   ]
+  },
+  "product-strategist": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "edit",
+     "resource": "*",
+     "effect": "deny"
+    }
+   ]
+  },
+  "technical-architect": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "edit",
+     "resource": "*",
+     "effect": "deny"
+    }
+   ]
+  },
+  "frontend-engineer": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "edit",
+     "resource": "*",
+     "effect": "deny"
+    }
+   ]
+  },
+  "mobile-engineer": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "edit",
+     "resource": "*",
+     "effect": "deny"
+    }
+   ]
+  },
+  "accessibility-specialist": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "edit",
+     "resource": "*",
+     "effect": "deny"
+    }
+   ]
+  },
+  "human-factors-specialist": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "edit",
+     "resource": "*",
+     "effect": "deny"
+    }
+   ]
+  },
+  "security-reviewer": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "edit",
+     "resource": "*",
+     "effect": "deny"
+    }
+   ]
+  },
+  "privacy-reviewer": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "edit",
+     "resource": "*",
+     "effect": "deny"
+    }
+   ]
+  },
+  "platform-policy-reviewer": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "edit",
+     "resource": "*",
+     "effect": "deny"
+    }
+   ]
+  },
+  "competitive-reality-checker": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "edit",
+     "resource": "*",
+     "effect": "deny"
+    }
+   ]
+  },
+  "competitive-intelligence-researcher": {
+   "permissions": [
+    {
+     "action": "skill",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "webfetch_*",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "firecrawl_search",
+     "resource": "*",
+     "effect": "allow"
+    },
+    {
+     "action": "firecrawl_scrape",
+     "resource": "*",
+     "effect": "allow"
+    }
+   ]
+  }
+ },
+ "provider": {
+  "omniroute": {
+   "npm": "@ai-sdk/openai-compatible",
+   "name": "OmniRoute",
+   "options": {
+    "baseURL": "http://localhost:20128/v1",
+    "apiKey": "sk-a6a04d1dd37e7c4b-9fa86c-b65a6a6b"
+   },
+   "models": {
+    "auto/best-coding": {
+     "name": "Best Coding (auto, free)"
+    },
+    "auto/coding": {
+     "name": "Coding (auto, free)"
+    },
+    "auto/fast": {
+     "name": "Fast (auto, free)"
+    },
+    "auto/cheap": {
+     "name": "Cheapest (auto, free)"
+    }
+   }
+  }
+ }
 }

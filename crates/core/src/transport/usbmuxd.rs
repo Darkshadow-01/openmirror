@@ -8,6 +8,7 @@ use crate::error::TransportError;
 const USBMUXD_HEADER_SIZE: usize = 16;
 const USBMUXD_VERSION: u32 = 1;
 const RESULT_OK: u32 = 0;
+const CONNECT_TIMEOUT_SECS: u64 = 5;
 
 /// usbmuxd message types
 #[repr(u32)]
@@ -34,8 +35,6 @@ pub struct UsbmuxDevice {
 pub struct UsbmuxdClient {
     socket_path: PathBuf,
     stream: Option<UnixStream>,
-    /// Connection timeout in seconds
-    connect_timeout: u64,
 }
 
 impl UsbmuxdClient {
@@ -46,7 +45,6 @@ impl UsbmuxdClient {
         Self {
             socket_path,
             stream: None,
-            connect_timeout: 5,
         }
     }
 
@@ -91,14 +89,13 @@ impl UsbmuxdClient {
         use tokio::time::timeout;
 
         let stream = timeout(
-            Duration::from_secs(self.connect_timeout),
+            Duration::from_secs(CONNECT_TIMEOUT_SECS),
             UnixStream::connect(&self.socket_path),
         )
         .await
         .map_err(|_| {
             TransportError::Connection(format!(
-                "usbmuxd connect timeout after {}s",
-                self.connect_timeout
+                "usbmuxd connect timeout after {CONNECT_TIMEOUT_SECS}s"
             ))
         })?
         .map_err(|e| TransportError::Connection(format!("usbmuxd connect: {e}")))?;
@@ -302,8 +299,6 @@ impl Default for UsbmuxdClient {
         Self::new()
     }
 }
-
-
 
 #[repr(C, packed)]
 struct UsbmuxdHeader {

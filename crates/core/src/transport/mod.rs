@@ -1,7 +1,13 @@
 pub mod adb;
-pub mod encrypted_video;
-pub mod lockdownd;
+pub mod common;
+pub mod encrypted_stream;
+pub mod key_state;
 pub mod quic;
+// usbmuxd is a Unix socket daemon (`tokio::net::UnixStream` does not exist
+// on Windows); gated so `openmirror-core` compiles in the windows-latest CI
+// matrix leg. Windows iOS discovery would need Apple's named-pipe service —
+// not implemented.
+#[cfg(unix)]
 pub mod usbmuxd;
 
 use crate::error::TransportError;
@@ -18,6 +24,12 @@ pub struct BitrateHint {
 }
 
 /// Transport abstraction for USB and WiFi (QUIC) connections.
+// `async_trait`'s expansion adds a message-less `#[must_use]` to each async
+// method (they return `Pin<Box<dyn Future>>`, itself `#[must_use]`), which
+// clippy 1.99's `double_must_use` denies. The macro owns the attribute, so
+// the only lever is allowing the lint here. Revisit when async-trait emits
+// a message or the lint is relaxed.
+#[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait Transport: Send + Sync {
     /// Read the next video frame from the device.
@@ -32,9 +44,20 @@ pub trait Transport: Send + Sync {
         Ok(())
     }
 
+    /// Perform the cryptographic handshake.
+    async fn handshake(&mut self) -> Result<(), TransportError>;
+
+    /// Send a heartbeat ping to verify the connection is alive.
+    async fn heartbeat(&mut self) -> Result<(), TransportError>;
+
     /// Check if the transport is still connected.
     fn is_connected(&self) -> bool;
 
     /// Disconnect and clean up.
     fn disconnect(&mut self);
+
+    /// Return the peer's E25519 public key (WiFi only, 32 bytes).
+    fn peer_pubkey(&self) -> Option<[u8; 32]> {
+        None
+    }
 }

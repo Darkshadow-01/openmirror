@@ -36,19 +36,29 @@ pub struct IosDeviceInfo {
 #[tauri::command]
 #[specta::specta]
 pub async fn list_ios_devices() -> Result<Vec<IosDeviceInfo>, String> {
-    use openmirror_core::transport::usbmuxd::UsbmuxdClient;
+    // usbmuxd (Unix sockets) is unavailable on Windows — core gates the
+    // module behind cfg(unix). Surface why instead of failing to compile.
+    #[cfg(not(unix))]
+    {
+        return Err("iOS USB discovery requires usbmuxd (macOS/Linux only)".into());
+    }
 
-    let mut client = UsbmuxdClient::new();
-    client.connect().await.map_err(|e| e.to_string())?;
-    let devices = client.list_devices().await.map_err(|e| e.to_string())?;
-    Ok(devices
-        .into_iter()
-        .map(|d| IosDeviceInfo {
-            device_id: d.device_id,
-            serial: d.serial,
-            product_id: d.product_id,
-        })
-        .collect())
+    #[cfg(unix)]
+    {
+        use openmirror_core::transport::usbmuxd::UsbmuxdClient;
+
+        let mut client = UsbmuxdClient::new();
+        client.connect().await.map_err(|e| e.to_string())?;
+        let devices = client.list_devices().await.map_err(|e| e.to_string())?;
+        Ok(devices
+            .into_iter()
+            .map(|d| IosDeviceInfo {
+                device_id: d.device_id,
+                serial: d.serial,
+                product_id: d.product_id,
+            })
+            .collect())
+    }
 }
 
 #[derive(Serialize, Type)]
@@ -64,6 +74,19 @@ pub fn get_app_info() -> AppInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         platform: std::env::consts::OS.to_string(),
     }
+}
+
+/// Re-establish an existing port forward WITHOUT deploying or relaunching the
+/// device app (G4 auto-pause resume): after a pause the service is still
+/// running on the phone — only the adb forward was removed — so resume must
+/// not force-stop it or re-prompt for screen-recording consent.
+#[tauri::command]
+#[specta::specta]
+pub async fn establish_forward(serial: String, port: u16) -> Result<(), String> {
+    tracing::info!("[session] establish_forward {serial}:{port}");
+    adb::forward(&format!("tcp:{port}"), &format!("tcp:{port}"))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Deploy the APK, forward the ADB port, and launch the mirror service.

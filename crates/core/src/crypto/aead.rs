@@ -22,6 +22,20 @@ impl Nonce {
         Self(nonce)
     }
 
+    /// Epoch-aware nonce: [4B epoch][4B stream_id][4B seq_lo32].
+    /// Used after key rotation — different epoch = different key = unique nonce space.
+    pub fn from_epoch_seq_stream(epoch: u32, seq: u64, stream_id: u32) -> Self {
+        debug_assert!(
+            seq <= u32::MAX as u64,
+            "seq {seq} exceeds nonce space — trigger rekey first"
+        );
+        let mut nonce = [0u8; NONCE_LEN];
+        nonce[0..4].copy_from_slice(&epoch.to_be_bytes());
+        nonce[4..8].copy_from_slice(&stream_id.to_be_bytes());
+        nonce[8..12].copy_from_slice(&(seq as u32).to_be_bytes());
+        Self(nonce)
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }

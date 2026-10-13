@@ -1,502 +1,412 @@
+# Implementation Plan — OpenMirror
+
+Part 6: the 12-phase, 48-week build sequence for OpenMirror — per-phase deliverables, the M1–M12 milestone summary, and the v1.0 latency budget.
+
+## 6.1 Build Sequence Overview
+
+| Phase | Weeks | Focus |
+| --- | --- | --- |
+| Phase 1 | Weeks 1–4 | Foundation — Monorepo, CI, crypto primitives, wire protocol |
+| Phase 2 | Weeks 5–8 | Android Core — ADB server APK, MediaProjection, H.264 encode |
+| Phase 3 | Weeks 9–12 | Desktop Render — Tauri shell, wgpu, FFmpeg decode pipeline |
+| Phase 4 | Weeks 13–16 | Control & Crypto — E2E encryption integrated, input injection |
+| Phase 5 | Weeks 17–20 | WiFi Transport — QUIC, mDNS, adaptive bitrate, companion APK |
+| Phase 6 | Weeks 21–24 | Alpha Polish — Bug fixes, device compat matrix, public alpha |
+| Phase 7 | Weeks 25–28 | iOS Companion — ReplayKit app, Broadcast Extension, WiFi mirror |
+| Phase 8 | **Year 2** (re-scoped from Weeks 29–32; approved 2026-10-06) | iOS USB — libimobiledevice, iproxy integration, Windows drivers |
+| Phase 9 | Weeks 33–36 | Audio + CLI — Android audio, headless CLI, gRPC API |
+| Phase 10 | Weeks 37–40 | Performance — Hardware accel, profiling, latency optimization |
+| Phase 11 | Weeks 41–44 | Polish + Enterprise Preview — UI polish, docs |
+| Phase 12 | Weeks 45–48 | v1.0 Release — Hardening, signed binaries, public launch |
+
+## 6.2 Phase-by-Phase Deliverables
+
+### Phase 1: Foundation (Weeks 1–4)
+
+**Goal:** Reproducible build, CI pipeline, crypto primitives, wire protocol spec.
+
+#### Project Setup Deliverables
+
+- openmirror/ Cargo workspace with crates: core, desktop, cli
+- android-server/ Kotlin Gradle project (Kotlin DSL)
+- ios-app/ Xcode project (Swift, Broadcast Extension target)
+- relay/ Rust binary crate (AGPL-3.0 header)
+- .github/ workflows: build.yml, test.yml, release.yml
+- GitHub Actions: build on ubuntu/windows/macos; cargo test --workspace; cargo clippy; cargo audit
+- CONTRIBUTING.md, CODE_OF_CONDUCT.md, SECURITY.md
+- LICENSE (Apache 2.0 for core; AGPL-3.0 for relay)
+- Reproducible build config: pinned Rust toolchain (rust-toolchain.toml); lockfile committed
+
+#### Crypto Deliverables
+
+- core/src/crypto/ module:
+  - keypair.rs — X25519 keypair generation using ring
+  - kex.rs — ECDH shared secret computation
+  - kdf.rs — HKDF-SHA256 session key derivation (two keys per session: enc_d2s, enc_s2d)
+  - aead.rs — ChaCha20-Poly1305 encrypt/decrypt with nonce from seq number
+  - fingerprint.rs — SHA256 pubkey fingerprint → BIP39 6-word display string
+  - replay_protection.rs — Sequence number monotonicity check
+- 100% unit test coverage on all crypto functions
+- Property-based tests using proptest for AEAD correctness
+
+#### Wire Protocol Deliverables
+
+- core/src/protocol/ module:
+  - frame.rs — Frame types: VideoFrame, ControlEvent, Heartbeat, Error, Handshake
+  - handshake.rs — Serializable handshake structs (bincode)
+  - control.rs — Input event types: Touch, Key, Scroll, Text, Rotate
+  - frame_codec.rs — Length-prefixed framing encoder/decoder
+  - PROTOCOL.md — Human-readable protocol specification v0.1
+
+#### Database Deliverables (Local)
+
+- SQLite database initialization via sqlx migrate
+- Migration files for all 6 local tables (users, devices, mirror_sessions, control_events, key_pairs, notifications, app_settings)
+- core/src/db/ module: CRUD functions for each table
+- Private key storage in OS keychain (keyring crate)
+
+### Phase 2: Android Core (Weeks 5–8)
+
+**Goal:** Server APK capturing and streaming H.264 over ADB socket.
+
+#### Android Server APK Deliverables
+
+- app_process entry point (no Android Activity)
+- MediaProjectionManager → VirtualDisplay → Surface capture pipeline
+- MediaCodec H.264 encoder:
+  - BITRATE_MODE_CBR mode
+  - Keyframe every 500ms (KEY_I_FRAME_INTERVAL)
+  - KEY_REPEAT_PREVIOUS_FRAME_AFTER for low-latency
+  - B-frames disabled
+- Annex-B NAL unit stream extraction from MediaCodec output buffers
+- Frame framing: 4-byte length prefix + frame header
+- Unix socket server (localabstract:openmirror)
+- Gradle task: ./gradlew assembleServerRelease → unsigned APK
+
+#### ADB Client Deliverables (Desktop Rust)
+
+- core/src/transport/adb.rs:
+  - ADB host protocol client (TCP to localhost:5037)
+  - Device enumeration (adb devices equivalent)
+  - APK installation check + push + install
+  - Shell command execution (adb shell app_process ...)
+  - Port forwarding (adb forward tcp:7100 localabstract:openmirror)
+  - USB device change notifications (platform-specific via libudev/IOKit/SetupDi)
+
+#### Integration Test Deliverables
+
+- Integration test: start ADB server, push to emulator, receive 100 valid H.264 frames, verify with ffprobe
+- Latency measurement: timestamp injection in frame header; measure capture-to-desktop latency
+
+### Phase 3: Desktop Render (Weeks 9–12)
 
-Part 6: Implementation Plan
+**Goal:** Tauri app renders Android screen in real-time with correct aspect ratio.
 
-6.1 Build Sequence Overview
+#### Tauri Setup Deliverables
 
-PHASE 1 (Weeks 1–4):   Foundation — Monorepo, CI, crypto primitives, wire protocol
-op/cnPHASE 2 (Weeks 5–8):   Android Core — ADB server APK, MediaProjection, H.264 encode
-PHASE 3 (Weeks 9–12):  Desktop Render — Tauri shell, wgpu, FFmpeg decode pipeline
-PHASE 4 (Weeks 13–16): Control & Crypto — E2E encryption integrated, input injection
-PHASE 5 (Weeks 17–20): WiFi Transport — QUIC, mDNS, adaptive bitrate, companion APK
-PHASE 6 (Weeks 21–24): Alpha Polish — Bug fixes, device compat matrix, public alpha
-PHASE 7 (Weeks 25–28): iOS Companion — ReplayKit app, Broadcast Extension, WiFi mirror
-PHASE 8 (Weeks 29–32): iOS USB — libimobiledevice, iproxy integration, Windows drivers
-PHASE 9 (Weeks 33–36): Audio + CLI — Android audio, headless CLI, gRPC API
-PHASE 10 (Weeks 37–40): Performance — Hardware accel, profiling, latency optimization
-PHASE 11 (Weeks 41–44): Polish + Enterprise Preview — UI polish, session recording, docs
-PHASE 12 (Weeks 45–48): v1.0 Release — Hardening, signed binaries, public launch
+- Tauri 2.x project with React 18 + TypeScript + Vite
+- src-tauri/: Rust backend with tokio async runtime
+- tauri-specta integration: auto-generated TypeScript types for all Tauri commands
+- Zustand stores: deviceStore, sessionStore, settingsStore
+- Tailwind CSS with custom OpenMirror design tokens (from UI/UX brief)
+- Radix UI + Lucide React installed
 
-6.2 Phase-by-Phase Deliverables
+#### Video Render Pipeline Deliverables
 
+- desktop/src-tauri/src/render/:
+  - wgpu_surface.rs — Create native child window inside Tauri window *(superseded — shipped: no wgpu surface on the Tauri window; frames render to a WebView `<canvas>` — TRD §2.1)*
+  - pipeline.rs — wgpu render pipeline: upload NV12 texture, YUV→RGB WGSL shader
+  - decoder.rs — FFmpeg hwaccel decode (VideoToolbox/DXVA2/VAAPI selection)
+  - frame_queue.rs — Thread-safe frame queue (bounded, 4-frame buffer)
+- WGSL shader for YUV-NV12 → RGB color space conversion
+- Aspect ratio calculation + letterbox rendering *(superseded — shipped: CSS device-frame fit centered on the theme backdrop, no letterbox — TRD §2.1, Mirror_View_Plan D2)*
 
-Phase 1: Foundation (Weeks 1–4)
+#### Dashboard UI Deliverables
 
-Goal: Reproducible build, CI pipeline, crypto primitives, wire protocol spec.
+- /dashboard page: USB Devices panel, WiFi Devices (empty), Recent Sessions
+- Device card component with all states (available, connecting, connected, error)
+- Device discovery hook: polls adb devices every 500ms, updates Zustand store
+- Connect device → calls Tauri command → spawns ADB session → opens mirror view
+- Mirror view page: renders wgpu surface, basic toolbar (device name, disconnect) *(superseded — shipped: device-frame mirror view drawn in the WebView `<canvas>` with the full session toolbar — TRD §2.1, App_Flow §3.3)*
 
-Project Setup Deliverables
+### Phase 4: Control & Encryption (Weeks 13–16)
 
+**Goal:** Interactive Android control + E2E encryption end-to-end.
 
- openmirror/ Cargo workspace with crates: core, desktop, cli
- android-server/ Kotlin Gradle project (Kotlin DSL)
- ios-app/ Xcode project (Swift, Broadcast Extension target)
- relay/ Rust binary crate (AGPL-3.0 header)
- .github/ workflows: build.yml, test.yml, release.yml
- GitHub Actions: build on ubuntu/windows/macos; cargo test --workspace; cargo clippy; cargo audit
- CONTRIBUTING.md, CODE_OF_CONDUCT.md, SECURITY.md
- LICENSE (Apache 2.0 for core; AGPL-3.0 for relay)
- Reproducible build config: pinned Rust toolchain (rust-toolchain.toml); lockfile committed
+#### Encryption Integration Deliverables
 
+- Integrate crypto module into session handshake flow (both desktop and Android APK)
+- Android APK: X25519 keypair generation (Java BouncyCastle or TinkCrypto)
+- Handshake frames: HelloDesktop / HelloDevice structs (bincode-serializable)
+- Frame-level encryption wrapper applied to all frames after handshake completes
+- SAS fingerprint: compute SHA256(desktop_pub || device_pub) → BIP39 phrase
+- Desktop UI: Security panel with fingerprint display
 
-Crypto Deliverables
+#### Control Input Deliverables
 
+- core/src/control/ module:
+  - Mouse event → ControlEvent::Touch conversion (coordinate mapping)
+  - Keyboard event → ControlEvent::Key conversion (key code mapping)
+  - Scroll wheel → ControlEvent::Scroll
+  - Control event serialization + encryption + send
+- Android APK: control event receiver, InputManager.injectInputEvent() via reflection
+- Touch coordinate mapping: window coords → device screen coords (with letterbox offset) *(superseded — shipped: `map_touch_coords` maps canvas-relative CSS px → device px by pure proportional scale; no letterbox offset, no viewport dimensions — TRD §2.1, Mirror_View_Plan D1)*
+- Keyboard focus management in Tauri (intercept browser defaults when canvas focused)
 
- core/src/crypto/ module:
+#### Hardware Decode Deliverables
 
- keypair.rs — X25519 keypair generation using ring
- kex.rs — ECDH shared secret computation
- kdf.rs — HKDF-SHA256 session key derivation (two keys per session: enc_d2s, enc_s2d)
- aead.rs — ChaCha20-Poly1305 encrypt/decrypt with nonce from seq number
- fingerprint.rs — SHA256 pubkey fingerprint → BIP39 6-word display string
- replay_protection.rs — Sequence number monotonicity check
+- macOS: VideoToolbox hwaccel via FFmpeg videotoolbox backend
+- Windows: D3D11VA via FFmpeg d3d11va backend
+- Linux: VAAPI via FFmpeg vaapi backend; VDPAU fallback for NVIDIA
+- Software decode fallback when no hardware accel available
+- Latency counter: measure decode time, display in toolbar
 
+### Phase 5: WiFi Transport (Weeks 17–20) ✅ COMPLETE
 
+**Goal:** Android WiFi mirroring with QUIC transport and mDNS discovery.
 
- 100% unit test coverage on all crypto functions
- Property-based tests using proptest for AEAD correctness
+#### QUIC Transport Deliverables ✅
 
+- core/src/transport/quic.rs:
+  - quinn QUIC client implementation (Rust, desktop side) ✅
+  - Stream 0: video frames (unidirectional, device→desktop) ✅
+  - Stream 1: control events (unidirectional, desktop→device) ✅
+  - Stream 2: heartbeat + bitrate hints (bidirectional) ✅
+  - Connection migration handling (IP change) ✅ — endpoint binds 0.0.0.0
+- TLS certificate: self-signed, pinned during handshake (not CA-verified) ✅ — SSH-style known_hosts
+- Transport trait abstraction: USB and QR both implement Transport ✅
 
-Wire Protocol Deliverables
+#### Android Companion APK Deliverables ✅
 
+- openmirror-companion.apk: Full Android app with UI ✅
+- Foreground service with MediaProjection permission flow ✅
+- QUIC server via tech.kwik:kwik library (Kotlin QUIC implementation) ✅
+- NsdManager mDNS advertisement: _openmirror._tcp.local ✅
+- QR code pairing: desktop generates QR with pubkey + nonce; app scans and responds ⏳ DEFERRED to Phase 6
+- Settings screen: nickname, resolution preference, bitrate cap ✅
 
- core/src/protocol/ module:
+#### mDNS Discovery Deliverables ✅
 
- frame.rs — Frame types: VideoFrame, ControlEvent, Heartbeat, Error, Handshake
- handshake.rs — Serializable handshake structs (bincode)
- control.rs — Input event types: Touch, Key, Scroll, Text, Rotate
- frame_codec.rs — Length-prefixed framing encoder/decoder
- PROTOCOL.md — Human-readable protocol specification v0.1
+- Desktop: mdns-sd Rust crate registers listener for _openmirror._tcp.local ✅
+- Parse TXT records: version, nick ✅ (caps/pubkey_fp deferred — TOFU via trusted_peers replaces pubkey_fp)
+- Device list auto-updates within 5s of Android companion app appearing/disappearing ✅
+- "Add manually" dialog for devices behind mDNS-blocking routers ⏳ DEFERRED to Phase 6
 
+#### Adaptive Bitrate Deliverables ✅
 
+- Latency-based feedback: desktop measures decode p50 latency → adjusts bitrate ✅
+- Send bitrate hint to device every 500ms on heartbeat stream ✅
+- Android APK: receive bitrate hint → MediaCodec.setParameters() with new target bitrate ✅
+- Bitrate range: 1Mbps (floor) – 20Mbps (ceiling), adjustable in settings ✅
 
+#### TOFU Trust Model ✅ (added beyond spec)
 
-Database Deliverables (Local)
+- Trusted peer persistence: ~/.openmirror/trusted_peers (desktop) ✅
+- SharedPreferences trust storage (companion) ✅
+- Auto-verify SAS on reconnect for trusted peers ✅
+- Settings screen: trust management (view/remove trusted desktop) ✅
 
+#### Deferred to Phase 6:
 
- SQLite database initialization via sqlx migrate
- Migration files for all 6 local tables (users, devices, mirror_sessions, control_events, key_pairs, notifications, app_settings)
- core/src/db/ module: CRUD functions for each table
- Private key storage in OS keychain (keyring crate)
+- QR code pairing (replaced by Apple-style TOFU in Year 1)
+- "Add manually" dialog for mDNS-blocking routers
+- caps/pubkey_fp TXT records (not needed with TOFU trust model)
 
+### Phase 6: Alpha Polish (Weeks 21–24)
 
+**Goal:** Public alpha release. Fix top bugs. Establish community.
 
-Phase 2: Android Core (Weeks 5–8)
+#### Alpha Release Deliverables
 
-Goal: Server APK capturing and streaming H.264 over ADB socket.
+- Signed macOS .dmg (Developer ID notarized)
+- Signed Windows .msi (EV code signing certificate)
+- Linux .AppImage + .deb
+- GitHub repository made public; README with demo GIF, install instructions
+- CHANGELOG.md entry for v0.1.0-alpha
+- GitHub Issues: 20+ "good-first-issue" tickets pre-populated
+- Matrix/Discord community server set up
+- Basic landing page at openmirror.dev
 
-Android Server APK Deliverables
+#### Compatibility & Bug Fix Deliverables
 
+- Test against: Pixel 6/7/8, Samsung Galaxy S23/S24, OnePlus 12, Xiaomi 14
+- Fix top 10 issues from alpha tester feedback (target from internal team)
+- Device compatibility matrix spreadsheet (published in repo)
+- Automated compatibility report: openmirror --diagnostics prints device info JSON
+- Crash reporter: opt-in sentry integration (self-hosted Sentry or Glitchtip)
 
- app_process entry point (no Android Activity)
- MediaProjectionManager → VirtualDisplay → Surface capture pipeline
- MediaCodec H.264 encoder:
+### Phase 7: iOS Companion App (Weeks 25–28)
 
- BITRATE_MODE_CBR mode
- Keyframe every 500ms (KEY_I_FRAME_INTERVAL)
- KEY_REPEAT_PREVIOUS_FRAME_AFTER for low-latency
- B-frames disabled
+**Goal:** iOS companion app with ReplayKit WiFi mirroring.
 
+#### iOS App Deliverables
 
+- Xcode project: OpenMirrorApp target + BroadcastExtension target
+- BroadcastUploadHandler.swift: implements RPBroadcastSampleHandler
+- VideoToolbox H.264 encode: VTCompressionSession with kVTCompressionPropertyKey_RealTime = true
+- Darwin socket IPC: extension writes encoded frames → main app reads
+- Main app: NWListener QUIC server on port 7200; Bonjour advertisement
+- Main app: encryption handshake (Swift implementation of X25519 + ChaCha20-Poly1305 using CryptoKit)
+- Onboarding screen: explains how to start Screen Recording; demo animation
+- Status screen: shows connection status, key fingerprint, bytes sent
+- App Store submission: prepare screenshots, description, privacy policy
 
- Annex-B NAL unit stream extraction from MediaCodec output buffers
- Frame framing: 4-byte length prefix + frame header
- Unix socket server (localabstract:openmirror)
- Gradle task: ./gradlew assembleServerRelease → unsigned APK
+#### Desktop iOS Integration Deliverables
 
+- mDNS: parse caps=ios-ro TXT record → show "Read-only" badge in device list
+- No control events sent for iOS devices (enforced in code)
+- iOS device shown distinctly in UI: different icon, read-only badge, no keyboard/mouse capture
+- "How to start iOS mirroring" help drawer in UI
 
-ADB Client Deliverables (Desktop Rust)
+### Phase 8: iOS USB (Weeks 29–32 — **re-scoped to Year 2, approved 2026-10-06**)
 
+**Goal:** iOS mirroring over USB without WiFi dependency.
 
- core/src/transport/adb.rs:
+#### libimobiledevice Integration Deliverables
 
- ADB host protocol client (TCP to localhost:5037)
- Device enumeration (adb devices equivalent)
- APK installation check + push + install
- Shell command execution (adb shell app_process ...)
- Port forwarding (adb forward tcp:7100 localabstract:openmirror)
- USB device change notifications (platform-specific via libudev/IOKit/SetupDi)
+- core/src/transport/usbmuxd.rs:
+  - usbmuxd protocol client (Rust, connects to local usbmuxd daemon)
+  - iOS device enumeration
+  - Trust pairing handshake (calls plistd/lockdownd)
+  - Port forwarding: iproxy-equivalent (forward desktop port → device port over USB)
+  - Device change notifications
+- Windows: bundled iproxy.exe + Apple Mobile Device Support detection + install prompt
+- macOS: uses system usbmuxd (ships with Xcode); fallback to libimobiledevice binaries
+- Linux: depends on usbmuxd system package; install instructions in docs
 
+#### iOS USB Flow Deliverables
 
+- Automatic USB device detection → appears in dashboard (distinct from WiFi)
+- USB mode: desktop starts iproxy forwarding → iOS companion app connects to localhost → tunnel established
+- Seamless handoff: if same device is both USB and WiFi discovered, prefer USB
+- USB connection recovery: if USB disconnected, auto-fall-back to WiFi if available
 
+### Phase 9: Audio + CLI (Weeks 33–36)
 
-Integration Test Deliverables
+**Goal:** Android audio forwarding. Headless CLI and gRPC API.
 
+#### Audio Forwarding Deliverables (Android)
 
- Integration test: start ADB server, push to emulator, receive 100 valid H.264 frames, verify with ffprobe
- Latency measurement: timestamp injection in frame header; measure capture-to-desktop latency
+- Android APK: AudioRecord with MediaRecorder.AudioSource.REMOTE_SUBMIX
+- PCM capture: 16-bit, 44.1kHz mono
+- Opus encode via libopus (JNI binding or Kotlin FFI)
+- Audio frame type added to wire protocol
+- Desktop: Opus decode using opus-rs; audio playback via cpal (cross-platform audio)
+- Audio/video sync: presentation timestamps aligned; 20ms buffer
+- Audio mute toggle in session toolbar
 
+#### CLI Deliverables
 
+- openmirror CLI binary:
 
-Phase 3: Desktop Render (Weeks 9–12)
-
-Goal: Tauri app renders Android screen in real-time with correct aspect ratio.
-
-Tauri Setup Deliverables
-
-
- Tauri 2.x project with React 18 + TypeScript + Vite
- src-tauri/: Rust backend with tokio async runtime
- tauri-specta integration: auto-generated TypeScript types for all Tauri commands
- Zustand stores: deviceStore, sessionStore, settingsStore
- Tailwind CSS with custom OpenMirror design tokens (from UI/UX brief)
- Radix UI + Lucide React installed
-
-
-Video Render Pipeline Deliverables
-
-
- desktop/src-tauri/src/render/:
-
- wgpu_surface.rs — Create native child window inside Tauri window
- pipeline.rs — wgpu render pipeline: upload NV12 texture, YUV→RGB WGSL shader
- decoder.rs — FFmpeg hwaccel decode (VideoToolbox/DXVA2/VAAPI selection)
- frame_queue.rs — Thread-safe frame queue (bounded, 4-frame buffer)
-
-
-
- WGSL shader for YUV-NV12 → RGB color space conversion
- Aspect ratio calculation + letterbox rendering
-
-
-Dashboard UI Deliverables
-
-
- /dashboard page: USB Devices panel, WiFi Devices (empty), Recent Sessions
- Device card component with all states (available, connecting, connected, error)
- Device discovery hook: polls adb devices every 500ms, updates Zustand store
- Connect device → calls Tauri command → spawns ADB session → opens mirror view
- Mirror view page: renders wgpu surface, basic toolbar (device name, disconnect)
-
-
-
-Phase 4: Control & Encryption (Weeks 13–16)
-
-Goal: Interactive Android control + E2E encryption end-to-end.
-
-Encryption Integration Deliverables
-
-
- Integrate crypto module into session handshake flow (both desktop and Android APK)
- Android APK: X25519 keypair generation (Java BouncyCastle or TinkCrypto)
- Handshake frames: HelloDesktop / HelloDevice structs (bincode-serializable)
- Frame-level encryption wrapper applied to all frames after handshake completes
- SAS fingerprint: compute SHA256(desktop_pub || device_pub) → BIP39 phrase
- Desktop UI: Security panel with fingerprint display
-
-
-Control Input Deliverables
-
-
- core/src/control/ module:
-
- Mouse event → ControlEvent::Touch conversion (coordinate mapping)
- Keyboard event → ControlEvent::Key conversion (key code mapping)
- Scroll wheel → ControlEvent::Scroll
- Control event serialization + encryption + send
-
-
-
- Android APK: control event receiver, InputManager.injectInputEvent() via reflection
- Touch coordinate mapping: window coords → device screen coords (with letterbox offset)
- Keyboard focus management in Tauri (intercept browser defaults when canvas focused)
-
-
-Hardware Decode Deliverables
-
-
- macOS: VideoToolbox hwaccel via FFmpeg videotoolbox backend
- Windows: D3D11VA via FFmpeg d3d11va backend
- Linux: VAAPI via FFmpeg vaapi backend; VDPAU fallback for NVIDIA
- Software decode fallback when no hardware accel available
- Latency counter: measure decode time, display in toolbar
-
-
-
-Phase 5: WiFi Transport (Weeks 17–20)
-
-Goal: Android WiFi mirroring with QUIC transport and mDNS discovery.
-
-QUIC Transport Deliverables
-
-
- core/src/transport/quic.rs:
-
- quinn QUIC client implementation (Rust, desktop side)
- Stream 0: video frames (unidirectional, device→desktop)
- Stream 1: control events (unidirectional, desktop→device)
- Stream 2: heartbeat + REMB bitrate feedback (bidirectional)
- Connection migration handling (IP change)
-
-
-
- TLS certificate: self-signed, pinned during handshake (not CA-verified)
- Transport trait abstraction: USB and QUIC both implement Transport
-
-
-Android Companion APK Deliverables
-
-
- openmirror-companion.apk: Full Android app with UI
- Foreground service with MediaProjection permission flow
- QUIC server via tech.kwik:kwik library (Kotlin QUIC implementation)
- NsdManager mDNS advertisement: _openmirror._tcp.local
- QR code pairing: desktop generates QR with pubkey + nonce; app scans and responds
- Settings screen: nickname, resolution preference, bitrate cap
-
-
-mDNS Discovery Deliverables
-
-
- Desktop: mdns-sd Rust crate registers listener for _openmirror._tcp.local
- Parse TXT records: version, pubkey_fp, caps (android-rw / ios-ro)
- Device list auto-updates within 5s of Android companion app appearing/disappearing
- "Add manually" dialog for devices behind mDNS-blocking routers
-
-
-Adaptive Bitrate Deliverables
-
-
- REMB-style feedback: desktop measures decode latency + frame drops → computes max bitrate estimate
- Send bitrate hint to device every 500ms on heartbeat stream
- Android APK: receive bitrate hint → MediaCodec.setParameters() with new target bitrate
- Bitrate range: 1Mbps (floor) – 20Mbps (ceiling), adjustable in settings
-
-
-
-Phase 6: Alpha Polish (Weeks 21–24)
-
-Goal: Public alpha release. Fix top bugs. Establish community.
-
-Alpha Release Deliverables
-
-
- Signed macOS .dmg (Developer ID notarized)
- Signed Windows .msi (EV code signing certificate)
- Linux .AppImage + .deb
- GitHub repository made public; README with demo GIF, install instructions
- CHANGELOG.md entry for v0.1.0-alpha
- GitHub Issues: 20+ "good-first-issue" tickets pre-populated
- Matrix/Discord community server set up
- Basic landing page at openmirror.dev
-
-
-Compatibility & Bug Fix Deliverables
-
-
- Test against: Pixel 6/7/8, Samsung Galaxy S23/S24, OnePlus 12, Xiaomi 14
- Fix top 10 issues from alpha tester feedback (target from internal team)
- Device compatibility matrix spreadsheet (published in repo)
- Automated compatibility report: openmirror --diagnostics prints device info JSON
- Crash reporter: opt-in sentry integration (self-hosted Sentry or Glitchtip)
-
-
-
-Phase 7: iOS Companion App (Weeks 25–28)
-
-Goal: iOS companion app with ReplayKit WiFi mirroring.
-
-iOS App Deliverables
-
-
- Xcode project: OpenMirrorApp target + BroadcastExtension target
- BroadcastUploadHandler.swift: implements RPBroadcastSampleHandler
- VideoToolbox H.264 encode: VTCompressionSession with kVTCompressionPropertyKey_RealTime = true
- Darwin socket IPC: extension writes encoded frames → main app reads
- Main app: NWListener QUIC server on port 7200; Bonjour advertisement
- Main app: encryption handshake (Swift implementation of X25519 + ChaCha20-Poly1305 using CryptoKit)
- Onboarding screen: explains how to start Screen Recording; demo animation
- Status screen: shows connection status, key fingerprint, bytes sent
- App Store submission: prepare screenshots, description, privacy policy
-
-
-Desktop iOS Integration Deliverables
-
-
- mDNS: parse caps=ios-ro TXT record → show "Read-only" badge in device list
- No control events sent for iOS devices (enforced in code)
- iOS device shown distinctly in UI: different icon, read-only badge, no keyboard/mouse capture
- "How to start iOS mirroring" help drawer in UI
-
-
-
-Phase 8: iOS USB (Weeks 29–32)
-
-Goal: iOS mirroring over USB without WiFi dependency.
-
-libimobiledevice Integration Deliverables
-
-
- core/src/transport/usbmuxd.rs:
-
- usbmuxd protocol client (Rust, connects to local usbmuxd daemon)
- iOS device enumeration
- Trust pairing handshake (calls plistd/lockdownd)
- Port forwarding: iproxy-equivalent (forward desktop port → device port over USB)
- Device change notifications
-
-
-
- Windows: bundled iproxy.exe + Apple Mobile Device Support detection + install prompt
- macOS: uses system usbmuxd (ships with Xcode); fallback to libimobiledevice binaries
- Linux: depends on usbmuxd system package; install instructions in docs
-
-
-iOS USB Flow Deliverables
-
-
- Automatic USB device detection → appears in dashboard (distinct from WiFi)
- USB mode: desktop starts iproxy forwarding → iOS companion app connects to localhost → tunnel established
- Seamless handoff: if same device is both USB and WiFi discovered, prefer USB
- USB connection recovery: if USB disconnected, auto-fall-back to WiFi if available
-
-
-
-Phase 9: Audio + CLI (Weeks 33–36)
-
-Goal: Android audio forwarding. Headless CLI and gRPC API.
-
-Audio Forwarding Deliverables (Android)
-
-
- Android APK: AudioRecord with MediaRecorder.AudioSource.REMOTE_SUBMIX
- PCM capture: 16-bit, 44.1kHz mono
- Opus encode via libopus (JNI binding or Kotlin FFI)
- Audio frame type added to wire protocol
- Desktop: Opus decode using opus-rs; audio playback via cpal (cross-platform audio)
- Audio/video sync: presentation timestamps aligned; 20ms buffer
- Audio mute toggle in session toolbar
-
-
-CLI Deliverables
-
-
- openmirror CLI binary:
-
- openmirror devices — list connected devices (USB + mDNS)
- openmirror connect <serial> [--transport usb|wifi] — start session (headless)
- openmirror input tap <x> <y> — inject tap
- openmirror input swipe <x1> <y1> <x2> <y2> [--duration-ms 300]
- openmirror input key <keycode>
- openmirror input text "hello world"
- openmirror screenshot [--output path.png]
- openmirror record [--output session.mp4] [--duration-secs 30]
- openmirror sessions list [--since YYYY-MM-DD] [--format json]
- openmirror sessions export
- --json flag: machine-readable JSON output for all commands
- --device <serial> flag: target specific device when multiple connected
-
-
-
-
-gRPC API Deliverables
-
-
- proto/openmirror.proto — service definition
- tonic gRPC server: binds to localhost:50051 when in server mode
- Python client example (for QA automation use case)
- JavaScript/Node.js client example
- gRPC API documentation
-
-
-
-Phase 10: Performance Optimization (Weeks 37–40)
-
-Goal: Hit latency targets. Profile every stage of the pipeline.
-
-Performance Deliverables
-
-
- End-to-end latency measurement: timestamp at capture → encode → transmit → decrypt → decode → render
- Pipeline profiling: identify top 3 latency sources per transport
- Android MediaCodec tuning: KEY_PRIORITY = realtime, KEY_LATENCY = 0
- Desktop FFmpeg decoder tuning: flags2 |= AV_CODEC_FLAG2_FAST; thread_count = 1
- QUIC tuning: disable pacing for real-time mode; initial cwnd = 10
- wgpu frame presentation: use PresentMode::Mailbox or Immediate (not Fifo)
- Frame queue backpressure: drop old frames, never block encode pipeline
- Benchmark suite: automated latency test suite (emulator + real device)
- Target verification: USB P50 ≤ 15ms; WiFi LAN P50 ≤ 55ms
-
-
-Latency Budget (Target for v1.0)
-
-StageUSB TargetWiFi TargetCapture → Encode5ms5msEncode → Transport write2ms2msTransport (USB)1ms—Transport (QUIC WiFi)—20–40msDecrypt + decode4ms4msGPU upload + render3ms3msTotal P50≤ 15ms≤ 55ms
-
-
-Phase 11: Polish + Enterprise Preview (Weeks 41–44)
-
-Goal: v1.0-quality UX. Session recording. Documentation.
-
-UI Polish Deliverables
-
-
- Onboarding flow: complete 5-step guides for Android and iOS
- Empty states: illustrated, with clear CTAs for every device state
- Transition animations: 150ms ease-out on all state changes
- Accessibility audit: keyboard navigation, screen reader, focus management
- Light mode: full implementation and QA pass
- System tray / menu bar: "Connect last device" quick action
-
-
-Session Recording Deliverables
-
-
- openmirror record CLI and UI toggle
- Output: H.264 MP4 container via FFmpeg muxer
- Frame timestamps from session header → accurate playback speed
- Output directory configurable in Settings
- File naming: openmirror-<device>-<timestamp>.mp4
-
-
-Documentation Deliverables
-
-
- docs/ directory: quickstart, architecture, protocol spec, API reference
- docs.openmirror.dev: deployed via GitHub Pages or Vercel
- Video demo: 90-second screen recording demonstrating Android USB mirror + iOS WiFi
- OpenMirror Wire Protocol v1.0 specification (stable, versioned)
-
-
-
-Phase 12: v1.0 Release (Weeks 45–48)
-
-Goal: Stable v1.0. Signed binaries. Public launch.
-
-Release Deliverables
-
-
- Code freeze: Week 45
- Full regression test suite run on all platforms
- v1.0.0 tag and GitHub Release
- Signed and notarized binaries for all platforms
- SHA256 checksums published alongside binaries
- SBOM (Software Bill of Materials) generated and published
- Security advisory: SECURITY.md with vulnerability disclosure process
- CHANGELOG.md complete for v1.0
-
-
-Launch Deliverables
-
-
- Blog post: "Introducing OpenMirror v1.0"
- Show HN submission
- Product Hunt launch (teased 1 week before)
- Reddit posts: r/selfhosted, r/androiddev, r/Privacy
- OpenMirror Cloud relay waitlist page live
- Sponsorship page live (GitHub Sponsors + Open Collective)
-
-
-6.3 Milestone Summary
-
-MilestoneTargetCriteria
-
-M1: Crypto WorksWeek 4 All crypto unit tests pass; wire protocol spec published
-M2: It StreamsWeek 8Android USB → H.264 frames received on desktop CLI
-M3: It RendersWeek 12Android USB → phone screen visible in Tauri desktop app
-M4: It RespondsWeek 16Click on desktop → tap registered on Android; encrypted
-M5: WiFi WorksWeek 20Android WiFi mirror working; QUIC transport; alpha invite
-M6: Alpha ReleaseWeek 24Public GitHub; signed binaries; community channels
-M7: iOS WiFiWeek 28iOS companion app submitted to App Store; WiFi mirror working
-M8: iOS USBWeek 32iOS USB tunnel working on all 3 desktop platforms
-M9: Audio + CLIWeek 36Android audio working; CLI automation API functional
-M10: PerformanceWeek 40USB ≤15ms P50; WiFi ≤55ms P50 on clean LAN
-M11: PolishedWeek 44Session recording; full docs; enterprise preview
-M12: v1.0Week 48Signed release; public launch; relay waitlist
+```bash
+openmirror devices — list connected devices (USB + mDNS)
+openmirror connect <serial> [--transport usb|wifi] — start session (headless)
+openmirror input tap <x> <y> — inject tap
+openmirror input swipe <x1> <y1> <x2> <y2> [--duration-ms 300]
+openmirror input key <keycode>
+openmirror input text "hello world"
+openmirror screenshot [--output path.png]
+openmirror sessions list [--since YYYY-MM-DD] [--format json]
+openmirror sessions export
+# --json flag: machine-readable JSON output for all commands
+# --device <serial> flag: target specific device when multiple connected
+```
+
+#### gRPC API Deliverables
+
+- proto/openmirror.proto — service definition
+- tonic gRPC server: binds to localhost:50051 when in server mode
+- Python client example (for QA automation use case)
+- JavaScript/Node.js client example
+- gRPC API documentation
+
+### Phase 10: Performance Optimization (Weeks 37–40)
+
+**Goal:** Hit latency targets. Profile every stage of the pipeline.
+
+#### Performance Deliverables
+
+- End-to-end latency measurement: timestamp at capture → encode → transmit → decrypt → decode → render
+- Pipeline profiling: identify top 3 latency sources per transport
+- Android MediaCodec tuning: KEY_PRIORITY = realtime, KEY_LATENCY = 0
+- Desktop FFmpeg decoder tuning: flags2 |= AV_CODEC_FLAG2_FAST; thread_count = 1
+- QUIC tuning: disable pacing for real-time mode; initial cwnd = 10
+- wgpu frame presentation: use PresentMode::Mailbox or Immediate (not Fifo)
+- Frame queue backpressure: drop old frames, never block encode pipeline
+- Benchmark suite: automated latency test suite (emulator + real device)
+- Target verification: USB P50 ≤ 15ms; WiFi LAN P50 ≤ 55ms
+
+#### Latency Budget (Target for v1.0)
+
+| Stage | USB Target | WiFi Target |
+| --- | --- | --- |
+| Capture → Encode | 5ms | 5ms |
+| Encode → Transport write | 2ms | 2ms |
+| Transport (USB) | 1ms | — |
+| Transport (QUIC WiFi) | — | 20–40ms |
+| Decrypt + decode | 4ms | 4ms |
+| GPU upload + render | 3ms | 3ms |
+| Total P50 | ≤ 15ms | ≤ 55ms |
+
+### Phase 11: Polish + Enterprise Preview (Weeks 41–44)
+
+**Goal:** v1.0-quality UX. Documentation.
+
+#### UI Polish Deliverables
+
+- Onboarding flow: complete 5-step guides for Android and iOS
+- Empty states: illustrated, with clear CTAs for every device state
+- Transition animations: 150ms ease-out on all state changes
+- Accessibility audit: keyboard navigation, screen reader, focus management
+- Light mode: full implementation and QA pass
+- System tray / menu bar: "Connect last device" quick action
+
+#### Documentation Deliverables
+
+- docs/ directory: quickstart, architecture, protocol spec, API reference
+- docs.openmirror.dev: deployed via GitHub Pages or Vercel
+- Video demo: 90-second screen recording demonstrating Android USB mirror + iOS WiFi
+  (external/OBS capture — in-app session recording was removed in Track C)
+- OpenMirror Wire Protocol v1.0 specification (stable, versioned)
+
+### Phase 12: v1.0 Release (Weeks 45–48)
+
+**Goal:** Stable v1.0. Signed binaries. Public launch.
+
+#### Release Deliverables
+
+- Code freeze: Week 45
+- Full regression test suite run on all platforms
+- v1.0.0 tag and GitHub Release
+- Signed and notarized binaries for all platforms
+- SHA256 checksums published alongside binaries
+- SBOM (Software Bill of Materials) generated and published
+- Security advisory: SECURITY.md with vulnerability disclosure process
+- CHANGELOG.md complete for v1.0
+
+#### Launch Deliverables
+
+- Blog post: "Introducing OpenMirror v1.0"
+- Show HN submission
+- Product Hunt launch (teased 1 week before)
+- Reddit posts: r/selfhosted, r/androiddev, r/Privacy
+- OpenMirror Cloud relay waitlist page live
+- Sponsorship page live (GitHub Sponsors + Open Collective)
+
+## 6.3 Milestone Summary
+
+| Milestone | Target | Criteria |
+| --- | --- | --- |
+| M1: Crypto Works | Week 4 | All crypto unit tests pass; wire protocol spec published |
+| M2: It Streams | Week 8 | Android USB → H.264 frames received on desktop CLI |
+| M3: It Renders | Week 12 | Android USB → phone screen visible in Tauri desktop app |
+| M4: It Responds | Week 16 | Click on desktop → tap registered on Android; encrypted |
+| M5: WiFi Works | Week 20 | Android WiFi mirror working; QUIC transport; alpha invite |
+| M6: Alpha Release | Week 24 | Public GitHub; signed binaries; community channels |
+| M7: iOS WiFi | Week 28 | iOS companion app submitted to App Store; WiFi mirror working |
+| M8: iOS USB | **Year 2** (re-scoped from Week 32; approved 2026-10-06) | iOS USB tunnel working on all 3 desktop platforms |
+| M9: Audio + CLI | Week 36 | Android audio working; CLI automation API functional |
+| M10: Performance | Week 40 | USB ≤15ms P50; WiFi ≤55ms P50 on clean LAN |
+| M11: Polished | Week 44 | Full docs; enterprise preview |
+| M12: v1.0 | Week 48 | Signed release; public launch; relay waitlist |

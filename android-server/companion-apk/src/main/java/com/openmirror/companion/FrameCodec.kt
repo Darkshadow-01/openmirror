@@ -4,10 +4,19 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Bincode v1 compatible Frame encoder/decoder for OpenMirror wire protocol.
+ * Frame codec helpers for the OpenMirror wire protocol.
  *
- * Wire format: [4B LE payload length][bincode-serialized Frame]
- * Matches Rust bincode 1.x with default config (little-endian, fixed-width integers).
+ * G0 wire note: the LIVE video send path (MirrorQuicServer.buildEncryptedVideoFrame)
+ * writes true Rust bincode — [BINCODE_FRAME_TYPE_VIDEO] / [BINCODE_PAYLOAD_VIDEO]
+ * plus a u64 Vec length. The [encodeVideoFrame] / [encodeHeartbeat] / [decodeFrame]
+ * helpers below speak an older 1-byte-variant dialect that is **not**
+ * bincode-compatible and has no *reachable* callers ([decodeFrame] is reached
+ * only from [MirrorQuicServer.handleControlEvent], which itself has none —
+ * documented tech debt from G0, docs/Mirror_View_Plan.md; do not re-wire them
+ * without aligning them to the bincode layout first).
+ *
+ * Wire format: [4B LE payload length][bincode Frame] —
+ * Rust bincode 1.x default config (little-endian, fixed-width integers).
  */
 object FrameCodec {
     private const val LENGTH_PREFIX_SIZE = 4
@@ -21,7 +30,8 @@ object FrameCodec {
     const val FT_ERROR: Byte = 4
     const val FT_AUDIO: Byte = 5
 
-    // FramePayload variant indices
+    // FramePayload variant indices (LEGACY 6-variant dialect — see note on
+    // decodeFrame/encodeVideoFrame below. Not what the live send path writes.)
     const val FP_HANDSHAKE: Byte = 0
     const val FP_VIDEO: Byte = 1
     const val FP_AUDIO: Byte = 2
@@ -29,12 +39,20 @@ object FrameCodec {
     const val FP_HEARTBEAT: Byte = 4
     const val FP_ERROR: Byte = 5
 
-    // ControlEvent variant indices
+    // G0 wire repair: the LIVE video path (MirrorQuicServer.buildEncryptedVideoFrame)
+    // writes true Rust bincode: enum discriminants are u32 *declaration indices*
+    // (FrameType::VideoFrame and FramePayload::Video are both declared first → 0),
+    // and Vec<u8> lengths are u64. Asserted against the Rust vector in WireVectorTest.
+    const val BINCODE_FRAME_TYPE_VIDEO: Int = 0
+    const val BINCODE_PAYLOAD_VIDEO: Int = 0
+
+    // ControlEvent variant indices (matches Rust ControlEvent declaration order:
+    // Touch, Key, Scroll, Rotate, Rekey — there is no Text variant).
     const val CE_TOUCH: Byte = 0
     const val CE_KEY: Byte = 1
     const val CE_SCROLL: Byte = 2
-    const val CE_TEXT: Byte = 3
-    const val CE_ROTATE: Byte = 4
+    const val CE_ROTATE: Byte = 3
+    const val CE_REKEY: Byte = 4
 
     // TouchAction variant indices
     const val TA_DOWN: Byte = 0
