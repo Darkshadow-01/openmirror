@@ -34,7 +34,7 @@ x25519-dalek = { version = "2", features = ["static_secrets"] }
 base64 = "0.22"
 hex = "0.4"
 rusqlite = { version = "0.31", features = ["bundled"] }
-dirs = "5"
+dirs = "6"
 keyring = "3"
 tauri = { version = "2", features = ["tray-icon"] }
 specta = { version = "=2.0.0-rc.22", features = ["derive", "function"] }
