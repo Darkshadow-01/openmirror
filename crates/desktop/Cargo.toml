@@ -33,7 +33,7 @@ ffmpeg-next = { version = "8", optional = true }
 uuid = { version = "1", features = ["v4"] }
 sentry = { workspace = true, optional = true }
 dirs = "5"
-wgpu = { version = "24", optional = true }
+wgpu = { version = "30", optional = true }
 bytemuck = { version = "1", features = ["derive"], optional = true }
 
 [build-dependencies]
