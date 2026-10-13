@@ -1,4 +1,4 @@
- # Mirror View Presentation Plan — iPhone Mirroring-Style Device Frame
+# Mirror View Presentation Plan — iPhone Mirroring-Style Device Frame
 
 > **Status:** PLAN ONLY — not approved for execution. No code changes are authorized by this document.
 > **Execution status (2026-10-06):** Phases D1–D8 have since been executed; changes sit pending release under `CHANGELOG.md` → `## Unreleased`. This document is retained as the planning record — acceptance boxes are ticked only where repo evidence exists.
