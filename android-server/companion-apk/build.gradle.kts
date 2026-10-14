@@ -44,8 +44,8 @@ android {
 dependencies {
     implementation(libs.kotlin.stdlib)
     implementation(libs.androidx.activity)
-    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
-    implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.86")
+    implementation("org.bouncycastle:bcpkix-jdk18on:1.86")
     implementation("tech.kwik:kwik:0.11")
     implementation("org.slf4j:slf4j-android:1.7.36")
     testImplementation("junit:junit:4.13.2")
