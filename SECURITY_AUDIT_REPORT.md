@@ -2,8 +2,8 @@
 
 **Repository:** /var/home/darkshadow/Documents/Projects/mirror-clone
 **Branch:** master
-**Analysis Date:** 2026-10-13 (refreshed; original 2026-09-19)
-**Report Version:** 1.3.0
+**Analysis Date:** 2026-10-14 (refreshed; original 2026-09-19)
+**Report Version:** 1.4.0
 
 ---
 
@@ -37,6 +37,14 @@
 | CI-001 | No `deny.toml` / audit policy | ✅ Added — `cargo deny check` + `cargo audit` both exit 0 |
 | CI-002 | `Cargo.lock` untracked | ✅ Committed — audits now test the shipped dependency set |
 | CI-003 | Workflows targeted nonexistent `main` | ✅ Fixed — triggers now include `master` |
+
+### Remediated in this refresh (v1.3.0 → v1.4.0)
+
+| ID | Finding | Status |
+|----|---------|--------|
+| DEP-004 | BouncyCastle below latest (Low) | ✅ Fixed — `bcprov`/`bcpkix-jdk18on` 1.78.1 → **1.86** in both APKs (1.80 was latest at v1.3.0 time; 1.86 is current as of 2026-09-11) |
+
+> **DEP-004 verification note:** Gradle is not run in CI (documented gap) and no JVM exists on the audit machine, so the bump is version-pin-only — the APKs use only long-stable BC APIs (X25519 keygen/agreement, `ChaCha20Poly1305` engine, `JcaContentSignerBuilder`/`JcaX509v3CertificateBuilder`), all unchanged in the jdk18on line, and the in-APK `bouncyCastleX25519MatchesVectors` test (runs under `gradlew testDebugUnitTest`) pins the X25519 behavior against vectors on the next Gradle run.
 
 > **Correction to v1.2.0:** the previous report attributed `rsa` to "rcgen or the rustls ecosystem". It is actually pulled by **`idevice`** (iOS USB pairing, `pair` feature) — verified with `cargo tree -i rsa`. The session path is X25519 + ChaCha20-Poly1305 and never touches `rsa`.
 
@@ -224,8 +232,8 @@ The following issues were identified in the prior audit and have been remediated
 
 | Dependency | Version | Status |
 |------------|---------|--------|
-| BouncyCastle bcprov-jdk18on | 1.78.1 | Current (1.80 available) |
-| BouncyCastle bcpkix-jdk18on | 1.78.1 | Current (1.80 available) |
+| BouncyCastle bcprov-jdk18on | 1.86 | Latest (2026-09-11; bumped from 1.78.1, DEP-004) |
+| BouncyCastle bcpkix-jdk18on | 1.86 | Latest (aligned with bcprov, DEP-004) |
 | kwik (QUIC) | 0.11 | Current |
 | slf4j-android | 1.7.36 | Current |
 
@@ -254,7 +262,7 @@ The following issues were identified in the prior audit and have been remediated
 | Issue ID | Severity | Category | Remediation Action | Estimated Time |
 |----------|----------|----------|-------------------|----------------|
 | DEP-002 | Low | Dependency | Migrate from `bincode` to a maintained serializer | **Protocol migration** — coordinate with both shipped APKs; not a bump |
-| DEP-004 | Low | Dependency | Update BouncyCastle to 1.80 | 30 minutes |
+| ~~DEP-004~~ | Low | Dependency | Update BouncyCastle | ✅ Done (v1.4.0) — 1.78.1 → 1.86, both APKs |
 
 ### Manual Review Required
 
