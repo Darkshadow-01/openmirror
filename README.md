@@ -15,7 +15,7 @@ Current tree is the Android-over-USB core. Other planned features in `docs/`
 - Encrypted video streaming (X25519 + ChaCha20-Poly1305)
 - SAS fingerprint verification and rejection in the desktop UI
 - Touch, key, keycode, scroll, rotate, and screenshot controls
-- Local-first desktop persistence (SQLite `app_settings`)
+- Local desktop database (`app.db`) initialized with `app_settings` schema
 - Device-frame mirror view (true aspect, rounded bezel, theme backdrop)
 
 ## Mirror view

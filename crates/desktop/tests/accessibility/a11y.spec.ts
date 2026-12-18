@@ -135,7 +135,11 @@ test.describe("axe-core scans (WCAG 2.x A + AA)", () => {
     await expect(dialog).toContainText("Security");
     await expectNoViolations(page, "security panel dialog (light)");
   });
+});
 
+// ── 1b. Canvas keyboard trap (P4 blocker 1) ─────────────────────────────────
+
+test.describe("canvas keyboard (P4 blocker 1)", () => {
   test("focus can leave the canvas; Tab/Escape never reach the device", async ({ page }) => {
     await openMirrorSession(page, "fit", { theme: "light" });
     await page.locator("#mirror-canvas").focus();

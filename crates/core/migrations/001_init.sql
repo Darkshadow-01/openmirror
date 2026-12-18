@@ -1,3 +1,10 @@
+DROP TABLE IF EXISTS notifications;
+DROP TABLE IF EXISTS control_events;
+DROP TABLE IF EXISTS mirror_sessions;
+DROP TABLE IF EXISTS devices;
+DROP TABLE IF EXISTS key_pairs;
+DROP TABLE IF EXISTS users;
+
 CREATE TABLE IF NOT EXISTS app_settings (
     key             TEXT PRIMARY KEY,
     value           TEXT NOT NULL,

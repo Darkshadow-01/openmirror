@@ -12,26 +12,13 @@ pub struct Database {
 impl Database {
     pub fn new<P: AsRef<Path>>(db_path: P) -> Result<Self, StorageError> {
         let conn = Connection::open(db_path)?;
-        // Cross-process readers (CLI export) may collide with our write
-        // windows — wait instead of failing immediately with SQLITE_BUSY.
+        // Wait instead of failing immediately with SQLITE_BUSY.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
         db.init_schema()?;
         Ok(db)
-    }
-
-    /// Read-only handle for consumers that must never take a write lock or
-    /// run migrations.
-    pub fn open_read_only<P: AsRef<Path>>(db_path: P) -> Result<Self, StorageError> {
-        let conn =
-            Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        // Wait out short write windows instead of failing with SQLITE_BUSY.
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
-        })
     }
 
     fn init_schema(&self) -> Result<(), StorageError> {
@@ -53,5 +40,33 @@ mod tests {
         assert_eq!(db.get_setting("missing").unwrap(), None);
         db.set_setting("theme", "dark").unwrap();
         assert_eq!(db.get_setting("theme").unwrap().as_deref(), Some("dark"));
+    }
+
+    #[test]
+    fn init_drops_pre_cleanup_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE key_pairs (id TEXT); CREATE TABLE mirror_sessions (id TEXT);",
+            )
+            .unwrap();
+        }
+        let db = Database::new(&path).unwrap();
+        let conn = db.conn.lock().unwrap();
+        let legacy: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
+                 AND name IN ('key_pairs', 'mirror_sessions')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy, 0);
+        let settings: i64 = conn
+            .query_row("SELECT count(*) FROM app_settings", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(settings, 4);
     }
 }

@@ -2,5 +2,24 @@
 #
 # cargo-audit ONLY reads `.cargo/audit.toml` (a root-level `audit.toml` is
 # silently ignored — verified against cargo-audit 0.22.2). Keep this file
-# in sync with deny.toml's [advisories]
-ignore = []
+# in sync with deny.toml's [advisories].ignore: they gate two different CI
+# jobs, and a mismatch means one passes while the other fails on the same
+# tree.
+
+[advisories]
+ignore = [
+    # RUSTSEC-2025-0141 bincode — cross-language wire format shared with
+    #   shipped APKs; migration is a protocol change, not a bump.
+    "RUSTSEC-2025-0141",
+    # RUSTSEC-2024-0436 paste — compile-time proc-macro via pinned specta.
+    "RUSTSEC-2024-0436",
+    # RUSTSEC-2024-0370 proc-macro-error — compile-time only, via gtk/glib.
+    "RUSTSEC-2024-0370",
+    # RUSTSEC-2025-0075/0080/0081/0098/0100 unic-* — static Unicode tables
+    #   consumed by urlpattern inside tauri-utils. Rides tauri releases.
+    "RUSTSEC-2025-0075",
+    "RUSTSEC-2025-0080",
+    "RUSTSEC-2025-0081",
+    "RUSTSEC-2025-0098",
+    "RUSTSEC-2025-0100",
+]
