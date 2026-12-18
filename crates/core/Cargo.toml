@@ -25,14 +25,8 @@ hex = { workspace = true }
 x25519-dalek = { workspace = true }
 tracing = { workspace = true }
 async-trait = { workspace = true }
-quinn = { workspace = true }
-rustls = { workspace = true, default-features = false }
-rcgen = { workspace = true }
-mdns-sd = { workspace = true }
 sha2 = { workspace = true }
-dirs = { workspace = true }
 keyring = { workspace = true }
-idevice = { version = "0.1.65", features = ["usbmuxd", "pair"] }
 rusqlite = { workspace = true }
 # G1: local display name for the session-info frame (already in the tree
 # transitively — pinned to the version Cargo.lock resolves).

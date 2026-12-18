@@ -13,10 +13,8 @@ import java.security.MessageDigest
  * auto-trust. Explicit user confirmation on-device (SAS notification action) is
  * what writes the pin.
  *
- * Mirrors the companion-apk pattern in QuicServer.kt (PREFS_NAME
- * "openmirror_trusted" / KEY "trusted_desktop_pubkey") so both APKs share one
- * trust store per device. Comparison uses MessageDigest.isEqual (constant-time);
- * the companion's contentEquals compare is equivalent in outcome for public keys.
+ * Stored under PREFS_NAME "openmirror_trusted" / KEY "trusted_desktop_pubkey".
+ * Comparison uses MessageDigest.isEqual (constant-time).
  *
  * [store] is injectable so the authorization decision is pure and JVM-unit-tested
  * (DesktopTrustTest) without an Android Context. This class intentionally makes
@@ -47,7 +45,7 @@ class DesktopTrust(private val store: TrustStore) {
         store.forget()
     }
 
-    /** SharedPreferences-backed store — same on-disk format as companion-apk. */
+    /** SharedPreferences-backed store for the TOFU pin. */
     class PrefsTrustStore(context: Context) : TrustStore {
         private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -67,7 +65,6 @@ class DesktopTrust(private val store: TrustStore) {
         }
 
         companion object {
-            // Shared with companion-apk (QuicServer.kt companion object).
             const val PREFS_NAME = "openmirror_trusted"
             const val KEY_TRUSTED_DESKTOP = "trusted_desktop_pubkey"
         }

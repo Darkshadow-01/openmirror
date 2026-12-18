@@ -15,6 +15,3 @@
 
 # Android
 /android-server/ @openmirror/android
-
-# iOS
-/ios-app/ @openmirror/ios

@@ -34,11 +34,10 @@ jobs:
       - run: cargo install cargo-deny
       - run: cargo deny check
 
-  # Frontend suite (125 specs: flows, security, accessibility, render-storm).
-  # Ran only on a developer machine until now. Needs no GTK/WebKit — the
-  # specs run against vite with a mocked Tauri IPC surface, and
-  # playwright.config.ts boots the dev server itself, so a cold checkout
-  # only needs `npm ci` + browsers.
+  # Frontend suite (flows, security, accessibility, render-storm; runs against
+  # vite with a mocked Tauri IPC surface). Needs no GTK/WebKit — the specs run
+  # on chromium and playwright.config.ts boots the dev server itself, so a
+  # cold checkout only needs `npm ci` + browsers.
   frontend:
     name: Frontend (Playwright)
     runs-on: ubuntu-latest

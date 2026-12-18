@@ -95,7 +95,7 @@ class MirrorService : Service() {
 
         val enc = H264Encoder(width, height)
         val trustStore = DesktopTrust(DesktopTrust.PrefsTrustStore(this))
-        val sock = SocketServer(port = 7100, trust = trustStore, context = this)
+        val sock = SocketServer(port = 7100, trust = trustStore)
         val cap = ScreenCapture(application as Application, mediaProjection, enc, width, height, densityDpi) {
             // Projection ended externally (system UI) — tear the pipeline down with it.
             stopSelf()

@@ -26,7 +26,7 @@ type TouchInput = import("../bindings").TouchInput;
 
 // camelCase → snake_case: the wire name Rust registers for each command.
 // Tuned for these camelCase names (no consecutive capitals, which would split
-// per-letter); all 31 current commands satisfy that.
+// per-letter); all current commands satisfy that.
 type Snake<S extends string> = S extends `${infer F}${infer R}`
   ? R extends Uncapitalize<R>
     ? `${Lowercase<F>}${Snake<R>}`
@@ -59,21 +59,14 @@ type ArgsMap = {
   forward_port: { serial: string; port: number };
   establish_forward: { serial: string; port: number };
   start_raw_session: { serial: string; port: number };
-  stop_session: { serial: string; reason: string | null };
+  stop_session: { serial: string };
   reject_fingerprint: { serial: string };
-  revoke_trusted_peer: { serial: string };
-  set_retention_days: { days: number };
-  set_auto_pause_minutes: { minutes: number };
-  set_control_events_logging: { enabled: boolean };
-  set_crash_reporting_enabled: { enabled: boolean };
   send_touch: { serial: string; input: TouchInput };
   send_key: { serial: string; code: string; action: string };
   send_keycode: { serial: string; keycode: number; action: string };
   send_scroll: { serial: string; hscroll: number; vscroll: number };
   send_rotate: { serial: string; rotation: number };
-  send_clipboard: { serial: string; text: string };
   take_screenshot: { serial: string };
-  connect_wifi: { serial: string };
 };
 
 /** Invoke a registered command with throwing (raw-invoke) semantics.

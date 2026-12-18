@@ -24,12 +24,4 @@ impl Database {
         )?;
         Ok(())
     }
-
-    /// Scorecard: `control_events` audit logging gate — seeded `'false'` in
-    /// `001_init.sql`. Anything but the exact opt-in string (`Some("true")`)
-    /// is off: fresh install, corrupt value, or unreadable store all fail
-    /// safe to no logging (privacy opt-in must be explicit).
-    pub fn is_control_events_enabled(&self) -> bool {
-        matches!(self.get_setting("control_events_logging"), Ok(Some(v)) if v == "true")
-    }
 }

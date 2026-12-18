@@ -1,9 +1,7 @@
 // U2 — mirror-session controls, wave 2 (redesign §2 — the old Toolbar's
 // controls now live in the SESSION MENU, a popover on the Connect pill):
 //   1. Android nav cluster — back/home/recents are raw keycode down+up pairs
-//      (4/3/187) on `send_keycode`; honest-disabled on iOS ("view-only") and
-//      while paused ("Session paused"), with handleNav re-checking platform +
-//      pausedRef (aria-disabled never blocks a click).
+//      (4/3/187) on `send_keycode`.
 //   2. Home modifier guard — a BARE Home key is system nav (`send_keycode`
 //      keycode 3); any modifier held keeps the DOM-mapped `send_key("Home")`
 //      (Android 122 MOVE_HOME). Pairing remembers which path carried the
@@ -28,10 +26,6 @@ import {
   openSessionMenu,
   feedFrame,
   waitForFrameSettle,
-  idleStreaming,
-  stubClipboard,
-  clipboardReads,
-  readClipboardSends,
   FRAME_W,
   FRAME_H,
 } from "../support/tauri-mock";
@@ -63,29 +57,6 @@ const setSizeJson = (page: Page): Promise<string[]> =>
  *  a harmless "toolbar visible" settle so call sites read the same. */
 async function revealToolbar(page: Page): Promise<void> {
   await expect(page.locator('[role="toolbar"]')).toHaveClass(/opacity-100/);
-}
-
-/** Dispatch a click ON the element (no pointer, no coordinate hit-test) and
- *  report whether the event actually reached it. Required where a layer can
- *  sit over a control — and required while PAUSED: a real pointer move is
- *  session activity and resumes, which would un-disable the control under
- *  test. A bare HTMLElement.click() fires only `click`, never the
- *  mousemove/pointerdown/keydown/wheel activity listeners. */
-async function clickReaches(page: Page, key: string): Promise<boolean> {
-  return page.locator(`[data-key="${key}"]`).evaluate((el) => {
-    let reached = false;
-    el.addEventListener("click", () => { reached = true; }, { once: true });
-    (el as HTMLElement).click();
-    return reached;
-  });
-}
-
-/** Open the session menu WITHOUT pointer activity — a real click on the
- *  Connect pill is session activity (resumes a paused session). Element-
- *  level dispatch fires only `click`, which the pill handles. */
-async function openSessionMenuQuietly(page: Page): Promise<void> {
-  await page.locator('[data-key="connect"]').evaluate((el) => (el as HTMLElement).click());
-  await page.locator('[role="dialog"][aria-label="Session menu"]').waitFor();
 }
 
 const NAV = [
@@ -123,119 +94,6 @@ test.describe("U2 — Android nav cluster", () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test("iOS: visible but honestly disabled (view-only) — a forced click sends nothing", async ({
-    page,
-  }) => {
-    // HF verdict U1 #3: an iOS serial never rides openMirrorSession's
-    // auto-connect — manual Mirror connect from the S2 popover.
-    const pageErrors: Error[] = [];
-    page.on("pageerror", (e) => pageErrors.push(e));
-    await page.setViewportSize({ width: 1280, height: 720 });
-    await installTauriMock(page, "fit", { platform: "ios" });
-    await page.goto("/");
-    await page.locator('[data-key="connect"]').click();
-    await expect(page.locator("text=MOCKIOS1").first()).toBeVisible({ timeout: 10000 });
-    await page.getByRole("button", { name: "Mirror", exact: true }).click();
-    await page.waitForSelector("#mirror-canvas", { timeout: 15000 });
-    await feedFrame(page, FRAME_W, FRAME_H); // frame live → no stall overlay
-    await waitForFrameSettle(page);
-    await openSessionMenu(page);
-
-    for (const nav of NAV) {
-      const btn = page.locator(`[data-key="${nav.key}"]`);
-      await expect(btn).toBeVisible(); // present, not hidden — the why is the label
-      await expect(btn).toHaveAttribute("aria-disabled", "true");
-      await expect(btn).toHaveAttribute("aria-label", new RegExp(`${nav.name} — .*view-only`));
-    }
-
-    // force: Playwright refuses aria-disabled elements — and forcing IS the
-    // point (HF 7/Rotate precedent): the guard under test is handleNav's
-    // platform re-check, not the styling.
-    const before = (await keycodeCalls(page)).length;
-    for (const nav of NAV) {
-      await page.locator(`[data-key="${nav.key}"]`).click({ force: true });
-    }
-    // Non-vacuous: prove the clicks REACHED the controls (a layer over them
-    // would otherwise make "zero calls" pass for the wrong reason).
-    for (const nav of NAV) {
-      expect(await clickReaches(page, nav.key), `${nav.key} receives clicks`).toBe(true);
-    }
-    expect((await keycodeCalls(page)).length).toBe(before);
-    expect(await readKeys(page)).toEqual([]); // nothing leaks onto the mapped path either
-
-    // C3 clipboard rides the SAME honest-disable matrix — it is device
-    // input too, so iOS disables it with the view-only reason in the name.
-    // (The pill lives in the DOCK, not the menu — closed here on purpose.)
-    await page.keyboard.press("Escape"); // close the session menu
-    const clip = page.locator('[data-key="clipboard"]');
-    await expect(clip).toBeVisible(); // present, not hidden — the why is the label
-    await expect(clip).toHaveAttribute("aria-disabled", "true");
-    await expect(clip).toHaveAttribute(
-      "aria-label",
-      "Send clipboard text to phone — iPhone mirroring is view-only",
-    );
-    await stubClipboard(page, "text", "SHOULD-NOT-BE-READ");
-    await clip.click({ force: true }); // Playwright refuses aria-disabled — forcing IS the point
-    // Non-vacuous: the click REACHED the control, and the guard dropped it
-    // before `send_clipboard` AND before the OS clipboard was even touched.
-    expect(await clickReaches(page, "clipboard"), "clipboard receives clicks").toBe(true);
-    expect((await readClipboardSends(page)).length).toBe(0);
-    expect(await clipboardReads(page)).toBe(0);
-    expect(pageErrors).toEqual([]);
-  });
-
-  test("paused: nav says 'Session paused' and the handler sends nothing", async ({ page }) => {
-    // Frozen clock + sliced feeds = the auto-pause spec's pattern (one idle
-    // window). 45s: ~51 feed/fastForward slices at default machine load.
-    test.setTimeout(45_000);
-    const frozen = new Date("2026-01-01T10:00:00Z");
-    await page.clock.install({ time: frozen });
-    await page.clock.pauseAt(new Date(frozen.getTime() + 5_000));
-    const pageErrors = await openMirrorSession(page, "fit", {
-      theme: "light",
-      autoPauseMinutes: 1,
-    });
-    await feedFrame(page, FRAME_W, FRAME_H);
-    await idleStreaming(page, 61_000);
-    await expect(page.locator('[data-overlay="paused"]')).toBeVisible();
-
-    // NO real pointer input anywhere below: a mousemove is activity and
-    // resumes the session (which would un-disable the controls under test).
-    await openSessionMenuQuietly(page);
-
-    for (const nav of NAV) {
-      const btn = page.locator(`[data-key="${nav.key}"]`);
-      await expect(btn).toHaveAttribute("aria-disabled", "true");
-      await expect(btn).toHaveAttribute("aria-label", `${nav.name} — Session paused`);
-    }
-
-    // Element-level dispatch proves both that the click lands on the control
-    // and that handleNav's pausedRef guard — not a layer, not styling —
-    // drops it.
-    const before = (await keycodeCalls(page)).length;
-    for (const nav of NAV) {
-      expect(await clickReaches(page, nav.key), `${nav.key} receives clicks`).toBe(true);
-    }
-    expect((await keycodeCalls(page)).length).toBe(before);
-
-    // C3 clipboard: paused disables it too (no session behind it) — same
-    // matrix as nav, and the pausedRef guard must fire BEFORE the OS
-    // clipboard is touched (a read would be activity, not to mention a
-    // silent side effect on a control that says it is off). The pill is in
-    // the DOCK — the menu closed by the same quiet click.
-    await page.locator('[data-key="connect"]').evaluate((el) => (el as HTMLElement).click());
-    const clip = page.locator('[data-key="clipboard"]');
-    await expect(clip).toHaveAttribute("aria-disabled", "true");
-    await expect(clip).toHaveAttribute(
-      "aria-label",
-      "Send clipboard text to phone — Session paused",
-    );
-    await stubClipboard(page, "text", "SHOULD-NOT-BE-READ");
-    expect(await clickReaches(page, "clipboard"), "clipboard receives clicks").toBe(true);
-    expect((await readClipboardSends(page)).length).toBe(0);
-    expect(await clipboardReads(page)).toBe(0);
-    expect(pageErrors).toEqual([]);
-  });
 });
 
 test.describe("U2 — keyboard Home modifier guard", () => {

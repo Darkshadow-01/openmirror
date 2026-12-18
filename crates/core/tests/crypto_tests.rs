@@ -351,36 +351,6 @@ fn test_scroll_event_serialization() {
     assert_eq!(control, parsed);
 }
 
-#[test]
-fn test_clipboard_event_serialization() {
-    use openmirror_core::protocol::control::{ClipboardEvent, CLIPBOARD_TEXT_MAX_BYTES};
-
-    // Non-ASCII + astral chars: the length field must count UTF-8 BYTES.
-    let event = ClipboardEvent {
-        text: "héllo wörld ✓ 1234 🚀".to_string(),
-    };
-    let control = ControlEvent::Clipboard(event.clone());
-    let bytes = bincode::serialize(&control).unwrap();
-
-    // Pin the bincode layout the Kotlin arms parse:
-    // [4B LE variant=5][8B LE UTF-8 byte length][bytes].
-    assert_eq!(&bytes[0..4], &5u32.to_le_bytes(), "Clipboard = variant 5");
-    let len = u64::from_le_bytes(bytes[4..12].try_into().unwrap());
-    assert_eq!(len as usize, event.text.len(), "length field = UTF-8 bytes");
-    assert_eq!(
-        &bytes[12..],
-        event.text.as_bytes(),
-        "payload is the raw text"
-    );
-    assert!(
-        event.text.len() <= CLIPBOARD_TEXT_MAX_BYTES,
-        "canonical sample must fit the wire cap"
-    );
-
-    let parsed: ControlEvent = bincode::deserialize(&bytes).unwrap();
-    assert_eq!(control, parsed);
-}
-
 use proptest::prelude::*;
 
 proptest! {

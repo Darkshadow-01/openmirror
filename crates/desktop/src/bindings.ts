@@ -13,14 +13,6 @@ async listDevices() : Promise<Result<DeviceInfo[], string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async listIosDevices() : Promise<Result<IosDeviceInfo[], string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("list_ios_devices") };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
 /**
  * Deploy the APK, forward the ADB port, and launch the mirror service.
  */
@@ -66,27 +58,10 @@ async startRawSession(serial: string, port: number) : Promise<Result<null, strin
 },
 /**
  * Stop an active mirroring session.
- * 
- * `reason` lands in the audit row's `disconnect_reason` (G4-a): the
- * frontend passes `"user_stop"` from toolbar Disconnect / revoke-and-
- * disconnect and `"auto_pause"` from idle auto-pause; the readers pass
- * `"connection_lost"`, `reject_fingerprint` passes `"sas_rejected"`.
  */
-async stopSession(serial: string, reason: string | null) : Promise<Result<null, string>> {
+async stopSession(serial: string) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("stop_session", { serial, reason }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * Serial of the session whose audit row is open, if any (G2②: lets Settings
- * offer "Revoke & disconnect" for the live session — USB and WiFi alike).
- */
-async activeSessionSerial() : Promise<Result<string | null, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("active_session_serial") };
+    return { status: "ok", data: await TAURI_INVOKE("stop_session", { serial }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -94,7 +69,6 @@ async activeSessionSerial() : Promise<Result<string | null, string>> {
 },
 /**
  * Mark the current session's SAS fingerprint as verified by the user.
- * For WiFi sessions, also persists the peer as trusted (TOFU).
  */
 async verifyFingerprint() : Promise<Result<null, string>> {
     try {
@@ -110,142 +84,6 @@ async verifyFingerprint() : Promise<Result<null, string>> {
 async rejectFingerprint(serial: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("reject_fingerprint", { serial }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * List serials of trusted peers, sorted for stable UI ordering.
- */
-async listTrustedPeers() : Promise<Result<string[], string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("list_trusted_peers") };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * Revoke trust for a peer. Idempotent: revoking an unknown serial succeeds.
- * The next connection to this peer requires SAS verification again.
- */
-async revokeTrustedPeer(serial: string) : Promise<Result<null, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("revoke_trusted_peer", { serial }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * Current retention window in days (0 = forever).
- */
-async getRetentionDays() : Promise<Result<number, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("get_retention_days") };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * Set the retention window (validated: 0/7/30/90) and apply it immediately.
- */
-async setRetentionDays(days: number) : Promise<Result<null, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("set_retention_days", { days }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * Manual deletion (Privacy settings): remove ALL session history, returning
- * the number of rows deleted. The device registry and
- * non-session notifications are not touched. `u32` (not `usize`) so the TS
- * binding is a plain number.
- */
-async clearSessionHistory() : Promise<Result<number, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("clear_session_history") };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * Inactivity auto-pause window in minutes (0 = off). Read by SessionView at
- * mount; a change applies from the next session.
- */
-async getAutoPauseMinutes() : Promise<Result<number, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("get_auto_pause_minutes") };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * Set the inactivity auto-pause window (validated: 0/1/5/15).
- */
-async setAutoPauseMinutes(minutes: number) : Promise<Result<null, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("set_auto_pause_minutes", { minutes }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * Opt-in control-event audit logging (scorecard: `control_events` with
- * default-off opt-in). Read by the Privacy tab; the input commands gate on
- * the cached `DatabaseState::control_events_enabled` flag instead of
- * querying per event.
- */
-async getControlEventsLogging() : Promise<Result<boolean, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("get_control_events_logging") };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * Set the control-events opt-in and refresh the input-path cache.
- */
-async setControlEventsLogging(enabled: boolean) : Promise<Result<null, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("set_control_events_logging", { enabled }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * Crash-reporter consent (scorecard: crash-reporter opt-in gate). OFF by
- * default; `run()` only initializes the reporter when the build includes
- * the `crash-report` feature AND this flag reads `true`.
- */
-async getCrashReportingEnabled() : Promise<Result<boolean, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("get_crash_reporting_enabled") };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * Set crash-reporter consent. Turning it ON takes effect at next launch —
- * the reporter is initialized once, at startup, before any window exists
- * to ask in. Turning it OFF applies IMMEDIATELY: the live client is
- * unbound in this same command, so revocation closes the "keeps sending
- * until restart" gap (privacy reviewer 🟡2 — explicit opt-in must hold at
- * every moment, not just at boot).
- */
-async setCrashReportingEnabled(enabled: boolean) : Promise<Result<null, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("set_crash_reporting_enabled", { enabled }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -268,11 +106,7 @@ async sendKey(serial: string, code: string, action: string) : Promise<Result<nul
 }
 },
 /**
- * U2: inject a raw Android keycode over the encrypted control channel.
- * Same wire event, same SAS/session guards and same audit row as
- * `send_key` — only the desktop-side DOM table is skipped. Every event
- * is recorded as a `key` control event under the existing default-off
- * opt-in.
+ * Inject a raw Android keycode over the encrypted control channel.
  */
 async sendKeycode(serial: string, keycode: number, action: string) : Promise<Result<null, string>> {
     try {
@@ -298,53 +132,9 @@ async sendRotate(serial: string, rotation: number) : Promise<Result<null, string
     else return { status: "error", error: e  as any };
 }
 },
-async sendClipboard(serial: string, text: string) : Promise<Result<null, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("send_clipboard", { serial, text }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
 async takeScreenshot(serial: string) : Promise<Result<number[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("take_screenshot", { serial }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * Start mDNS discovery for WiFi devices.
- * Emits "wifi:device-found" and "wifi:device-lost" events.
- * Populates `WifiDiscoveryState.device_cache` with serial → addr mapping.
- */
-async startWifiDiscovery() : Promise<Result<null, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("start_wifi_discovery") };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * Stop mDNS discovery and clear device cache.
- */
-async stopWifiDiscovery() : Promise<Result<null, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("stop_wifi_discovery") };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * Connect to a WiFi device via QUIC.
- * Accepts a serial (mDNS name), resolves address from discovery cache.
- */
-async connectWifi(serial: string) : Promise<Result<null, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("connect_wifi", { serial }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -364,7 +154,6 @@ async connectWifi(serial: string) : Promise<Result<null, string>> {
 
 export type AppInfo = { version: string; platform: string }
 export type DeviceInfo = { serial: string; state: string }
-export type IosDeviceInfo = { device_id: number; serial: string; product_id: number }
 /**
  * Touch input payload for `send_touch`.
  * `x`/`y` are canvas-relative CSS px; `width`/`height` are the canvas CSS size

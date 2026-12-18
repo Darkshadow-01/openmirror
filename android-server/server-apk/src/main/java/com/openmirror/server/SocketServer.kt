@@ -1,11 +1,6 @@
 package com.openmirror.server
 
-import android.content.ClipData
-import android.content.ClipDescription
-import android.content.ClipboardManager
-import android.content.Context
 import android.os.Build
-import android.os.PersistableBundle
 import android.util.Log
 import java.io.IOException
 import java.io.OutputStream
@@ -104,97 +99,9 @@ internal fun parseSessionInfoName(plaintext: ByteArray): String? {
 }
 
 /**
- * C3 (Direction B): max UTF-8 **bytes** of a desktop→device clipboard seed —
- * mirrored from Rust `protocol::control::CLIPBOARD_TEXT_MAX_BYTES` (pinned by
- * crates/core/tests/android_wire_contract.rs). 256 KiB is far beyond any real
- * clipboard payload and keeps `ClipData`'s ~1 MiB binder transaction with
- * headroom, so a hostile length can neither OOM this process nor trip
- * TransactionTooLargeException.
- */
-internal const val CLIPBOARD_TEXT_MAX_BYTES: Int = 262144
-
-/**
- * C3: decode a decrypted `ControlEvent::Clipboard` payload — bincode 1.x
- * `[4B LE variant=5][8B LE UTF-8 byte length][bytes]`.
- *
- * Fail-closed validation, pure JVM so plain JUnit can assert it: variant must
- * be 5, the length field must be 1..CLIPBOARD_TEXT_MAX_BYTES AND bounded by
- * the bytes that actually arrived (a forged u64 never reaches an allocation),
- * and the text must be strict UTF-8. Returns null for anything malformed —
- * the caller drops the event BEFORE any binder call. Content is verbatim
- * clipboard data (newlines, tabs, NULs survive), and THE TEXT IS NEVER LOGGED
- * — clipboard is password/2FA-class data (AGENTS.md security rule).
- */
-internal fun parseClipboardText(data: ByteArray): String? {
-    if (data.size < 12) return null
-    val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
-    if (buf.int != 5) return null // ControlEvent::Clipboard = variant 5
-    val len = buf.long
-    if (len <= 0 || len > CLIPBOARD_TEXT_MAX_BYTES) return null
-    if (buf.remaining().toLong() < len) return null // forged length → fail closed
-    val bytes = ByteArray(len.toInt())
-    buf.get(bytes)
-    return try {
-        Charsets.UTF_8.newDecoder()
-            .onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT)
-            .decode(ByteBuffer.wrap(bytes))
-            .toString()
-    } catch (_: CharacterCodingException) {
-        null
-    }
-}
-
-/** Tag for the clipboard setter — fixed strings only, never payload bytes. */
-private const val CLIP_TAG = "OpenMirrorClipboard"
-
-/**
- * C3: push a validated clipboard seed into the system clipboard, marked
- * sensitive (`EXTRA_IS_SENSITIVE`) so Android 13+ never previews it.
- *
- * Setting the clipboard needs NO permission and NO window focus (AOSP gates
- * clipboard *reads* behind focus since Android 10, not writes) — zero new
- * manifest permissions. `ClipDescription.extras` exists from API 24 (server
- * minSdk 23, hence the guard — below it there is no sensitivity mechanism
- * either); from API 33 the platform constant is used, below that its literal
- * value `android.content.extra.IS_SENSITIVE`.
- *
- * NEVER logs the text — only fixed messages and exception class names.
- */
-internal fun setClipboardText(context: Context?, text: String) {
-    if (context == null) {
-        Log.w(CLIP_TAG, "Clipboard seed dropped: no context")
-        return
-    }
-    try {
-        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        if (manager == null) {
-            Log.w(CLIP_TAG, "Clipboard seed dropped: no ClipboardManager")
-            return
-        }
-        val clip = ClipData.newPlainText("OpenMirror", text)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            val sensitiveKey =
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    ClipDescription.EXTRA_IS_SENSITIVE
-                } else {
-                    "android.content.extra.IS_SENSITIVE"
-                }
-            clip.description.extras = PersistableBundle().apply {
-                putBoolean(sensitiveKey, true)
-            }
-        }
-        manager.setPrimaryClip(clip)
-    } catch (e: Exception) {
-        // Exception CLASS only — a message could echo payload bytes.
-        Log.w(CLIP_TAG, "setPrimaryClip failed: ${e.javaClass.simpleName}")
-    }
-}
-
-/**
  * F4①: replay decision for the ONE ordered control stream — control (0x03)
  * and session-info (0x05) consume a single epoch/seq space on a single
- * QUIC/TCP stream, so frames never legitimately arrive in descending epoch
+ * TCP stream, so frames never legitimately arrive in descending epoch
  * order (Rust `prepare_rekey` only ever increments: `new_epoch = epoch + 1`).
  * A frame from an older epoch than the window watermark is therefore always
  * a replay — including one still decryptable under `prevControlKey`, the
@@ -250,9 +157,6 @@ internal fun buildWireNonce(epoch: Int, seq: Long, streamId: Int): ByteArray {
 class SocketServer(
     private val port: Int = 7100,
     private val trust: DesktopTrust? = null,
-    // C3: clipboard writes need a Context (CLIPBOARD_SERVICE); MirrorService
-    // passes its service context, tests use the default null (write no-ops).
-    private val context: Context? = null,
 ) {
 
     private var serverSocket: ServerSocket? = null
@@ -561,8 +465,7 @@ class SocketServer(
     /**
      * Dispatch a deserialized control event to the input injector.
      * Bincode format: [4B variant tag] + variant data
-     * 0=Touch, 1=Key, 2=Scroll, 3=Rotate, 4=Rekey, 5=Clipboard (Rust
-     * ControlEvent order — 0..=4 frozen, C3 appended Clipboard = 5)
+     * 0=Touch, 1=Key, 2=Scroll, 3=Rotate, 4=Rekey (Rust ControlEvent order)
      */
     private fun dispatchControlEvent(data: ByteArray) {
         // P1 gate: refuse ALL control events (incl. rekey) from an unauthorized
@@ -602,16 +505,6 @@ class SocketServer(
                 if (data.size < 8) return
                 val newEpoch = ByteBuffer.wrap(data, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
                 handleRekey(newEpoch)
-            }
-            5 -> { // Clipboard — C3 (Direction B): desktop→device text seed.
-                // Length + strict-UTF-8 validation runs BEFORE setPrimaryClip
-                // (fail closed); malformed payloads are dropped without ever
-                // reaching the binder. The text itself is never logged.
-                val text = parseClipboardText(data) ?: run {
-                    Log.w(TAG, "Clipboard control event dropped: malformed payload")
-                    return
-                }
-                setClipboardText(context, text)
             }
             else -> Log.w(TAG, "Unknown control event variant: $variant")
         }
@@ -666,7 +559,7 @@ class SocketServer(
 
             // X25519 via BouncyCastle lightweight API -- Android's JCA has no
             // X25519 on-device (NoSuchAlgorithmException), per docs/TRD "Crypto:
-            // BouncyCastle". Same code path as companion-apk's CryptoHelper.
+            // BouncyCastle".
             val generator = X25519KeyPairGenerator()
             generator.init(X25519KeyGenerationParameters(SecureRandom()))
             val kp = generator.generateKeyPair()

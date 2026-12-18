@@ -1,7 +1,6 @@
 mod commands;
 mod controls;
 mod render;
-mod tray;
 
 // U3 bench seam (benches/latency.rs): re-export the render-stage items that
 // are already `pub` inside `mod render`, so the bench can measure the real
@@ -19,21 +18,6 @@ use tauri_specta::{collect_commands, Builder};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Crash reporter — opt-in gate (scorecard + AGENTS.md: telemetry requires
-    // explicit opt-in). The feature flag only *compiles* the reporter; it is
-    // initialized only when the SQLite consent flag reads true (Privacy tab,
-    // effective next launch). Any problem reading the flag fails safe to OFF.
-    #[cfg(feature = "crash-report")]
-    let _sentry_guard = commands::privacy::crash_reporting_enabled_from_disk().then(|| {
-        sentry::init((
-            option_env!("SENTRY_DSN").unwrap_or(""), // Set SENTRY_DSN env var to enable
-            sentry::ClientOptions {
-                release: sentry::release_name!(),
-                ..Default::default()
-            },
-        ))
-    });
-
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -43,36 +27,19 @@ pub fn run() {
 
     let builder = Builder::<tauri::Wry>::new().commands(collect_commands![
         list_devices,
-        list_ios_devices,
         forward_port,
         establish_forward,
         get_app_info,
         start_raw_session,
         stop_session,
-        active_session_serial,
         verify_fingerprint,
         reject_fingerprint,
-        list_trusted_peers,
-        revoke_trusted_peer,
-        get_retention_days,
-        set_retention_days,
-        clear_session_history,
-        get_auto_pause_minutes,
-        set_auto_pause_minutes,
-        get_control_events_logging,
-        set_control_events_logging,
-        get_crash_reporting_enabled,
-        set_crash_reporting_enabled,
         send_touch,
         send_key,
         send_keycode,
         send_scroll,
         send_rotate,
-        send_clipboard,
         take_screenshot,
-        start_wifi_discovery,
-        stop_wifi_discovery,
-        connect_wifi,
     ]);
 
     // H2/M1: `crates/desktop/src/bindings.ts` is the single tracked copy of
@@ -104,16 +71,12 @@ pub fn run() {
     tauri::Builder::default()
         .manage(SessionState::new())
         .manage(db_state)
-        .manage(WifiDiscoveryState::new())
         // Scheme registration is Builder-level, NOT ACL'd — no capability entry
         // needed or wanted. The handler serves one in-memory slot only.
         .register_uri_scheme_protocol("frame", move |_ctx, req| {
             serve_frame(req.method(), &frame_slot_protocol)
         })
         .setup(move |app| {
-            // Setup system tray
-            tray::setup_tray(app.handle())?;
-
             // Initialize database before anything else
             let db_state = db_state_clone.clone();
             let handle = app.handle().clone();
@@ -123,24 +86,6 @@ pub fn run() {
                 match db_state.init().await {
                     Ok(()) => {
                         tracing::info!("[db] Database initialized");
-
-                        // G3: one retention sweep at startup, then hourly —
-                        // owned by this background task so a large pass never
-                        // delays mirror startup (first interval tick is +1h).
-                        run_retention_sweep(&db_state, &recordings_dir()).await;
-                        let sweep_state = db_state.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let mut tick = tokio::time::interval_at(
-                                tokio::time::Instant::now()
-                                    + std::time::Duration::from_secs(60 * 60),
-                                std::time::Duration::from_secs(60 * 60),
-                            );
-                            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                            loop {
-                                tick.tick().await;
-                                run_retention_sweep(&sweep_state, &recordings_dir()).await;
-                            }
-                        });
                     }
                     Err(e) => {
                         tracing::error!("[db] Failed to initialize database: {e}");
@@ -227,36 +172,19 @@ mod tests {
     fn export_bindings() {
         let builder = Builder::<tauri::Wry>::new().commands(collect_commands![
             list_devices,
-            list_ios_devices,
             forward_port,
             establish_forward,
             get_app_info,
             start_raw_session,
             stop_session,
-            active_session_serial,
             verify_fingerprint,
             reject_fingerprint,
-            list_trusted_peers,
-            revoke_trusted_peer,
-            get_retention_days,
-            set_retention_days,
-            clear_session_history,
-            get_auto_pause_minutes,
-            set_auto_pause_minutes,
-            get_control_events_logging,
-            set_control_events_logging,
-            get_crash_reporting_enabled,
-            set_crash_reporting_enabled,
             send_touch,
             send_key,
             send_keycode,
             send_scroll,
             send_rotate,
-            send_clipboard,
             take_screenshot,
-            start_wifi_discovery,
-            stop_wifi_discovery,
-            connect_wifi,
         ]);
 
         // H2/M1: `crates/desktop/src/bindings.ts` is the single tracked copy

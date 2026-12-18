@@ -5,8 +5,8 @@ export interface Session {
   id: string;
   deviceSerial: string;
   deviceName: string;
-  platform: "android" | "ios";
-  transport: "usb" | "wifi";
+  platform: "android";
+  transport: "usb";
   startedAt: number;
   state: SessionState;
   bytesReceived: number;

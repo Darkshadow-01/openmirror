@@ -1,9 +1,9 @@
 name: Android
 
-# Kotlin unit tests for both APKs. `gradlew testDebugUnitTest` had never run
-# in CI (documented gap) — until now the Rust `android_wire_contract.rs` pin
-# was the only CI-enforced Kotlin guard, so APK compile breaks, crypto/wire
-# regressions and trust-gate changes landed on developer-machine faith alone.
+# Kotlin unit tests for the Android server APK. `gradlew testDebugUnitTest` had
+# never run in CI — the Rust `android_wire_contract.rs` pin was the only
+# CI-enforced Kotlin guard, so APK compile breaks, crypto/wire regressions and
+# trust-gate changes landed on developer-machine faith alone.
 #
 # Path-filtered so desktop-only PRs don't spend Actions minutes on it.
 on:
@@ -43,19 +43,15 @@ jobs:
           cache: gradle
       # Runner images ship ANDROID_HOME with licenses pre-accepted; AGP
       # downloads any missing platform (compileSdk 34) itself. This compiles
-      # both debug variants and runs all 13 test classes — wire vectors,
+      # the debug variant and runs the unit test suite — wire vectors,
       # X25519 handshake vectors, TOFU trust gates, replay windows, control
-      # crypto, clipboard arm, trust-receiver source contracts.
-      - name: Run unit tests (both APKs)
-        run: >-
-          ./gradlew :server-apk:testDebugUnitTest
-          :companion-apk:testDebugUnitTest --no-daemon --stacktrace
+      # crypto, trust-receiver source contracts.
+      - name: Run unit tests
+        run: ./gradlew :server-apk:testDebugUnitTest --no-daemon --stacktrace
       - name: Upload test reports on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: gradle-test-reports
-          path: |
-            android-server/server-apk/build/reports/tests/
-            android-server/companion-apk/build/reports/tests/
+          path: android-server/server-apk/build/reports/tests/
           retention-days: 7

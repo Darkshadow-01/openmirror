@@ -2,17 +2,5 @@
 #
 # cargo-audit ONLY reads `.cargo/audit.toml` (a root-level `audit.toml` is
 # silently ignored — verified against cargo-audit 0.22.2). Keep this file
-# in sync with deny.toml's [advisories].ignore: they gate two different CI
-# jobs, and a mismatch means one passes while the other fails on the same
-# tree.
-
-[advisories]
-ignore = [
-    # RUSTSEC-2023-0071 — rsa Marvin Attack (timing side-channel).
-    #   No upstream fix exists. Only reachable through `idevice`'s iOS USB
-    #   pairing (`pair` feature); the WiFi/QUIC session path is X25519 +
-    #   ChaCha20-Poly1305 and never touches rsa. Marvin needs ~2^23 chosen
-    #   ciphertexts against a short-lived pairing key over a local channel.
-    #   Revisit when idevice drops rsa, iOS USB ships, or a fix lands.
-    "RUSTSEC-2023-0071",
-]
+# in sync with deny.toml's [advisories]
+ignore = []

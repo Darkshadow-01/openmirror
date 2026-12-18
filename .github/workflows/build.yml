@@ -38,10 +38,6 @@ jobs:
         run: npm ci && npm run build
       - run: cargo fmt --check
       - run: cargo clippy --workspace -- -D warnings
-      # Privacy-critical: the crash-report consent gate is cfg(feature) —
-      # lint it under the feature too, or the gate can regress silently
-      # (code-reviewer 🟡5: default-feature CI never compiles it).
-      - run: cargo clippy -p openmirror-desktop --features crash-report -- -D warnings
 
   test:
     name: Test (${{ matrix.os }})
@@ -60,7 +56,6 @@ jobs:
         working-directory: crates/desktop
         run: npm ci && npm run build
       - run: cargo test --workspace --verbose
-      - run: cargo test -p openmirror-desktop --features crash-report --verbose
 
   desktop-ffmpeg:
     name: Desktop tests (ffmpeg feature)
@@ -85,7 +80,7 @@ jobs:
       - name: Build frontend (dist/ for tauri codegen)
         working-directory: crates/desktop
         run: npm ci && npm run build
-      - run: cargo test -p openmirror-desktop --features crash-report,ffmpeg
+      - run: cargo test -p openmirror-desktop --features ffmpeg
 
   audit:
     name: Security Audit

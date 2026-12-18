@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
     "crates/core",
-    "crates/cli",
     "crates/desktop",
 ]
 
@@ -28,7 +27,6 @@ ring = "0.17"
 rand = { version = "0.8", features = ["std"] }
 zeroize = { version = "1.7", features = ["derive"] }
 proptest = "1.0"
-clap = { version = "4.5", features = ["derive"] }
 bytes = "1.5"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 base64 = "0.22"
@@ -40,13 +38,8 @@ tauri = { version = "2", features = ["tray-icon"] }
 specta = { version = "=2.0.0-rc.22", features = ["derive", "function"] }
 tauri-specta = { version = "=2.0.0-rc.21", features = ["derive", "typescript"] }
 specta-typescript = "=0.0.9"
-quinn = "0.11"
-rustls = { version = "=0.23.45", default-features = false, features = ["ring", "std"] }
-rcgen = "0.13"
-mdns-sd = "0.11"
 async-trait = "0.1"
 sha2 = "0.10"
-sentry = "0.34"
 
 [workspace.lints]
 rust.unsafe_code = "deny"
