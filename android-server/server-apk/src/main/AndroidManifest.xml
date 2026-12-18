@@ -6,6 +6,9 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.INJECT_EVENTS" />
+    <!-- Android 13+: the SAS trust prompt is a notification action, so without
+         this runtime permission the device can never confirm trust. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- F1: needed so this app itself passes the TRUST broadcast permission
          check when its notification PendingIntent sends TRUST_DESKTOP. -->
     <uses-permission android:name="com.openmirror.server.permission.TRUST" />

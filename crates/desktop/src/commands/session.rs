@@ -20,6 +20,11 @@ pub async fn stop_session(serial: String, state: State<'_, SessionState>) -> Res
         tracing::info!("[session] aborted reader task for {serial}");
     }
 
+    if let Some(mut child) = state.injector_child.lock().await.take() {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+    }
+
     *state.control_sender.lock().await = None;
     *state.sas_verified.lock().await = false;
 

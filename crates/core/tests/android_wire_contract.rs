@@ -92,6 +92,72 @@ fn android_wire_format_matches_rust_contract() {
     );
 }
 
+/// Stock Android `INJECT_EVENTS` is signature-level, so the app must not call
+/// `InputInjector` directly: dispatch goes through the token-authenticated
+/// shell-UID helper (behind the same `controlAuthorized` trust gate).
+#[test]
+fn stock_injection_uses_shell_uid_helper_with_token_gate() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap();
+    let read = |p: &str| fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let server =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/SocketServer.kt");
+    let main =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/InjectorMain.kt");
+    let bridge =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/InjectorBridge.kt");
+    let service =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/MirrorService.kt");
+    let adb = read("crates/core/src/transport/adb.rs");
+
+    assert!(
+        !server.contains("InputInjector."),
+        "app process cannot inject on stock devices; only the shell-UID helper may call InputInjector"
+    );
+    let gate = server
+        .find("if (!controlAuthorized)")
+        .expect("SocketServer: missing controlAuthorized gate");
+    let send = server
+        .find("InjectorBridge.send(command)")
+        .expect("SocketServer: missing optional injector forward");
+    assert!(
+        gate < send,
+        "controlAuthorized gate must precede shell-injector dispatch"
+    );
+
+    let auth = main
+        .find("isInjectorTokenValid(token, provided)")
+        .expect("InjectorMain: missing token authentication");
+    let touch = main
+        .find("InputInjector.injectTouch(")
+        .expect("InjectorMain: missing touch injection");
+    assert!(auth < touch, "helper must authenticate before injecting");
+    assert!(
+        main.contains("InetAddress.getByName(\"127.0.0.1\")"),
+        "helper must bind loopback only"
+    );
+
+    assert!(
+        bridge.contains("out.write(t)") && bridge.contains("if (ack != AUTH_ACK)"),
+        "app bridge must present the per-deploy token and require helper ACK"
+    );
+    assert!(
+        service.contains("InjectorBridge.configure("),
+        "MirrorService must configure the injector bridge from launch extras"
+    );
+
+    assert!(
+        adb.contains("com.openmirror.server.InjectorMain {INJECTOR_PORT} {token}"),
+        "deploy must launch the shell-UID InjectorMain helper"
+    );
+    assert!(
+        adb.contains("\"injector_token\"") && adb.contains("safe_combined"),
+        "deploy must pass the token to the app and redact it from launch output"
+    );
+}
+
 /// Canonical vectors have synced copies (Rust source of truth + APK test
 /// resources) — only `cargo test` runs in CI, so a stale copy must fail HERE
 /// instead of drifting silently. Byte-for-byte equality, not semantic.

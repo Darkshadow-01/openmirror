@@ -50,6 +50,9 @@ pub struct SessionState {
     pub sas_verified: Mutex<bool>,
     /// Encrypted control sender for the active session.
     pub control_sender: Mutex<Option<ControlSender>>,
+    /// Shell-UID injector helper `adb shell` child, kept alive for the app's
+    /// lifetime and replaced on each deploy.
+    pub injector_child: Mutex<Option<tokio::process::Child>>,
 }
 
 impl SessionState {
@@ -60,6 +63,7 @@ impl SessionState {
             reader_task: Mutex::new(None),
             sas_verified: Mutex::new(false),
             control_sender: Mutex::new(None),
+            injector_child: Mutex::new(None),
         }
     }
 

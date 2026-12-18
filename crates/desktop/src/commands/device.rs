@@ -2,10 +2,11 @@
 
 use serde::Serialize;
 use specta::Type;
+use tauri::State;
 
 use openmirror_core::transport::adb;
 
-use super::resolve_apk_path;
+use super::{resolve_apk_path, SessionState};
 
 #[derive(Serialize, Type)]
 pub struct DeviceInfo {
@@ -57,13 +58,23 @@ pub async fn establish_forward(serial: String, port: u16) -> Result<(), String> 
 /// Deploy the APK, forward the ADB port, and launch the mirror service.
 #[tauri::command]
 #[specta::specta]
-pub async fn forward_port(serial: String, port: u16) -> Result<(), String> {
+pub async fn forward_port(
+    serial: String,
+    port: u16,
+    state: State<'_, SessionState>,
+) -> Result<(), String> {
     tracing::info!("[DEBUG-d1] forward_port called, serial={serial}, port={port}");
     let apk = resolve_apk_path()?;
     tracing::info!("[DEBUG-d1] apk_path={:?}", apk);
+    let mut injector = state.injector_child.lock().await;
+    if let Some(mut old) = injector.take() {
+        let _ = old.start_kill();
+        let _ = old.wait().await;
+    }
     match adb::deploy_and_launch(&serial, &apk.to_string_lossy(), port).await {
-        Ok(out) => {
-            tracing::info!("[DEBUG-d1] deploy_and_launch OK: {out}");
+        Ok(child) => {
+            tracing::info!("[DEBUG-d1] deploy_and_launch OK (injector helper running)");
+            *injector = Some(child);
             Ok(())
         }
         Err(e) => {

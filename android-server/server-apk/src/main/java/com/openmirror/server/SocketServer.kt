@@ -478,24 +478,12 @@ class SocketServer(
         val variant = ByteBuffer.wrap(data, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
 
         when (variant) {
-            0 -> { // Touch
-                if (data.size < 28) return
-                val action = ByteBuffer.wrap(data, 8, 4).order(ByteOrder.LITTLE_ENDIAN).int
-                val x = ByteBuffer.wrap(data, 12, 4).order(ByteOrder.LITTLE_ENDIAN).float
-                val y = ByteBuffer.wrap(data, 16, 4).order(ByteOrder.LITTLE_ENDIAN).float
-                InputInjector.injectTouch(action, x, y)
-            }
-            1 -> { // Key
-                if (data.size < 12) return
-                val keycode = ByteBuffer.wrap(data, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
-                val action = ByteBuffer.wrap(data, 8, 4).order(ByteOrder.LITTLE_ENDIAN).int
-                InputInjector.injectKey(keycode, action)
-            }
-            2 -> { // Scroll
-                if (data.size < 16) return
-                val hscroll = ByteBuffer.wrap(data, 4, 4).order(ByteOrder.LITTLE_ENDIAN).float
-                val vscroll = ByteBuffer.wrap(data, 8, 4).order(ByteOrder.LITTLE_ENDIAN).float
-                InputInjector.injectScroll(hscroll, vscroll)
+            0, 1, 2 -> { // Touch / Key / Scroll — validated then forwarded to the shell-UID injector
+                val command = parseInjectionCommand(data) ?: run {
+                    Log.w(TAG, "Malformed control event dropped: variant=$variant size=${data.size}")
+                    return
+                }
+                InjectorBridge.send(command)
             }
             3 -> { // Rotate — Rust sends Rotate at variant 3; device-side
                 // screen rotation is not implemented (G0: explicit no-op arm)

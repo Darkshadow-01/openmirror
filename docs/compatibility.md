@@ -4,7 +4,8 @@
 
 | Device | Android | USB | Touch | Keyboard | Scroll | Notes |
 |--------|---------|-----|-------|----------|--------|-------|
-| Samsung Galaxy S23 | 14 | ✅ | ⚠️ | ⚠️ | ⚠️ | Primary dev device; input injection needs `INJECT_EVENTS` (stock-device fix pending) |
+| Samsung Galaxy S23 | 14 | ✅ | ⚠️ | ⚠️ | ⚠️ | USB mirroring tested earlier; stock input injection not re-tested on this unit |
+| OnePlus IV2201 | 13 | ✅ | ✅ | ✅ | ✅ | Stock retail device; shell-UID injector verified 2026-12-18 (tap opened a Settings sub-activity, BACK returned, scroll dispatched) |
 | Google Pixel 7 | 14 | 🔲 | 🔲 | 🔲 | 🔲 | Not yet tested |
 
 ## Compatibility Legend
@@ -32,8 +33,7 @@
 ## Known Issues
 
 ### Universal
-- Mirror-view control is injected on-device via `InputManager.injectInputEvent()`
-- Input injection requires `INJECT_EVENTS` (signature-level): stock retail devices without an injection path drop events; logged when the injector is unavailable or throws (logcat tag `OpenMirrorInput`). Fixing this on stock devices is tracked separately.
+- Input injection uses a shell-UID helper launched over ADB (`app_process`) because `INJECT_EVENTS` is signature-level and not grantable to sideloaded apps. The app forwards already-decrypted, SAS-trusted control events to the helper over per-deployment token-authenticated loopback IPC (`127.0.0.1`); the desktop↔device transport remains E2E encrypted. Events are dropped and logged under `OpenMirrorInput` / `OpenMirrorInjector` if the helper is unavailable or injection throws.
 - Scroll is an `ACTION_SCROLL` axis event injected at the device's last touch position
 
 ### Samsung
@@ -43,7 +43,7 @@
 - Not yet tested
 
 ### OnePlus
-- Not yet tested
+- No known issues (stock-device injection verified on Android 13 via the shell-UID helper)
 
 ## Mirror View Display Notes (D7 validation)
 

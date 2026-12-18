@@ -66,9 +66,13 @@ cd android-server && ./gradlew :server-apk:assembleDebug
 
 ## Known Issues
 
-- Input injection requires `INJECT_EVENTS` (signature-level); on a stock retail
-  device without an available injection path, injections are dropped. Fixing
-  this is tracked separately.
+- Input injection uses a shell-UID helper launched over ADB (`app_process`)
+  because `INJECT_EVENTS` is signature-level and not grantable to sideloaded
+  apps. The app forwards only already-decrypted, SAS-trusted control events to
+  the helper over per-deployment token-authenticated device loopback IPC;
+  desktop↔device video and control transport stays E2E encrypted. If the
+  helper is unavailable or injection fails, events are dropped and logged
+  under `OpenMirrorInput` / `OpenMirrorInjector`.
 - Scroll is delivered as an `ACTION_SCROLL` axis event at the device's last touch position, not under the desktop cursor.
 
 ## Troubleshooting

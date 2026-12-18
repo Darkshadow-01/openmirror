@@ -3,8 +3,10 @@ package com.openmirror.server
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -15,7 +17,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 
 class PermissionActivity : ComponentActivity() {
 
-    private var pendingStart = false
+    private var projectionRequested = false
+    private var injectorPort = -1
+    private var injectorToken: String? = null
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { startProjection() }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -34,6 +42,10 @@ class PermissionActivity : ComponentActivity() {
                 putExtra(MirrorService.EXTRA_WIDTH, m.widthPixels)
                 putExtra(MirrorService.EXTRA_HEIGHT, m.heightPixels)
                 putExtra(MirrorService.EXTRA_DENSITY, m.densityDpi)
+                if (injectorPort in 1..65535 && injectorToken != null) {
+                    putExtra(MirrorService.EXTRA_INJECTOR_PORT, injectorPort)
+                    putExtra(MirrorService.EXTRA_INJECTOR_TOKEN, injectorToken)
+                }
                 Log.i(TAG, "display metrics from Activity: ${m.widthPixels}x${m.heightPixels} dpi=${m.densityDpi}")
             }
             try {
@@ -52,6 +64,8 @@ class PermissionActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        injectorPort = intent?.getIntExtra(MirrorService.EXTRA_INJECTOR_PORT, -1) ?: -1
+        injectorToken = intent?.getStringExtra(MirrorService.EXTRA_INJECTOR_TOKEN)
         Log.d(TAG, "onCreate: serviceRunning=${isMirrorServiceRunning()}")
 
         val layout = FrameLayout(this)
@@ -64,6 +78,20 @@ class PermissionActivity : ComponentActivity() {
             return
         }
 
+        // Android 13+: ask for notification permission so the SAS trust
+        // prompt (a notification action) can actually be shown.
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            startProjection()
+        }
+    }
+
+    private fun startProjection() {
+        if (projectionRequested) return
+        projectionRequested = true
         val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         permissionLauncher.launch(mpm.createScreenCaptureIntent())
     }
