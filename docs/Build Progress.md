@@ -3,6 +3,14 @@
 ## Objective
 End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 alignment.
 
+## Phase 2a — Append-only wire protocol extension (#63, 2026-12-20)
+
+- **Protocol types (+ docs):** Rust `protocol::continuity` defines append-only raw frame types `0x06`..`0x0F` (audio, notification/reply, file-transfer header/chunk/resume/hash, capability negotiation, heartbeat, ABR feedback) and strict bounded encode/decode helpers; `ControlEvent::Clipboard` is variant 5 with `CLIPBOARD_TEXT_MAX_BYTES = 262_144` UTF-8 bytes (inclusive, non-empty, strict UTF-8). Existing variants/bytes remain unchanged; `ControlEvent` preflight rejects hostile lengths before bincode/serde allocation. `SESSION_INFO` `0x05`/64-byte name bounds live in `protocol::frame` with `transport::common` re-export.
+- **Kotlin mirror + dispatch:** `android-server/.../WireProtocol.kt` mirrors the caps, data types, strict UTF-8, and bounded readers/writers; `SocketServer.kt` dispatches Clipboard variant 5 inside the `controlAuthorized` gate via `parseClipboardEvent` (no content logging) and exposes `onClipboard`. `InjectorProtocol`/tests treat variant 5 as non-injector.
+- **Vectors + contract:** `gen_vectors` emits real Rust writer vectors for clipboard, audio, notification, quick reply, file header/chunk/resume/hash, capability negotiation, heartbeat, and ABR; Rust verifies round trips and Kotlin `WireVectorTest` asserts byte-exact encode/decode plus fail-closed bounds. `android_wire_contract.rs` pins Kotlin constants/functions and the trust-gated dispatch; `crypto-vectors.json` copy synced byte-identically. Phase 2 docs, README scope and CHANGELOG baseline corrected.
+- **Not in scope (runtime deferred):** QUIC/mDNS/handoff transport, desktop continuity commands/events, desktop clipboard-send UI/runtime, and runtime handling of new frame types.
+- **Verification:** `cargo test -p openmirror-core --test phase2_protocol`, `gen_vectors` verify, `android_wire_contract`, full Rust gates run on this ticket; Gradle/JDK unavailable on host — Kotlin unit tests pending.
+
 ## Phase 0–1 — Reality Audit, Honest UI & SQLite Settings Authority (2026-12-20)
 
 - **Baseline findings:** Unversioned snapshot (no `.git`, no `Cargo.lock`, no sibling `mirror-clone`). `crates/desktop/tsconfig.json` lacked `"noEmit": true`, leaving 38 stray `.js` files beside `.ts`/`.tsx` sources (removed). Native toolchains (`cargo`, `rustc`, `gradle`, `adb`, `flatpak-builder`, `xcodebuild`) are unavailable in this container; Rust/Gradle/packaging checks remain pending on a local toolchain host.

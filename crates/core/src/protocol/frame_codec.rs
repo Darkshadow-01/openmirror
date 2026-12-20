@@ -5,6 +5,7 @@
 //   [N bytes: bincode-serialized Frame]
 
 use crate::error::ProtocolError;
+use crate::protocol::control::preflight_control_event;
 use crate::protocol::frame::Frame;
 use bytes::{Buf, BytesMut};
 
@@ -51,6 +52,7 @@ impl FrameDecoder {
         }
         self.buf.advance(LENGTH_PREFIX_SIZE);
         let payload = self.buf.split_to(payload_len);
+        preflight_frame_bincode(&payload)?;
         let frame: Frame = bincode::deserialize(&payload)
             .map_err(|e| ProtocolError::InvalidFrame(e.to_string()))?;
         Ok(Some(frame))
@@ -62,6 +64,83 @@ impl FrameDecoder {
     pub fn clear(&mut self) {
         self.buf.clear();
     }
+}
+
+/// Allocation-free preflight of bincode-serialized `Frame` bytes before
+/// `bincode::deserialize`. Rejects hostile length prefixes (especially the
+/// appended ControlEvent variant 5 clipboard string) before serde allocates.
+fn preflight_frame_bincode(bytes: &[u8]) -> Result<(), ProtocolError> {
+    fn read_u32(bytes: &[u8], off: &mut usize) -> Result<u32, ProtocolError> {
+        if bytes.len().saturating_sub(*off) < 4 {
+            return Err(ProtocolError::InvalidFrame("truncated frame".into()));
+        }
+        let value = u32::from_le_bytes(bytes[*off..*off + 4].try_into().unwrap());
+        *off += 4;
+        Ok(value)
+    }
+    fn read_u64(bytes: &[u8], off: &mut usize) -> Result<u64, ProtocolError> {
+        if bytes.len().saturating_sub(*off) < 8 {
+            return Err(ProtocolError::InvalidFrame("truncated frame".into()));
+        }
+        let value = u64::from_le_bytes(bytes[*off..*off + 8].try_into().unwrap());
+        *off += 8;
+        Ok(value)
+    }
+    fn skip(bytes: &[u8], off: &mut usize, n: usize) -> Result<(), ProtocolError> {
+        if bytes.len().saturating_sub(*off) < n {
+            return Err(ProtocolError::InvalidFrame("truncated frame".into()));
+        }
+        *off += n;
+        Ok(())
+    }
+
+    let mut off = 0usize;
+    let frame_type = read_u32(bytes, &mut off)?;
+    read_u64(bytes, &mut off)?; // seq
+    read_u64(bytes, &mut off)?; // timestamp_us
+    read_u32(bytes, &mut off)?; // stream_id
+    let payload_variant = read_u32(bytes, &mut off)?;
+
+    match (frame_type, payload_variant) {
+        (0, 0) => {
+            // VideoFrame { seq, timestamp_us, codec, is_keyframe, width,
+            // height, data: Ciphertext { data: Vec<u8>, tag: [u8; 16] } }
+            skip(bytes, &mut off, 8 + 8 + 1)?; // seq, ts, codec
+            let keyframe = bytes
+                .get(off)
+                .copied()
+                .ok_or_else(|| ProtocolError::InvalidFrame("truncated frame".into()))?;
+            if keyframe > 1 {
+                return Err(ProtocolError::InvalidFrame("invalid bool".into()));
+            }
+            off += 1;
+            skip(bytes, &mut off, 4 + 4)?; // width, height
+            let data_len = read_u64(bytes, &mut off)?;
+            let available = bytes.len() - off;
+            if data_len > MAX_FRAME_SIZE as u64 || data_len > available as u64 {
+                return Err(ProtocolError::InvalidFrame(
+                    "ciphertext data length out of bounds".into(),
+                ));
+            }
+            let data_len = data_len as usize;
+            skip(bytes, &mut off, data_len + 16)?;
+        }
+        (1, 1) => {
+            let consumed = preflight_control_event(&bytes[off..])?;
+            off += consumed;
+        }
+        _ => {
+            return Err(ProtocolError::InvalidFrame(
+                "unknown frame type or payload variant".into(),
+            ))
+        }
+    }
+    if off != bytes.len() {
+        return Err(ProtocolError::InvalidFrame(
+            "trailing bytes after frame".into(),
+        ));
+    }
+    Ok(())
 }
 
 impl Default for FrameDecoder {

@@ -14,10 +14,11 @@ Source of truth for the OpenMirror project, read in this order (per `AGENTS.md`)
 
 The current tree implements the Android-over-USB core: ADB USB deploy, X25519 +
 ChaCha20-Poly1305 E2E, H.264 mirroring, touch/key/keycode/scroll/rotate/screenshot,
-SAS verify/reject, and the local SQLite `app_settings` schema. Features described in the
-source-of-truth documents beyond that core (iOS, WiFi/QUIC, audio, clipboard,
-CLI, privacy/trust extras, onboarding/tray extras) are deferred and not present
-in the current build.
+SAS verify/reject, and the local SQLite `app_settings` schema, plus the Phase 2a
+append-only wire protocol types/codecs/golden vectors (no transport/runtime yet).
+Features described in the source-of-truth documents beyond that core (iOS,
+WiFi/QUIC, audio/clipboard runtime, CLI, privacy/trust extras, onboarding/tray
+extras) are deferred and not present in the current build.
 
 ## Working documents
 

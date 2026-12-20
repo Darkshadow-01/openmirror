@@ -6,7 +6,7 @@ use crate::crypto::aead::{decrypt, encrypt, Ciphertext, Nonce};
 use crate::crypto::kdf::EncryptionKey;
 use crate::error::{CryptoError, ProtocolError, TransportError};
 use crate::protocol::control::ControlEvent;
-use crate::protocol::frame::FramePayload;
+use crate::protocol::frame::{FramePayload, SESSION_INFO_MAX_BYTES};
 use crate::protocol::replay_guard::ReplayGuard;
 use crate::transport::key_state::KeyState;
 use crate::transport::VideoFrameData;
@@ -20,12 +20,9 @@ pub const CONTROL_AAD: &[u8] = b"openmirror-control";
 pub(crate) const VIDEO_AAD: &[u8] = b"openmirror-video";
 
 /// G1: envelope frame type carrying the desktop display name (plaintext is the
-/// name itself, encrypted under the control key). Devices that predate this
-/// type ignore unknown frame types, so the addition is backwards compatible.
-pub const SESSION_INFO_FRAME_TYPE: u32 = 0x05;
-
-/// Maximum session-info payload: bytes of a UTF-8 display name.
-const SESSION_INFO_MAX_BYTES: usize = 64;
+/// name itself, encrypted under the control key). Re-exported from the
+/// protocol module; devices that predate it ignore unknown frame types.
+pub use crate::protocol::frame::SESSION_INFO_FRAME_TYPE;
 
 /// Encrypt a control event and write the binary frame to the writer.
 pub async fn send_control_frame(

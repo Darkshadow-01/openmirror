@@ -210,6 +210,244 @@ class WireVectorTest {
         )
     }
 
+    /** Phase 2a: ControlEvent::Clipboard variant 5 vector + fail-closed bounds. */
+    @Test
+    fun clipboardPhase2aMatchesRustVectorAndFailsClosed() {
+        val expected = "OpenMirror \u2014 h\u00e9llo \ud83d\ude80"
+        val raw = Base64.getDecoder().decode(
+            vectors.getString("clipboard_plaintext_base64")
+        )
+        val parsed = parseClipboardEvent(raw)
+        assertEquals("clipboard variant 5 must decode to the Rust payload", expected, parsed)
+        assertArrayEquals("clipboard encoder must be byte-exact with Rust", raw, encodeClipboardEvent(expected))
+        assertEquals(expected, parseClipboardText(expected.toByteArray(Charsets.UTF_8)))
+
+        // Fail closed: wrong variant, truncated, trailing, empty, invalid UTF-8.
+        assertNull(parseClipboardEvent(ByteArray(0)))
+        assertNull(parseClipboardEvent(ByteArray(11)))
+        assertNull(parseClipboardEvent(ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).putInt(4).putLong(0).array()))
+        val empty = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).putInt(5).putLong(0).array()
+        assertNull(parseClipboardEvent(empty))
+        val trailing = raw + byteArrayOf(0)
+        assertNull(parseClipboardEvent(trailing))
+        val badUtf8 = ByteBuffer.allocate(14).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(5).putLong(2).put(0xC3.toByte()).put(0x28).array()
+        assertNull(parseClipboardEvent(badUtf8))
+        val hostileLen = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(5).putLong(Long.MAX_VALUE).array()
+        assertNull(parseClipboardEvent(hostileLen))
+        assertNull(parseClipboardText(ByteArray(0)))
+        assertNull(parseClipboardText(badUtf8.copyOfRange(12, badUtf8.size)))
+        assertNull(parseClipboardText(ByteArray(CLIPBOARD_TEXT_MAX_BYTES + 1)))
+        assertNull(encodeClipboardEvent(""))
+        assertNull(encodeClipboardEvent("a".repeat(CLIPBOARD_TEXT_MAX_BYTES + 1)))
+        assertNotNull(encodeClipboardEvent("a".repeat(CLIPBOARD_TEXT_MAX_BYTES)))
+    }
+
+    /** Phase 2a message payloads must encode/decode byte-exactly vs Rust. */
+    @Test
+    fun phase2aMessageVectorsMatchRustWriters() {
+        val audioHex = vectors.getString("audio_opus_frame_hex")
+        val decodedAudio = decodeAudioFrame(hexToBytes(audioHex))
+        assertNotNull("audio vector must decode", decodedAudio)
+        val audio = decodedAudio!!
+        assertEquals(7L, audio.seq)
+        assertEquals(140_000L, audio.timestampUs)
+        assertEquals(48_000, audio.sampleRateHz)
+        assertEquals(1, audio.channels)
+        assertArrayEquals(hexToBytes("4f707573010203"), audio.opus)
+        assertEquals(audioHex, bytesToHex(encodeAudioFrame(audio)!!))
+
+        val notificationHex = vectors.getString("notification_frame_hex")
+        val decodedNotification = decodeNotification(hexToBytes(notificationHex))
+        assertNotNull("notification vector must decode", decodedNotification)
+        val notification = decodedNotification!!
+        assertEquals(42L, notification.id)
+        assertEquals("Messages", notification.appName)
+        assertEquals("Alice", notification.title)
+        assertEquals("Hello \u2014 \u4f60\u597d", notification.body)
+        assertEquals(1_700_000_000_000L, notification.timestampMs)
+        assertTrue(notification.supportsQuickReply)
+        assertArrayEquals(hexToBytes("89504e47"), notification.icon!!)
+        assertEquals(notificationHex, bytesToHex(encodeNotification(notification)!!))
+
+        val replyHex = vectors.getString("quick_reply_hex")
+        val decodedReply = decodeQuickReply(hexToBytes(replyHex))
+        assertNotNull("quick reply vector must decode", decodedReply)
+        val reply = decodedReply!!
+        assertEquals(42L, reply.notificationId)
+        assertEquals("On my way", reply.text)
+        assertEquals(replyHex, bytesToHex(encodeQuickReply(reply)!!))
+
+        val headerHex = vectors.getString("file_transfer_header_hex")
+        val decodedHeader = decodeFileTransferHeader(hexToBytes(headerHex))
+        assertNotNull("file header vector must decode", decodedHeader)
+        val header = decodedHeader!!
+        assertEquals(9L, header.transferId)
+        assertEquals("report-2026.pdf", header.fileName)
+        assertEquals(1_048_576L, header.totalSize)
+        assertEquals(262_144, header.chunkSize)
+        assertEquals(262_144L, header.resumeOffset)
+        assertArrayEquals(ByteArray(FILE_SHA256_LEN) { 0xAB.toByte() }, header.sha256)
+        assertEquals(headerHex, bytesToHex(encodeFileTransferHeader(header)!!))
+
+        val chunkHex = vectors.getString("file_chunk_hex")
+        val decodedChunk = decodeFileChunk(hexToBytes(chunkHex))
+        assertNotNull("file chunk vector must decode", decodedChunk)
+        val chunk = decodedChunk!!
+        assertEquals(9L, chunk.transferId)
+        assertEquals(0L, chunk.offset)
+        assertArrayEquals(hexToBytes("deadbeef"), chunk.data)
+        assertEquals(chunkHex, bytesToHex(encodeFileChunk(chunk)!!))
+
+        val resumeHex = vectors.getString("file_resume_hex")
+        val decodedResume = decodeFileResume(hexToBytes(resumeHex))
+        assertNotNull("file resume vector must decode", decodedResume)
+        val resume = decodedResume!!
+        assertEquals(9L, resume.transferId)
+        assertEquals(65_536L, resume.nextOffset)
+        assertEquals(resumeHex, bytesToHex(encodeFileResume(resume)!!))
+
+        val hashHex = vectors.getString("file_hash_hex")
+        val decodedHash = decodeFileHashHeader(hexToBytes(hashHex))
+        assertNotNull("file hash vector must decode", decodedHash)
+        val hash = decodedHash!!
+        assertEquals(9L, hash.transferId)
+        assertEquals(1_048_576L, hash.offset)
+        assertArrayEquals(ByteArray(FILE_SHA256_LEN) { 0xCD.toByte() }, hash.sha256)
+        assertEquals(hashHex, bytesToHex(encodeFileHashHeader(hash)!!))
+
+        val capHex = vectors.getString("capability_negotiation_hex")
+        val decodedCap = decodeCapabilityNegotiation(hexToBytes(capHex))
+        assertNotNull("capability vector must decode", decodedCap)
+        val cap = decodedCap!!
+        assertEquals(2, cap.protocolVersion)
+        assertEquals(0x3F, cap.capabilities)
+        assertEquals("Workstation", cap.displayName)
+        assertEquals(capHex, bytesToHex(encodeCapabilityNegotiation(cap)!!))
+
+        val heartbeatHex = vectors.getString("heartbeat_hex")
+        val decodedHeartbeat = decodeHeartbeat(hexToBytes(heartbeatHex))
+        assertNotNull("heartbeat vector must decode", decodedHeartbeat)
+        val heartbeat = decodedHeartbeat!!
+        assertEquals(11L, heartbeat.seq)
+        assertEquals(123_456_789L, heartbeat.timestampUs)
+        assertEquals(10L, heartbeat.replyTo!!)
+        assertEquals(heartbeatHex, bytesToHex(encodeHeartbeat(heartbeat)!!))
+
+        val abrHex = vectors.getString("abr_feedback_hex")
+        val decodedAbr = decodeAbrFeedback(hexToBytes(abrHex))
+        assertNotNull("ABR vector must decode", decodedAbr)
+        val abr = decodedAbr!!
+        assertEquals(12L, abr.seq)
+        assertEquals(15_000, abr.rttUs)
+        assertEquals(8_000, abr.decodeP50Us)
+        assertEquals(12_000, abr.targetBitrateKbps)
+        assertEquals(abrHex, bytesToHex(encodeAbrFeedback(abr)!!))
+    }
+
+    /** Phase 2a decoders reject truncation, trailing bytes and hostile lengths. */
+    @Test
+    fun phase2aDecodersFailClosed() {
+        val audio = hexToBytes(vectors.getString("audio_opus_frame_hex"))
+        assertNull(decodeAudioFrame(audio.copyOf(audio.size - 1)))
+        assertNull(decodeAudioFrame(audio + byteArrayOf(0)))
+        assertNull(decodeAudioFrame(ByteArray(0)))
+
+        val notification = hexToBytes(vectors.getString("notification_frame_hex"))
+        assertNull(decodeNotification(notification.copyOf(notification.size - 1)))
+        assertNull(decodeNotification(notification + byteArrayOf(0)))
+
+        val reply = hexToBytes(vectors.getString("quick_reply_hex"))
+        assertNull(decodeQuickReply(reply + byteArrayOf(0)))
+
+        val header = hexToBytes(vectors.getString("file_transfer_header_hex"))
+        assertNull(decodeFileTransferHeader(header.copyOf(header.size - 1)))
+        assertNull(decodeFileTransferHeader(header + byteArrayOf(0)))
+
+        val chunk = hexToBytes(vectors.getString("file_chunk_hex"))
+        assertNull(decodeFileChunk(chunk + byteArrayOf(0)))
+
+        val cap = hexToBytes(vectors.getString("capability_negotiation_hex"))
+        assertNull(decodeCapabilityNegotiation(cap + byteArrayOf(0)))
+
+        val heartbeat = hexToBytes(vectors.getString("heartbeat_hex"))
+        assertNull(decodeHeartbeat(heartbeat + byteArrayOf(0)))
+
+        val abr = hexToBytes(vectors.getString("abr_feedback_hex"))
+        assertNull(decodeAbrFeedback(abr.copyOf(abr.size - 1)))
+
+        // Hostile u64 lengths are rejected before any allocation.
+        val hostileNotification = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+            .putLong(0).putLong(Long.MAX_VALUE).array()
+        assertNull(decodeNotification(hostileNotification))
+        assertNull(decodeQuickReply(hostileNotification))
+        assertNull(decodeFileTransferHeader(hostileNotification))
+        val hostileChunk = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
+            .putLong(0).putLong(0).putLong(Long.MAX_VALUE).array()
+        assertNull(decodeFileChunk(hostileChunk))
+        val hostileCap = ByteBuffer.allocate(14).order(ByteOrder.LITTLE_ENDIAN)
+            .putShort(2).putInt(0).putLong(Long.MAX_VALUE).array()
+        assertNull(decodeCapabilityNegotiation(hostileCap))
+
+        // Invalid UTF-8 / invalid bool / unknown Option tags fail closed.
+        val badUtf8 = ByteBuffer.allocate(18).order(ByteOrder.LITTLE_ENDIAN)
+            .putLong(0).putLong(2).put(0xC3.toByte()).put(0x28).array()
+        assertNull(decodeQuickReply(badUtf8))
+        val badBool = notification.copyOf().also { it[it.size - 14] = 2 }
+        assertNull(decodeNotification(badBool))
+    }
+
+    /** Phase 2a encoders validate caps and ranges before writing. */
+    @Test
+    fun phase2aEncodersValidateBounds() {
+        assertNull(encodeAudioFrame(AudioFrame(0, 0, 44_100, 1, byteArrayOf(1))))
+        assertNull(encodeAudioFrame(AudioFrame(0, 0, 48_000, 0, byteArrayOf(1))))
+        assertNull(encodeAudioFrame(AudioFrame(0, 0, 48_000, 3, byteArrayOf(1))))
+        assertNull(encodeAudioFrame(AudioFrame(0, 0, 48_000, 1, ByteArray(0))))
+        assertNull(encodeAudioFrame(AudioFrame(0, 0, 48_000, 1, ByteArray(AUDIO_OPUS_MAX_BYTES + 1))))
+
+        val baseNotification = NotificationMessage(
+            1, "App", "Title", "Body", 1, true, null
+        )
+        assertNull(encodeNotification(baseNotification.copy(appName = "")))
+        assertNull(encodeNotification(baseNotification.copy(appName = "a".repeat(NOTIFICATION_APP_NAME_MAX_BYTES + 1))))
+        assertNull(encodeNotification(baseNotification.copy(title = "t".repeat(NOTIFICATION_TITLE_MAX_BYTES + 1))))
+        assertNull(encodeNotification(baseNotification.copy(body = "b".repeat(NOTIFICATION_BODY_MAX_BYTES + 1))))
+        assertNull(encodeNotification(baseNotification.copy(icon = ByteArray(0))))
+        assertNull(encodeNotification(baseNotification.copy(icon = ByteArray(NOTIFICATION_ICON_MAX_BYTES + 1))))
+
+        assertNull(encodeQuickReply(QuickReply(1, "")))
+        assertNull(encodeQuickReply(QuickReply(1, "x".repeat(QUICK_REPLY_TEXT_MAX_BYTES + 1))))
+
+        val sha = ByteArray(FILE_SHA256_LEN) { 0xAB.toByte() }
+        val baseHeader = FileTransferHeader(1, "ok.txt", 10, 1, 0, sha)
+        assertNull(encodeFileTransferHeader(baseHeader.copy(fileName = "")))
+        assertNull(encodeFileTransferHeader(baseHeader.copy(fileName = "../escape")))
+        assertNull(encodeFileTransferHeader(baseHeader.copy(fileName = "a".repeat(FILE_NAME_MAX_BYTES + 1))))
+        assertNull(encodeFileTransferHeader(baseHeader.copy(chunkSize = 0)))
+        assertNull(encodeFileTransferHeader(baseHeader.copy(chunkSize = FILE_CHUNK_MAX_BYTES + 1)))
+        assertNull(encodeFileTransferHeader(baseHeader.copy(totalSize = 10, resumeOffset = 11)))
+        assertNull(encodeFileTransferHeader(baseHeader.copy(sha256 = ByteArray(31))))
+
+        assertNull(encodeFileChunk(FileChunk(1, 0, ByteArray(0))))
+        assertNull(encodeFileChunk(FileChunk(1, 0, ByteArray(FILE_CHUNK_MAX_BYTES + 1))))
+        assertNull(encodeFileChunk(FileChunk(1, -1L, byteArrayOf(1))))
+
+        assertNull(encodeCapabilityNegotiation(CapabilityNegotiation(3, 0, "Desktop")))
+        assertNull(encodeCapabilityNegotiation(CapabilityNegotiation(2, 1 shl 31, "Desktop")))
+        assertNull(encodeCapabilityNegotiation(CapabilityNegotiation(2, 0, "   ")))
+        assertNull(encodeCapabilityNegotiation(CapabilityNegotiation(2, 0, "bad\u0007name")))
+        assertNull(encodeCapabilityNegotiation(CapabilityNegotiation(2, 0, "x".repeat(CAPABILITY_DISPLAY_NAME_MAX_BYTES + 1))))
+
+        assertNull(encodeAbrFeedback(AbrFeedback(0, -1, 0, 8_000)))
+        assertNull(encodeAbrFeedback(AbrFeedback(0, ABR_MAX_RTT_US + 1, 0, 8_000)))
+        assertNull(encodeAbrFeedback(AbrFeedback(0, 0, -1, 8_000)))
+        assertNull(encodeAbrFeedback(AbrFeedback(0, 0, ABR_MAX_DECODE_P50_US + 1, 8_000)))
+        assertNull(encodeAbrFeedback(AbrFeedback(0, 0, 0, ABR_MIN_BITRATE_KBPS - 1)))
+        assertNull(encodeAbrFeedback(AbrFeedback(0, 0, 0, ABR_MAX_BITRATE_KBPS + 1)))
+    }
+
     private fun hexToBytes(hex: String): ByteArray =
         hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 

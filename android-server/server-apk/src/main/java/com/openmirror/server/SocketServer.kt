@@ -84,7 +84,7 @@ internal fun parseControlWire(frameData: ByteArray, frameType: Int = 0x03): Cont
  * must never surface as a "name". Returns null for anything not displayable.
  */
 internal fun parseSessionInfoName(plaintext: ByteArray): String? {
-    if (plaintext.isEmpty() || plaintext.size > 64) return null
+    if (plaintext.isEmpty() || plaintext.size > SESSION_INFO_MAX_BYTES) return null
     val name = try {
         Charsets.UTF_8.newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT)
@@ -465,7 +465,8 @@ class SocketServer(
     /**
      * Dispatch a deserialized control event to the input injector.
      * Bincode format: [4B variant tag] + variant data
-     * 0=Touch, 1=Key, 2=Scroll, 3=Rotate, 4=Rekey (Rust ControlEvent order)
+     * 0=Touch, 1=Key, 2=Scroll, 3=Rotate, 4=Rekey, 5=Clipboard
+     * (Rust ControlEvent order; 0..=4 bytes frozen, Clipboard appended).
      */
     private fun dispatchControlEvent(data: ByteArray) {
         // P1 gate: refuse ALL control events (incl. rekey) from an unauthorized
@@ -493,6 +494,13 @@ class SocketServer(
                 if (data.size < 8) return
                 val newEpoch = ByteBuffer.wrap(data, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
                 handleRekey(newEpoch)
+            }
+            5 -> { // Clipboard — fail-closed parse; content is never logged
+                val text = parseClipboardEvent(data) ?: run {
+                    Log.w(TAG, "Malformed clipboard event dropped")
+                    return
+                }
+                onClipboard?.invoke(text)
             }
             else -> Log.w(TAG, "Unknown control event variant: $variant")
         }
@@ -780,6 +788,8 @@ class SocketServer(
     var onError: ((IOException) -> Unit)? = null
     // G1: desktop display name, fired only post-TOFU-trust.
     var onSessionInfo: ((String) -> Unit)? = null
+    // Phase 2a: post-trust clipboard text (volatile; callers must not persist).
+    var onClipboard: ((String) -> Unit)? = null
 
     companion object {
         private const val TAG = "OpenMirrorSocket"

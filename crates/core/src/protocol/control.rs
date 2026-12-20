@@ -1,8 +1,12 @@
-// Input event types: Touch, Key, Scroll, Rotate, Rekey.
+// Input event types: Touch, Key, Scroll, Rotate, Rekey, Clipboard.
 // Variant tags are the bincode declaration index and MUST NOT be renumbered
-// (post-G0 no-renumbering rule): 0..=4 are frozen on the wire.
+// (post-G0 no-renumbering rule): 0..=5 are append-only on the wire.
 
+use crate::error::ProtocolError;
 use serde::{Deserialize, Serialize};
+
+/// Maximum UTF-8 byte length of a clipboard payload (inclusive).
+pub const CLIPBOARD_TEXT_MAX_BYTES: usize = 262_144;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TouchAction {
@@ -57,6 +61,12 @@ pub struct RekeyEvent {
     pub new_epoch: u32,
 }
 
+/// Desktop→device clipboard text (append-only variant 5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardEvent {
+    pub text: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ControlEvent {
     Touch(TouchEvent),
@@ -64,4 +74,167 @@ pub enum ControlEvent {
     Scroll(ScrollEvent),
     Rotate(RotateEvent),
     Rekey(RekeyEvent),
+    Clipboard(ClipboardEvent),
+}
+
+/// Fail-closed clipboard validation: non-empty, UTF-8 byte length <= cap.
+pub fn validate_clipboard_text(text: &str) -> Result<(), ProtocolError> {
+    if text.is_empty() {
+        return Err(ProtocolError::InvalidFrame(
+            "clipboard text must not be empty".into(),
+        ));
+    }
+    if text.len() > CLIPBOARD_TEXT_MAX_BYTES {
+        return Err(ProtocolError::InvalidFrame(format!(
+            "clipboard text exceeds {CLIPBOARD_TEXT_MAX_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
+/// Parse a decrypted ControlEvent bincode payload as variant 5 Clipboard.
+/// Length is checked before any allocation and strict UTF-8 is required.
+pub fn parse_clipboard_event(bytes: &[u8]) -> Result<String, ProtocolError> {
+    if bytes.len() < 12 {
+        return Err(ProtocolError::InvalidFrame(
+            "truncated clipboard event".into(),
+        ));
+    }
+    let variant = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+    if variant != 5 {
+        return Err(ProtocolError::InvalidFrame(format!(
+            "expected clipboard variant 5, got {variant}"
+        )));
+    }
+    let len = u64::from_le_bytes(bytes[4..12].try_into().unwrap());
+    if len == 0 || len > CLIPBOARD_TEXT_MAX_BYTES as u64 {
+        return Err(ProtocolError::InvalidFrame(
+            "clipboard text length out of bounds".into(),
+        ));
+    }
+    let len = len as usize;
+    if bytes.len() != 12 + len {
+        return Err(ProtocolError::InvalidFrame(
+            "clipboard event length mismatch".into(),
+        ));
+    }
+    let text = std::str::from_utf8(&bytes[12..])
+        .map_err(|_| ProtocolError::InvalidFrame("clipboard text is not UTF-8".into()))?;
+    Ok(text.to_string())
+}
+
+/// Allocation-free preflight of a bincode ControlEvent. Returns consumed bytes.
+/// Used before `bincode::deserialize` so hostile length prefixes cannot make
+/// serde allocate an oversized String/Vec first.
+pub(crate) fn preflight_control_event(bytes: &[u8]) -> Result<usize, ProtocolError> {
+    let need = |n: usize, have: usize| -> Result<(), ProtocolError> {
+        if have < n {
+            Err(ProtocolError::InvalidFrame(
+                "truncated control event".into(),
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    need(4, bytes.len())?;
+    let variant = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+    let consumed = match variant {
+        0 => {
+            // Touch: pointer_id i32, action enum, x/y/pressure f32, timestamp u64
+            need(32, bytes.len())?;
+            let action = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+            if action > 3 {
+                return Err(ProtocolError::InvalidFrame("invalid TouchAction".into()));
+            }
+            32
+        }
+        1 => {
+            // Key: keycode u32, action enum, Option<char>, modifiers u32, timestamp u64
+            need(21, bytes.len())?;
+            let action = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+            if action > 1 {
+                return Err(ProtocolError::InvalidFrame("invalid KeyAction".into()));
+            }
+            let has_char = bytes[12];
+            match has_char {
+                0 => {
+                    need(25, bytes.len())?;
+                    25
+                }
+                1 => {
+                    // bincode char = raw UTF-8 (1..=4 bytes), no length prefix.
+                    let lead = bytes[13];
+                    let width = match lead {
+                        0x00..=0x7F => 1,
+                        0xC2..=0xDF => 2,
+                        0xE0..=0xEF => 3,
+                        0xF0..=0xF4 => 4,
+                        _ => {
+                            return Err(ProtocolError::InvalidFrame("invalid char".into()));
+                        }
+                    };
+                    need(25 + width, bytes.len())?;
+                    let raw = &bytes[13..13 + width];
+                    let decoded = std::str::from_utf8(raw)
+                        .map_err(|_| ProtocolError::InvalidFrame("invalid char".into()))?;
+                    if decoded.chars().count() != 1 {
+                        return Err(ProtocolError::InvalidFrame("invalid char".into()));
+                    }
+                    25 + width
+                }
+                _ => {
+                    return Err(ProtocolError::InvalidFrame(
+                        "invalid Option<char> tag".into(),
+                    ))
+                }
+            }
+        }
+        2 => {
+            need(20, bytes.len())?;
+            20
+        }
+        3 => {
+            need(16, bytes.len())?;
+            16
+        }
+        4 => {
+            need(8, bytes.len())?;
+            8
+        }
+        5 => {
+            need(12, bytes.len())?;
+            let len = u64::from_le_bytes(bytes[4..12].try_into().unwrap());
+            if len == 0 || len > CLIPBOARD_TEXT_MAX_BYTES as u64 {
+                return Err(ProtocolError::InvalidFrame(
+                    "clipboard text length out of bounds".into(),
+                ));
+            }
+            let total = 12usize
+                .checked_add(len as usize)
+                .ok_or_else(|| ProtocolError::InvalidFrame("clipboard length overflow".into()))?;
+            need(total, bytes.len())?;
+            std::str::from_utf8(&bytes[12..total])
+                .map_err(|_| ProtocolError::InvalidFrame("clipboard text is not UTF-8".into()))?;
+            total
+        }
+        _ => {
+            return Err(ProtocolError::InvalidFrame(
+                "unknown ControlEvent variant".into(),
+            ))
+        }
+    };
+    Ok(consumed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_variant_is_index_five() {
+        let event = ControlEvent::Clipboard(ClipboardEvent { text: "hi".into() });
+        let bytes = bincode::serialize(&event).unwrap();
+        assert_eq!(&bytes[..4], &5u32.to_le_bytes());
+        assert_eq!(bincode::deserialize::<ControlEvent>(&bytes).unwrap(), event);
+    }
 }
