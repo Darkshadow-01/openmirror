@@ -204,13 +204,13 @@ test.describe("HF 5 — scale state visible", () => {
     const chip = page.locator("[data-scale-chip]");
     const row = page.locator('[data-key="scale"]');
     await expect(chip).toHaveText("Fit");
-    await expect(row).toHaveAttribute("aria-label", /Scale mode: Fit — switch to Native/);
+    await expect(row).toHaveAttribute("aria-label", /Scale Fit — switch to Native/);
 
     await row.click();
     await expect(chip).toHaveText("Native");
     await expect(row).toHaveAttribute(
       "aria-label",
-      /Scale mode: Native — switch to 2×/,
+      /Scale Native — switch to 2×/,
     );
 
     await row.click();
