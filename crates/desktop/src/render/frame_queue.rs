@@ -65,6 +65,13 @@ impl FrameQueue {
         latest
     }
 
+    /// Drop all queued and retained frames and wake waiters with an empty queue.
+    pub fn clear(&self) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        *self.latest.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let _ = self.notify.send(0);
+    }
+
     #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).len()
@@ -133,5 +140,16 @@ mod tests {
         assert_eq!(q.len(), 0);
         // A static screen stops producing frames; screenshot() still needs one.
         assert_eq!(q.peek_latest().expect("latest frame retained").pts, 1);
+    }
+
+    #[test]
+    fn test_clear_drops_queued_and_latest_frames() {
+        let q = FrameQueue::new(4);
+        q.push(dummy_frame(1));
+        assert_eq!(q.pop_latest().unwrap().pts, 1);
+        q.push(dummy_frame(2));
+        q.clear();
+        assert!(q.peek_latest().is_none());
+        assert_eq!(q.len(), 0);
     }
 }
