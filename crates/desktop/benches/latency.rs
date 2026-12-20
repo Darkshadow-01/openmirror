@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use openmirror_desktop::gpu_convert::GpuConvert;
+use openmirror_desktop::surface::{self, ScaleMode, SurfaceCompositor};
 use openmirror_desktop::{DecodedFrame, FrameQueue};
 
 const WIDTH: u32 = 1920;
@@ -148,6 +149,19 @@ fn loadavg() -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
+/// (VmRSS, VmHWM) in kB from /proc/self/status; None off Linux.
+fn process_rss_kb() -> Option<(u64, u64)> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let read = |key: &str| {
+        status
+            .lines()
+            .find(|l| l.starts_with(key))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|v| v.parse::<u64>().ok())
+    };
+    Some((read("VmRSS:")?, read("VmHWM:")?))
+}
+
 fn main() {
     let quick = std::env::args().any(|a| a == "--quick");
     let (n_sync, n_gpu) = if quick { (100, 30) } else { (2000, 200) };
@@ -157,6 +171,10 @@ fn main() {
         if quick { "quick" } else { "full" }
     );
     println!("environment: {}", env_line());
+    let rss_start = process_rss_kb();
+    if let Some((rss, hwm)) = rss_start {
+        println!("process RSS before stages: VmRSS={rss} kB VmHWM={hwm} kB");
+    }
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     // Adapter identity — the gpu_convert number is only interpretable with it
     // (same request options as `GpuConvert::new`).
@@ -202,6 +220,58 @@ fn main() {
                         stage: "gpu_convert_nv12_to_rgba",
                         payload: "1080p NV12 → RGBA8 + readback",
                         stats: stats(&samples),
+                    });
+                }
+            }
+        }
+    }
+
+    // --- native surface composite (offscreen, upload + render + GPU wait) --
+    match rt.block_on(SurfaceCompositor::new()) {
+        Err(e) => println!("surface_composite_nv12 … SKIPPED ({e})"),
+        Ok(mut comp) => {
+            let result = (|| -> Result<Stats, String> {
+                let target = comp.create_target(WIDTH, HEIGHT)?;
+                let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+                let layout = surface::compute_surface_layout(
+                    WIDTH,
+                    HEIGHT,
+                    WIDTH,
+                    HEIGHT,
+                    ScaleMode::Fit,
+                    surface::BEZEL_PX,
+                );
+                let step = |comp: &mut SurfaceCompositor| -> Result<Duration, String> {
+                    let t = Instant::now();
+                    let cmd = comp.composite_into(
+                        &view,
+                        (WIDTH, HEIGHT),
+                        layout,
+                        &nv12,
+                        (WIDTH, HEIGHT),
+                    )?;
+                    comp.submit(cmd);
+                    comp.wait();
+                    Ok(t.elapsed())
+                };
+                for _ in 0..warmup.min(5) {
+                    step(&mut comp)?;
+                }
+                let mut samples = Vec::with_capacity(n_gpu);
+                for _ in 0..n_gpu {
+                    samples.push(step(&mut comp)?.as_secs_f64() * 1000.0);
+                }
+                Ok(stats(&samples))
+            })();
+            match result {
+                Err(e) => println!("surface_composite_nv12 … SKIPPED ({e})"),
+                Ok(s) => {
+                    println!("surface_composite_nv12 … {n_gpu} samples");
+                    rows.push(Row {
+                        stage: "surface_composite_nv12",
+                        payload:
+                            "1080p NV12 upload → GPU composite → GPU wait (offscreen, no present)",
+                        stats: s,
                     });
                 }
             }
@@ -262,5 +332,16 @@ fn main() {
             "| {} | {} | {} | {:.3} | {:.3} | {:.3} | {:.3} |",
             r.stage, r.payload, r.stats.n, r.stats.min, r.stats.p50, r.stats.p95, r.stats.max
         );
+    }
+    println!();
+    if let (Some((rss0, hwm0)), Some((rss1, hwm1))) = (rss_start, process_rss_kb()) {
+        println!(
+            "process RSS after stages: VmRSS={rss1} kB VmHWM={hwm1} kB \
+             (delta VmRSS={} kB, start HWM={hwm0} kB; bench process only — \
+             full Tauri/WebView app RSS is pending display measurement)",
+            rss1 as i64 - rss0 as i64
+        );
+    } else {
+        println!("process RSS: SKIPPED (no /proc/self/status)");
     }
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useCallback, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { invoke } from "../lib/ipc";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -21,6 +21,8 @@ import type { TouchInput } from "@/types/device";
 interface RenderFramePayload {
   width: number;
   height: number;
+  /** Native GPU surface already presented the frame (skip frame:// pull). */
+  native_surface?: boolean;
 }
 
 let touchPointerId = 0;
@@ -273,7 +275,7 @@ export default function SessionView() {
     };
 
     const unlisten = listen<RenderFramePayload>("render:frame", (e) => {
-      const { width, height } = e.payload;
+      const { width, height, native_surface: nativeSurface } = e.payload;
 
       // HF finding 1: the watchdog heartbeat — written before any guard so a
       // frame counts even while the canvas isn't attached yet, and a live
@@ -315,6 +317,12 @@ export default function SessionView() {
         prev.w === width && prev.h === height ? prev : { w: width, h: height },
       );
 
+      // Native GPU surface owns presentation; canvas stays the input/a11y layer.
+      if (nativeSurface) {
+        if (!hasReceivedFrame) setHasReceivedFrame(true);
+        frameSeenRef.current = true;
+        return;
+      }
       void pullFrame();
     });
     return () => {
@@ -369,12 +377,25 @@ export default function SessionView() {
     // they are measured live in sendTouch, so a tap during the D4 150ms size
     // morph carries the canvas's ACTUAL current CSS size (a state snapshot
     // taken at transition start would be stale by up to 1.5×).
+    // Report the frame rect for native surface / Wayland subsurface alignment
+    // (CSS px; Rust converts with scale_factor). Failures are non-fatal.
+    void emit("surface:rect", {
+      x: rect.left,
+      y: rect.top,
+      width: rect.width,
+      height: rect.height,
+    }).catch(() => {});
   }, []);
 
   useEffect(() => {
     syncCanvasSize();
     window.addEventListener("resize", syncCanvasSize);
-    return () => window.removeEventListener("resize", syncCanvasSize);
+    // Capture phase: scrolls inside the device container also move the rect.
+    window.addEventListener("scroll", syncCanvasSize, true);
+    return () => {
+      window.removeEventListener("resize", syncCanvasSize);
+      window.removeEventListener("scroll", syncCanvasSize, true);
+    };
   }, [syncCanvasSize]);
 
   // D4 finding 5: a canceled morph (e.g. reduced-motion toggled mid-transition)

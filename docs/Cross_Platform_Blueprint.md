@@ -48,6 +48,7 @@ Target path:
 
 ### Wayland / Fedora Kinoite Notes
 - Position the native surface via a dedicated subsurface aligned to the viewport frame rect while keeping the floating top dock, menus, and dialogs on the compositor layer above.
+- **Implementation status (#71, 2026-12-20):** NV12→wgpu compositor/present path, Fit/Native/Integer + bezel layout, `surface:rect` reporting, touch-geometry agreement, and Wayland subsurface alignment math are implemented and unit/Playwright-tested. The dedicated `wl_subsurface`/child surface creation + live KDE/Kinoite presentation, hardware decode on real media, and the `<15 ms` / `<120 MB` end-to-end targets remain **pending device/display verification**; the native path is opt-in (`OPENMIRROR_NATIVE_SURFACE=1`) while the default stays on the `frame://` fallback. See `docs/compatibility.md` §Latency for measured vs pending rows.
 - Target **≤ 15 ms P50 USB latency** and **≤ 120 MB active RAM** at 1080p60.
 - Package as a Flatpak (`packaging/linux/flatpak/dev.openmirror.desktop.yml`) with seat-scoped udev rules (`packaging/linux/udev/51-openmirror-android.rules`) so users never need to layer packages onto Kinoite's immutable `rpm-ostree` base image.
 
