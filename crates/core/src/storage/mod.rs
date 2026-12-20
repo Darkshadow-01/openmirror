@@ -100,6 +100,85 @@ mod tests {
     }
 
     #[test]
+    fn get_app_settings_fail_safe_is_per_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(dir.path().join("settings.db")).unwrap();
+
+        // One corrupt setting must only reset that key, not valid siblings.
+        db.set_setting(settings::SETTING_THEME, "\"dark\"").unwrap();
+        db.set_setting(settings::SETTING_AUTO_CONNECT_USB, "not-json")
+            .unwrap();
+        db.set_setting(settings::SETTING_DEFAULT_SCALE_MODE, "\"native\"")
+            .unwrap();
+        let settings = db.get_app_settings().unwrap();
+        assert_eq!(settings.theme_preference, "dark");
+        assert!(settings.auto_connect_usb);
+        assert_eq!(settings.default_scale_mode, "native");
+
+        db.set_setting(settings::SETTING_THEME, "false").unwrap();
+        db.set_setting(settings::SETTING_AUTO_CONNECT_USB, "false")
+            .unwrap();
+        db.set_setting(settings::SETTING_DEFAULT_SCALE_MODE, "\"huge\"")
+            .unwrap();
+        let settings = db.get_app_settings().unwrap();
+        assert_eq!(settings.theme_preference, "system");
+        assert!(!settings.auto_connect_usb);
+        assert_eq!(settings.default_scale_mode, "fit");
+    }
+
+    #[test]
+    fn validate_setting_value_covers_entire_allowlist() {
+        assert_eq!(
+            settings::ALLOWED_SETTING_KEYS,
+            &[
+                settings::SETTING_THEME,
+                settings::SETTING_AUTO_CONNECT_USB,
+                settings::SETTING_DEFAULT_SCALE_MODE,
+            ]
+        );
+        for value in ["\"system\"", "\"light\"", "\"dark\""] {
+            assert_eq!(
+                settings::validate_setting_value(settings::SETTING_THEME, value).unwrap(),
+                value
+            );
+        }
+        for value in ["\"fit\"", "\"native\"", "\"integer\""] {
+            assert_eq!(
+                settings::validate_setting_value(settings::SETTING_DEFAULT_SCALE_MODE, value)
+                    .unwrap(),
+                value
+            );
+        }
+        for value in ["true", "false"] {
+            assert_eq!(
+                settings::validate_setting_value(settings::SETTING_AUTO_CONNECT_USB, value)
+                    .unwrap(),
+                value
+            );
+        }
+
+        let invalid = [
+            (settings::SETTING_THEME, "\"Dark\""),
+            (settings::SETTING_THEME, "\"dark\" extra"),
+            (settings::SETTING_THEME, "null"),
+            (settings::SETTING_THEME, "123"),
+            (settings::SETTING_AUTO_CONNECT_USB, "1"),
+            (settings::SETTING_AUTO_CONNECT_USB, "\"true\""),
+            (settings::SETTING_AUTO_CONNECT_USB, "not-json"),
+            (settings::SETTING_DEFAULT_SCALE_MODE, "\"auto\""),
+            (settings::SETTING_DEFAULT_SCALE_MODE, "\"fit\" extra"),
+            (settings::SETTING_DEFAULT_SCALE_MODE, "[]"),
+            ("arbitrary_key", "true"),
+        ];
+        for (key, value) in invalid {
+            assert!(
+                settings::validate_setting_value(key, value).is_err(),
+                "{key}={value} must be rejected"
+            );
+        }
+    }
+
+    #[test]
     fn validate_setting_value_enforces_allowlist_and_schema() {
         assert_eq!(
             settings::validate_setting_value(settings::SETTING_THEME, "\"light\"").unwrap(),
@@ -110,10 +189,11 @@ mod tests {
             settings::validate_setting_value(settings::SETTING_AUTO_CONNECT_USB, "true").is_ok()
         );
         assert!(settings::validate_setting_value(settings::SETTING_AUTO_CONNECT_USB, "1").is_err());
-        assert!(
-            settings::validate_setting_value(settings::SETTING_DEFAULT_SCALE_MODE, "\"integer\"")
-                .is_ok()
-        );
+        assert!(settings::validate_setting_value(
+            settings::SETTING_DEFAULT_SCALE_MODE,
+            "\"integer\""
+        )
+        .is_ok());
         assert!(settings::validate_setting_value("unknown_key", "true").is_err());
     }
 }
