@@ -4,7 +4,8 @@
 //     point — the causal "blocks input" proof, with frameSize live where the
 //     short-circuit would otherwise make a zero-touch assert vacuous
 //   - toolbar stays viewport-level (never inside the frame)
-//   - per-theme mirror backdrop token (plan §10 Q3): light #fff, dark #0f172a
+//   - per-theme mirror backdrop token (plan §10 Q3 / redesign tokens): light
+//     alabaster, dark obsidian
 //   - radius scales with the frame, clamped (plan §10 Q1)
 //   - pre-first-frame placeholder: no geometry jump on frame 1, and the
 //     last-known aspect is restored across remounts (plan §10 Q4)
@@ -87,7 +88,7 @@ function frameRect(page: Page): Promise<{ left: number; top: number; w: number; 
 
 test.describe("Mirror View — overlays anchored to the device frame (D6)", () => {
   test("SAS overlay: in-frame, covers it, blocks input until trust (causal)", async ({ page }) => {
-    const pageErrors = await openMirrorSession(page, "fit", { requireSas: true });
+    const pageErrors = await openMirrorSession(page, "fit");
     await waitForSessionPage(page);
     await page.evaluate(() =>
       window.__TAURI_MOCK__.emit("session:fingerprint", "ABCD EFGH IJKL MNOP"),
@@ -133,7 +134,7 @@ test.describe("Mirror View — overlays anchored to the device frame (D6)", () =
   });
 
   test("SAS overlay's Security Panel CTA renders a visible (brand) verify button", async ({ page }) => {
-    const pageErrors = await openMirrorSession(page, "fit", { requireSas: true });
+    const pageErrors = await openMirrorSession(page, "fit");
     await waitForSessionPage(page);
     await page.evaluate(() =>
       window.__TAURI_MOCK__.emit("session:fingerprint", "ABCD EFGH IJKL MNOP"),
@@ -209,31 +210,31 @@ test.describe("Mirror View — overlays anchored to the device frame (D6)", () =
 });
 
 test.describe("Mirror View — theme tokens (D6, plan §10 Q3)", () => {
-  test("light theme: white mirror backdrop, radius = clamped 0.1 × short edge", async ({ page }) => {
+  test("light theme: alabaster mirror backdrop, radius = clamped 0.115 × short edge", async ({ page }) => {
     const pageErrors = await openMirrorSession(page, "fit", { theme: "light" });
     await waitForSessionPage(page);
 
-    expect(await getViewportBackground(page)).toBe("rgb(255, 255, 255)");
+    expect(await getViewportBackground(page)).toBe("rgb(234, 227, 216)");
 
     const radius = await page.evaluate(() =>
       parseFloat(getComputedStyle(document.querySelector(".device-frame")!).borderRadius),
     );
-    expect(radius).toBeGreaterThanOrEqual(24);
-    expect(radius).toBeLessThanOrEqual(48);
+    expect(radius).toBeGreaterThanOrEqual(26);
+    expect(radius).toBeLessThanOrEqual(50);
     // Q1 decided "scales with the rendered short edge, clamped" — pin the
-    // formula itself (a FIXED value in 24–48 would satisfy the two bounds).
+    // formula itself (a FIXED value in 26–50 would satisfy the two bounds).
     const m = await getFrameMetrics(page);
-    const expected = Math.min(48, Math.max(24, 0.1 * Math.min(m.frameW, m.frameH)));
+    const expected = Math.min(50, Math.max(26, 0.115 * Math.min(m.frameW, m.frameH)));
     expect(Math.abs(radius - expected)).toBeLessThanOrEqual(0.5);
 
     expect(pageErrors).toEqual([]);
   });
 
-  test("dark theme: #0f172a mirror backdrop (app bg token untouched)", async ({ page }) => {
+  test("dark theme: obsidian mirror backdrop (app bg token untouched)", async ({ page }) => {
     const pageErrors = await openMirrorSession(page, "fit", { theme: "dark" });
     await waitForSessionPage(page);
 
-    expect(await getViewportBackground(page)).toBe("rgb(15, 23, 42)");
+    expect(await getViewportBackground(page)).toBe("rgb(18, 16, 15)");
     const isDark = await page.evaluate(() =>
       document.documentElement.classList.contains("dark"),
     );
@@ -369,7 +370,6 @@ test.describe("Mirror View — fit-edge seam (D6, plan §10 Q5)", () => {
 
 function getViewportBackground(page: Page): Promise<string> {
   return page.evaluate(() =>
-    getComputedStyle(document.querySelector(".device-frame")!.parentElement!)
-      .backgroundColor,
+    getComputedStyle(document.querySelector(".mirror-stage")!).backgroundColor,
   );
 }

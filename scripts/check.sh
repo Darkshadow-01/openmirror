@@ -35,7 +35,7 @@ run_ffmpeg() {
 }
 
 run_frontend() {
-  (cd crates/desktop && npm run build && npx playwright test)
+  (cd crates/desktop && npm ci && npm run build && npx playwright test)
 }
 
 run_android() {

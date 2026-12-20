@@ -7,18 +7,17 @@
 //     routes events through invoke("plugin:event|listen", {event, handler}),
 //     so the test fake-emits render:frame through the exact registered handlers.
 //
-// Also seeds localStorage["openmirror-settings"] (zustand persist shape) before
-// the app boots — only when absent, so a later load keeps a mode the test cycled.
+// Settings live in the mock's in-memory SQLite-like backend
+// (`get_app_settings` / `set_app_setting` read/write `settingsState`, exposed
+// on `window.__TAURI_MOCK__`) — no localStorage seed. The mock mirrors
+// settingsState into sessionStorage so a test's reload sees persisted values.
 
 import type { Page } from "@playwright/test";
 
 export type ScaleMode = "fit" | "native" | "integer";
 
-/** D6 additive seed options — omitted by every existing call site, so those
- * seeds (requireSasVerification:false + defaultScaleMode) are unchanged. */
 export interface MockSeed {
   theme?: "light" | "dark" | "system";
-  requireSas?: boolean;
   /** Reject start_raw_session so connStatus sticks in its retry loop. */
   failConnect?: boolean;
   /** Never resolve start_raw_session from this 1-based call index onward —
@@ -60,6 +59,7 @@ export interface TauriMockApi {
   keys: any[];
   scrolls: any[];
   listeners: Record<string, { id: number; handler: number }[]>;
+  settingsState: Record<string, string>;
   emit(event: string, payload: unknown): void;
   feedFrame(width: number, height: number): void;
   /** start_raw_session invocations so far (holdConnectFrom pins a call). */
@@ -156,11 +156,36 @@ export async function installTauriMock(
     }) as typeof window.fetch;
 
     const failPortForward = s.failPortForward ?? false;
+    // Simulates the SQLite settings table surviving an app reload.
+    const SETTINGS_KEY = "openmirror_mock_settings";
+    let persisted: Record<string, string> | null = null;
+    try {
+      persisted = JSON.parse(sessionStorage.getItem(SETTINGS_KEY) ?? "null");
+    } catch {
+      persisted = null;
+    }
     const settingsState: Record<string, string> = {
       theme_preference: JSON.stringify(s.theme ?? "system"),
       auto_connect_usb: JSON.stringify(s.autoConnectUsb ?? true),
       default_scale_mode: JSON.stringify(mode),
+      ...(persisted ?? {}),
     };
+    mock.settingsState = settingsState;
+    const persistSettings = () => {
+      try {
+        sessionStorage.setItem(SETTINGS_KEY, JSON.stringify(settingsState));
+      } catch {
+        // Ignore storage failures in the mock.
+      }
+    };
+
+    // Settings hydrate from get_app_settings asynchronously; hold the first
+    // discovery result until then so the store sees seeded values (e.g.
+    // autoConnectUsb: false) before the poll decides whether to auto-connect.
+    let markSettingsReady: () => void = () => {};
+    const settingsReady = new Promise<void>((resolve) => {
+      markSettingsReady = resolve;
+    });
 
     (window as any).__TAURI_INTERNALS__ = {
       // getCurrentWindow() reads `metadata.currentWindow.label` before its
@@ -175,9 +200,17 @@ export async function installTauriMock(
               : Promise.resolve({});
           case "list_devices":
             // noDevices seeds the surface empty state.
-            return Promise.resolve(
-              s.noDevices ? [] : [{ serial: "MOCKUSB1", state: "device" }],
-            );
+            return settingsReady
+              .then(() => {
+                // Let React flush the hydrate() state update (microtasks only:
+                // page.clock pauses timers in render-storm tests).
+                let flush = Promise.resolve();
+                for (let i = 0; i < 20; i++) flush = flush.then(() => {});
+                return flush;
+              })
+              .then(() =>
+                s.noDevices ? [] : [{ serial: "MOCKUSB1", state: "device" }],
+              );
           case "get_capabilities":
             return Promise.resolve({
               lan: false,
@@ -189,6 +222,7 @@ export async function installTauriMock(
               rotate: false,
             });
           case "get_app_settings":
+            markSettingsReady();
             return Promise.resolve({
               theme_preference: JSON.parse(settingsState.theme_preference),
               auto_connect_usb: JSON.parse(settingsState.auto_connect_usb),
@@ -197,6 +231,7 @@ export async function installTauriMock(
           case "set_app_setting":
             if (args.key in settingsState) {
               settingsState[args.key] = String(args.value);
+              persistSettings();
               return Promise.resolve(null);
             }
             return Promise.reject(new Error(`mock: unknown setting ${args.key}`));
@@ -408,6 +443,17 @@ export async function readScrolls(page: Page): Promise<any[]> {
   return page.evaluate(() => window.__TAURI_MOCK__.scrolls.slice());
 }
 
-export async function readPersistedSettings(page: Page): Promise<any> {
-  return page.evaluate(() => JSON.parse(localStorage.getItem("openmirror-settings") ?? "{}"));
+export async function readPersistedSettings(page: Page): Promise<{
+  theme: string;
+  autoConnectUsb: boolean;
+  defaultScaleMode: ScaleMode;
+}> {
+  return page.evaluate(() => {
+    const raw = window.__TAURI_MOCK__.settingsState;
+    return {
+      theme: JSON.parse(raw.theme_preference),
+      autoConnectUsb: JSON.parse(raw.auto_connect_usb),
+      defaultScaleMode: JSON.parse(raw.default_scale_mode),
+    };
+  });
 }

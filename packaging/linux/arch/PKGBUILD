@@ -22,8 +22,7 @@ sha256sums=()
 
 build() {
   cd "${startdir}/../../.."
-  npm ci
-  npm run build --workspace=crates/desktop
+  (cd crates/desktop && npm ci && npm run build)
   cargo build --release --locked -p openmirror-desktop --features "gpu,ffmpeg"
 }
 
