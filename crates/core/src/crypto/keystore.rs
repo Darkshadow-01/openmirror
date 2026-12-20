@@ -81,4 +81,18 @@ mod tests {
 
         assert_eq!(first.public(), second.public());
     }
+
+    #[test]
+    #[ignore = "requires a running Secret Service; run in CI with gnome-keyring"]
+    fn keyring_native_round_trips_identity() {
+        let entry = keyring::Entry::new("openmirror-test", "native-round-trip").expect("entry");
+        let store = IdentityStore { entry };
+
+        let _ = store.entry.delete_credential();
+        let first = store.load_or_generate().expect("first load");
+        let second = store.load_or_generate().expect("second load");
+        let _ = store.entry.delete_credential();
+
+        assert_eq!(first.public(), second.public());
+    }
 }

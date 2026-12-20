@@ -41,35 +41,26 @@ Follow, in order:
 
 ## Skills
 
-Installed globally in `~/.config/opencode/skills/<name>/SKILL.md` (48 skills from
-`trailhq/Trail-Code`, `addyosmani/agent-skills`, `DietrichGebert/ponytail`,
-`multica-ai/andrej-karpathy-skills`, `nextlevelbuilder/ui-ux-pro-max-skill`,
-`tt-a1i/archify`, `pbakaus/impeccable`, `Leonxlnx/taste-skill` and
-`cathrynlavery/diagram-design`; shared across all projects). Load them with the `skill` tool.
+Skills are installed globally (including `~/.agents/skills/` and
+`~/.config/opencode/skills/`). Load one with the `skill` tool; the tool's
+description lists the currently installed names. If a task matches a skill,
+follow its workflow.
 
-- If a task matches a skill, load it with the `skill` tool before acting, and
-  follow its workflow exactly — no partial application.
-- Match intent to skill automatically:
-  - New feature / significant change → `spec-driven-development` →
-    `planning-and-task-breakdown` → `incremental-implementation` +
-    `test-driven-development`
-  - Unclear or underspecified ask → `interview-me`, then re-map
-  - Bug / failure / unexpected behavior → `debugging-and-error-recovery`
-  - Security-sensitive work (crypto, transports, key handling, sessions) →
-    `security-and-hardening` — non-negotiable before merging
-  - Review before merge → `code-review-and-quality`
-  - Refactor / readability → `code-simplification`, guided by `karpathy-guidelines`
-  - Smallest correct implementation → `ponytail`
-  - Architecture / interface design → `api-and-interface-design` +
-    `documentation-and-adrs`
-  - Performance → `performance-optimization`
-  - Production readiness / launch → `shipping-and-launch`
-  - Architecture / docs diagrams → `archify` (explorable HTML from the docs
-    specs) or `diagram-design` (40+ diagram types, Mermaid/.drawio import)
-  - UI work on platform screens → `frontend-ui-engineering` + `ui-ux-pro-max`;
-    polish/critique via `impeccable`; anti-slop web UI via `design-taste-frontend`
-  - Complexity audit / removal → `simplify-codebase`; weak-test audit → `test-value`
-- Do not log secrets or session keys.
+- New feature / significant change → `grill-with-docs` → `to-spec` → `to-tickets` → `implement-spec` (or `implement`); drive code with `tdd`
+- Unclear or underspecified ask → `grill-with-docs` (in a repo) or `grill-me` / `grilling`
+- Bug / failure / unexpected behavior → `diagnosing-bugs`
+- Security-sensitive work (crypto, transports, key handling, sessions) → apply the Security rules above; run `code-review` before merging
+- Review before merge → `code-review` (Standards + Spec) or `ponytail-review`
+- Refactor / readability → `ponytail`, guided by `karpathy-guidelines`
+- Architecture / interface design → `codebase-design`; domain language → `domain-modeling`
+- Complexity audit / removal → `improve-codebase-architecture`; prototype → `prototype`
+- Codebase questions / architecture trace → `graphify`
+- Docs → `perfect-docs`; writing agent-facing docs → `writing-for-agents`
+- PR body → `pr`; retrospective → `retro`
+- Memory → `memory-discipline`; save/recall/recap/forget via `remember`, `recall`, `recap`, `lesson`, `forget`
+- Git safety hooks / pre-commit setup → `git-guardrails-claude-code`, `setup-pre-commit`
+
+Do not log secrets or session keys.
 
 ## OpenCode usage
 - Use plan mode for planning and decomposition.

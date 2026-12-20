@@ -1,6 +1,6 @@
 # TRD — OpenMirror
 
-> **Current scope:** iOS, WiFi/QUIC, companion APK, audio, clipboard, and CLI are deferred and not present in the current tree; see [docs/README.md](README.md) for the implemented Android-over-USB core.
+> **Current scope:** see [docs/README.md](README.md) for what is implemented; the rest of this document is planned/deferred.
 
 Technical Requirements Document for OpenMirror, an open-source end-to-end encrypted screen mirroring tool (Rust workspace, Tauri desktop app, Android Kotlin server, iOS Swift companion).
 

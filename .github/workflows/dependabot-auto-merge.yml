@@ -1,0 +1,58 @@
+name: Dependabot auto-merge
+
+# This repo has no branch protection / auto-merge available on the current
+# GitHub plan, so arm auto-merge by waiting for the CI check runs ourselves
+# and then squashing. Only minor and patch updates are merged automatically;
+# major bumps stay open for review.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: dependabot-auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  auto-merge:
+    name: Dependabot auto-merge
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Fetch Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@v3
+
+      - name: Merge passing minor/patch updates
+        if: >-
+          steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
+          steps.metadata.outputs.update-type == 'version-update:semver-patch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 80); do
+            runs=$(gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" \
+              --jq '[.check_runs[]
+                     | select(.app.slug == "github-actions")
+                     | select(.name | startswith("Dependabot auto-merge") | not)
+                     | {status, conclusion, name}]')
+            if echo "$runs" | jq -e 'length > 0 and all(.[]; .status == "completed" and (.conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral"))' >/dev/null; then
+              gh pr merge "$PR_URL" --squash --delete-branch
+              exit 0
+            fi
+            if echo "$runs" | jq -e 'any(.[]; .status == "completed" and (.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out" or .conclusion == "action_required"))' >/dev/null; then
+              echo "A CI check failed; leaving the PR open." >&2
+              exit 1
+            fi
+            sleep 30
+          done
+          echo "Timed out waiting for CI checks." >&2
+          exit 1
