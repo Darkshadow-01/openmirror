@@ -49,6 +49,7 @@
 
 - **DPR (Chromium/Linux verified):** 100 / 125 / 150 / 200% — canvas backing matches CSS×DPR exactly, no canvas↔bezel seams; touch payloads are CSS-based (DPR-independent).
 - **Rounded-corner hit-testing:** the frame's `border-radius` clips pointer events at the outermost corner pixels (they are not device screen) — taps land ~16px inset from a corner; exact-corner math is covered by Rust unit tests (`test_map_touch_corners_and_center`).
+- **Native wgpu surface (Phase 4 #71, opt-in):** `OPENMIRROR_NATIVE_SURFACE=1` selects the native NV12 wgpu compositor/present path; layout (Fit/Native/Integer + bezel), `SurfaceRect` validation, and Wayland/KDE subsurface alignment math (`align_subsurface`, DPR scaling, clamping) are unit-tested headless. The actual dedicated Wayland `wl_subsurface`/child surface, presentation on KDE/Kinoite, and hardware decode are **pending device/display verification** — until then the default stays on the proven `frame://` Canvas2D fallback, and the opt-in target is the shared Tauri toplevel (it will paint over the WebView).
 - **Not yet verified:** macOS/Windows display paths (CI builds and unit-tests all 3 OSes via `.github/workflows/build.yml`, but no GUI/display automation runs off Linux) and physical-device input (`getevent`) — manual evidence gaps.
 
 ## Latency (M10 stage measurements)
@@ -109,6 +110,7 @@ Synthetic payloads: P-frame 32 KiB (~8 Mbps @ 30 fps average), keyframe 256 KiB 
 | gpu_convert_nv12_to_rgba | 1080p NV12 → RGBA8 + readback | 200 | 14.549 | 15.763 | 18.028 | 23.596 |
 | rgba_base64_encode | 1080p RGBA 8.3 MB → 11.1 MB | 2000 | 5.629 | 6.498 | 8.068 | 10.665 |
 | frame_queue_push_pop | 1080p frame handle (no pixel copy) | 2000 | 0.000 | 0.000 | 0.000 | 0.000 |
+| surface_composite_nv12 (#71) | 1080p NV12 upload → GPU composite → GPU wait (offscreen, no present) | 200 | 1.962 | 2.617 | 5.086 | 12.793 |
 
 - `gpu_convert` measures the production call (`render/mod.rs` → `GpuConvert::convert`): a synchronous CPU→GPU→CPU round trip (NV12 upload → compute → `map_async` readback) — the readback the current pipeline pays before base64/Tauri emit. **AC full runs: P50 15.5–15.8 ms; battery and loaded-AC re-run numbers: see the Power/load context section above — power state and host load are the dominant variable on this laptop-class host, and every run is over the 3 ms "GPU upload + render" budget on this box.** Compute vs. readback was not decomposed, but this is the top optimization candidate, not a regression.
 - `rgba_base64_encode` is the exact per-frame expression in `Renderer::render_frame`. AC full runs: P50 6.5 / 6.6 / 8.6 ms (three runs, run-to-run CPU variance; two of three ≈ 6.5); battery and loaded-AC re-run numbers: see the Power/load context section above.
@@ -126,6 +128,23 @@ Synthetic payloads: P-frame 32 KiB (~8 Mbps @ 30 fps average), keyframe 256 KiB 
 | Total P50 | USB ≤ 15 ms | **pending device smoke run** — not claimed |
 
 **Host-leg arithmetic (finding, not regression):** the two measured desktop host legs alone already exceed the USB total target before any device leg is counted — `gpu_convert` P50 15.763 ms + `rgba_base64_encode` P50 6.498 ms ≈ **22.3 ms vs the ≤ 15 ms USB Total P50**, with capture → encode → transport → decrypt still **pending device** on top. And `rgba_base64_encode` maps to **no row** in the budget above: it sits outside every named stage — an unbudgeted legacy emit path, the frame-pipeline base64 debt `Mirror_View_Plan` already tracks ("known debt — tracked, out of scope here") — not work the 15 ms budget ever covered.
+
+### Native GPU surface (#71) — measured host stages vs pending device
+
+`crates/desktop/benches/latency.rs` now also times the Phase 4 native path stage: NV12 plane upload → wgpu surface compositor (bezel/scale) → GPU wait, **offscreen, no present**, against the `GPU upload + render` 3 ms budget. It replaces the legacy `gpu_convert` + `rgba_base64_encode` host legs when the native surface is active — no RGBA readback, no base64, no WebView canvas pull.
+
+Bench output for the added stage on this host (full mode, 200 samples, 2026-12-20): NV12 upload → GPU composite → GPU wait P50 **2.617 ms** (min 1.962, P95 5.086, max 12.793). The same run's legacy fallback stages were `gpu_convert_nv12_to_rgba` P50 8.361 ms and `rgba_base64_encode` P50 11.985 ms (`loadavg 25.55`, other build jobs active), so the native path removes both from the host leg when active. Present/display latency is **not** in this number (offscreen target only).
+
+| Target | Goal | Measurement status on this host |
+|---|---|---|
+| Native surface composite stage | ≤ 3 ms (GPU upload + render) | **measured (offscreen)**: P50 2.617 ms on NVIDIA GeForce GTX 1650 (Vulkan); present/display latency **pending display** |
+| End-to-end P50 — USB | ≤ 15 ms | **pending device** — capture/encode/USB transport/decrypt/HW decode not measured |
+| End-to-end P50 — LAN | ≤ 55 ms | **pending device** — QUIC/WiFi hardware run not measured |
+| Active RAM @1080p60 | ≤ 120 MB | **partial / not yet demonstrated**: bench process VmRSS 47,700 kB (≈ 46.6 MiB) after full stages, VmHWM 394,232 kB peak (a `--quick` run read 122,280 kB VmRSS); harness only — full Tauri/WebView app RSS is **pending display** |
+| Hardware decode (VAAPI / D3D11VA / VideoToolbox) | replaces software decode | **compiled, runtime pending device** — `cargo check -p openmirror-desktop --features ffmpeg --lib --tests` passes on this host against the Flatpak SDK 26.08 FFmpeg 8 headers (system headers/libclang absent); `cargo test --features ffmpeg` linking and real device decode remain pending a dev host/device |
+| Wayland subsurface alignment (KDE/Kinoite) | dedicated aligned subsurface | **geometry measured/tested headless**; live `wl_subsurface` creation/presentation **pending display** (native path is opt-in via `OPENMIRROR_NATIVE_SURFACE=1`; default `frame://` fallback stays) |
+
+**Bench environment / load note:** Fedora Linux host, x86_64, AMD Ryzen 5 3550H (8 cores), NVIDIA GeForce GTX 1650 (discrete, Vulkan), `power: AC | loadavg: 25.55 21.08 19.46` (full mode n=200 GPU / 2000 CPU). The process reported VmRSS 47,700 kB (46.6 MiB) after the full run with VmHWM 394,232 kB (~385 MiB transient peak); an earlier `--quick` run reported VmRSS 122,280 kB, so harness RSS varies with mode/allocator state and the ≤120 MB app target is not claimed from it.. The bench process RSS includes the wgpu adapter/device initialization and measured harness allocations (and VmHWM includes transient peak allocations); it is not a full-app RSS claim.
 
 ## OBS / Streaming Capture (U4)
 

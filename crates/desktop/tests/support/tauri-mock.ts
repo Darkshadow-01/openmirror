@@ -62,6 +62,10 @@ export interface TauriMockApi {
   settingsState: Record<string, string>;
   emit(event: string, payload: unknown): void;
   feedFrame(width: number, height: number): void;
+  /** Phase 4 (#71): frame already presented by the native wgpu surface. */
+  feedNativeFrame(width: number, height: number): void;
+  /** Number of `frame://` fetches the WebView issued. */
+  frameFetches: number;
   /** start_raw_session invocations so far (holdConnectFrom pins a call). */
   startCalls: number;
 }
@@ -104,6 +108,7 @@ export async function installTauriMock(
       keys: [],
       scrolls: [],
       listeners: {},
+      frameFetches: 0,
       startCalls: 0,
       callbacks: {},
       nextId: 1,
@@ -128,6 +133,11 @@ export async function installTauriMock(
         mock.frameSlot = { width, height, bytes };
         mock.emit("render:frame", { width, height });
       },
+      feedNativeFrame(width: number, height: number) {
+        // Native wgpu surface presented it — no frame:// slot, no pull.
+        mock.frameSlot = undefined;
+        mock.emit("render:frame", { width, height, native_surface: true });
+      },
     };
     window.__TAURI_MOCK__ = mock;
 
@@ -140,6 +150,7 @@ export async function installTauriMock(
     window.fetch = ((input: any, init?: any) => {
       const url = typeof input === "string" ? input : String(input?.url ?? "");
       if (!url.startsWith("frame://")) return realFetch(input, init);
+      mock.frameFetches++;
       const slot = mock.frameSlot;
       if (!slot) return Promise.resolve(new Response(null, { status: 204 }));
       mock.frameSlot = undefined; // take() — slot cleared, next GET = 204
@@ -325,6 +336,20 @@ export async function waitForSessionPage(page: Page): Promise<void> {
 export async function feedFrame(page: Page, w: number, h: number): Promise<void> {
   await page.evaluate(
     ([width, height]) => window.__TAURI_MOCK__.feedFrame(width as number, height as number),
+    [w, h],
+  );
+  const ratio = String(w / h);
+  await page.waitForFunction((r: string) => {
+    const f = document.querySelector(".device-frame") as HTMLElement | null;
+    return !!f && f.style.getPropertyValue("--frame-ratio") === r;
+  }, ratio);
+}
+
+/** Feed a frame the native wgpu surface already presented (no frame:// fetch). */
+export async function feedNativeFrame(page: Page, w: number, h: number): Promise<void> {
+  await page.evaluate(
+    ([width, height]) =>
+      window.__TAURI_MOCK__.feedNativeFrame(width as number, height as number),
     [w, h],
   );
   const ratio = String(w / h);
