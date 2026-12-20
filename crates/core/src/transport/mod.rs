@@ -2,6 +2,7 @@ pub mod adb;
 pub mod common;
 pub mod encrypted_stream;
 pub mod key_state;
+pub mod quic;
 
 use crate::error::TransportError;
 use crate::protocol::control::ControlEvent;
@@ -16,7 +17,7 @@ pub struct BitrateHint {
     pub max_bitrate_bps: u32,
 }
 
-/// Transport abstraction for USB connections.
+/// Transport abstraction shared by USB (encrypted stream) and LAN (QUIC).
 // `async_trait`'s expansion adds a message-less `#[must_use]` to each async
 // method (they return `Pin<Box<dyn Future>>`, itself `#[must_use]`), which
 // clippy 1.99's `double_must_use` denies. The macro owns the attribute, so

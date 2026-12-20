@@ -31,6 +31,12 @@ pub const FRAME_TYPE_FILE_HASH: u32 = 0x0C;
 pub const FRAME_TYPE_CAPABILITY_NEGOTIATION: u32 = 0x0D;
 pub const FRAME_TYPE_HEARTBEAT: u32 = 0x0E;
 pub const FRAME_TYPE_ABR_FEEDBACK: u32 = 0x0F;
+pub const FRAME_TYPE_HANDOFF_ACK: u32 = 0x10;
+
+// Handoff acknowledgement (`[1B version=1][1B transport][1B accepted]
+// [8B LE session_id]`, 11 bytes) carried plaintext on stream 0.
+pub const HANDOFF_ACK_VERSION: u8 = 1;
+pub const HANDOFF_ACK_BYTES: usize = 11;
 
 // Audio (Opus 48 kHz, 20 ms frames).
 pub const AUDIO_OPUS_SAMPLE_RATE_HZ: u32 = 48_000;
@@ -635,5 +641,135 @@ impl AbrFeedback {
         r.finish()?;
         feedback.validate()?;
         Ok(feedback)
+    }
+}
+
+/// Handoff transport selector byte (`0 = USB`, `1 = LAN`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandoffTransport {
+    Usb,
+    Lan,
+}
+
+impl HandoffTransport {
+    pub fn code(self) -> u8 {
+        match self {
+            Self::Usb => 0,
+            Self::Lan => 1,
+        }
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Usb),
+            1 => Some(Self::Lan),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoffAck {
+    pub session_id: u64,
+    pub transport: HandoffTransport,
+    pub accepted: bool,
+}
+
+impl HandoffAck {
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        // Android stores the session id as a non-negative signed long.
+        if self.session_id > i64::MAX as u64 {
+            return Err(invalid("handoff session id out of bounds"));
+        }
+        Ok(())
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
+        self.validate()?;
+        let mut out = Vec::with_capacity(HANDOFF_ACK_BYTES);
+        out.push(HANDOFF_ACK_VERSION);
+        out.push(self.transport.code());
+        out.push(u8::from(self.accepted));
+        out.extend_from_slice(&self.session_id.to_le_bytes());
+        Ok(out)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        if bytes.len() != HANDOFF_ACK_BYTES {
+            return Err(invalid("handoff ack length mismatch"));
+        }
+        let mut r = WireReader::new(bytes);
+        if r.u8()? != HANDOFF_ACK_VERSION {
+            return Err(invalid("unsupported handoff ack version"));
+        }
+        let transport = HandoffTransport::from_code(r.u8()?)
+            .ok_or_else(|| invalid("invalid handoff transport"))?;
+        let accepted = r.bool()?;
+        let session_id = r.u64()?;
+        r.finish()?;
+        let ack = Self {
+            session_id,
+            transport,
+            accepted,
+        };
+        ack.validate()?;
+        Ok(ack)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handoff_ack_matches_android_11_byte_layout() {
+        let ack = HandoffAck {
+            session_id: 0x0102_0304_0506_0708,
+            transport: HandoffTransport::Lan,
+            accepted: true,
+        };
+        let bytes = ack.encode().unwrap();
+        assert_eq!(bytes.len(), 11);
+        assert_eq!(bytes[..3], [1, 1, 1]);
+        assert_eq!(bytes[3..], 0x0102_0304_0506_0708u64.to_le_bytes());
+        assert_eq!(HandoffAck::decode(&bytes).unwrap(), ack);
+
+        let usb = HandoffAck {
+            session_id: 7,
+            transport: HandoffTransport::Usb,
+            accepted: false,
+        };
+        assert_eq!(usb.encode().unwrap()[..3], [1, 0, 0]);
+    }
+
+    #[test]
+    fn handoff_ack_rejects_malformed_values() {
+        assert!(HandoffAck::decode(&[0u8; 10]).is_err());
+        let mut bad_version = HandoffAck {
+            session_id: 1,
+            transport: HandoffTransport::Lan,
+            accepted: true,
+        }
+        .encode()
+        .unwrap();
+        bad_version[0] = 2;
+        assert!(HandoffAck::decode(&bad_version).is_err());
+
+        let mut bad_transport = HandoffAck {
+            session_id: 1,
+            transport: HandoffTransport::Lan,
+            accepted: true,
+        }
+        .encode()
+        .unwrap();
+        bad_transport[1] = 2;
+        assert!(HandoffAck::decode(&bad_transport).is_err());
+
+        let negative = HandoffAck {
+            session_id: u64::MAX,
+            transport: HandoffTransport::Lan,
+            accepted: true,
+        };
+        assert!(negative.encode().is_err());
     }
 }
