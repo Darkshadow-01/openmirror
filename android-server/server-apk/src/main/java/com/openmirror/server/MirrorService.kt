@@ -7,6 +7,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -14,6 +16,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import java.io.File
 
 /**
  * Foreground service that owns the capture → encode → stream pipeline.
@@ -24,6 +27,10 @@ class MirrorService : Service() {
     private var encoder: H264Encoder? = null
     private var capture: ScreenCapture? = null
     private var socket: SocketServer? = null
+    // Phase 2e LAN runtime (API 26+): QUIC server + mDNS + audio capture.
+    private var lan: QuicLanServer? = null
+    private var advertiser: MdnsAdvertiser? = null
+    private var audio: AudioStreamer? = null
     // G1: written on the socket thread (onConnected/onSessionInfo/
     // onDisconnected), read on the main thread (trustReceiver) — volatile.
     @Volatile private var sasFingerprint: String? = null
@@ -36,7 +43,9 @@ class MirrorService : Service() {
     private val trustReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val sock = socket ?: return
-            if (sock.trustCurrentDesktop()) {
+            val usbTrusted = sock.trustCurrentDesktop()
+            val lanTrusted = lan?.trustCurrentDesktop() ?: false
+            if (usbTrusted || lanTrusted) {
                 // The flush inside trustCurrentDesktop fires onSessionInfo
                 // while desktopTrusted is still false; flip + re-notify here
                 // so the final notification carries "In use by <name>". Do
@@ -141,6 +150,61 @@ class MirrorService : Service() {
             intent.getStringExtra(EXTRA_INJECTOR_TOKEN),
         )
         sock.start()
+
+        // Phase 2e LAN runtime: QUIC server + mDNS advertisement + audio.
+        // LAN is additive to USB; both share the same TOFU pin (SAS flow).
+        if (Build.VERSION.SDK_INT >= 26) {
+            val lanServer = QuicLanServer(
+                port = LAN_PORT,
+                trust = trustStore,
+                displayName = "Android",
+                fileStore = { header -> openIncomingFile(header) },
+            )
+            lanServer.onConnected = { fingerprint, trusted ->
+                Log.i(TAG, "LAN desktop connected (trusted=$trusted)")
+                if (trusted) {
+                    sasFingerprint = fingerprint
+                    desktopTrusted = true
+                    updateNotificationWithSAS(fingerprint, true)
+                } else if (!desktopTrusted) {
+                    sasFingerprint = fingerprint
+                    updateNotificationWithSAS(fingerprint, false)
+                }
+            }
+            lanServer.onCapabilities = { mask -> Log.i(TAG, "LAN capabilities negotiated: 0x${mask.toString(16)}") }
+            lanServer.onNotificationReply = { reply ->
+                NotificationRelay.replyTo(reply.notificationId, reply.text)
+            }
+            lanServer.onClipboard = { text -> setDeviceClipboard(text) }
+            if (lanServer.start()) {
+                lan = lanServer
+                NotificationRelay.onNotification = { message -> lanServer.sendNotification(message) }
+                val identity = DeviceIdentity(this)
+                val mdns = MdnsAdvertiser(
+                    this,
+                    LanAdvertisement(
+                        fingerprintHex = identity.fingerprintHex(),
+                        capabilities = androidCapabilities(Build.VERSION.SDK_INT),
+                    ),
+                )
+                if (mdns.start()) advertiser = mdns
+                if (Build.VERSION.SDK_INT >= 29) {
+                    val streamer = AudioStreamer(mediaProjection) { seq, timestampUs, opus ->
+                        lanServer.sendAudio(
+                            AudioFrame(
+                                seq = seq,
+                                timestampUs = timestampUs,
+                                sampleRateHz = AUDIO_OPUS_SAMPLE_RATE_HZ,
+                                channels = 1,
+                                opus = opus,
+                            )
+                        )
+                    }
+                    if (streamer.start()) audio = streamer
+                }
+            }
+        }
+
         // Trust receiver is registered once in onCreate (G1④) — not here.
         Log.i(TAG, "onStartCommand: SocketServer started, starting encoder")
         enc.start()
@@ -158,10 +222,36 @@ class MirrorService : Service() {
     override fun onDestroy() {
         InjectorBridge.close()
         try { unregisterReceiver(trustReceiver) } catch (_: IllegalArgumentException) {}
+        NotificationRelay.onNotification = null
+        audio?.stop()
+        advertiser?.stop()
+        lan?.stop()
+        lan = null
+        advertiser = null
+        audio = null
         capture?.stop()
         encoder?.stop()
         socket?.stop()
         super.onDestroy()
+    }
+
+    /** Incoming LAN file sink: app-private `files/incoming/<validated name>`. */
+    private fun openIncomingFile(header: FileTransferHeader): FileSink? = try {
+        val dir = File(filesDir, "incoming").apply { mkdirs() }
+        RandomAccessFileSink(File(dir, header.fileName))
+    } catch (e: Exception) {
+        Log.w(TAG, "cannot open incoming file sink: ${e.javaClass.simpleName}")
+        null
+    }
+
+    /** Apply a clipboard frame from the trusted LAN desktop (already echo-guarded). */
+    private fun setDeviceClipboard(text: String) {
+        try {
+            val manager = getSystemService(ClipboardManager::class.java)
+            manager.setPrimaryClip(ClipData.newPlainText("OpenMirror", text))
+        } catch (e: Exception) {
+            Log.w(TAG, "clipboard apply failed: ${e.javaClass.simpleName}")
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
