@@ -77,9 +77,7 @@ test.describe("axe-core scans (WCAG 2.x A + AA)", () => {
     await page.setViewportSize({ width: 1280, height: 720 });
     // Authenticate targets the Security SECTION (§4.1) — with a live session
     // the fingerprint block renders its encryption line. openMirrorSession
-    // installs the mock itself; a preceding installTauriMock + goto (the old
-    // shape) seeded autoConnectUsb:false FIRST, and the second install's
-    // localStorage guard keeps that seed → no session → canvas timeout.
+    // installs the SQLite-settings mock and connects through the real path.
     await openMirrorSession(page, "fit", { theme: "light" });
     await page.locator('[data-key="authenticate"]').click();
     const sheet = page.getByRole("dialog", { name: "Settings" });
@@ -125,7 +123,7 @@ test.describe("axe-core scans (WCAG 2.x A + AA)", () => {
     // (redesign §2: the dock's Authenticate targets the sheet instead).
     // Copy pin updated with (k) — "Open Security Panel" was jargon-y Title
     // Case; the action is now sentence-cased and names what it does.
-    await openMirrorSession(page, "fit", { theme: "light", requireSas: true });
+    await openMirrorSession(page, "fit", { theme: "light" });
     await page.evaluate(() =>
       window.__TAURI_MOCK__.emit("session:fingerprint", "ABCD EFGH IJKL MNOP"),
     );

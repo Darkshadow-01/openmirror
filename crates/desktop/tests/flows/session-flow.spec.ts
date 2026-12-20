@@ -114,7 +114,7 @@ test.describe("Session Flow - Security", () => {
   test("SAS overlay opens the S4 security panel", async ({ page }) => {
     // The one surviving S4 entry: the SAS gate's "Verify now" (copy pin
     // updated with (k) — was "Open Security Panel").
-    await openMirrorSession(page, "fit", { requireSas: true });
+    await openMirrorSession(page, "fit");
     await page.evaluate(() =>
       window.__TAURI_MOCK__.emit("session:fingerprint", "ABCD EFGH IJKL MNOP"),
     );
