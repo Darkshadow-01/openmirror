@@ -67,6 +67,6 @@ mod tests {
         let settings: i64 = conn
             .query_row("SELECT count(*) FROM app_settings", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(settings, 4);
+        assert_eq!(settings, 3);
     }
 }

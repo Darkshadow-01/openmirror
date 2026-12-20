@@ -22,7 +22,7 @@ through a server we operate, and the app collects no telemetry.
 
 | Data | Where | Why / lifetime |
 |---|---|---|
-| Default `app_settings` rows (`theme_preference`, `auto_connect_usb`, `require_sas_verification`, `default_scale_mode`) | Local SQLite (`app.db`) | On this machine only |
+| Default `app_settings` rows (`theme_preference`, `auto_connect_usb`, `default_scale_mode`) | Local SQLite (`app.db`) | On this machine only |
 | UI preferences (active app settings) | WebView `localStorage` | On this machine only |
 | Desktop X25519 identity private key | OS keychain/service `openmirror`, account `desktop-identity` | Stable desktop identity; never written to SQLite |
 | SAS fingerprints and session keys | Memory only | Cleared when the session ends |
@@ -30,7 +30,8 @@ through a server we operate, and the app collects no telemetry.
 | Screenshots you take | Your chosen save location | Yours to manage — the app never re-reads or deletes them |
 
 `app.db` lives in your OS application-data directory (`~/.local/share/openmirror/app.db`
-on Linux). No session history, device registry, clipboard content, audio, or
+on Linux). Pre-cleanup legacy tables are dropped on init; only `app_settings` is
+retained. No session history, device registry, clipboard content, audio, or
 recordings are persisted.
 
 ## Deletion

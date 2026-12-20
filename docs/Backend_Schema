@@ -2,7 +2,7 @@
 
 Part 5 of the OpenMirror documentation: local SQLite tables for the desktop app, relay server PostgreSQL tables (planned — not yet implemented, Year 2), relationship diagrams, auth flows, and schema tech stack.
 
-> **Current scope (2026-12-18):** the current tree only creates the `app_settings` table (`crates/core/migrations/001_init.sql`). The other local and relay tables below are planned/deferred and are not part of the current schema.
+> **Current scope (2026-12-18):** the current tree only creates the `app_settings` table (`crates/core/migrations/001_init.sql`). Pre-cleanup legacy tables are dropped on init and only `app_settings` is retained. The other local and relay tables below are planned/deferred and are not part of the current schema.
 
 ## 5.1 Core Tables (Local SQLite — Desktop App)
 
@@ -152,7 +152,6 @@ CREATE TABLE app_settings (
 INSERT INTO app_settings VALUES
     ('wifi_discovery_enabled', 'true', 0),
     ('auto_connect_usb', 'true', 0),
-    ('require_sas_verification', 'false', 0),
     ('default_scale_mode', '"fit"', 0),
     ('default_codec', '"h264"', 0),
     ('max_bitrate_kbps', '20000', 0),
