@@ -21,6 +21,7 @@ pub async fn stop_session(
 ) -> Result<(), String> {
     if let Some(handle) = state.reader_task.lock().await.take() {
         handle.abort();
+        let _ = handle.await;
         tracing::info!("[session] aborted reader task for {serial}");
     }
     renderer.clear_frame();

@@ -152,4 +152,14 @@ mod tests {
         assert!(q.peek_latest().is_none());
         assert_eq!(q.len(), 0);
     }
+
+    #[test]
+    fn clear_notifies_waiters() {
+        let q = FrameQueue::new(4);
+        q.push(dummy_frame(1));
+        let rx = q.notify.subscribe();
+        q.clear();
+        assert!(rx.has_changed().unwrap());
+        assert_eq!(*rx.borrow(), 0);
+    }
 }

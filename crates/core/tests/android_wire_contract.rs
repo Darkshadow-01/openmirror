@@ -95,6 +95,7 @@ fn android_wire_format_matches_rust_contract() {
 /// Loopback injector port and 32-byte token length are pinned on both sides
 /// of the wire: Rust launches the helper and generates the token, Kotlin
 /// validates it. Drift on either side silently breaks shell-UID injection.
+// shortcut: pins constants by matching source-string literals, upgrade to generated constants if either side gains codegen.
 #[test]
 fn injector_port_and_token_length_match_cross_language() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
