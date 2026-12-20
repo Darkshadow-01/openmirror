@@ -56,6 +56,8 @@ impl IdentityStore {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn keyring_uses_native_store_not_ephemeral_mock() {
         let entry = keyring::Entry::new("openmirror", "backend-probe").expect("entry");
@@ -66,5 +68,17 @@ mod tests {
                 .is_none(),
             "keyring fell back to the mock store; TOFU identity would regenerate each session"
         );
+    }
+
+    #[test]
+    fn load_or_generate_round_trips_identity() {
+        let entry =
+            keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+        let store = IdentityStore { entry };
+
+        let first = store.load_or_generate().expect("first load");
+        let second = store.load_or_generate().expect("second load");
+
+        assert_eq!(first.public(), second.public());
     }
 }

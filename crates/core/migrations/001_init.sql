@@ -1,3 +1,5 @@
+-- Pre-cleanup legacy tables unused by the current app; intentionally dropped on
+-- init so old installs do not keep orphaned tables.
 DROP TABLE IF EXISTS notifications;
 DROP TABLE IF EXISTS control_events;
 DROP TABLE IF EXISTS mirror_sessions;
@@ -14,5 +16,4 @@ CREATE TABLE IF NOT EXISTS app_settings (
 INSERT OR IGNORE INTO app_settings VALUES
     ('theme_preference', '"system"', 0),
     ('auto_connect_usb', 'true', 0),
-    ('require_sas_verification', 'false', 0),
     ('default_scale_mode', '"fit"', 0);

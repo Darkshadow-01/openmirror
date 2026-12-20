@@ -126,9 +126,17 @@ impl EncryptedStreamTransport {
             .map_err(TransportError::Io)?;
 
         let local_kp = crate::crypto::keystore::IdentityStore::new()
-            .map_err(|_| TransportError::Connection("failed to open keychain".into()))?
+            .map_err(|_| {
+                TransportError::Connection(
+                    "OS keychain unavailable; cannot load desktop identity".into(),
+                )
+            })?
             .load_or_generate()
-            .map_err(|_| TransportError::Connection("failed to load identity key".into()))?;
+            .map_err(|_| {
+                TransportError::Connection(
+                    "failed to load desktop identity from OS keychain".into(),
+                )
+            })?;
         let local_pub = local_kp.public().as_bytes().to_vec();
 
         stream

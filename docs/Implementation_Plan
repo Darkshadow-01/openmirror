@@ -1,5 +1,7 @@
 # Implementation Plan — OpenMirror
 
+> **Current scope:** iOS, WiFi/QUIC, companion APK, audio, clipboard, and CLI are deferred and not present in the current tree; see [docs/README.md](README.md) for the implemented Android-over-USB core.
+
 Part 6: the 12-phase, 48-week build sequence for OpenMirror — per-phase deliverables, the M1–M12 milestone summary, and the v1.0 latency budget.
 
 ## 6.1 Build Sequence Overview

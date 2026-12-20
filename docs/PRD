@@ -1,5 +1,7 @@
 # PRD — OpenMirror
 
+> **Current scope:** iOS, WiFi/QUIC, companion APK, audio, clipboard, and CLI are deferred and not present in the current tree; see [docs/README.md](README.md) for the implemented Android-over-USB core.
+
 Product Requirements Document for OpenMirror, an open-source, end-to-end encrypted, cross-platform screen mirroring and control platform.
 
 ## 1.1 Problem Statement
