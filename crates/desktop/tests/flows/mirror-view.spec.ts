@@ -22,6 +22,7 @@ import {
   readScrolls,
   readPersistedSettings,
   waitForFrameSettle,
+  openSettingsSheet,
 } from "../support/tauri-mock";
 
 function expectFitFrame(m: Awaited<ReturnType<typeof getFrameMetrics>>) {
@@ -94,23 +95,42 @@ test.describe("Mirror View — scale modes (D3)", () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test("persists defaultScaleMode to localStorage and restores it on next load", async ({ page }) => {
+  test("persists defaultScaleMode via set_app_setting and restores it on next load", async ({ page }) => {
     const pageErrors = await openMirrorSession(page, "fit");
     await feedFrame(page, FRAME_W, FRAME_H);
 
     await clickScaleButton(page); // fit → native
     await page.waitForFunction(() => document.querySelector(".device-frame")?.dataset.scale === "native");
 
+    const writes = await page.evaluate(() =>
+      window.__TAURI_MOCK__.calls
+        .filter((c) => c.cmd === "set_app_setting")
+        .map((c) => c.args),
+    );
+    expect(writes).toContainEqual({
+      key: "default_scale_mode",
+      value: JSON.stringify("native"),
+    });
     const stored = await readPersistedSettings(page);
-    expect(stored.state.defaultScaleMode).toBe("native");
-    expect(stored.state.requireSasVerification).toBe(false);
+    expect(stored.defaultScaleMode).toBe("native");
 
-    // Fresh load: the init-script seed must NOT clobber the cycled value
-    // (seed guard: only writes when the key is absent), and the session is
-    // re-established through the real connect path again (single surface:
-    // "/" discovers → auto-connects → the canvas swaps in).
+    // SAS verification is locked always-on in the UI (never persisted off).
+    await openSettingsSheet(page);
+    const sheet = page.getByRole("dialog", { name: "Settings" });
+    await sheet.getByRole("tab", { name: "Security" }).click();
+    const sasSwitch = sheet.getByRole("switch", { name: "Code verification" });
+    await expect(sasSwitch).toHaveAttribute("aria-checked", "true");
+    await expect(sasSwitch).toBeDisabled();
+    await page.keyboard.press("Escape");
+
+    // Fresh load: get_app_settings returns the persisted mode, and the
+    // session is re-established through the real connect path again.
     await page.goto("/");
     await waitForSessionPage(page);
+    const readsAfter = await page.evaluate(
+      () => window.__TAURI_MOCK__.calls.filter((c) => c.cmd === "get_app_settings").length,
+    );
+    expect(readsAfter).toBeGreaterThan(0);
     await feedFrame(page, FRAME_W, FRAME_H);
     await waitForFrameSettle(page); // D4: placeholder → native sizes morph first
 

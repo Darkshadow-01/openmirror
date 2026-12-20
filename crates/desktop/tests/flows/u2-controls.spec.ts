@@ -24,6 +24,7 @@ import {
   installTauriMock,
   openMirrorSession,
   openSessionMenu,
+  openSettingsSheet,
   feedFrame,
   waitForFrameSettle,
   FRAME_W,
@@ -330,6 +331,31 @@ test.describe("U2 — dock chrome", () => {
     await expect(
       page.getByRole("group", { name: "Window size presets" }).getByRole("button"),
     ).toHaveCount(3);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("USB-only capabilities: audio, clipboard, and Continuity controls are honestly disabled", async ({
+    page,
+  }) => {
+    const pageErrors = await openMirrorSession(page, "fit");
+    await openSessionMenu(page);
+    for (const key of ["audio-toggle", "clipboard-toggle"]) {
+      const row = page.locator(`[data-key="${key}"]`);
+      await expect(row).toHaveAttribute("aria-disabled", "true");
+      await expect(row).toHaveAccessibleName(/not implemented yet/i);
+    }
+    await page.keyboard.press("Escape");
+
+    await openSettingsSheet(page);
+    const sheet = page.getByRole("dialog", { name: "Settings" });
+    await sheet.getByRole("tab", { name: "Continuity" }).click();
+    for (const name of [
+      "Auto-connect over Wi-Fi LAN",
+      "Audio forwarding",
+      "Clipboard sync",
+    ]) {
+      await expect(sheet.getByRole("switch", { name })).toBeDisabled();
+    }
     expect(pageErrors).toEqual([]);
   });
 });
