@@ -1,0 +1,916 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>OpenMirror — Concept B · One Tile</title>
+<!-- MOTION SPEC
+     Single spring curve for all motion: cubic-bezier(0.32, 0.72, 0, 1).
+     Only transform and opacity are animated (no layout properties).
+     1.  Page load            → .tile                  → 450ms → spring (+60ms delay; opacity 0→1, translateY 18px→0, scale .985→1)
+     2.  Click Connect        → .dot + #statusText     → 250ms → spring (color/opacity crossfade)
+     3.  State → connected    → #latencyChip           → 260ms → spring (opacity 0→1, scale .85→1, anchored left of the dot)
+     4.  State → connecting   → .dot                   → 900ms → ease-in-out, infinite (opacity .35↔1)
+     5.  State → connected    → .dot halo ring         → 1600ms → spring, infinite (scale .7→2.1, opacity .75→0)
+     6.  Pointer-down .tool   → .tool                  → 100ms → spring (scale → .96)
+     7.  Hover .tool          → .tool                  → 180ms → spring (surface + hairline lift)
+     8.  Open Settings        → #sheet                 → 420ms → spring (translateY 101% → 0)
+     9.  Open Settings        → #scrim                 → 300ms → spring (opacity 0→1)
+     10. Close Settings       → #sheet / #scrim        → 340ms / 220ms → spring (mirrored exit, same path)
+     11. Open Clipboard       → #pop                   → 250ms → spring (scale .94→1 + translateY 8px→0, origin bottom center = trigger)
+     12. Close Clipboard      → #pop                   → 200ms → spring (mirrored exit)
+     13. Screenshot             → .flash                 → 90ms in / 340ms out → spring (opacity 0→.55→0)
+     14. Any confirmation     → #toast                 → 300ms in / 220ms out → spring (translateY 10px→0 + fade), 1.7s hold
+     15. Toggle switch        → .knob                  → 260ms → spring (translateX 0↔20px)
+     16. Focus                → :focus-visible ring    → instant, never animated
+     17. prefers-reduced-motion: reduce → springs, halo, pulse, press-scale removed; sheet/popover/toast become
+         150ms opacity cross-fades with visibility swaps; flash reduced to a soft 80/150ms step.
+-->
+<style>
+  :root{
+    /* ============================================================
+       THEME TOKENS — "Deep Field / Paper Tile"
+       One accent (teal) carries every live/active signal.
+       ============================================================ */
+    --bg:            #0B0C0F;                 /* backdrop: deep neutral          */
+    --bg-glow:       rgba(14,154,128,.13);    /* single soft accent wash         */
+    --bg-vignette:   rgba(0,0,0,.55);
+
+    --card-hi:       #F8F8FA;                 /* tile surface, top light         */
+    --card:          #F2F2F5;
+    --card-lo:       #ECECF0;
+    --chrome:        #E7E7EC;                 /* recessed bottom bar             */
+    --surface-pop:   #FBFBFD;                 /* sheet / popover material        */
+
+    --ink:           #14161A;                 /* primary text on tile            */
+    --ink-2:         #5F646C;                 /* secondary text (AA on tile)     */
+    --ink-3:         #4A4F57;                 /* idle tool labels                */
+    --hairline:      rgba(20,22,26,.08);
+    --hairline-2:    rgba(20,22,26,.14);
+
+    --accent:        #0E9A80;                 /* the one accent                  */
+    --accent-ink:    #08695A;                 /* accent as text (AA on tile)     */
+    --accent-soft:   rgba(14,154,128,.14);
+
+    --screen-ink:    rgba(255,255,255,.92);
+    --screen-ink-2:  rgba(255,255,255,.58);
+    --tile-bg:       rgba(255,255,255,.09);
+
+    --spring:        cubic-bezier(.32,.72,0,1);
+    --tile-w:        720px;
+    --phone-w:       300px;
+    --r-tile:        36px;
+    --r-phone:       44px;
+
+    font: 100%/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+    color-scheme: dark;
+  }
+
+  *{ box-sizing:border-box; }
+  html,body{ height:100%; }
+  body{
+    margin:0;
+    overflow:clip;                 /* no document scroller; the stage scrolls */
+    background:
+      radial-gradient(1100px 620px at 50% -12%, var(--bg-glow), transparent 62%),
+      var(--bg);
+    color:var(--ink);
+    -webkit-font-smoothing:antialiased;
+    text-rendering:optimizeLegibility;
+  }
+  body::after{                     /* calm vignette — fixed, never interactive */
+    content:""; position:fixed; inset:0; pointer-events:none; z-index:1;
+    background:radial-gradient(120% 100% at 50% 45%, transparent 45%, var(--bg-vignette));
+  }
+
+  :focus-visible{ outline:2px solid var(--accent-ink); outline-offset:3px; }
+  button{ font:inherit; color:inherit; background:none; border:0; margin:0; cursor:pointer; }
+
+  /* ---------------- staging (content-first, scrolls only when needed) -------- */
+  .stage{
+    position:relative; z-index:2;
+    height:100%;
+    overflow-y:auto; overflow-x:clip;
+    overscroll-behavior:contain;
+  }
+  .stage-inner{
+    min-height:100%;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    padding:44px 40px 64px;
+  }
+
+  /* ================================ THE TILE =============================== */
+  .tile{
+    position:relative;
+    width:var(--tile-w); max-width:100%;
+    border-radius:var(--r-tile);
+    overflow:hidden;
+    overflow:clip;                 /* clip: nothing inside can scroll the card */
+    display:flex; flex-direction:column;
+    background:linear-gradient(180deg, var(--card-hi) 0%, var(--card) 58%, var(--card-lo) 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,.95),
+      inset 0 0 0 1px rgba(255,255,255,.5),
+      0 0 0 1px rgba(20,22,26,.07),
+      0 60px 110px -45px rgba(0,0,0,.9),
+      0 24px 60px -34px rgba(0,0,0,.65);
+    animation:tileIn 450ms var(--spring) 60ms both;
+  }
+  @keyframes tileIn{
+    from{ opacity:0; transform:translateY(18px) scale(.985); }
+    to  { opacity:1; transform:none; }
+  }
+
+  /* --------------------------------- header -------------------------------- */
+  .head{
+    display:flex; align-items:center; justify-content:space-between;
+    gap:20px; padding:17px 26px 15px;
+    border-bottom:1px solid var(--hairline);
+  }
+  .brand{ display:flex; align-items:center; gap:12px; min-width:0; }
+  .mark{ width:26px; height:26px; color:var(--ink); flex:none; }
+  .brand-name{ font-size:15px; font-weight:600; letter-spacing:-.012em; line-height:1.2; }
+  .brand-sub{
+    font-size:11px; font-weight:500; letter-spacing:.02em; color:var(--ink-2);
+    line-height:1.35; margin-top:1px;
+  }
+  .status{ position:relative; display:flex; align-items:center; gap:9px; }
+  .chip{
+    position:absolute; right:calc(100% + 12px); top:50%;
+    transform:translateY(-50%) scale(.85);
+    opacity:0; pointer-events:none; white-space:nowrap;
+    padding:4px 9px; border-radius:999px;
+    background:var(--accent-soft); color:var(--accent-ink);
+    font-size:11.5px; font-weight:600; letter-spacing:.02em;
+    box-shadow:inset 0 0 0 1px rgba(14,154,128,.3);
+    transition:opacity 260ms var(--spring), transform 260ms var(--spring);
+  }
+  .chip.show{ opacity:1; transform:translateY(-50%) scale(1); }
+  .dot{
+    position:relative; width:9px; height:9px; border-radius:50%; flex:none;
+    background:#9CA1A9;
+    transition:background-color 250ms var(--spring), box-shadow 250ms var(--spring);
+  }
+  .dot.connecting{ background:var(--accent); animation:dotPulse 900ms ease-in-out infinite; }
+  .dot.on{ background:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
+  .dot.on::after{
+    content:""; position:absolute; inset:-3px; border-radius:50%;
+    border:1.5px solid var(--accent);
+    animation:halo 1600ms var(--spring) infinite;
+  }
+  @keyframes dotPulse{ 0%,100%{ opacity:.35 } 50%{ opacity:1 } }
+  @keyframes halo{ 0%{ transform:scale(.7); opacity:.75 } 70%,100%{ transform:scale(2.1); opacity:0 } }
+  .status-text{
+    font-size:12px; font-weight:600; letter-spacing:.02em; color:var(--ink-2);
+    transition:color 250ms var(--spring);
+  }
+  .status-text.live{ color:var(--accent-ink); }
+
+  /* ------------------------------ body / device ---------------------------- */
+  .body{
+    position:relative; flex:1; min-height:0;
+    display:grid; place-items:center;
+    padding:36px 24px;
+    background:radial-gradient(70% 60% at 50% 42%, rgba(14,154,128,.055), transparent 70%);
+  }
+  .phone{
+    position:relative;
+    width:var(--phone-w);
+    aspect-ratio:9 / 19.5;
+    border-radius:var(--r-phone);
+    padding:9px;
+    background:linear-gradient(160deg, #23262C 0%, #0C0E12 45%, #17191E 100%);
+    box-shadow:
+      inset 0 0 0 1px rgba(255,255,255,.14),
+      inset 0 1px 1px rgba(255,255,255,.2),
+      0 34px 64px -30px rgba(0,0,0,.75),
+      0 4px 14px rgba(0,0,0,.35);
+  }
+  .screen{
+    position:relative; height:100%; width:100%;
+    border-radius:calc(var(--r-phone) - 9px);
+    overflow:clip;
+    background:linear-gradient(165deg, #191D25 0%, #0D1015 62%, #12161C 100%);
+    color:var(--screen-ink);
+    display:flex; flex-direction:column;
+    padding:11px 14px 10px;
+    gap:12px;
+  }
+  .screen::before{
+    content:""; position:absolute; inset:0; pointer-events:none;
+    background:
+      radial-gradient(60% 40% at 82% 8%, rgba(14,154,128,.24), transparent 70%),
+      radial-gradient(70% 45% at 10% 96%, rgba(94,120,180,.16), transparent 72%);
+  }
+  .screen > *{ position:relative; }
+  .glass{
+    position:absolute; inset:0; pointer-events:none; z-index:6;
+    border-radius:inherit;
+    box-shadow:inset 0 0 0 1px rgba(255,255,255,.08);
+    background:linear-gradient(200deg, rgba(255,255,255,.07), transparent 34%);
+  }
+
+  .sbar{
+    display:flex; align-items:center; justify-content:space-between;
+    font-size:10.5px; font-weight:600; letter-spacing:.03em;
+    flex:none;
+  }
+  .sbar .icons{ display:flex; align-items:center; gap:5px; }
+  .sbar svg{ display:block; }
+
+  .widget{
+    flex:none;
+    border-radius:22px; padding:13px 16px 15px;
+    background:rgba(255,255,255,.07);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.16), inset 0 0 0 1px rgba(255,255,255,.07);
+  }
+  .w-time{ font-size:38px; font-weight:300; letter-spacing:-.035em; line-height:1.02; }
+  .w-date{ font-size:11.5px; font-weight:500; letter-spacing:.02em; color:var(--screen-ink-2); margin-top:3px; }
+
+  .grid{
+    flex:1; min-height:0;
+    display:grid; grid-template-columns:repeat(4,1fr);
+    gap:14px 10px; align-content:space-evenly; padding:2px;
+  }
+  .ti{
+    aspect-ratio:1/1; border-radius:15px;
+    display:grid; place-items:center;
+    background:var(--tile-bg);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.14);
+    color:rgba(255,255,255,.78);
+  }
+  .ti svg{ width:21px; height:21px; fill:none; stroke:currentColor;
+           stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
+
+  .search{
+    flex:none;
+    display:flex; align-items:center; justify-content:center; gap:6px;
+    height:27px; border-radius:999px;
+    background:rgba(255,255,255,.09);
+    color:var(--screen-ink-2);
+    font-size:10.5px; font-weight:500; letter-spacing:.04em;
+    box-shadow:inset 0 0 0 1px rgba(255,255,255,.07);
+  }
+  .search svg{ width:11px; height:11px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; }
+
+  .dock{
+    flex:none;
+    display:grid; grid-template-columns:repeat(4,1fr); gap:10px;
+    padding:9px; border-radius:24px;
+    background:rgba(255,255,255,.07);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.14), inset 0 0 0 1px rgba(255,255,255,.06);
+  }
+  .home{
+    flex:none; width:96px; height:4px; border-radius:999px;
+    background:rgba(255,255,255,.45); margin:2px auto 0;
+  }
+
+  .flash{
+    position:absolute; inset:0; z-index:7; pointer-events:none;
+    border-radius:inherit; background:#fff; opacity:0;
+    transition:opacity 340ms var(--spring);
+  }
+  .flash.on{ opacity:.55; transition:opacity 90ms ease-out; }
+
+  /* --------------------------- tiny top dock: 4 tools ---------------------- */
+  .chrome{
+    position:absolute; top:18px; left:50%; transform:translateX(-50%);
+    z-index:9; flex:none;
+    display:flex; align-items:center; gap:4px;
+    padding:6px 8px;
+    border-radius:999px;
+    background:rgba(255,255,255,.78);
+    border:1px solid var(--hairline);
+    backdrop-filter:blur(22px) saturate(150%);
+    -webkit-backdrop-filter:blur(22px) saturate(150%);
+    box-shadow:
+      0 10px 30px -12px rgba(0,0,0,.28),
+      0 2px 6px rgba(20,22,26,.06),
+      inset 0 1px 0 rgba(255,255,255,.9);
+  }
+  .tool{
+    display:flex; align-items:center; justify-content:center;
+    width:40px; height:40px; border-radius:999px;
+    color:var(--ink-3);
+    box-shadow:inset 0 0 0 1px transparent;
+    transition:background-color 180ms var(--spring),
+               color 180ms var(--spring),
+               box-shadow 180ms var(--spring),
+               transform 100ms var(--spring);
+  }
+  .tool svg{ width:21px; height:21px; fill:none; stroke:currentColor;
+             stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
+  .tool .lbl{ display:none; }
+  @media (hover:hover){
+    .tool:hover{ background:rgba(255,255,255,.72); color:var(--ink);
+                 box-shadow:inset 0 0 0 1px var(--hairline), 0 1px 2px rgba(20,22,26,.06); }
+  }
+  .tool:active{ transform:scale(.96); }
+  .tool[aria-pressed="true"]{
+    background:var(--accent-soft); color:var(--accent-ink);
+    box-shadow:inset 0 0 0 1px rgba(14,154,128,.32);
+  }
+
+  /* ================================ OVERLAYS =============================== */
+  .scrim{
+    position:absolute; inset:0; z-index:30;
+    background:rgba(9,10,13,.45);
+    opacity:0; visibility:hidden;
+    transition:opacity 220ms var(--spring), visibility 0s linear 220ms;
+  }
+  .tile.sheet-open .scrim{
+    opacity:1; visibility:visible;
+    transition:opacity 300ms var(--spring), visibility 0s;
+  }
+
+  .sheet{
+    position:absolute; left:0; right:0; bottom:0; z-index:40;
+    background:var(--surface-pop);
+    border-radius:30px 30px 0 0;
+    box-shadow:0 -24px 60px -20px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.9);
+    padding:10px 24px 26px;
+    transform:translateY(101%);
+    will-change:transform;
+    transition:transform 340ms var(--spring);
+    max-height:88%; overflow-y:auto; overscroll-behavior:contain;
+  }
+  .tile.sheet-open .sheet{ transform:translateY(0); transition:transform 420ms var(--spring); }
+  .sheet:focus{ outline:none; }
+  .grab{ width:38px; height:5px; border-radius:999px; background:rgba(20,22,26,.18);
+         margin:0 auto 14px; }
+  .sheet-head{ display:flex; align-items:center; justify-content:space-between; margin-bottom:4px; }
+  .sheet-title{ font-size:17px; font-weight:600; letter-spacing:-.015em; margin:0; }
+  .xbtn{
+    width:32px; height:32px; border-radius:50%; display:grid; place-items:center;
+    background:rgba(20,22,26,.06); color:var(--ink-2);
+    transition:background-color 180ms var(--spring), transform 100ms var(--spring);
+  }
+  .xbtn svg{ width:13px; height:13px; fill:none; stroke:currentColor; stroke-width:1.9; stroke-linecap:round; }
+  .xbtn:active{ transform:scale(.92); }
+  @media (hover:hover){ .xbtn:hover{ background:rgba(20,22,26,.11); color:var(--ink); } }
+
+  .row{
+    display:flex; align-items:center; justify-content:space-between; gap:18px;
+    padding:15px 2px;
+    border-bottom:1px solid var(--hairline);
+  }
+  .row:last-of-type{ border-bottom:0; }
+  .row-label{ font-size:14.5px; font-weight:600; letter-spacing:-.005em; }
+  .row-desc{ font-size:12px; font-weight:400; color:var(--ink-2); margin-top:2px; line-height:1.4; }
+
+  .switch{
+    flex:none; width:50px; height:30px; border-radius:999px;
+    background:#D4D6DC; position:relative;
+    box-shadow:inset 0 1px 2px rgba(20,22,26,.14);
+    transition:background-color 260ms var(--spring);
+  }
+  .switch .knob{
+    position:absolute; top:3px; left:3px; width:24px; height:24px; border-radius:50%;
+    background:#fff; box-shadow:0 1px 3px rgba(20,22,26,.28), 0 0 0 .5px rgba(20,22,26,.06);
+    transform:translateX(0);
+    transition:transform 260ms var(--spring);
+  }
+  .switch[aria-checked="true"]{ background:var(--accent); }
+  .switch[aria-checked="true"] .knob{ transform:translateX(20px); }
+
+  .sheet-note{
+    font-size:11.5px; color:var(--ink-2); margin:14px 0 0; padding-top:14px;
+    border-top:1px solid var(--hairline); letter-spacing:.01em;
+  }
+
+  .pop{
+    position:absolute; bottom:104px; z-index:35;
+    width:302px; padding:8px;
+    background:var(--surface-pop);
+    border-radius:22px;
+    box-shadow:0 0 0 1px rgba(20,22,26,.07), 0 30px 60px -24px rgba(0,0,0,.6);
+    transform-origin:bottom center;
+    transform:translateX(-50%) translateY(8px) scale(.94);
+    opacity:0; visibility:hidden; pointer-events:none;
+    will-change:transform;
+    transition:transform 200ms var(--spring), opacity 200ms var(--spring),
+               visibility 0s linear 200ms;
+  }
+  .tile.pop-open .pop{
+    transform:translateX(-50%) translateY(0) scale(1);
+    opacity:1; visibility:visible; pointer-events:auto;
+    transition:transform 250ms var(--spring), opacity 250ms var(--spring), visibility 0s;
+  }
+  .pop-title{
+    font-size:10.5px; font-weight:600; letter-spacing:.14em; text-transform:uppercase;
+    color:var(--ink-2); padding:6px 10px 8px;
+  }
+  .clip{
+    display:flex; align-items:center; justify-content:space-between; gap:12px;
+    width:100%; text-align:left; padding:10px; border-radius:14px;
+    transition:background-color 160ms var(--spring), transform 100ms var(--spring);
+  }
+  .clip .txt{ font-size:13px; font-weight:500; line-height:1.35;
+              overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .clip .meta{ font-size:11px; color:var(--ink-2); flex:none; }
+  .clip:active{ transform:scale(.985); }
+  @media (hover:hover){ .clip:hover{ background:rgba(20,22,26,.055); } }
+
+  .toast{
+    position:absolute; left:50%; bottom:106px; z-index:50;
+    display:flex; align-items:center; gap:8px;
+    padding:10px 16px 10px 13px; border-radius:999px;
+    background:#15171B; color:#F5F5F7;
+    font-size:13px; font-weight:600;
+    box-shadow:0 18px 36px -14px rgba(0,0,0,.7), 0 0 0 1px rgba(255,255,255,.08);
+    transform:translateX(-50%) translateY(10px);
+    opacity:0; visibility:hidden; pointer-events:none;
+    transition:transform 220ms var(--spring), opacity 220ms var(--spring),
+               visibility 0s linear 220ms;
+  }
+  .toast.show{
+    transform:translateX(-50%) translateY(0);
+    opacity:1; visibility:visible;
+    transition:transform 300ms var(--spring), opacity 300ms var(--spring), visibility 0s;
+  }
+  .toast svg{ width:14px; height:14px; fill:none; stroke:var(--accent);
+              stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round; }
+
+  .corner{
+    position:fixed; left:26px; bottom:22px; z-index:3;
+    font-size:11.5px; font-weight:500; letter-spacing:.05em;
+    color:rgba(255,255,255,.5);
+    user-select:none;
+  }
+
+  /* ----------------------- responsive safety net --------------------------- */
+  @media (max-height:1000px){
+    :root{ --tile-w:660px; --phone-w:256px; }
+    .body{ padding:28px 20px; }
+    .stage-inner{ padding:28px 28px 56px; }
+  }
+  @media (max-height:880px){
+    :root{ --tile-w:620px; --phone-w:218px; }
+    .body{ padding:24px 18px; }
+    .screen{ gap:9px; }
+    .w-time{ font-size:32px; }
+    .widget{ padding:10px 14px 12px; }
+    .stage-inner{ padding:22px 24px 52px; }
+  }
+  @media (max-height:760px){
+    :root{ --tile-w:580px; --phone-w:174px; }
+    .body{ padding:20px 16px; }
+    .grid{ gap:8px 6px; }
+    .grid > :nth-child(n+13){ display:none; }
+    .tool{ min-height:58px; }
+    .stage-inner{ padding:16px 20px 46px; }
+  }
+  @media (max-width:760px){
+    :root{ --tile-w:100%; --phone-w:min(280px, 66vw); }
+    .stage-inner{ padding:20px 16px 56px; }
+    .corner{ left:16px; bottom:14px; }
+    .pop{ width:min(302px, calc(100vw - 32px)); }
+  }
+
+  /* --------------------- reduced motion: opacity only ---------------------- */
+  @media (prefers-reduced-motion:reduce){
+    .tile{ animation:none; }
+    .dot.connecting{ animation:none; opacity:1; }
+    .dot.on::after{ animation:none; opacity:0; }
+    .sheet{ transform:none !important; opacity:0; visibility:hidden;
+            transition:opacity 150ms ease, visibility 0s linear 150ms; }
+    .tile.sheet-open .sheet{ opacity:1; visibility:visible;
+            transition:opacity 150ms ease, visibility 0s; }
+    .pop{ transform:translateX(-50%) !important;
+          transition:opacity 150ms ease, visibility 0s linear 150ms; }
+    .tile.pop-open .pop{ transition:opacity 150ms ease, visibility 0s; }
+    .toast{ transform:translateX(-50%) !important;
+            transition:opacity 150ms ease, visibility 0s linear 150ms; }
+    .toast.show{ transition:opacity 150ms ease, visibility 0s; }
+    .chip{ transform:translateY(-50%) !important; }
+    .flash{ transition:opacity 150ms ease; }
+    .flash.on{ opacity:.3; transition:opacity 80ms ease; }
+    .knob,.switch{ transition:none; }
+    .tool,.clip,.xbtn,.sheet,.pop,.toast,.chip,.dot,.status-text{
+      transition-property:opacity, background-color, color, box-shadow, visibility !important;
+      transition-duration:150ms !important;
+    }
+    .tool:active,.clip:active,.xbtn:active{ transform:none; }
+  }
+</style>
+</head>
+<body>
+
+<!-- glyph sprite — same document, no external assets -->
+<svg width="0" height="0" aria-hidden="true" focusable="false" style="position:absolute">
+  <defs>
+    <clipPath id="mk"><rect x="3" y="3" width="18" height="18" rx="5.5"/></clipPath>
+    <symbol id="g1" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></symbol>
+    <symbol id="g2" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="4.5"/></symbol>
+    <symbol id="g3" viewBox="0 0 24 24"><path d="M12 5.5 19 18.5H5Z"/></symbol>
+    <symbol id="g4" viewBox="0 0 24 24"><path d="M7 9.5h10M7 14.5h6"/></symbol>
+    <symbol id="g5" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2" style="fill:currentColor;stroke:none"/></symbol>
+    <symbol id="g6" viewBox="0 0 24 24"><path d="M9.5 6.5 16 12l-6.5 5.5"/></symbol>
+    <symbol id="g7" viewBox="0 0 24 24"><circle cx="9" cy="9" r="1.8" style="fill:currentColor;stroke:none"/><circle cx="15" cy="9" r="1.8" style="fill:currentColor;stroke:none"/><circle cx="9" cy="15" r="1.8" style="fill:currentColor;stroke:none"/><circle cx="15" cy="15" r="1.8" style="fill:currentColor;stroke:none"/></symbol>
+    <symbol id="g8" viewBox="0 0 24 24"><path d="M5 14.5c2.4-6 4.8-6 7 0s4.6 6 7 0"/></symbol>
+    <symbol id="g9" viewBox="0 0 24 24"><path d="M12 6v12M6 12h12"/></symbol>
+    <symbol id="g10" viewBox="0 0 24 24"><path d="M5.5 15.5a8 8 0 0 1 13 0"/></symbol>
+    <symbol id="g11" viewBox="0 0 24 24"><path d="M12 5 19 12l-7 7-7-7Z"/></symbol>
+    <symbol id="g12" viewBox="0 0 24 24"><path d="M6.5 16v-5M11 16V7M15.5 16v-3"/></symbol>
+  </defs>
+</svg>
+
+<div class="stage">
+ <div class="stage-inner">
+  <!-- ==================== tiny top dock: 4 tools ===================== -->
+  <nav class="chrome" aria-label="Session controls">
+    <button class="tool" id="btnConnect" type="button" aria-pressed="false" title="Connect">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="1.9" style="fill:currentColor;stroke:none"/>
+        <path d="M15.6 8.9a5 5 0 0 1 0 6.2"/>
+        <path d="M18.3 6.3a8.6 8.6 0 0 1 0 11.4"/>
+        <path d="M8.4 8.9a5 5 0 0 0 0 6.2"/>
+        <path d="M5.7 6.3a8.6 8.6 0 0 0 0 11.4"/>
+      </svg>
+      <span class="lbl">Connect</span>
+    </button>
+
+    <button class="tool" id="btnSnap" type="button" title="Screenshot">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3.5" y="6.5" width="17" height="13" rx="3.6"/>
+        <path d="M9 6.5 10.2 4.3h3.6L15 6.5"/>
+        <circle cx="12" cy="13.1" r="3.5"/>
+      </svg>
+      <span class="lbl">Screenshot</span>
+    </button>
+
+    <button class="tool" id="btnClip" type="button" aria-expanded="false" aria-controls="pop" title="Send clipboard">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M9.5 5.5H6.7A2.2 2.2 0 0 0 4.5 7.7v10.9A2.4 2.4 0 0 0 6.9 21h10.2a2.4 2.4 0 0 0 2.4-2.4V7.7a2.2 2.2 0 0 0-2.2-2.2h-2.8"/>
+        <path d="M9.5 5.5V4.6A1.8 1.8 0 0 1 11.3 2.8h1.4a1.8 1.8 0 0 1 1.8 1.8v.9"/>
+        <path d="M8.4 11.5h7.2M8.4 15.4h4.6"/>
+      </svg>
+      <span class="lbl">Clipboard</span>
+    </button>
+
+    <button class="tool" id="btnSettings" type="button" aria-expanded="false" aria-controls="sheet" title="Settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3.5 7.5H6.2M11.8 7.5h8.7"/>
+        <circle cx="9" cy="7.5" r="2.6" style="fill:currentColor;stroke:none"/>
+        <path d="M3.5 12h9.4M18.1 12h2.4"/>
+        <circle cx="15.5" cy="12" r="2.6" style="fill:currentColor;stroke:none"/>
+        <path d="M3.5 16.5h1.4M10.1 16.5h10.4"/>
+        <circle cx="7.5" cy="16.5" r="2.6" style="fill:currentColor;stroke:none"/>
+      </svg>
+      <span class="lbl">Settings</span>
+    </button>
+  </nav>
+
+  <div class="tile" id="tile">
+
+    <!-- ============================ header ============================ -->
+    <header class="head">
+      <div class="brand">
+        <svg class="mark" viewBox="0 0 24 24" aria-hidden="true">
+          <g clip-path="url(#mk)"><path d="M21 3v18H3Z" fill="var(--accent)" opacity=".92"/></g>
+          <rect x="3" y="3" width="18" height="18" rx="5.5" fill="none" stroke="currentColor"
+                stroke-width="1.5" opacity=".5"/>
+        </svg>
+        <div>
+          <div class="brand-name">OpenMirror</div>
+          <div class="brand-sub">Local-only device mirror</div>
+        </div>
+      </div>
+
+      <div class="status">
+        <span class="chip" id="latencyChip" aria-hidden="true">38 ms</span>
+        <span class="dot" id="dot" aria-hidden="true"></span>
+        <span class="status-text" id="statusText" role="status" aria-live="polite">Disconnected</span>
+      </div>
+    </header>
+
+    <!-- ======================= body: live device ======================= -->
+    <main class="body">
+      <div class="phone">
+        <div class="screen">
+          <div class="sbar">
+            <span>10:06</span>
+            <span class="icons" aria-hidden="true">
+              <svg width="15" height="10" viewBox="0 0 15 10" fill="currentColor">
+                <rect x="0" y="6.5" width="2.6" height="3.5" rx="1"/>
+                <rect x="4" y="4.5" width="2.6" height="5.5" rx="1"/>
+                <rect x="8" y="2.5" width="2.6" height="7.5" rx="1"/>
+                <rect x="12" y="0.5" width="2.6" height="9.5" rx="1" opacity=".4"/>
+              </svg>
+              <svg width="13" height="10" viewBox="0 0 13 10" fill="none"
+                   stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+                <path d="M1 3.4a8.5 8.5 0 0 1 11 0"/>
+                <path d="M3.3 5.9a5.2 5.2 0 0 1 6.4 0"/>
+                <circle cx="6.5" cy="8.4" r="1" fill="currentColor" stroke="none"/>
+              </svg>
+              <svg width="20" height="10" viewBox="0 0 20 10">
+                <rect x=".7" y=".7" width="16" height="8.6" rx="2.6" fill="none"
+                      stroke="currentColor" stroke-width="1.1" opacity=".55"/>
+                <rect x="2.3" y="2.3" width="9" height="5.4" rx="1.5" fill="currentColor"/>
+                <path d="M18.4 3.6v2.8a1.9 1.9 0 0 0 0-2.8Z" fill="currentColor" opacity=".55"/>
+              </svg>
+            </span>
+          </div>
+
+          <div class="widget">
+            <div class="w-time">10:06</div>
+            <div class="w-date">Friday, October 9</div>
+          </div>
+
+          <div class="grid" aria-hidden="true">
+            <div class="ti"><svg><use href="#g1"/></svg></div>
+            <div class="ti"><svg><use href="#g12"/></svg></div>
+            <div class="ti"><svg><use href="#g7"/></svg></div>
+            <div class="ti"><svg><use href="#g3"/></svg></div>
+            <div class="ti"><svg><use href="#g8"/></svg></div>
+            <div class="ti"><svg><use href="#g2"/></svg></div>
+            <div class="ti"><svg><use href="#g11"/></svg></div>
+            <div class="ti"><svg><use href="#g4"/></svg></div>
+            <div class="ti"><svg><use href="#g5"/></svg></div>
+            <div class="ti"><svg><use href="#g9"/></svg></div>
+            <div class="ti"><svg><use href="#g10"/></svg></div>
+            <div class="ti"><svg><use href="#g6"/></svg></div>
+            <div class="ti"><svg><use href="#g4"/></svg></div>
+            <div class="ti"><svg><use href="#g1"/></svg></div>
+            <div class="ti"><svg><use href="#g7"/></svg></div>
+            <div class="ti"><svg><use href="#g12"/></svg></div>
+          </div>
+
+          <div class="search" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.4"/><path d="m16 16 4.5 4.5"/></svg>
+            <span>Search</span>
+          </div>
+
+          <div class="dock" aria-hidden="true">
+            <div class="ti"><svg><use href="#g9"/></svg></div>
+            <div class="ti"><svg><use href="#g1"/></svg></div>
+            <div class="ti"><svg><use href="#g6"/></svg></div>
+            <div class="ti"><svg><use href="#g11"/></svg></div>
+          </div>
+
+          <div class="home" aria-hidden="true"></div>
+          <div class="glass" aria-hidden="true"></div>
+        </div>
+        <div class="flash" id="flash" aria-hidden="true"></div>
+      </div>
+    </main>
+
+    <!-- ========================== overlays ============================= -->
+    <div class="scrim" id="scrim"></div>
+
+    <div class="sheet" id="sheet" role="dialog" aria-modal="true"
+         aria-labelledby="sheetTitle" tabindex="-1">
+      <div class="grab" aria-hidden="true"></div>
+      <div class="sheet-head">
+        <h2 class="sheet-title" id="sheetTitle">Settings</h2>
+        <button class="xbtn" id="sheetClose" type="button" aria-label="Close settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+
+      <div class="row">
+        <div>
+          <div class="row-label">Theme</div>
+          <div class="row-desc">Match the system appearance</div>
+        </div>
+        <button class="switch" type="button" role="switch" aria-checked="true" aria-label="Theme">
+          <span class="knob"></span>
+        </button>
+      </div>
+
+      <div class="row">
+        <div>
+          <div class="row-label">Privacy</div>
+          <div class="row-desc">Blur notifications in snapshots</div>
+        </div>
+        <button class="switch" type="button" role="switch" aria-checked="true" aria-label="Privacy">
+          <span class="knob"></span>
+        </button>
+      </div>
+
+      <div class="row">
+        <div>
+          <div class="row-label">Auto-pause</div>
+          <div class="row-desc">Pause mirroring when this window is hidden</div>
+        </div>
+        <button class="switch" type="button" role="switch" aria-checked="false" aria-label="Auto-pause">
+          <span class="knob"></span>
+        </button>
+      </div>
+
+      <p class="sheet-note">Local settings — stored on this device only.</p>
+    </div>
+
+    <div class="pop" id="pop" role="dialog" aria-label="Clipboard history">
+      <div class="pop-title">Clipboard</div>
+      <button class="clip" type="button">
+        <span class="txt">npm run tauri dev</span><span class="meta">3m</span>
+      </button>
+      <button class="clip" type="button">
+        <span class="txt">Retry timer fired twice under flaky Wi-Fi</span><span class="meta">18m</span>
+      </button>
+      <button class="clip" type="button">
+        <span class="txt">Fri 10:30 — latency review with Priya</span><span class="meta">1h</span>
+      </button>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
+      <span id="toastText">Saved</span>
+    </div>
+
+  </div>
+ </div>
+</div>
+
+<div class="corner">Mockup — Concept B · OpenMirror</div>
+
+<script>
+(function(){
+  "use strict";
+  var tile        = document.getElementById('tile');
+  var dot         = document.getElementById('dot');
+  var statusText  = document.getElementById('statusText');
+  var chip        = document.getElementById('latencyChip');
+  var btnConnect  = document.getElementById('btnConnect');
+  var btnSnap     = document.getElementById('btnSnap');
+  var btnClip     = document.getElementById('btnClip');
+  var btnSettings = document.getElementById('btnSettings');
+  var scrim       = document.getElementById('scrim');
+  var sheet       = document.getElementById('sheet');
+  var sheetClose  = document.getElementById('sheetClose');
+  var pop         = document.getElementById('pop');
+  var flash       = document.getElementById('flash');
+  var toastEl     = document.getElementById('toast');
+  var toastText   = document.getElementById('toastText');
+
+  /* the card can never scroll — clip + hard pin after every focus change */
+  function pin(){
+    tile.scrollTop = 0; tile.scrollLeft = 0;
+    if(sheet.scrollTop) sheet.scrollTop = 0;
+  }
+  function focusEl(el){
+    if(!el) return;
+    el.focus();
+    pin();
+  }
+
+  function focusables(root){
+    return Array.prototype.filter.call(
+      root.querySelectorAll('button, [href], input, [tabindex]:not([tabindex="-1"])'),
+      function(el){ return el.offsetParent !== null; });
+  }
+
+  /* ---------------------- connection state machine --------------------- */
+  var conn = 'off', timer = null;
+
+  function setConn(next){
+    conn = next;
+    clearTimeout(timer);
+    dot.classList.remove('connecting','on');
+    chip.classList.remove('show');
+    chip.setAttribute('aria-hidden','true');
+    statusText.classList.remove('live');
+    btnConnect.setAttribute('aria-pressed','false');
+
+    if(next === 'connecting'){
+      dot.classList.add('connecting');
+      statusText.textContent = 'Connecting…';
+      timer = setTimeout(function(){ setConn('on'); }, 1300);
+    } else if(next === 'on'){
+      dot.classList.add('on');
+      statusText.textContent = 'Connected';
+      statusText.classList.add('live');
+      chip.classList.add('show');
+      chip.setAttribute('aria-hidden','false');
+      btnConnect.setAttribute('aria-pressed','true');
+    } else {
+      statusText.textContent = 'Disconnected';
+    }
+  }
+
+  btnConnect.addEventListener('click', function(){
+    if(conn === 'off')            setConn('connecting');
+    else if(conn === 'connecting') setConn('off');   /* cancel in flight */
+    else                          setConn('off');    /* disconnect       */
+    pin();
+  });
+
+  /* ------------------------------ snapshot ----------------------------- */
+  btnSnap.addEventListener('click', function(){
+    flash.classList.add('on');
+    setTimeout(function(){ flash.classList.remove('on'); }, 150);
+    showToast('Saved');
+  });
+
+  /* -------------------------------- toast ------------------------------ */
+  var toastTimer = null;
+  function showToast(msg){
+    toastText.textContent = msg;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function(){ toastEl.classList.remove('show'); }, 1700);
+  }
+
+  /* ------------------------------ overlays ----------------------------- */
+  var returnTo = null;
+
+  /* ---- settings sheet ---- */
+  function openSheet(){
+    closePop(true);
+    returnTo = btnSettings;
+    tile.classList.add('sheet-open');
+    btnSettings.setAttribute('aria-expanded','true');
+    focusEl(sheet);
+  }
+  function closeSheet(){
+    if(!tile.classList.contains('sheet-open')) return;
+    tile.classList.remove('sheet-open');
+    btnSettings.setAttribute('aria-expanded','false');
+    focusEl(returnTo);
+    returnTo = null;
+  }
+
+  /* ---- clipboard popover ---- */
+  function positionPop(){
+    var tileBox = tile.getBoundingClientRect();
+    var btnBox  = btnClip.getBoundingClientRect();
+    var center  = (btnBox.left + btnBox.width/2) - tileBox.left;
+    var half    = pop.offsetWidth / 2;
+    center = Math.max(half + 14, Math.min(center, tileBox.width - half - 14));
+    pop.style.left = center + 'px';
+  }
+  function openPop(){
+    closeSheet();
+    returnTo = btnClip;
+    positionPop();
+    tile.classList.add('pop-open');
+    btnClip.setAttribute('aria-expanded','true');
+    focusEl(focusables(pop)[0]);
+  }
+  function closePop(silent){
+    if(!tile.classList.contains('pop-open')) return;
+    tile.classList.remove('pop-open');
+    btnClip.setAttribute('aria-expanded','false');
+    if(!silent){
+      focusEl(returnTo);
+      returnTo = null;
+    }
+  }
+
+  btnSettings.addEventListener('click', function(){
+    tile.classList.contains('sheet-open') ? closeSheet() : openSheet();
+  });
+  sheetClose.addEventListener('click', closeSheet);
+  scrim.addEventListener('click', closeSheet);
+
+  btnClip.addEventListener('click', function(e){
+    e.stopPropagation();
+    tile.classList.contains('pop-open') ? closePop() : openPop();
+  });
+  pop.addEventListener('click', function(e){
+    var item = e.target.closest ? e.target.closest('.clip') : null;
+    if(item){ closePop(); showToast('Copied'); }
+    e.stopPropagation();
+  });
+
+  /* toggles */
+  Array.prototype.forEach.call(sheet.querySelectorAll('.switch'), function(sw){
+    sw.addEventListener('click', function(){
+      var on = sw.getAttribute('aria-checked') === 'true';
+      sw.setAttribute('aria-checked', on ? 'false' : 'true');
+      pin();
+    });
+  });
+
+  /* ------------------------------ keyboard ----------------------------- */
+  document.addEventListener('keydown', function(e){
+    if(e.key === 'Escape' || e.key === 'Esc'){
+      if(tile.classList.contains('sheet-open')){ closeSheet(); e.preventDefault(); }
+      else if(tile.classList.contains('pop-open')){ closePop(); e.preventDefault(); }
+      return;
+    }
+    if(e.key === 'Tab' && tile.classList.contains('sheet-open')){
+      var f = focusables(sheet);
+      if(!f.length) return;
+      var first = f[0], last = f[f.length - 1];
+      if(!sheet.contains(document.activeElement)){ focusEl(first); e.preventDefault(); }
+      else if(e.shiftKey && document.activeElement === first){ focusEl(last); e.preventDefault(); }
+      else if(!e.shiftKey && document.activeElement === last){ focusEl(first); e.preventDefault(); }
+    }
+  });
+
+  /* click anywhere outside closes the popover */
+  document.addEventListener('click', function(){
+    if(tile.classList.contains('pop-open')) closePop(true);
+  });
+
+  window.addEventListener('resize', function(){
+    if(tile.classList.contains('pop-open')) positionPop();
+    pin();
+  });
+  window.addEventListener('load', pin);
+})();
+</script>
+</body>
+</html>

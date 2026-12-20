@@ -1,0 +1,18 @@
+OpenMirror
+Copyright 2026 OpenMirror Contributors
+
+This product is licensed under the Apache License, Version 2.0
+(full text in the LICENSE file), covering:
+
+  - Core crates (crates/core, crates/desktop, crates/cli)
+  - Android server (android-server/)
+  - iOS app (ios-app/)
+
+The relay server (relay-server/, planned per docs/TRD) will be
+licensed under the GNU Affero General Public License, Version 3
+(full text in the LICENSE-AGPL file).
+
+Third-party dependencies are not covered by this NOTICE and retain
+their own licenses as declared in their manifests (Cargo.toml for
+Rust crates, gradle/libs.versions.toml for Android dependencies,
+the Xcode project for iOS dependencies).

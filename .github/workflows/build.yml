@@ -1,0 +1,115 @@
+name: Build
+
+# Default branch is `master` (no `main` exists). Triggers previously pointed
+# at `main`, so nothing ran on push/PR — only the weekly cron fired, and it
+# failed. Keep both names if `main` is ever reintroduced as a mirror.
+on:
+  push:
+    branches: [master, main, "phase-*"]
+  pull_request:
+    branches: [master, main]
+
+# Least privilege for every job below — none of them write to the repo.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-Dwarnings"
+
+jobs:
+  check:
+    name: Lint & Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      # tauri crates need GTK/WebKit headers on Linux runners (they don't ship them)
+      - name: Install Linux desktop build deps
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      # tauri::generate_context! panics when frontendDist is missing; dist/
+      # is gitignored, so a fresh checkout must build it first
+      - name: Build frontend (dist/ for tauri codegen)
+        working-directory: crates/desktop
+        run: npm ci && npm run build
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux desktop build deps
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      - name: Build frontend (dist/ for tauri codegen)
+        working-directory: crates/desktop
+        run: npm ci && npm run build
+      - run: cargo test --workspace --verbose
+
+  desktop-ffmpeg:
+    name: Desktop tests (ffmpeg feature)
+    # The render decoder tests (EAGAIN contract, openh264 vectors) live behind
+    # `--features ffmpeg` and were previously untested in CI — a silent gap
+    # flagged by both reviewers (appsec 🟡4 / code-reviewer 💭7). Ubuntu's
+    # libavcodec package pulls the real Cisco libopenh264 runtime.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The crate under test is a Tauri app: it needs GTK/WebKit headers, the
+      # ffmpeg dev libs, and dist/ (gitignored) built by vite before
+      # tauri::generate_context! can compile. Ubuntu runners ship none of these.
+      - uses: ./.github/actions/linux-deps
+        with:
+          ffmpeg: "true"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: crates/desktop/package-lock.json
+      - name: Build frontend (dist/ for tauri codegen)
+        working-directory: crates/desktop
+        run: npm ci && npm run build
+      - run: cargo test -p openmirror-desktop --features ffmpeg
+
+  audit:
+    name: Security Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit
+
+  keyring-native:
+    name: Native keyring (Linux Secret Service)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/linux-deps
+        with:
+          desktop: "false"
+      - name: Install Secret Service daemon
+        run: sudo apt-get update && sudo apt-get install -y gnome-keyring dbus-x11
+      - name: Run native keyring round-trip
+        run: |
+          dbus-run-session -- bash -euo pipefail -c '
+            eval "$(printf "%s" "openmirror-ci" | gnome-keyring-daemon --unlock --components=secrets)"
+            cargo test -p openmirror-core --lib keyring_native -- --ignored --nocapture
+          '

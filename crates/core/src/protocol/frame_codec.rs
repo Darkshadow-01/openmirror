@@ -1,0 +1,191 @@
+// Length-prefixed framing encoder/decoder.
+//
+// Wire format:
+//   [4 bytes LE: payload length (N)]
+//   [N bytes: bincode-serialized Frame]
+
+use crate::error::ProtocolError;
+use crate::protocol::frame::Frame;
+use bytes::{Buf, BytesMut};
+
+pub const MAX_FRAME_SIZE: usize = 4 * 1024 * 1024;
+pub const MAX_BUFFER_SIZE: usize = MAX_FRAME_SIZE * 2; // 8MB cap
+pub const LENGTH_PREFIX_SIZE: usize = 4;
+
+/// Stream decoder that accumulates data from an async reader.
+pub struct FrameDecoder {
+    buf: BytesMut,
+}
+
+impl FrameDecoder {
+    pub fn new() -> Self {
+        Self {
+            buf: BytesMut::with_capacity(8192),
+        }
+    }
+
+    pub fn feed(&mut self, data: &[u8]) {
+        if self.buf.len() + data.len() > MAX_BUFFER_SIZE {
+            tracing::warn!(
+                "[frame_codec] buffer exceeded {} bytes ({}+{}), clearing",
+                MAX_BUFFER_SIZE,
+                self.buf.len(),
+                data.len()
+            );
+            self.buf.clear();
+        }
+        self.buf.extend_from_slice(data);
+    }
+
+    pub fn try_decode(&mut self) -> Result<Option<Frame>, ProtocolError> {
+        if self.buf.len() < LENGTH_PREFIX_SIZE {
+            return Ok(None);
+        }
+        let payload_len = (&self.buf[..LENGTH_PREFIX_SIZE]).get_u32_le() as usize;
+        if payload_len > MAX_FRAME_SIZE {
+            return Err(ProtocolError::FrameTooLarge(payload_len));
+        }
+        let total = LENGTH_PREFIX_SIZE + payload_len;
+        if self.buf.len() < total {
+            return Ok(None);
+        }
+        self.buf.advance(LENGTH_PREFIX_SIZE);
+        let payload = self.buf.split_to(payload_len);
+        let frame: Frame = bincode::deserialize(&payload)
+            .map_err(|e| ProtocolError::InvalidFrame(e.to_string()))?;
+        Ok(Some(frame))
+    }
+
+    pub fn buffered(&self) -> usize {
+        self.buf.len()
+    }
+    pub fn clear(&mut self) {
+        self.buf.clear();
+    }
+}
+
+impl Default for FrameDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::aead::Ciphertext;
+    use crate::protocol::frame::*;
+
+    fn encode_frame(frame: &Frame) -> Vec<u8> {
+        let payload = bincode::serialize(frame).unwrap();
+        let mut buf = Vec::with_capacity(4 + payload.len());
+        buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&payload);
+        buf
+    }
+
+    fn test_frame() -> Frame {
+        Frame {
+            frame_type: FrameType::VideoFrame,
+            seq: 1,
+            timestamp_us: 33_333,
+            stream_id: 1,
+            payload: FramePayload::Video(VideoFrame {
+                seq: 1,
+                timestamp_us: 33_333,
+                codec: 0,
+                is_keyframe: false,
+                width: 1920,
+                height: 1080,
+                data: Ciphertext {
+                    data: vec![0u8; 100],
+                    tag: [0u8; 16],
+                },
+            }),
+        }
+    }
+
+    fn video_frame(seq: u64) -> Frame {
+        Frame {
+            frame_type: FrameType::VideoFrame,
+            seq,
+            timestamp_us: seq * 33_333,
+            stream_id: 1,
+            payload: FramePayload::Video(VideoFrame {
+                seq,
+                timestamp_us: seq * 33_333,
+                codec: 0,
+                is_keyframe: seq.is_multiple_of(30),
+                width: 1920,
+                height: 1080,
+                data: Ciphertext {
+                    data: vec![0u8; 100],
+                    tag: [0u8; 16],
+                },
+            }),
+        }
+    }
+
+    fn decode(data: &[u8]) -> Frame {
+        let mut d = FrameDecoder::new();
+        d.feed(data);
+        d.try_decode().unwrap().unwrap()
+    }
+
+    #[test]
+    fn test_round_trip() {
+        let f = test_frame();
+        let encoded = encode_frame(&f);
+        assert_eq!(decode(&encoded), f);
+    }
+
+    #[test]
+    fn test_round_trip_video() {
+        for seq in [0, 1, 29, 30, 1000] {
+            let f = video_frame(seq);
+            let encoded = encode_frame(&f);
+            assert_eq!(decode(&encoded), f);
+        }
+    }
+
+    #[test]
+    fn test_decode_incomplete() {
+        let encoded = encode_frame(&test_frame());
+        let mut d = FrameDecoder::new();
+        d.feed(&encoded[..4]);
+        assert_eq!(d.try_decode().unwrap(), None);
+        d.feed(&encoded[4..]);
+        assert!(d.try_decode().unwrap().is_some());
+    }
+
+    #[test]
+    fn test_frame_too_large() {
+        let mut d = FrameDecoder::new();
+        d.feed(&(MAX_FRAME_SIZE as u32 + 1).to_le_bytes());
+        assert!(d.try_decode().is_err());
+    }
+
+    #[test]
+    fn test_decoder_accumulates() {
+        let f1 = video_frame(1);
+        let f2 = video_frame(2);
+        let encoded1 = encode_frame(&f1);
+        let encoded2 = encode_frame(&f2);
+
+        let mut d = FrameDecoder::new();
+        d.feed(&encoded1[..10]);
+        assert_eq!(d.try_decode().unwrap(), None);
+        d.feed(&encoded1[10..]);
+        assert_eq!(d.try_decode().unwrap().unwrap(), f1);
+
+        d.feed(encoded2.as_slice());
+        assert_eq!(d.try_decode().unwrap().unwrap(), f2);
+    }
+
+    #[test]
+    fn test_encode_max_valid() {
+        let mut d = FrameDecoder::new();
+        d.feed(&(MAX_FRAME_SIZE as u32).to_le_bytes());
+        assert_eq!(d.try_decode().unwrap(), None);
+    }
+}

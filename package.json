@@ -1,0 +1,14 @@
+{
+  "name": "openmirror-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "crates/desktop"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=crates/desktop",
+    "build": "npm run build --workspace=crates/desktop",
+    "preview": "npm run preview --workspace=crates/desktop",
+    "lint": "npm run lint --workspace=crates/desktop"
+  }
+}

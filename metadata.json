@@ -1,0 +1,5 @@
+{
+  "name": "OpenMirror",
+  "description": "Open-source, end-to-end encrypted screen mirroring and control for Android over USB.",
+  "requestFramePermissions": []
+}

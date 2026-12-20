@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+PackageIdentifier: OpenMirror.OpenMirror
+PackageVersion: 0.2.0
+PackageLocale: en-US
+Publisher: OpenMirror Contributors
+PublisherUrl: https://github.com/Darkshadow-01/openmirror
+PackageName: OpenMirror
+PackageUrl: https://github.com/Darkshadow-01/openmirror
+License: Apache-2.0
+LicenseUrl: https://github.com/Darkshadow-01/openmirror/blob/main/LICENSE
+ShortDescription: End-to-end encrypted, low-latency screen mirroring and control for Android and iOS.
+Tags:
+  - screen-mirroring
+  - android
+  - ios
+  - encryption
+  - quic
+  - usb
+Installers:
+  - Architecture: x64
+    InstallerType: wix
+    InstallerUrl: https://github.com/Darkshadow-01/openmirror/releases/download/v0.2.0/OpenMirror_0.2.0_x64_en-US.msi
+    # PLACEHOLDER — replace with real SHA-256 of the published release MSI before submitting to winget-pkgs.
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    Scope: user
+    UpgradeBehavior: install
+ManifestType: singleton
+ManifestVersion: 1.6.0

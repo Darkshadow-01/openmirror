@@ -1,0 +1,564 @@
+import { useState, useRef } from "react";
+import {
+  Bell,
+  Clipboard,
+  Wifi,
+  Volume2,
+  VolumeX,
+  Trash2,
+  Copy,
+  Send,
+  X,
+  Plus,
+  Pause,
+  Play,
+} from "lucide-react";
+import * as Tabs from "@radix-ui/react-tabs";
+import { toast } from "sonner";
+import { useContinuityStore } from "@/stores/continuityStore";
+import { useSettingsStore } from "@/stores/settingsStore";
+import { usePopoverAnchor, usePopoverDismiss } from "./usePopover";
+import { CONTINUITY_DRAWER_ID } from "./overlayIds";
+
+interface ContinuityDrawerProps {
+  onClose: () => void;
+}
+
+type DrawerTab = "notifications" | "clipboard" | "lan";
+
+const HANDOFF_LABEL: Record<string, string> = {
+  idle: "Waiting for device",
+  usb_active: "USB active (low latency)",
+  lan_fallback: "Wi-Fi LAN fallback active",
+  promoting_usb: "Promoting to USB…",
+  reconnecting_lan: "Reconnecting over LAN…",
+};
+
+export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
+  const [tab, setTab] = useState<DrawerTab>("notifications");
+  const [addressInput, setAddressInput] = useState("");
+  const [labelInput, setLabelInput] = useState("");
+  const [endpointError, setEndpointError] = useState<string | null>(null);
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | "unsupported">(
+    typeof Notification !== "undefined" ? Notification.permission : "unsupported",
+  );
+
+  const popRef = useRef<HTMLDivElement>(null);
+  const left = usePopoverAnchor("continuity", 360);
+  usePopoverDismiss(popRef, onClose);
+
+  const settings = useSettingsStore();
+  const {
+    savedEndpoints,
+    audioVolume,
+    maxBitrateMbps,
+    handoffState,
+    lastRttMs,
+    notifications,
+    clipboardEntries,
+    addEndpoint,
+    removeEndpoint,
+    setAudioVolume,
+    setMaxBitrateMbps,
+    markNotificationRead,
+    dismissNotification,
+    clearNotifications,
+    recordClipboard,
+    clearClipboard,
+  } = useContinuityStore();
+
+  const handleRequestNotifications = async () => {
+    if (typeof Notification === "undefined") {
+      toast.info("Desktop notifications are not supported in this browser.");
+      return;
+    }
+    try {
+      const permission = await Notification.requestPermission();
+      setNotifPerm(permission);
+      if (permission === "granted") toast.success("Desktop notifications enabled");
+    } catch {
+      toast.error("Could not request notification permission");
+    }
+  };
+
+  const handleSyncLocalClipboard = async () => {
+    if (!settings.capabilities.clipboardSync) {
+      toast.info("Clipboard sync backend is not implemented yet (Phase 2).");
+      return;
+    }
+    if (!settings.clipboardSync || settings.clipboardPaused) {
+      toast.info("Clipboard sync is paused. Resume it first.");
+      return;
+    }
+    if (!navigator.clipboard?.readText) {
+      toast.info("Clipboard read API is unavailable in this context.");
+      return;
+    }
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) {
+        toast.info("Clipboard is empty.");
+        return;
+      }
+      const res = await recordClipboard(text, "local");
+      toast.info(
+        res === "duplicate"
+          ? "Already captured locally (SHA-256 matched)"
+          : "Captured locally in memory (echo-loop hash recorded)",
+      );
+    } catch {
+      toast.error("Allow clipboard access to read clipboard text.");
+    }
+  };
+
+  const handleCopyBack = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success("Copied to clipboard");
+    } catch {
+      toast.error("Could not write to clipboard");
+    }
+  };
+
+  const handleAddEndpoint = (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = addEndpoint(addressInput, labelInput);
+    if (!res.ok) {
+      setEndpointError(res.error);
+      return;
+    }
+    setEndpointError(null);
+    setAddressInput("");
+    setLabelInput("");
+    toast.info(
+      `Added ${res.endpoint.label} in memory — LAN pairing arrives in Phase 2`,
+    );
+  };
+
+  const handleQuickReply = (id: string) => {
+    const draft = (replyDrafts[id] ?? "").trim();
+    if (!draft) return;
+    if (!settings.capabilities.notifications) {
+      toast.info("Notification reply backend is not implemented yet (Phase 2).");
+      return;
+    }
+    markNotificationRead(id);
+    setReplyDrafts((prev) => ({ ...prev, [id]: "" }));
+    toast.info("Quick-reply requires an active native device session.");
+  };
+
+  return (
+    <div
+      ref={popRef}
+      id={CONTINUITY_DRAWER_ID}
+      role="dialog"
+      aria-label="Continuity hub"
+      tabIndex={-1}
+      style={{ left }}
+      className="glass-popover pointer-events-auto absolute top-[calc(100%_+_10px)] z-[50] w-[360px] max-w-[calc(100vw_-_24px)] origin-top animate-scale-in rounded-2xl p-3 outline-none"
+    >
+      <div className="mb-2 flex items-center justify-between gap-2 px-1">
+        <span className="text-xs font-semibold tracking-tight text-[rgb(var(--color-text))]">
+          Continuity
+        </span>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close continuity hub"
+          className="rounded-md p-1 text-[rgb(var(--color-text-secondary))] hover:bg-[rgb(var(--color-bg-tertiary))] hover:text-[rgb(var(--color-text))]"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+
+      <Tabs.Root value={tab} onValueChange={(v) => setTab(v as DrawerTab)}>
+        <Tabs.List className="mb-3 grid grid-cols-3 gap-1 rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] p-1">
+          <Tabs.Trigger
+            value="notifications"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium text-[rgb(var(--color-text-secondary))] transition-colors data-[state=active]:bg-[rgb(var(--color-bg-secondary))] data-[state=active]:text-[rgb(var(--color-text))] data-[state=active]:shadow-sm"
+          >
+            <Bell className="h-3 w-3" aria-hidden="true" />
+            <span>Alerts</span>
+          </Tabs.Trigger>
+          <Tabs.Trigger
+            value="clipboard"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium text-[rgb(var(--color-text-secondary))] transition-colors data-[state=active]:bg-[rgb(var(--color-bg-secondary))] data-[state=active]:text-[rgb(var(--color-text))] data-[state=active]:shadow-sm"
+          >
+            <Clipboard className="h-3 w-3" aria-hidden="true" />
+            <span>Clipboard</span>
+          </Tabs.Trigger>
+          <Tabs.Trigger
+            value="lan"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium text-[rgb(var(--color-text-secondary))] transition-colors data-[state=active]:bg-[rgb(var(--color-bg-secondary))] data-[state=active]:text-[rgb(var(--color-text))] data-[state=active]:shadow-sm"
+          >
+            <Wifi className="h-3 w-3" aria-hidden="true" />
+            <span>LAN &amp; Audio</span>
+          </Tabs.Trigger>
+        </Tabs.List>
+
+        <Tabs.Content value="notifications" className="space-y-2.5 focus:outline-none">
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-[rgb(var(--color-border))] px-3 py-2">
+            <span className="text-xs text-[rgb(var(--color-text-secondary))]">
+              Desktop alerts:{" "}
+              <strong className="font-medium text-[rgb(var(--color-text))]">
+                {notifPerm === "granted"
+                  ? "Allowed"
+                  : notifPerm === "denied"
+                    ? "Blocked"
+                    : notifPerm === "unsupported"
+                      ? "Unavailable"
+                      : "Not enabled"}
+              </strong>
+            </span>
+            {notifPerm === "default" && (
+              <button
+                type="button"
+                onClick={() => void handleRequestNotifications()}
+                className="btn-secondary px-2.5 py-1 text-[11px]"
+              >
+                Enable
+              </button>
+            )}
+          </div>
+
+          {!settings.capabilities.notifications && (
+            <p className="rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] px-3 py-2 text-[11px] text-[rgb(var(--color-text-secondary))]">
+              Not available in this USB-only build. Notification mirroring and quick-reply land in Phase 2.
+            </p>
+          )}
+
+          {notifications.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[rgb(var(--color-border))] px-3 py-5 text-center">
+              <p className="text-xs font-medium text-[rgb(var(--color-text))]">
+                No mirrored notifications
+              </p>
+              <p className="mt-1 text-[11px] text-[rgb(var(--color-text-secondary))]">
+                Once Phase 2 ships, notifications forwarded from paired devices will appear here in memory only.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={clearNotifications}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[rgb(var(--color-text-secondary))] hover:bg-[rgb(var(--color-bg-tertiary))] hover:text-[rgb(var(--color-text))]"
+                >
+                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                  <span>Clear all</span>
+                </button>
+              </div>
+              <ul className="max-h-60 space-y-2 overflow-y-auto pr-0.5">
+                {notifications.map((n) => (
+                  <li
+                    key={n.id}
+                    className="rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] p-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold text-[rgb(var(--color-brand))]">
+                          {n.appName}
+                        </p>
+                        <p className="truncate text-xs font-medium text-[rgb(var(--color-text))]">
+                          {n.title}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-[rgb(var(--color-text-secondary))]">
+                          {n.body}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => dismissNotification(n.id)}
+                        aria-label={`Dismiss notification ${n.title}`}
+                        className="rounded p-0.5 text-[rgb(var(--color-text-secondary))] hover:bg-[rgb(var(--color-bg-tertiary))]"
+                      >
+                        <X className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </div>
+                    {n.supportsQuickReply && (
+                      <div className="mt-2 flex gap-1.5">
+                        <input
+                          type="text"
+                          value={replyDrafts[n.id] ?? ""}
+                          onChange={(e) =>
+                            setReplyDrafts((prev) => ({
+                              ...prev,
+                              [n.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="Quick reply…"
+                          className="input flex-1 px-2 py-1 text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleQuickReply(n.id)}
+                          aria-label="Send reply"
+                          className="btn-primary px-2 py-1"
+                        >
+                          <Send className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </Tabs.Content>
+
+        <Tabs.Content value="clipboard" className="space-y-2.5 focus:outline-none">
+          {!settings.capabilities.clipboardSync && (
+            <p className="rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] px-3 py-2 text-[11px] text-[rgb(var(--color-text-secondary))]">
+              Not available in this USB-only build. Encrypted clipboard sync lands in Phase 2.
+            </p>
+          )}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={!settings.capabilities.clipboardSync}
+              aria-label={
+                !settings.capabilities.clipboardSync
+                  ? "Clipboard sync unavailable — not implemented yet (Phase 2)"
+                  : settings.clipboardPaused
+                    ? "Resume clipboard sync"
+                    : "Pause clipboard sync"
+              }
+              onClick={() => settings.setClipboardPaused(!settings.clipboardPaused)}
+              className="btn-secondary flex-1 gap-1.5 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {settings.clipboardPaused ? (
+                <>
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Resume sync</span>
+                </>
+              ) : (
+                <>
+                  <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Pause sync</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={!settings.capabilities.clipboardSync}
+              aria-label={
+                !settings.capabilities.clipboardSync
+                  ? "Sync clipboard unavailable — not implemented yet (Phase 2)"
+                  : "Sync clipboard"
+              }
+              onClick={() => void handleSyncLocalClipboard()}
+              className="btn-primary flex-1 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Sync clipboard
+            </button>
+          </div>
+
+          {clipboardEntries.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[rgb(var(--color-border))] px-3 py-5 text-center">
+              <p className="text-xs font-medium text-[rgb(var(--color-text))]">
+                Clipboard history is empty
+              </p>
+              <p className="mt-1 text-[11px] text-[rgb(var(--color-text-secondary))]">
+                Entries are held in memory only and deduplicated by SHA-256 to prevent echo loops.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={clearClipboard}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[rgb(var(--color-text-secondary))] hover:bg-[rgb(var(--color-bg-tertiary))] hover:text-[rgb(var(--color-text))]"
+                >
+                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                  <span>Clear</span>
+                </button>
+              </div>
+              <ul className="max-h-56 space-y-2 overflow-y-auto pr-0.5">
+                {clipboardEntries.map((item) => (
+                  <li
+                    key={item.id}
+                    className="rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] p-2.5"
+                  >
+                    <p className="line-clamp-2 break-words text-xs text-[rgb(var(--color-text))]">
+                      {item.text}
+                    </p>
+                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] text-[rgb(var(--color-text-secondary))]">
+                      <span className="font-mono tabular-nums">
+                        {item.source} · {item.sha256.slice(0, 8)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyBack(item.text)}
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-[rgb(var(--color-bg-tertiary))] hover:text-[rgb(var(--color-text))]"
+                      >
+                        <Copy className="h-3 w-3" aria-hidden="true" />
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </Tabs.Content>
+
+        <Tabs.Content value="lan" className="space-y-3 focus:outline-none">
+          {!settings.capabilities.lan && (
+            <p className="rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] px-3 py-2 text-[11px] text-[rgb(var(--color-text-secondary))]">
+              Not available in this USB-only build. QUIC/mDNS LAN lands in Phase 2; Opus audio lands in Phase 3.
+            </p>
+          )}
+          <div className="rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] px-3 py-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[rgb(var(--color-text-secondary))]">Handoff</span>
+              <span className="font-medium text-[rgb(var(--color-text))]">
+                {settings.capabilities.lan
+                  ? (HANDOFF_LABEL[handoffState] ?? handoffState)
+                  : "USB only (Phase 2)"}
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] text-[rgb(var(--color-text-secondary))]">
+              mDNS: <span className="font-mono">_openmirror._tcp.local</span>
+              {lastRttMs != null ? ` · RTT ${lastRttMs} ms` : ""}
+            </p>
+          </div>
+
+          <div className="space-y-2 rounded-xl border border-[rgb(var(--color-border))] px-3 py-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="audio-vol-slider"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[rgb(var(--color-text))]"
+              >
+                {settings.audioMuted || !settings.audioForwarding ? (
+                  <VolumeX className="h-3.5 w-3.5 text-[rgb(var(--color-text-secondary))]" aria-hidden="true" />
+                ) : (
+                  <Volume2 className="h-3.5 w-3.5 text-[rgb(var(--color-brand))]" aria-hidden="true" />
+                )}
+                <span>Opus Audio{!settings.capabilities.audio ? " (Phase 3)" : ""}</span>
+              </label>
+              <button
+                type="button"
+                disabled={!settings.capabilities.audio}
+                onClick={() => settings.setAudioMuted(!settings.audioMuted)}
+                className="rounded-md px-2 py-0.5 text-[11px] text-[rgb(var(--color-text-secondary))] hover:bg-[rgb(var(--color-bg-tertiary))] hover:text-[rgb(var(--color-text))] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {!settings.capabilities.audio
+                  ? "Off"
+                  : settings.audioMuted
+                    ? "Unmute"
+                    : `${audioVolume}%`}
+              </button>
+            </div>
+            <input
+              id="audio-vol-slider"
+              type="range"
+              min={0}
+              max={100}
+              disabled={!settings.capabilities.audio}
+              value={settings.audioMuted ? 0 : audioVolume}
+              onChange={(e) => {
+                if (settings.audioMuted) settings.setAudioMuted(false);
+                setAudioVolume(Number(e.target.value));
+              }}
+              className="w-full accent-[rgb(var(--color-brand))] disabled:cursor-not-allowed disabled:opacity-50"
+            />
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <label
+                htmlFor="bitrate-slider"
+                className="text-xs font-medium text-[rgb(var(--color-text))]"
+              >
+                LAN bitrate ceiling{!settings.capabilities.lan ? " (Phase 3)" : ""}
+              </label>
+              <span className="text-[11px] text-[rgb(var(--color-text-secondary))] tabular-nums">
+                {maxBitrateMbps} Mbps
+              </span>
+            </div>
+            <input
+              id="bitrate-slider"
+              type="range"
+              min={1}
+              max={25}
+              disabled={!settings.capabilities.lan}
+              value={maxBitrateMbps}
+              onChange={(e) => setMaxBitrateMbps(Number(e.target.value))}
+              className="w-full accent-[rgb(var(--color-brand))] disabled:cursor-not-allowed disabled:opacity-50"
+            />
+          </div>
+
+          <form onSubmit={handleAddEndpoint} className="space-y-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[rgb(var(--color-text-secondary))]">
+              Draft LAN endpoints (in-memory only)
+            </p>
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                disabled={!settings.capabilities.lan}
+                value={addressInput}
+                onChange={(e) => {
+                  setAddressInput(e.target.value);
+                  if (endpointError) setEndpointError(null);
+                }}
+                placeholder="192.168.1.20:7200"
+                className="input min-w-0 flex-1 px-2.5 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
+              />
+              <button
+                type="submit"
+                disabled={!settings.capabilities.lan}
+                aria-label={
+                  !settings.capabilities.lan
+                    ? "Add LAN endpoint unavailable — LAN backend not implemented yet (Phase 2)"
+                    : "Save LAN endpoint"
+                }
+                className="btn-primary px-2.5 py-1.5 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+            <input
+              type="text"
+              disabled={!settings.capabilities.lan}
+              value={labelInput}
+              onChange={(e) => setLabelInput(e.target.value)}
+              placeholder="Optional nickname (e.g. Pixel 9 LAN)"
+              className="input w-full px-2.5 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
+            />
+            {endpointError && (
+              <p className="text-[11px] text-[rgb(var(--color-error))]">{endpointError}</p>
+            )}
+          </form>
+
+          {savedEndpoints.length > 0 && (
+            <ul className="max-h-32 space-y-1.5 overflow-y-auto pr-0.5">
+              {savedEndpoints.map((ep) => (
+                <li
+                  key={ep.id}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] px-2.5 py-1.5"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-medium text-[rgb(var(--color-text))]">
+                      {ep.label}
+                    </p>
+                    <p className="truncate font-mono text-[10px] text-[rgb(var(--color-text-secondary))]">
+                      {ep.host}:{ep.port}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => removeEndpoint(ep.id)}
+                    aria-label={`Remove ${ep.label}`}
+                    className="rounded p-1 text-[rgb(var(--color-text-secondary))] hover:bg-[rgb(var(--color-bg-tertiary))] hover:text-[rgb(var(--color-error))]"
+                  >
+                    <Trash2 className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Tabs.Content>
+      </Tabs.Root>
+    </div>
+  );
+}

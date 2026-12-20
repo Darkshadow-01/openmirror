@@ -1,0 +1,575 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* Warm alabaster / brushed champagne light palette (WCAG AA >= 4.5:1). */
+    --color-bg: 243 239 233;
+    --color-bg-secondary: 253 251 248;
+    --color-bg-tertiary: 234 227 217;
+    --color-text: 24 21 18;
+    --color-text-secondary: 86 78 69;
+    --color-border: 212 203 190;
+
+    /* Burnished bronze accent: #8a5c2e achieves 5.45:1 with #fff, 5.28:1 on ivory. */
+    --color-brand: 138 92 46;
+    --color-brand-hover: 112 72 34;
+    --color-success: 21 128 61;
+    --color-warning: 161 98 7;
+    --color-error: 185 28 28;
+
+    /* Mirror View device frame (layout-neutral box-shadow rings). */
+    --bezel-width: 6px;
+    --mirror-backdrop: 234 227 216;
+    --frame-rim-light: rgba(255, 252, 246, 0.88);
+    --frame-rim-outer: rgba(45, 36, 28, 0.36);
+    --frame-shadow:
+      0 32px 72px rgba(28, 20, 14, 0.28),
+      0 12px 28px rgba(28, 20, 14, 0.16);
+
+    /* Frosted glass tokens for dock & floating overlays. */
+    --glass-fill: rgba(252, 249, 244, 0.68);
+    --glass-edge: rgba(255, 255, 255, 0.78);
+    --glass-edge-outer: rgba(74, 60, 46, 0.14);
+    --glass-shadow: 0 12px 32px rgba(32, 22, 14, 0.12);
+    --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.82);
+    --glass-chip: rgba(253, 251, 247, 0.88);
+    --surface-popover: rgba(252, 249, 244, 0.9);
+    --popover-shadow: 0 24px 64px rgba(24, 18, 12, 0.22);
+
+    /* Idle in-frame glass backdrop (high contrast for light text inside phone silhouette). */
+    --phone-idle-bg: 24 20 17;
+  }
+
+  .dark {
+    /* Deep obsidian / warm titanium-bronze dark palette (WCAG AA >= 4.5:1). */
+    --color-bg: 15 14 13;
+    --color-bg-secondary: 28 25 23;
+    --color-bg-tertiary: 46 41 37;
+    --color-text: 247 244 239;
+    --color-text-secondary: 208 200 189;
+    --color-border: 68 62 56;
+
+    /* Champagne titanium accent: #e0b98a achieves 10.1:1 with #141210 ink. */
+    --color-brand: 224 185 138;
+    --color-brand-hover: 238 208 170;
+    --color-success: 110 212 148;
+    --color-warning: 240 198 116;
+    --color-error: 248 134 134;
+
+    --mirror-backdrop: 18 16 15;
+    --frame-rim-light: rgba(232, 219, 202, 0.42);
+    --frame-rim-outer: rgba(0, 0, 0, 0.72);
+    --frame-shadow:
+      0 36px 84px rgba(0, 0, 0, 0.65),
+      0 14px 30px rgba(0, 0, 0, 0.42);
+
+    --glass-fill: rgba(34, 30, 27, 0.64);
+    --glass-edge: rgba(232, 218, 198, 0.22);
+    --glass-edge-outer: rgba(0, 0, 0, 0.35);
+    --glass-shadow: 0 12px 36px rgba(0, 0, 0, 0.52);
+    --glass-highlight: inset 0 1px 0 rgba(255, 248, 238, 0.14);
+    --glass-chip: rgba(20, 18, 16, 0.84);
+    --surface-popover: rgba(26, 23, 21, 0.92);
+    --popover-shadow: 0 28px 72px rgba(0, 0, 0, 0.62);
+  }
+
+  body {
+    @apply bg-[rgb(var(--color-bg))] text-[rgb(var(--color-text))] antialiased;
+    font-family:
+      "Plus Jakarta Sans",
+      -apple-system,
+      BlinkMacSystemFont,
+      "SF Pro Text",
+      "Segoe UI",
+      sans-serif;
+  }
+
+  .font-mono {
+    font-family:
+      "JetBrains Mono",
+      ui-monospace,
+      SFMono-Regular,
+      Menlo,
+      monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-2xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg-secondary))] p-4 shadow-[0_12px_36px_rgba(0,0,0,0.12)];
+  }
+
+  .btn {
+    @apply inline-flex items-center justify-center rounded-full px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--color-brand))] disabled:pointer-events-none disabled:opacity-50;
+  }
+
+  .btn-primary {
+    @apply btn bg-[rgb(var(--color-brand))] text-white dark:text-[#141210] hover:bg-[rgb(var(--color-brand-hover))];
+  }
+
+  .btn-secondary {
+    @apply btn border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg-secondary))] text-[rgb(var(--color-text))] hover:bg-[rgb(var(--color-bg-tertiary))];
+  }
+
+  .btn-ghost {
+    @apply btn text-[rgb(var(--color-text-secondary))] hover:bg-[rgb(var(--color-bg-tertiary))] hover:text-[rgb(var(--color-text))];
+  }
+
+  .badge {
+    @apply inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium;
+  }
+
+  .badge-green {
+    @apply badge bg-green-100 text-green-900 dark:bg-green-900 dark:text-green-100;
+  }
+
+  .badge-yellow {
+    @apply badge bg-yellow-100 text-yellow-900 dark:bg-yellow-900 dark:text-yellow-100;
+  }
+
+  .badge-red {
+    @apply badge bg-red-100 text-red-900 dark:bg-red-900 dark:text-red-100;
+  }
+
+  .input {
+    @apply rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] px-3 py-2 text-sm placeholder:text-[rgb(var(--color-text-secondary))] focus:outline-none focus:ring-2 focus:ring-[rgb(var(--color-brand))];
+  }
+
+  /* Sculptural warm-titanium silk stage backdrop behind the floating phone frame. */
+  .mirror-stage {
+    background-color: rgb(var(--mirror-backdrop));
+    background-image:
+      radial-gradient(ellipse 85% 65% at 14% 18%, rgba(255, 249, 238, 0.72), transparent 62%),
+      radial-gradient(ellipse 75% 80% at 88% 82%, rgba(168, 138, 108, 0.34), transparent 64%),
+      radial-gradient(ellipse 90% 55% at 62% 28%, rgba(196, 178, 158, 0.42), transparent 58%),
+      linear-gradient(135deg, #efe8dc 0%, #c8b69f 36%, #8f7d6a 68%, #4d453f 100%);
+  }
+
+  .dark .mirror-stage {
+    background-image:
+      radial-gradient(ellipse 82% 64% at 16% 16%, rgba(186, 149, 109, 0.24), transparent 62%),
+      radial-gradient(ellipse 76% 78% at 86% 84%, rgba(74, 80, 96, 0.32), transparent 64%),
+      radial-gradient(ellipse 68% 54% at 64% 24%, rgba(138, 114, 88, 0.18), transparent 58%),
+      linear-gradient(135deg, #27211c 0%, #1c1815 42%, #131315 74%, #0c0c0d 100%);
+  }
+
+  .glass-popover {
+    background: var(--surface-popover);
+    border: 1px solid var(--glass-edge);
+    box-shadow:
+      0 0 0 1px var(--glass-edge-outer),
+      var(--glass-highlight),
+      var(--popover-shadow);
+    backdrop-filter: blur(28px) saturate(1.35);
+    -webkit-backdrop-filter: blur(28px) saturate(1.35);
+  }
+
+  .transition-default {
+    @apply transition-all duration-150 ease-out;
+  }
+
+  .transition-slow {
+    @apply transition-all duration-300 ease-in-out;
+  }
+
+  .animate-fade-in {
+    @apply animate-[fadeIn_150ms_ease-out];
+  }
+
+  .animate-slide-up {
+    @apply animate-[slideUp_180ms_cubic-bezier(0.16,1,0.3,1)];
+  }
+
+  .animate-scale-in {
+    @apply animate-[scaleIn_160ms_cubic-bezier(0.16,1,0.3,1)];
+  }
+
+  .animate-dialog-in {
+    @apply animate-[dialogIn_220ms_cubic-bezier(0.16,1,0.3,1)];
+  }
+
+  .animate-chip-in {
+    @apply animate-[chipIn_200ms_cubic-bezier(0.16,1,0.3,1)];
+  }
+
+  .sheet-in {
+    animation: sheetIn 300ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .btn:active,
+  .btn-primary:active,
+  .btn-secondary:active,
+  .btn-ghost:active {
+    transform: scale(0.97);
+    transition: transform 100ms ease-out;
+  }
+
+  /* Device frame (Mirror View D2). Preserves exact fit-engine parity with Rust
+     compute_render_rect while layering a metallic brushed-titanium chamfer ring
+     via layout-neutral box-shadow spreads. */
+  .device-frame {
+    --frame-radius: clamp(
+      26px,
+      calc(
+        min(
+          min(100cqw, calc(100cqh * var(--frame-ratio))),
+          min(100cqh, calc(100cqw / var(--frame-ratio)))
+        ) * 0.115
+      ),
+      50px
+    );
+    position: relative;
+    width: min(100cqw, calc(100cqh * var(--frame-ratio)));
+    height: min(100cqh, calc(100cqw / var(--frame-ratio)));
+    aspect-ratio: var(--frame-ratio);
+    max-width: 100%;
+    max-height: 100%;
+    border-radius: var(--frame-radius);
+    overflow: hidden;
+    background-color: #0b0a09;
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.08),
+      0 0 0 var(--bezel-width) #0a0908,
+      0 0 0 calc(var(--bezel-width) + 1.5px) var(--frame-rim-light),
+      0 0 0 calc(var(--bezel-width) + 2.5px) var(--frame-rim-outer),
+      var(--frame-shadow);
+    transition: width 150ms ease-out, height 150ms ease-out;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .device-frame {
+      transition: none;
+    }
+  }
+
+  .device-frame[data-scale="native"],
+  .device-frame[data-scale="integer"] {
+    margin: auto;
+    flex-shrink: 0;
+    max-width: none;
+    max-height: none;
+  }
+
+  /* Idle glass surface inside the phone frame (no fake OS icons or mock status). */
+  .phone-idle-glass {
+    background-color: #191614;
+    background-image:
+      radial-gradient(ellipse 95% 60% at 22% 14%, rgba(232, 200, 162, 0.3), transparent 58%),
+      radial-gradient(ellipse 85% 65% at 86% 84%, rgba(92, 96, 114, 0.28), transparent 62%),
+      radial-gradient(ellipse 70% 42% at 62% 52%, rgba(164, 134, 102, 0.16), transparent 60%),
+      linear-gradient(165deg, #2d2620 0%, #1d1916 48%, #121215 100%);
+  }
+
+  /* ── Top frosted-glass dock ─────────────────────────────────────────── */
+  .dock-shell {
+    background: var(--glass-fill);
+    border: 1px solid var(--glass-edge);
+    box-shadow:
+      0 0 0 1px var(--glass-edge-outer),
+      var(--glass-highlight),
+      var(--glass-shadow);
+    backdrop-filter: blur(28px) saturate(1.4);
+    -webkit-backdrop-filter: blur(28px) saturate(1.4);
+  }
+
+  .dock-chip {
+    background: var(--glass-chip);
+    border: 1px solid var(--glass-edge);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  }
+
+  .dock-pill {
+    position: relative;
+    width: 38px;
+    height: 38px;
+    display: grid;
+    place-items: center;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.32);
+    border: 1px solid var(--glass-edge);
+    box-shadow: var(--glass-highlight);
+    color: rgb(var(--color-text));
+    cursor: pointer;
+    appearance: none;
+    transition:
+      background-color 160ms ease,
+      border-color 160ms ease,
+      color 160ms ease,
+      opacity 220ms ease,
+      transform 90ms ease,
+      box-shadow 160ms ease;
+  }
+  .dark .dock-pill {
+    background: rgba(255, 255, 255, 0.06);
+  }
+  @media (hover: hover) {
+    .dock-pill:hover {
+      background: rgb(var(--color-brand) / 0.14);
+      border-color: rgb(var(--color-brand) / 0.46);
+      transform: translateY(-1px);
+    }
+  }
+  .dock-pill:active {
+    transform: scale(0.96);
+    transition-duration: 90ms;
+  }
+
+  .dock-pill.is-primary {
+    background: rgb(var(--color-brand));
+    border-color: transparent;
+    color: #fff;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.28),
+      0 4px 14px rgb(var(--color-brand) / 0.28);
+  }
+  .dark .dock-pill.is-primary {
+    color: #141210;
+  }
+  @media (hover: hover) {
+    .dock-pill.is-primary:hover {
+      background: rgb(var(--color-brand-hover));
+      border-color: transparent;
+    }
+  }
+
+  .dock-pill.is-linked {
+    background: rgb(var(--color-brand) / 0.16);
+    border-color: rgb(var(--color-brand) / 0.44);
+    color: rgb(var(--color-brand));
+    box-shadow: none;
+  }
+
+  .dock-pill.is-off,
+  .dock-ibtn.is-off {
+    opacity: 0.44;
+    cursor: not-allowed;
+    background: rgb(var(--color-bg-tertiary) / 0.48);
+    border-color: transparent;
+    box-shadow: none;
+    color: rgb(var(--color-text-secondary));
+  }
+
+  /* Focus ring declared after state rules so it always wins specificity tie. */
+  .dock-pill:focus-visible,
+  .dock-ibtn:focus-visible {
+    outline: none;
+    box-shadow:
+      0 0 0 2px rgb(var(--color-bg-secondary)),
+      0 0 0 4px rgb(var(--color-brand));
+  }
+
+  .dock-ibtn {
+    position: relative;
+    width: 32px;
+    height: 32px;
+    display: grid;
+    place-items: center;
+    border-radius: 999px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: rgb(var(--color-text-secondary));
+    cursor: pointer;
+    appearance: none;
+    transition:
+      background-color 160ms ease,
+      color 160ms ease,
+      border-color 160ms ease,
+      opacity 220ms ease,
+      transform 90ms ease;
+  }
+  @media (hover: hover) {
+    .dock-ibtn:hover {
+      background: rgb(var(--color-bg-tertiary) / 0.85);
+      border-color: rgb(var(--color-border) / 0.7);
+      color: rgb(var(--color-text));
+    }
+  }
+  .dock-ibtn:active {
+    transform: scale(0.92);
+    transition-duration: 90ms;
+  }
+
+  .dock-rule {
+    width: 1px;
+    height: 22px;
+    margin: 0 3px;
+    background: linear-gradient(
+      to bottom,
+      transparent,
+      rgb(var(--color-border)) 35%,
+      rgb(var(--color-border)) 65%,
+      transparent
+    );
+  }
+  .dock-rule.h-px {
+    background: linear-gradient(
+      to right,
+      transparent,
+      rgb(var(--color-border)) 35%,
+      rgb(var(--color-border)) 65%,
+      transparent
+    );
+  }
+
+  [data-status-chip][data-conn="on"] {
+    color: rgb(var(--color-brand));
+    background: rgb(var(--color-brand) / 0.14);
+    border-color: rgb(var(--color-brand) / 0.42);
+  }
+  [data-status-chip][data-conn="on"] .chip-dot {
+    background: rgb(var(--color-brand));
+    box-shadow: 0 0 8px rgb(var(--color-brand) / 0.82);
+  }
+  [data-status-chip][data-conn="connecting"] .chip-dot {
+    background: rgb(var(--color-warning));
+  }
+
+  .spinner {
+    border-radius: 50%;
+    border: 2px solid rgb(var(--color-border) / 0.45);
+    border-top-color: currentColor;
+    animation: spin 900ms linear infinite;
+  }
+
+  [data-tip]::after {
+    content: attr(data-tip);
+    position: absolute;
+    left: 50%;
+    top: calc(100% + 10px);
+    transform: translateX(-50%) translateY(-4px);
+    z-index: 60;
+    padding: 7px 11px;
+    border-radius: 10px;
+    background: rgb(var(--color-bg-secondary));
+    border: 1px solid rgb(var(--color-border));
+    box-shadow: var(--popover-shadow);
+    color: rgb(var(--color-text));
+    font-size: 11.5px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition:
+      opacity 160ms ease,
+      transform 160ms ease,
+      visibility 160ms;
+  }
+  [data-tip]:hover::after,
+  [data-tip]:focus-visible::after,
+  [data-tip].tip-show::after {
+    opacity: 1;
+    visibility: visible;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes slideUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes scaleIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes dialogIn {
+  from {
+    opacity: 0;
+    scale: 0.96;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes chipIn {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes sheetIn {
+  from {
+    opacity: 0.4;
+    transform: translateX(-50%) translateY(101%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Reduced-motion house block (WCAG 2.3.3). */
+@media (prefers-reduced-motion: reduce) {
+  .animate-dialog-in,
+  .animate-chip-in,
+  .animate-slide-up,
+  .animate-scale-in,
+  .sheet-in,
+  .animate-pulse {
+    animation: none !important;
+  }
+  .btn:active,
+  .btn-primary:active,
+  .btn-secondary:active,
+  .btn-ghost:active {
+    transform: none;
+    transition: none;
+  }
+  .spinner {
+    animation: none !important;
+  }
+  .dock-pill:active,
+  .dock-ibtn:active {
+    transform: none;
+    transition: none;
+  }
+  [data-tip]::after {
+    transition: none;
+    transform: translateX(-50%) translateY(0);
+  }
+  [data-tip]:hover::after,
+  [data-tip]:focus-visible::after,
+  [data-tip].tip-show::after {
+    transform: translateX(-50%) translateY(0);
+  }
+}

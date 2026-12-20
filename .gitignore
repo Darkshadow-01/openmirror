@@ -1,0 +1,78 @@
+# Rust
+target/
+# Cargo.lock IS committed on purpose: this workspace ships binaries
+# (openmirror-desktop, openmirror-cli), so the lockfile is the artifact that
+# makes builds reproducible and `cargo audit`/`cargo deny` honest — CI must
+# audit the exact dependency set you tested, not a fresh resolution.
+# (Implementation_Plan §Phase 1: "lockfile committed".)
+**/*.rs.bk
+
+# Node / frontend
+node_modules/
+dist/
+build/
+.vite/
+.svelte-kit/
+*.tsbuildinfo
+
+# Tauri
+crates/desktop/src-tauri/target/
+
+# IDE
+.vscode/settings.json
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# OS
+.DS_Store
+Thumbs.db
+*.~
+
+# Build artifacts
+*.dmg
+*.msi
+*.AppImage
+*.deb
+*.rpm
+*.tar.gz
+*.zip
+android-server/**/build/
+android-server/**/.gradle/
+android-server/local.properties
+android-server/android.log
+ios-app/**/*.xcworkspace/
+ios-app/**/Pods/
+
+# Generated
+crates/desktop/src-tauri/gen/
+crates/desktop/src/**/*.js
+graphify-out/
+
+# Playwright artifacts
+crates/desktop/test-results/
+crates/desktop/playwright-report/
+crates/desktop/blob-report/
+.playwright-mcp/
+
+# Secrets
+.env
+*.pem
+*.key
+*.cert
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
+
+# Local debug artifacts (ad-hoc screenshots / Playwright run logs).
+# Never part of the product; regenerate on demand.
+/pw-*.log
+/crates/desktop/pw-*.log
+/probe*.png
+/b*.png
+/concept*.png
+
+# AI Studio working artifacts
+.aistudio/

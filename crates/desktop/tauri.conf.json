@@ -1,0 +1,35 @@
+{
+  "$schema": "https://raw.githubusercontent.com/nicegui-dev/nicegui/refs/heads/main/nicegui/static/json_schema/tauri_conf_v2.schema.json",
+  "productName": "OpenMirror",
+  "version": "0.2.0",
+  "identifier": "dev.openmirror.desktop",
+  "build": {
+    "frontendDist": "dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "OpenMirror",
+        "width": 1280,
+        "height": 720
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost frame: http://frame.localhost; font-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "category": "Utilities",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ]
+  }
+}

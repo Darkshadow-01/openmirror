@@ -1,0 +1,40 @@
+id: dev.openmirror.desktop
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+command: openmirror-desktop
+
+finish-args:
+  # Wayland-first display access with X11 fallback for older compositors
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  # Hardware-accelerated video decode (VAAPI/NVDEC) and wgpu Vulkan presentation
+  - --device=dri
+  # Direct USB access for Android ADB and future iOS usbmuxd tunneling
+  - --device=all
+  # Local LAN QUIC + mDNS discovery (_openmirror._tcp.local)
+  - --share=network
+  # Audio forwarding playback (PipeWire / PulseAudio)
+  - --socket=pulseaudio
+  # OS keychain access (KWallet on Fedora Kinoite, GNOME Keyring on Ubuntu)
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.kde.kwalletd6
+  # Native desktop notifications & portal-based drag-and-drop/file access
+  - --talk-name=org.freedesktop.Notifications
+  - --filesystem=xdg-download
+
+modules:
+  - name: openmirror-desktop
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 openmirror-desktop /app/bin/openmirror-desktop
+      - install -Dm644 openmirror.desktop /app/share/applications/dev.openmirror.desktop.desktop
+      - install -Dm644 openmirror.svg /app/share/icons/hicolor/scalable/apps/dev.openmirror.desktop.svg
+    sources:
+      - type: file
+        path: ../../target/release/openmirror-desktop
+      - type: file
+        path: ../openmirror.desktop
+      - type: file
+        path: ../icons/openmirror.svg

@@ -1,0 +1,88 @@
+name: Release
+
+# Real release pipeline (replaces the broken raw-binary workflow, which ran
+# `cargo build --release` without ever building `dist/` — tauri's
+# `generate_context!` needs it — and uploaded bare binaries instead of
+# installers). On a `v*` tag we build actual Tauri installers on each platform
+# and attach them to a DRAFT GitHub release for review before publishing.
+# `tauri-action` runs the `beforeBuildCommand` (frontend), compiles the app,
+# and bundles per-OS installers (.deb/.AppImage, .dmg, .msi/.nsis).
+on:
+  push:
+    tags: ["v*"]
+
+# Bundling writes a GitHub release — grant only that permission.
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Bundle (${{ matrix.name }})
+    # fail-fast off so one platform's bundler failure doesn't mask the others'.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            platform: ubuntu-latest
+            rust-target: x86_64-unknown-linux-gnu
+            args: ""
+          - name: macos-x64
+            platform: macos-latest
+            rust-target: x86_64-apple-darwin
+            args: "--target x86_64-apple-darwin"
+          - name: macos-arm64
+            platform: macos-latest
+            rust-target: aarch64-apple-darwin
+            args: "--target aarch64-apple-darwin"
+          - name: windows-x64
+            platform: windows-latest
+            rust-target: x86_64-pc-windows-msvc
+            args: ""
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-target }}
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: crates/desktop/package-lock.json
+      # tauri's Linux bundlers need GTK/WebKit + rsvg (AppImage icon render) +
+      # the appindicator tray dep; runners ship none of them.
+      - name: Install Linux bundle deps
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+        with:
+          release: "true"
+      - name: Install frontend deps
+        working-directory: crates/desktop
+        run: npm ci
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Builds are UNSIGNED for now (upstream remote is read-only; no cert
+          # secrets exist yet). To sign later, add repo secrets and surface
+          # them here:
+          #   macOS   — APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD,
+          #             APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD,
+          #             APPLE_TEAM_ID  (sign + notarize)
+          #   Windows — a code-signing cert for Authenticode
+        with:
+          projectPath: crates/desktop
+          tagName: ${{ github.ref_name }}
+          # `__VERSION__` is substituted from tauri.conf.json (currently 0.2.0).
+          releaseName: "OpenMirror v__VERSION__"
+          releaseBody: |
+            Draft release — review the installers below before publishing.
+            Builds are unsigned (signing secrets not yet configured).
+          # Draft so nothing auto-publishes; a maintainer reviews + publishes.
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}

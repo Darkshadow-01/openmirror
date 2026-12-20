@@ -1,0 +1,29 @@
+export type ThemeMode = "system" | "light" | "dark";
+
+export interface AppSettings {
+  theme: ThemeMode;
+  autoConnectUsb: boolean;
+  autoConnectLan: boolean;
+  usbFallbackToLan: boolean;
+  requireSasVerification: boolean;
+  defaultScaleMode: "fit" | "native" | "integer";
+  defaultCodec: "h264" | "h265";
+  maxBitrateKbps: number;
+  audioForwarding: boolean;
+  audioMuted: boolean;
+  clipboardSync: boolean;
+  clipboardPaused: boolean;
+  notificationMirroring: boolean;
+  dragDropTransfer: boolean;
+  iosDeveloperModeControl: boolean;
+}
+
+export interface BackendCapabilities {
+  lan: boolean;
+  audio: boolean;
+  clipboardSync: boolean;
+  notifications: boolean;
+  fileTransfer: boolean;
+  iosControl: boolean;
+  rotate: boolean;
+}

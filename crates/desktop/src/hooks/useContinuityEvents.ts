@@ -1,0 +1,76 @@
+import { useEffect } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { useContinuityStore } from "@/stores/continuityStore";
+import { useSettingsStore } from "@/stores/settingsStore";
+import type { MirroredNotification, TransportHandoffEvent } from "@/types/continuity";
+
+interface RemoteClipboardPayload {
+  text: string;
+}
+
+/** Subscribes to Phase 2 Tauri backend events only when the corresponding
+ *  backend capability flag is enabled. No listeners are registered on the
+ *  current USB-only build. */
+export function useContinuityEvents(): void {
+  const lan = useSettingsStore((s) => s.capabilities.lan);
+  const clipboardSync = useSettingsStore((s) => s.capabilities.clipboardSync);
+  const notifications = useSettingsStore((s) => s.capabilities.notifications);
+
+  useEffect(() => {
+    const cleanups: Array<Promise<() => void>> = [];
+
+    if (lan) {
+      cleanups.push(
+        listen<TransportHandoffEvent>("transport:handoff", (event) => {
+          useContinuityStore.getState().setHandoff(event.payload);
+        }),
+      );
+    }
+
+    if (clipboardSync) {
+      cleanups.push(
+        listen<RemoteClipboardPayload>("clipboard:remote", async (event) => {
+          const settings = useSettingsStore.getState();
+          if (!settings.clipboardSync || settings.clipboardPaused) return;
+          const text = event.payload?.text;
+          if (!text) return;
+          const result = await useContinuityStore
+            .getState()
+            .recordClipboard(text, "remote");
+          if (result === "added" && typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+            try {
+              await navigator.clipboard.writeText(text);
+            } catch {
+              // Clipboard write requires focused document / permission.
+            }
+          }
+        }),
+      );
+    }
+
+    if (notifications) {
+      cleanups.push(
+        listen<Omit<MirroredNotification, "read">>("notification:received", (event) => {
+          const settings = useSettingsStore.getState();
+          if (!settings.notificationMirroring) return;
+          const payload = event.payload;
+          useContinuityStore.getState().addNotification(payload);
+          if (
+            typeof Notification !== "undefined" &&
+            Notification.permission === "granted"
+          ) {
+            new Notification(`${payload.appName}: ${payload.title}`, {
+              body: payload.body,
+            });
+          }
+        }),
+      );
+    }
+
+    return () => {
+      for (const p of cleanups) {
+        void p.then((unlisten) => unlisten());
+      }
+    };
+  }, [lan, clipboardSync, notifications]);
+}

@@ -1,0 +1,237 @@
+package com.openmirror.server
+
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+
+/**
+ * Foreground service that owns the capture → encode → stream pipeline.
+ * Receives the MediaProjection consent token from PermissionActivity.
+ */
+class MirrorService : Service() {
+
+    private var encoder: H264Encoder? = null
+    private var capture: ScreenCapture? = null
+    private var socket: SocketServer? = null
+    // G1: written on the socket thread (onConnected/onSessionInfo/
+    // onDisconnected), read on the main thread (trustReceiver) — volatile.
+    @Volatile private var sasFingerprint: String? = null
+    // G1: "in use by <name>" — the desktop's display name, shown only while
+    // the peer is trusted (SocketServer fires onSessionInfo post-TOFU only).
+    @Volatile private var desktopTrusted: Boolean = false
+    @Volatile private var peerName: String? = null
+
+    // Notification action receiver: pins the current desktop after user confirmation.
+    private val trustReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val sock = socket ?: return
+            if (sock.trustCurrentDesktop()) {
+                // The flush inside trustCurrentDesktop fires onSessionInfo
+                // while desktopTrusted is still false; flip + re-notify here
+                // so the final notification carries "In use by <name>". Do
+                // not remove this second notify.
+                desktopTrusted = true
+                updateNotificationWithSAS(sasFingerprint, trusted = true)
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        Log.i(TAG, "onCreate")
+        createNotificationChannel()
+        startForeground(NOTIFICATION_ID, buildNotification())
+        // G1④ + F1: register ONCE per service instance — onStartCommand runs on
+        // every (re)start, and re-registering the same receiver double-delivers
+        // or throws IllegalArgumentException. Pre-API 33 has no
+        // RECEIVER_NOT_EXPORTED, so there the trust action is gated on a
+        // signature permission: any other app's TRUST_DESKTOP broadcast is
+        // dropped at delivery. (Intent.setPackage on the PendingIntent sender
+        // protects nothing on the RECEIVING side — it never did.)
+        val filter = IntentFilter(ACTION_TRUST_DESKTOP)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(trustReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(trustReceiver, filter, TRUST_PERMISSION, null)
+        }
+        Log.i(TAG, "onCreate: foreground started")
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        Log.i(TAG, "onStartCommand: startId=$startId hasIntent=${intent != null}")
+        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, -999) ?: -999
+        val data = intent?.getParcelableExtra(EXTRA_RESULT_DATA) as? Intent
+
+        Log.i(TAG, "onStartCommand: resultCode=$resultCode, data=${data != null}")
+
+        if (resultCode == -999 || data == null) {
+            Log.w(TAG, "onStartCommand: no permission data, stopping")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        Log.i(TAG, "onStartCommand: starting pipeline")
+        val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val mediaProjection = mpm.getMediaProjection(resultCode, data)
+        Log.i(TAG, "onStartCommand: mediaProjection=${mediaProjection != null}")
+
+        // Use display metrics passed from PermissionActivity (Activity context)
+        // instead of getRealMetrics in Service context (unreliable on newer Android)
+        val width = intent.getIntExtra(EXTRA_WIDTH, 1080).let { if (it % 2 != 0) it - 1 else it }
+        val height = intent.getIntExtra(EXTRA_HEIGHT, 2400).let { if (it % 2 != 0) it - 1 else it }
+        val densityDpi = intent.getIntExtra(EXTRA_DENSITY, 320)
+        Log.i(TAG, "onStartCommand: display ${width}x${height} dpi=$densityDpi (from Activity)")
+
+        val enc = H264Encoder(width, height)
+        val trustStore = DesktopTrust(DesktopTrust.PrefsTrustStore(this))
+        val sock = SocketServer(port = 7100, trust = trustStore)
+        val cap = ScreenCapture(application as Application, mediaProjection, enc, width, height, densityDpi) {
+            // Projection ended externally (system UI) — tear the pipeline down with it.
+            stopSelf()
+        }
+
+        enc.onEncodedFrame = { seq, ts, w, h, keyframe, data ->
+            Log.d(TAG, "onEncodedFrame: seq=$seq, ts=$ts, ${w}x${h}, keyframe=$keyframe, size=${data.size}")
+            sock.sendFrame(seq, ts, w, h, keyframe, data)
+        }
+        enc.onEncoderError = { e ->
+            Log.e(TAG, "encoder error", e)
+        }
+        sock.onError = { e ->
+            Log.e(TAG, "socket error", e)
+        }
+        sock.onConnected = { fingerprint, trusted ->
+            Log.i(TAG, "desktop connected (trusted=$trusted), requesting keyframe")
+            sasFingerprint = fingerprint
+            desktopTrusted = trusted
+            updateNotificationWithSAS(fingerprint, trusted)
+            enc.requestKeyFrame()
+        }
+        sock.onSessionInfo = { name ->
+            // G1: post-TOFU only (SocketServer gates the callback).
+            Log.i(TAG, "desktop display name: $name")
+            peerName = name
+            updateNotificationWithSAS(sasFingerprint, desktopTrusted)
+        }
+        sock.onDisconnected = {
+            Log.i(TAG, "desktop disconnected, waiting for reconnection")
+            // G1: no longer "in use" — drop the name so the notification
+            // doesn't keep naming a desktop that is gone.
+            peerName = null
+            desktopTrusted = false
+            getSystemService(NotificationManager::class.java)
+                .notify(NOTIFICATION_ID, buildNotification())
+            enc.requestKeyFrame()
+        }
+
+        Log.i(TAG, "onStartCommand: starting SocketServer")
+        InjectorBridge.configure(
+            intent.getIntExtra(EXTRA_INJECTOR_PORT, -1),
+            intent.getStringExtra(EXTRA_INJECTOR_TOKEN),
+        )
+        sock.start()
+        // Trust receiver is registered once in onCreate (G1④) — not here.
+        Log.i(TAG, "onStartCommand: SocketServer started, starting encoder")
+        enc.start()
+        Log.i(TAG, "onStartCommand: encoder started, starting capture")
+        cap.start()
+        Log.i(TAG, "onStartCommand: all components started")
+
+        encoder = enc
+        socket = sock
+        capture = cap
+
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        InjectorBridge.close()
+        try { unregisterReceiver(trustReceiver) } catch (_: IllegalArgumentException) {}
+        capture?.stop()
+        encoder?.stop()
+        socket?.stop()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun createNotificationChannel() {
+        val channel = NotificationChannel(
+            CHANNEL_ID, "OpenMirror Mirroring",
+            NotificationManager.IMPORTANCE_LOW,
+        )
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(): Notification {
+        return Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle("OpenMirror")
+            .setContentText("Screen mirroring active")
+            .setSmallIcon(android.R.drawable.ic_menu_share)
+            .setOngoing(true)
+            .build()
+    }
+    
+    /**
+     * P1: SAS notification with explicit-trust action. Untrusted peers get a
+     * "Trust" button (fail closed until the user compares SAS on both screens
+     * and confirms); trusted peers see a plain status notification.
+     */
+    private fun updateNotificationWithSAS(fingerprint: String?, trusted: Boolean) {
+        val nm = getSystemService(NotificationManager::class.java)
+        val builder = Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(if (trusted) android.R.drawable.ic_lock_lock else android.R.drawable.ic_lock_idle_lock)
+            .setOngoing(true)
+        if (trusted) {
+            // G1: name the desktop in the notification while it is in use.
+            builder.setContentTitle(
+                if (peerName != null) "OpenMirror — In use by $peerName"
+                else "OpenMirror — Trusted desktop"
+            )
+            builder.setContentText("SAS: ${fingerprint ?: "..."} · control enabled")
+        } else {
+            val confirmIntent = PendingIntent.getBroadcast(
+                this,
+                0,
+                Intent(ACTION_TRUST_DESKTOP).setPackage(packageName),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder
+                .setContentTitle("OpenMirror — Confirm desktop")
+                .setContentText("SAS: ${fingerprint ?: "..."} — compare with desktop, then trust")
+                .addAction(Notification.Action.Builder(null, "Trust", confirmIntent).build())
+        }
+        nm.notify(NOTIFICATION_ID, builder.build())
+    }
+
+    companion object {
+        private const val TAG = "OpenMirrorService"
+        private const val CHANNEL_ID = "openmirror_mirroring"
+        private const val NOTIFICATION_ID = 1
+        // P1: explicit confirmation action — pins the current handshake peer.
+        private const val ACTION_TRUST_DESKTOP = "com.openmirror.server.TRUST_DESKTOP"
+        // F1: signature permission guarding TRUST_DESKTOP delivery on pre-API 33
+        // (declared in AndroidManifest.xml). Only this app's signing key can
+        // hold it, so only this app can send the trust-confirmation broadcast.
+        const val TRUST_PERMISSION = "com.openmirror.server.permission.TRUST"
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
+        const val EXTRA_WIDTH = "display_width"
+        const val EXTRA_HEIGHT = "display_height"
+        const val EXTRA_DENSITY = "display_density"
+        const val EXTRA_INJECTOR_PORT = "injector_port"
+        const val EXTRA_INJECTOR_TOKEN = "injector_token"
+    }
+}

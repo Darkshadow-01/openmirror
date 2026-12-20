@@ -1,0 +1,271 @@
+# App Flow — OpenMirror
+
+> **Current scope:** see [docs/README.md](README.md) for what is implemented; the rest of this document is planned/deferred.
+
+Part 3 of the OpenMirror documentation: user journeys, the desktop navigation map, screen-by-screen behavior, navigation rules, and app-wide user states.
+
+## 3.1 User Journey
+
+### First-Time User (Android Developer)
+
+```text
+Install OpenMirror → Launch app → Welcome screen (no device connected)
+→ Plug in Android phone via USB
+→ Auto-detection notification appears → ADB trust dialog on phone
+→ Server APK deploys silently (progress indicator)
+→ Mirror view opens automatically
+→ Phone screen visible on desktop
+→ Type on keyboard → text appears on phone (control active)
+→ Notice latency counter: "12ms"
+→ [Optional] Settings → Encryption → View key fingerprint
+→ End session → phone disconnects from view → back to device list
+→ Second launch: phone remembered → auto-connects when plugged in
+```
+
+### First-Time User (iOS / Windows)
+
+```text
+Install OpenMirror → Launch app → Welcome screen
+→ "Add iOS Device" button → iOS setup guide opens
+→ Step 1: Install iTunes / Apple Mobile Device Support (Windows only — link provided)
+→ Step 2: Download OpenMirror iOS companion app from App Store (QR code shown)
+→ Plug in iPhone via USB → "Trust This Computer" on phone
+→ Open iOS companion app → Tap "Enable Mirroring"
+→ Control Center → Screen Recording → Long press → Select "OpenMirror"
+→ iPhone screen appears in desktop app (read-only badge shown)
+→ Recording indicator visible on phone (iOS system requirement)
+```
+
+## 3.2 Navigation Map
+
+```text
+OpenMirror Desktop App
+│
+├── /dashboard (Device Hub)
+│   ├── USB Devices panel
+│   ├── WiFi Devices panel (mDNS)
+│   └── Recent Sessions list
+│
+├── /session/:deviceId (Mirror View)
+│   ├── Mirror Canvas (GPU-converted frames drawn to canvas)
+│   ├── Toolbar (top bar, auto-hide)
+│   │   ├── Device name + transport badge
+│   │   ├── Latency counter
+│   │   ├── Back / Home / Recents (Android nav — raw keycode 4/3/187)
+│   │   ├── Mute/Unmute toggle (audio; only when handlers wired)
+│   │   ├── Volume slider (audio; only when handlers wired)
+│   │   ├── Rotation toggle
+│   │   ├── Scale selector (Fit/Native/Integer)
+│   │   ├── Window size menu (720p / 1080p / Fit to device)
+│   │   ├── Screenshot button
+│   │   ├── Security button
+│   │   └── Disconnect button
+│   └── Security panel (slide-in)
+│       ├── Key fingerprint
+│       └── SAS verification words
+│
+├── /settings
+│   ├── /settings/general
+│   │   ├── Theme (auto/light/dark)
+│   │   ├── Launch behavior
+│   │   └── Update channel
+│   ├── /settings/devices
+│   │   ├── Device list with nicknames
+│   │   ├── Per-device resolution/bitrate
+│   │   └── Remove device
+│   ├── /settings/security
+│   │   ├── Key fingerprint display
+│   │   ├── Require SAS verification toggle
+│   │   └── Session history (view/export/clear)
+│   ├── /settings/network
+│   │   ├── WiFi discovery toggle
+│   │   ├── Relay server config (Year 2)
+│   │   └── Port configuration
+│   └── /settings/about
+│       ├── Version + changelog
+│       ├── Open source licenses
+│       └── Telemetry opt-in
+│
+└── /onboarding (first launch only)
+    ├── /onboarding/welcome
+    ├── /onboarding/android-setup
+    ├── /onboarding/ios-setup
+    └── /onboarding/done
+```
+
+## 3.3 Core Screens & Flow Diagrams
+
+### Screen 1: Welcome / Onboarding
+
+**Shown:** First launch only. Skippable.
+
+**Content:**
+
+- OpenMirror logo + tagline
+- Two-path selection: "Set up Android" | "Set up iPhone"
+- "Skip for now" link
+- Each path shows a 3-step visual guide
+
+**Primary actions:**
+
+- Begin Android setup
+- Begin iOS setup
+- Skip onboarding
+
+**Edge cases:**
+
+- User has ADB not installed → Link to ADB installation guide
+- User is on Windows + iOS path → Prompt for iTunes/AMDS installation
+
+### Screen 2: Device Hub (Dashboard)
+
+**Shown:** Every launch after onboarding, or when no session is active.
+
+**Content:**
+
+- Header: "Devices" with search/filter
+- Section: "Connected USB" (device cards — auto-refresh every 500ms)
+- Section: "On This Network" (mDNS discovered — auto-refresh every 5s)
+- Section: "Recent" (last 5 connected devices with timestamp)
+- Footer: Settings icon, version badge
+
+**Device Card:**
+
+- Device icon (Android/iOS)
+- Device name (nickname or ADB serial)
+- OS version badge
+- Connection type badge (USB / WiFi)
+- Status dot: green=available, yellow=connecting, red=error
+- "Connect" button (primary)
+- "..." context menu: Rename, Forget, Diagnostics
+
+**Primary actions:**
+
+- Click "Connect" → start mirror session
+- Click device name → device detail drawer (metadata, history)
+- Click Settings icon → Settings panel
+- Add device manually (IP entry for WiFi)
+
+**User States on this screen:**
+
+| State | UI Behavior |
+|-------|-------------|
+| No device detected | Empty state illustration + "Plug in a device" + "Enable WiFi discovery" |
+| USB device detected | Card appears with USB badge, "Connect" button enabled |
+| WiFi device discovered | Card appears with WiFi badge |
+| Connecting | Card shows spinner + "Connecting..." |
+| Connection failed | Card shows red dot + inline error message + Retry button |
+| Device already connected | "View" button instead of "Connect" |
+
+### Screen 3: Mirror View (Session)
+
+**Shown:** During active mirror session.
+
+**Content:**
+
+- **Device presentation (iPhone Mirroring style):** device screen rendered at native aspect ratio inside a rounded-corner device bezel with subtle shadow, floating centered over the theme backdrop (dark slate in dark theme, white in light). No stretching, no distortion; the backdrop fills all space outside the device frame.
+- Scale modes in toolbar: Fit (default) / Native 1:1 / Integer 2x — icon-only cycle button, persisted as `defaultScaleMode` across sessions.
+- Session toolbar (top, auto-hides after 3s on inactivity, reappears on mouse move):
+  - Left: Device name + transport badge (USB/WiFi) + read-only badge (iOS)
+  - Center: Session timer + latency readout
+  - Right: Back/Home/Recents (Android nav, honest-disabled: "iPhone mirroring is view-only" / "Session paused"), Mute/Unmute, Volume (audio; only when handlers wired), Rotation, Scale, Window size (720p / 1080p / Fit to device — fit needs a live frame), Screenshot, Security, Disconnect
+  - Drag: the control cluster's padding/gaps drag the window (Tauri drag region — only the cluster, because the left/center strips must keep passing taps through to the device while visible; a hidden bar never drags)
+- iOS read-only overlay: Semi-transparent banner at bottom: "iPhone screen — view only | Control requires companion setup →"
+- **Desktop name frame (G1):** once per session, right after the handshake, the desktop sends its display name (sanitized, truncated to 64 bytes) over the encrypted channel — `frame_type` `SESSION_INFO`/0x05, same envelope/keys/nonce space as control frames. Trusted devices show it as their **"In use by &lt;name&gt;"** notification line while the session is live (cleared on disconnect); the name never appears unencrypted and is not retained on the device after the session.
+
+**Input behavior:**
+
+- Mouse click → touch tap (coordinate-mapped)
+- Mouse drag → touch drag
+- Scroll wheel → scroll event
+- Keyboard input → key events (when canvas has focus)
+- Home key (bare) → system Home on the phone (Android keycode 3 via `send_keycode`); with Shift/Ctrl/Alt held it keeps text semantics (keycode 122, cursor to line start — Shift+Home selection works, no launcher ejection)
+- Toolbar Back/Home/Recents → raw keycodes 4/3/187 as a down+up pair (Android only; iOS and paused are honest-disabled)
+- Toolbar Send-clipboard → `navigator.clipboard.readText()` inside the click gesture → `send_clipboard` → encrypted `ControlEvent` variant 5 → device `setPrimaryClip` (`EXTRA_IS_SENSITIVE`); Android only, iOS/paused honest-disabled; content never rendered, logged, or stored (kind-only audit row under the default-off opt-in)
+- Escape → exits full-screen (browser-native) and closes any open dialog; reserved for the UI (P4: Tab/Escape are never forwarded to the device — the phone's own back/escape stays an explicit user action)
+- Cmd/Ctrl+W → disconnect confirmation dialog
+
+**Primary actions:**
+
+- Interact with device (mouse/keyboard — Android only)
+- Navigate device (Back/Home/Recents toolbar cluster — Android only)
+- Toggle full-screen (F11)
+- Resize the window to a preset (Window size menu — presentation only, works while paused and on iOS)
+- Open Security panel (see key fingerprint)
+- Disconnect (confirm dialog)
+
+**Edge cases:**
+
+- Device rotates → device frame smoothly re-flows to the new aspect ratio (150ms ease-out transition, no jump-cut; instant under reduced-motion); the backdrop keeps filling all space outside the frame — there are no letterbox bars inside the presentation to flip
+- Connection drops → in-frame overlay over the last frame: "Connection lost — Reconnecting…" while the auto-reconnect loop runs (2s cadence, no attempt cap, no spinner), "Connection lost" for a stalled-but-connected stream (ticking seconds counter), and "Couldn't reconnect" + "Try again" on failure — the retry button is present in every stall state
+- Inactivity auto-pause (Settings → Security, **opt-in, default off**) → overlay on the device frame "Paused — no activity for N minutes" + "Resume now" (black scrim over the last frame — never a frozen frame that looks live); the session really ends (audit row closed, input blocked). Any mouse move, click, or key press resumes — USB re-forwards the adb port without redeploying (no consent re-prompt on the phone), WiFi reconnects; resuming starts a fresh session (SAS re-verify once for USB; trusted WiFi peers auto-trust). The overlay shows "Reconnecting…" while the single-flight resume runs and "Couldn't reconnect / Try again" on failure
+- High latency (>100ms) → latency badge turns amber; tooltip "High latency — check your network"
+- iOS companion app backgrounded → overlay "iPhone screen recording paused. Open OpenMirror on iPhone to resume."
+- Window resized smaller than device resolution → Fit mode keeps the whole device frame visible (no scrollbars); Native/Integer modes show scrollbars and pan the viewport — wheel over the backdrop pans the frame container, wheel over the canvas also scrolls the device (Android)
+
+### Screen 4: Settings
+
+**Shown:** When user opens Settings from any page.
+
+**Content:** Sidebar navigation (sections: General, Devices, Security, Privacy, Network, About) + content area.
+
+**General settings:**
+
+- Theme: Auto / Light / Dark (segmented control)
+- Launch at login: toggle
+- Show in menu bar / system tray: toggle (macOS/Windows)
+- Auto-connect to known USB devices: toggle
+- Default scale mode: Fit / Native 1:1 / Integer 2x (select; applies to new sessions)
+- Default codec: H.264 / H.265 (select)
+
+**Security settings:**
+
+- Require SAS verification for new devices: toggle
+- Inactivity auto-pause window: select (Off / 1 / 5 / 15 minutes — opt-in, default off)
+- Trusted devices: list of TOFU-pinned peers with a per-device **Revoke** behind a confirmation dialog (Radix — focus trap, Esc cancels); when the peer is the live session the dialog additionally offers **Revoke & disconnect** (revokes trust and ends the session with an honest `user_stop` audit reason)
+
+**Privacy settings:**
+
+- Retention window: select (7 / 30 / 90 / Forever — default 30 days; SQLite `app_settings` is the single source, not localStorage)
+- Clear session history: button behind a confirmation dialog (reports the number of deleted rows)
+- Optional diagnostics (default-off consent toggles, stored in SQLite `app_settings`): "Log control inputs to session history" and "Share crash reports" (crash consent applies only to builds with the optional `crash-report` feature, effective at next launch)
+- Privacy policy text (kept in sync with `docs/Privacy_Policy.md` by a parity test)
+
+### Screen 5: iOS Setup Guide
+
+**Shown:** From onboarding or Settings → Add iOS Device.
+
+**Steps:**
+
+- "Install iTunes" (Windows only) — button links to Apple download
+- "Install OpenMirror on iPhone" — QR code to App Store
+- "Connect via USB" — plug illustration + Trust prompt
+- "Start mirroring" — Control Center → Screen Recording instructions
+
+## 3.4 Navigation Rules
+
+- **Persistent state:** Mirror session continues if user navigates to Settings (session in background).
+- **Back navigation:** Settings → Dashboard (always). Mirror View → Dashboard requires confirmation.
+
+**Keyboard shortcuts:**
+
+- Cmd/Ctrl+W → Disconnect (with confirm)
+- F11 → Toggle full-screen mirror
+
+**Deep linking:** `openmirror://device/<serial>` opens connection to specific device (for CLI integration).
+
+## 3.5 User States
+
+| State | Description | UI Treatment |
+|-------|-------------|--------------|
+| No device | No USB or WiFi devices found | Empty state on dashboard with setup CTAs |
+| Discovering | mDNS scan in progress | Spinner in WiFi section header |
+| Device available | Device detected, not connected | Green device card with "Connect" CTA |
+| Connecting | Handshake in progress | Device card spinner; progress bar in status bar |
+| Connected (Android RW) | Full mirror + control active | Active mirror view; all controls enabled |
+| Connected (iOS RO) | Mirror active, no control | Mirror view; read-only badge; control disabled |
+| Reconnecting | Connection dropped, retrying | Banner overlay "Reconnecting..." + spinner |
+| Paused (opt-in) | Inactivity auto-pause ended the session | Device-frame scrim "Paused — no activity for N minutes" + Resume; persistent sr-only status text announces pause/resume |
+| Error | Connection failed | Red status badge + error message + Retry/Diagnostics |
+| Offline (app) | App open but no internet (LAN only mode) | No UI change; USB/LAN work normally |
+| First launch | Fresh install, never paired | Onboarding flow shown |

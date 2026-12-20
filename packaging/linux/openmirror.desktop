@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=OpenMirror
+Comment=Open-source, E2E encrypted screen mirroring
+Exec=openmirror-desktop
+Icon=openmirror
+Terminal=false
+Type=Application
+Categories=Utility;Network;
+Keywords=mirror;screen;android;remote;
+StartupWMClass=openmirror-desktop
