@@ -83,7 +83,9 @@ function MenuRow({
       }}
       data-tip={reason}
       aria-disabled={reason ? true : undefined}
-      aria-label={reason ? `${label} — ${reason}` : label}
+      aria-label={
+        reason ? `${label}${badge ? ` ${badge}` : ""} — ${reason}` : label
+      }
       className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] transition-colors ${
         reason
           ? "cursor-not-allowed text-[rgb(var(--color-text-secondary))] opacity-60"
@@ -95,7 +97,7 @@ function MenuRow({
       <span className="grid h-4 w-4 shrink-0 place-items-center" aria-hidden="true">
         {icon}
       </span>
-      <span className="truncate">{label}</span>
+      <span className="truncate">{label}</span>{" "}
       {/* (e) the old sr-only reason span is gone: aria-label already carries
           it, so a second copy was name-overridden and read never. */}
       {badge && (
@@ -227,13 +229,13 @@ export function SessionMenu({ onSecurity, onClose }: SessionMenuProps) {
         data-key="scale"
         title="Scale"
         onClick={() => scale?.()}
-        aria-label={`Scale mode: ${scaleLabel} — switch to ${scaleNext}`}
+        aria-label={`Scale ${scaleLabel} — switch to ${scaleNext}`}
         className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] text-[rgb(var(--color-text))] transition-colors hover:bg-[rgb(var(--color-bg-tertiary))]"
       >
         <span className="grid h-4 w-4 shrink-0 place-items-center" aria-hidden="true">
           <Scan className="h-4 w-4" />
         </span>
-        <span className="truncate">Scale</span>
+        <span className="truncate">Scale</span>{" "}
         <span
           data-scale-chip
           className="ml-auto rounded-full bg-[rgb(var(--color-bg-tertiary))] px-2 py-0.5 text-[11px] font-medium text-[rgb(var(--color-text-secondary))]"
