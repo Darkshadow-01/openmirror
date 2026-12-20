@@ -28,13 +28,17 @@ Current tree is the Android-over-USB core. Other planned features in `docs/`
 - **OS**: Linux (X11/Wayland), macOS 12+, or Windows 10+
 - **OS keychain**: the desktop identity is stored in the OS keychain; on Linux this requires Secret Service (GNOME Keyring or KWallet). If unavailable, the session fails instead of silently regenerating the TOFU identity.
 - **Linux build deps**: `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `libdbus-1-dev` (Debian/Ubuntu names)
+- **ffmpeg test deps** (for `--features ffmpeg`): `clang`, `libclang-dev`, `libavcodec-dev`, `libavformat-dev`, `libavutil-dev`, `libswscale-dev`, `libswresample-dev`, `libavfilter-dev`, `libavdevice-dev` (Debian/Ubuntu names). If ffmpeg lives in a non-system prefix, set `FFMPEG_DIR`, `LIBRARY_PATH`, `LD_LIBRARY_PATH`, `LIBCLANG_PATH`, and `BINDGEN_EXTRA_CLANG_ARGS` as needed.
 - **ADB**: Must be installed and in PATH
 - **Rust**: stable toolchain (pinned in `rust-toolchain.toml`)
-- **Node.js**: for building the desktop frontend
+- **Node.js**: 20+ for building the desktop frontend and running Playwright
 
-### Android
-- Device with USB debugging enabled
-- Android 6.0+ (API 23+)
+### Android build and tests
+- **JDK 17** (`JAVA_HOME` pointing at the JDK 17 install)
+- **Android SDK** (`ANDROID_HOME` set; compileSdk 34)
+- **Device** with USB debugging enabled, Android 6.0+ (API 23+)
+
+Run `./scripts/check.sh` for local checks mirroring CI (see [CONTRIBUTING.md](./CONTRIBUTING.md)).
 
 ## Installation
 
