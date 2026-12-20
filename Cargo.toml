@@ -29,7 +29,7 @@ zeroize = { version = "1.7", features = ["derive"] }
 proptest = "1.0"
 bytes = "1.5"
 x25519-dalek = { version = "3", features = ["static_secrets", "getrandom"] }
-base64 = "0.22"
+base64 = "0.23"
 hex = "0.4"
 rusqlite = { version = "0.44", features = ["bundled"] }
 dirs = "5"
