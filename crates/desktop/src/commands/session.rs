@@ -14,11 +14,16 @@ use super::{ControlSender, SessionState, ACTIVE_SERIALS};
 /// Stop an active mirroring session.
 #[tauri::command]
 #[specta::specta]
-pub async fn stop_session(serial: String, state: State<'_, SessionState>) -> Result<(), String> {
+pub async fn stop_session(
+    serial: String,
+    state: State<'_, SessionState>,
+    renderer: State<'_, Arc<Renderer>>,
+) -> Result<(), String> {
     if let Some(handle) = state.reader_task.lock().await.take() {
         handle.abort();
         tracing::info!("[session] aborted reader task for {serial}");
     }
+    renderer.clear_frame();
 
     if let Some(mut child) = state.injector_child.lock().await.take() {
         let _ = child.start_kill();
@@ -77,6 +82,7 @@ pub async fn start_raw_session(
         tracing::debug!("[diag] start_raw_session: serial {serial} already active");
         return Ok(());
     }
+    renderer.clear_frame();
     macro_rules! release_guard {
         () => {
             ACTIVE_SERIALS
@@ -238,10 +244,11 @@ pub async fn verify_fingerprint(state: State<'_, SessionState>) -> Result<(), St
 pub async fn reject_fingerprint(
     serial: String,
     state: State<'_, SessionState>,
+    renderer: State<'_, Arc<Renderer>>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     *state.sas_verified.lock().await = false;
     let _ = app.emit("session:rejected", &serial);
     tracing::warn!("[session] SAS fingerprint rejected by user for {serial}");
-    stop_session(serial, state).await
+    stop_session(serial, state, renderer).await
 }

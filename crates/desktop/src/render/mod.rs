@@ -192,6 +192,13 @@ impl Renderer {
         self.frame_queue.wait_for_frame().await;
     }
 
+    /// Drop any queued/retained frames and the pull slot so a previous
+    /// session's frame cannot be shown or screenshotted.
+    pub fn clear_frame(&self) {
+        self.frame_queue.clear();
+        *self.frame_slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     pub async fn render_frame(&self) -> Result<(), String> {
         let queue_depth = self.frame_queue.len();
         tracing::debug!("[diag] render_frame: queue_depth={}", queue_depth);
