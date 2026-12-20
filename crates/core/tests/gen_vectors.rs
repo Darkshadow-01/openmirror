@@ -7,7 +7,14 @@ use openmirror_core::crypto::kdf::{derive_session_keys, EncryptionKey};
 use openmirror_core::crypto::kex::compute_shared_secret;
 use openmirror_core::crypto::keypair::KeyPair;
 use openmirror_core::crypto::sas::fingerprint_to_sas_string;
-use openmirror_core::protocol::control::{ControlEvent, TouchAction, TouchEvent};
+use openmirror_core::protocol::continuity::{
+    AbrFeedback, AudioFrame, CapabilityNegotiation, FileChunk, FileHashHeader, FileResume,
+    FileTransferHeader, Heartbeat, NotificationMessage, QuickReply as QuickReplyFrame,
+    AUDIO_OPUS_SAMPLE_RATE_HZ, CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD, CAPABILITY_CONTROL,
+    CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, CAPABILITY_VIDEO, FILE_CHUNK_DEFAULT_BYTES,
+    FILE_SHA256_LEN, PROTOCOL_VERSION,
+};
+use openmirror_core::protocol::control::{ClipboardEvent, ControlEvent, TouchAction, TouchEvent};
 use openmirror_core::protocol::frame::{Frame, FramePayload, FrameType, VideoFrame};
 use openmirror_core::protocol::frame_codec::FrameDecoder;
 use openmirror_core::transport::common::{
@@ -48,6 +55,19 @@ struct CryptoVector {
     session_info_frame_wire_hex: String,
     /// G1: raw display-name bytes inside session_info_frame_wire_hex.
     session_info_plaintext_base64: String,
+    /// Phase 2a: bincode plaintext of ControlEvent::Clipboard variant 5.
+    clipboard_plaintext_base64: String,
+    /// Phase 2a message payloads (bincode bytes from the real Rust writers).
+    audio_opus_frame_hex: String,
+    notification_frame_hex: String,
+    quick_reply_hex: String,
+    file_transfer_header_hex: String,
+    file_chunk_hex: String,
+    file_resume_hex: String,
+    file_hash_hex: String,
+    capability_negotiation_hex: String,
+    heartbeat_hex: String,
+    abr_feedback_hex: String,
 }
 
 fn make_deterministic_keypair(seed: &[u8; 32]) -> KeyPair {
@@ -113,6 +133,125 @@ fn canonical_session_info_wire(d2s: &EncryptionKey) -> (Vec<u8>, Vec<u8>) {
     (build_session_info_frame(&ciphertext, 1, 0), name.to_vec())
 }
 
+/// Phase 2a canonical payloads: one fixed value per new message type, each
+/// produced through the real Rust `encode()` writer (validate + bincode).
+struct Phase2Vectors {
+    clipboard: Vec<u8>,
+    audio_opus_frame_hex: Vec<u8>,
+    notification_frame_hex: Vec<u8>,
+    quick_reply_hex: Vec<u8>,
+    file_transfer_header_hex: Vec<u8>,
+    file_chunk_hex: Vec<u8>,
+    file_resume_hex: Vec<u8>,
+    file_hash_hex: Vec<u8>,
+    capability_negotiation_hex: Vec<u8>,
+    heartbeat_hex: Vec<u8>,
+    abr_feedback_hex: Vec<u8>,
+}
+
+fn canonical_audio_frame() -> AudioFrame {
+    AudioFrame {
+        seq: 7,
+        timestamp_us: 140_000,
+        sample_rate_hz: AUDIO_OPUS_SAMPLE_RATE_HZ,
+        channels: 1,
+        opus: vec![0x4F, 0x70, 0x75, 0x73, 0x01, 0x02, 0x03],
+    }
+}
+
+fn canonical_notification() -> NotificationMessage {
+    NotificationMessage {
+        id: 42,
+        app_name: "Messages".into(),
+        title: "Alice".into(),
+        body: "Hello — 你好".into(),
+        timestamp_ms: 1_700_000_000_000,
+        supports_quick_reply: true,
+        icon: Some(vec![0x89, 0x50, 0x4E, 0x47]),
+    }
+}
+
+fn canonical_file_header() -> FileTransferHeader {
+    FileTransferHeader {
+        transfer_id: 9,
+        file_name: "report-2026.pdf".into(),
+        total_size: 1_048_576,
+        chunk_size: FILE_CHUNK_DEFAULT_BYTES as u32,
+        resume_offset: 262_144,
+        sha256: [0xAB; FILE_SHA256_LEN],
+    }
+}
+
+fn canonical_phase2_vectors() -> Phase2Vectors {
+    let clipboard = bincode::serialize(&ControlEvent::Clipboard(ClipboardEvent {
+        text: "OpenMirror — héllo 🚀".into(),
+    }))
+    .expect("serialize clipboard event");
+    Phase2Vectors {
+        clipboard,
+        audio_opus_frame_hex: canonical_audio_frame().encode().expect("encode audio"),
+        notification_frame_hex: canonical_notification()
+            .encode()
+            .expect("encode notification"),
+        quick_reply_hex: QuickReplyFrame {
+            notification_id: 42,
+            text: "On my way".into(),
+        }
+        .encode()
+        .expect("encode quick reply"),
+        file_transfer_header_hex: canonical_file_header()
+            .encode()
+            .expect("encode file header"),
+        file_chunk_hex: FileChunk {
+            transfer_id: 9,
+            offset: 0,
+            data: vec![0xDE, 0xAD, 0xBE, 0xEF],
+        }
+        .encode()
+        .expect("encode file chunk"),
+        file_resume_hex: FileResume {
+            transfer_id: 9,
+            next_offset: 65_536,
+        }
+        .encode()
+        .expect("encode file resume"),
+        file_hash_hex: FileHashHeader {
+            transfer_id: 9,
+            offset: 1_048_576,
+            sha256: [0xCD; FILE_SHA256_LEN],
+        }
+        .encode()
+        .expect("encode file hash"),
+        capability_negotiation_hex: CapabilityNegotiation {
+            protocol_version: PROTOCOL_VERSION,
+            capabilities: CAPABILITY_VIDEO
+                | CAPABILITY_AUDIO
+                | CAPABILITY_CONTROL
+                | CAPABILITY_CLIPBOARD
+                | CAPABILITY_NOTIFICATIONS
+                | CAPABILITY_FILE_TRANSFER,
+            display_name: "Workstation".into(),
+        }
+        .encode()
+        .expect("encode capability negotiation"),
+        heartbeat_hex: Heartbeat {
+            seq: 11,
+            timestamp_us: 123_456_789,
+            reply_to: Some(10),
+        }
+        .encode()
+        .expect("encode heartbeat"),
+        abr_feedback_hex: AbrFeedback {
+            seq: 12,
+            rtt_us: 15_000,
+            decode_p50_us: 8_000,
+            target_bitrate_kbps: 12_000,
+        }
+        .encode()
+        .expect("encode ABR feedback"),
+    }
+}
+
 #[test]
 #[cfg(feature = "test-utils")]
 fn generate_vectors() {
@@ -149,6 +288,7 @@ fn generate_vectors() {
     let video_frame_wire = canonical_video_wire();
     let (control_wire, control_plaintext) = canonical_control_wire(&d2s);
     let (session_info_wire, session_info_plaintext) = canonical_session_info_wire(&d2s);
+    let phase2 = canonical_phase2_vectors();
 
     let vector = CryptoVector {
         alice_private_hex: hex::encode(alice_seed),
@@ -178,6 +318,18 @@ fn generate_vectors() {
         session_info_frame_wire_hex: hex::encode(&session_info_wire),
         session_info_plaintext_base64: base64::engine::general_purpose::STANDARD
             .encode(&session_info_plaintext),
+        clipboard_plaintext_base64: base64::engine::general_purpose::STANDARD
+            .encode(&phase2.clipboard),
+        audio_opus_frame_hex: hex::encode(&phase2.audio_opus_frame_hex),
+        notification_frame_hex: hex::encode(&phase2.notification_frame_hex),
+        quick_reply_hex: hex::encode(&phase2.quick_reply_hex),
+        file_transfer_header_hex: hex::encode(&phase2.file_transfer_header_hex),
+        file_chunk_hex: hex::encode(&phase2.file_chunk_hex),
+        file_resume_hex: hex::encode(&phase2.file_resume_hex),
+        file_hash_hex: hex::encode(&phase2.file_hash_hex),
+        capability_negotiation_hex: hex::encode(&phase2.capability_negotiation_hex),
+        heartbeat_hex: hex::encode(&phase2.heartbeat_hex),
+        abr_feedback_hex: hex::encode(&phase2.abr_feedback_hex),
     };
 
     let json = serde_json::to_string_pretty(&vector).unwrap();
@@ -335,5 +487,110 @@ fn verify_vectors() {
             .expect("session-info plaintext b64"),
         session_plaintext,
         "session-info plaintext mismatch"
+    );
+
+    // Phase 2a golden vectors: byte-exact rebuild from real writers + strict
+    // bounded decode round-trips.
+    let phase2 = canonical_phase2_vectors();
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(&vector.clipboard_plaintext_base64)
+            .expect("clipboard b64"),
+        phase2.clipboard,
+        "clipboard vector mismatch"
+    );
+    assert_eq!(
+        openmirror_core::protocol::control::parse_clipboard_event(&phase2.clipboard).unwrap(),
+        "OpenMirror — héllo 🚀"
+    );
+
+    macro_rules! check_phase2 {
+        ($field:ident, $ty:ty, $expected:expr) => {{
+            let stored = hex::decode(&vector.$field).expect(concat!(stringify!($field), " hex"));
+            assert_eq!(
+                stored, phase2.$field,
+                concat!(stringify!($field), " mismatch")
+            );
+            assert_eq!(<$ty>::decode(&stored).unwrap(), $expected);
+            assert_eq!($expected.encode().unwrap(), stored);
+        }};
+    }
+    check_phase2!(audio_opus_frame_hex, AudioFrame, canonical_audio_frame());
+    check_phase2!(
+        notification_frame_hex,
+        NotificationMessage,
+        canonical_notification()
+    );
+    check_phase2!(
+        quick_reply_hex,
+        QuickReplyFrame,
+        QuickReplyFrame {
+            notification_id: 42,
+            text: "On my way".into()
+        }
+    );
+    check_phase2!(
+        file_transfer_header_hex,
+        FileTransferHeader,
+        canonical_file_header()
+    );
+    check_phase2!(
+        file_chunk_hex,
+        FileChunk,
+        FileChunk {
+            transfer_id: 9,
+            offset: 0,
+            data: vec![0xDE, 0xAD, 0xBE, 0xEF]
+        }
+    );
+    check_phase2!(
+        file_resume_hex,
+        FileResume,
+        FileResume {
+            transfer_id: 9,
+            next_offset: 65_536
+        }
+    );
+    check_phase2!(
+        file_hash_hex,
+        FileHashHeader,
+        FileHashHeader {
+            transfer_id: 9,
+            offset: 1_048_576,
+            sha256: [0xCD; FILE_SHA256_LEN]
+        }
+    );
+    check_phase2!(
+        capability_negotiation_hex,
+        CapabilityNegotiation,
+        CapabilityNegotiation {
+            protocol_version: PROTOCOL_VERSION,
+            capabilities: CAPABILITY_VIDEO
+                | CAPABILITY_AUDIO
+                | CAPABILITY_CONTROL
+                | CAPABILITY_CLIPBOARD
+                | CAPABILITY_NOTIFICATIONS
+                | CAPABILITY_FILE_TRANSFER,
+            display_name: "Workstation".into()
+        }
+    );
+    check_phase2!(
+        heartbeat_hex,
+        Heartbeat,
+        Heartbeat {
+            seq: 11,
+            timestamp_us: 123_456_789,
+            reply_to: Some(10)
+        }
+    );
+    check_phase2!(
+        abr_feedback_hex,
+        AbrFeedback,
+        AbrFeedback {
+            seq: 12,
+            rtt_us: 15_000,
+            decode_p50_us: 8_000,
+            target_bitrate_kbps: 12_000
+        }
     );
 }

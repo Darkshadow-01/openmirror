@@ -105,8 +105,9 @@ class InjectorProtocolTest {
         assertNull("short touch", parseInjectionCommand(ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).putInt(0).array()))
         assertNull("short key", parseInjectionCommand(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(1).array()))
         assertNull("short scroll", parseInjectionCommand(ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).putInt(2).array()))
-        // Rotate (3) and Rekey (4) are not injector commands.
+        // Rotate (3), Rekey (4) and Clipboard (5) are not injector commands.
         assertNull(parseInjectionCommand(ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(3).array()))
         assertNull(parseInjectionCommand(ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(4).array()))
+        assertNull(parseInjectionCommand(ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(5).array()))
     }
 }

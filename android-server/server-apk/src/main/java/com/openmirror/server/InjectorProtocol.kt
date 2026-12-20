@@ -76,9 +76,9 @@ internal fun isInjectorTokenValid(expected: ByteArray, provided: ByteArray): Boo
 
 /**
  * Parse a decrypted ControlEvent bincode payload (variants 0..2; variant 3
- * rotate is currently a no-op and variant 4 rekey is handled in SocketServer).
- * Offsets follow the frozen Rust bincode layout:
- * [4B LE variant][variant fields...].
+ * rotate is currently a no-op; variants 4 rekey and 5 clipboard are handled
+ * in SocketServer / WireProtocol). Offsets follow the frozen Rust bincode
+ * layout: [4B LE variant][variant fields...].
  */
 internal fun parseInjectionCommand(data: ByteArray): InjectionCommand? {
     if (data.size < 4) return null
