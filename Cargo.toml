@@ -28,10 +28,10 @@ rand = { version = "0.8", features = ["std"] }
 zeroize = { version = "1.7", features = ["derive"] }
 proptest = "1.0"
 bytes = "1.5"
-x25519-dalek = { version = "2", features = ["static_secrets"] }
+x25519-dalek = { version = "3", features = ["static_secrets", "getrandom"] }
 base64 = "0.22"
 hex = "0.4"
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 dirs = "5"
 # Native OS credential stores only — without target features keyring 3 falls
 # back to an in-memory mock, regenerating the TOFU identity every session.
