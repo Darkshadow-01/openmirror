@@ -110,6 +110,22 @@ fn stock_injection_uses_shell_uid_helper_with_token_gate() {
         read("android-server/server-apk/src/main/java/com/openmirror/server/InjectorBridge.kt");
     let service =
         read("android-server/server-apk/src/main/java/com/openmirror/server/MirrorService.kt");
+    let injector =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/InputInjector.kt");
+    // 9-arg KeyEvent ctor takes deviceId at position 7 and defaults source=0;
+    // SOURCE_KEYBOARD must be the 10th arg (after flags), not deviceId.
+    let key_fn = injector
+        .split("fun injectKey(")
+        .nth(1)
+        .and_then(|s| s.split("fun injectScroll(").next())
+        .unwrap_or("");
+    assert!(
+        key_fn
+            .find("InputDevice.SOURCE_KEYBOARD")
+            .zip(key_fn.find("// flags"))
+            .is_some_and(|(source, flags)| source > flags),
+        "injectKey must pass SOURCE_KEYBOARD as the KeyEvent source (last arg)"
+    );
     let adb = read("crates/core/src/transport/adb.rs");
 
     assert!(

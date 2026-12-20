@@ -202,8 +202,11 @@ test.describe("Mirror View — scale modes (D3)", () => {
       return { x: r.left + 150, y: r.top + 400 };
     });
     await page.mouse.move(cv.x, cv.y);
-    await page.mouse.wheel(0, -30);
+    await page.mouse.wheel(40, -30);
     await expect.poll(async () => (await readScrolls(page)).length).toBeGreaterThan(scrollsBefore);
+    const lastScroll = (await readScrolls(page)).slice(-1)[0];
+    expect(lastScroll.hscroll).toBeGreaterThan(0); // deltaX>0 → AXIS_HSCROLL>0
+    expect(lastScroll.vscroll).toBeGreaterThan(0); // deltaY<0 → AXIS_VSCROLL>0
 
     expect(pageErrors).toEqual([]);
   });

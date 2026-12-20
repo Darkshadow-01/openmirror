@@ -33,7 +33,14 @@ base64 = "0.22"
 hex = "0.4"
 rusqlite = { version = "0.31", features = ["bundled"] }
 dirs = "5"
-keyring = "3"
+# Native OS credential stores only — without target features keyring 3 falls
+# back to an in-memory mock, regenerating the TOFU identity every session.
+keyring = { version = "3", features = [
+    "apple-native",
+    "windows-native",
+    "sync-secret-service",
+    "crypto-rust",
+] }
 tauri = { version = "2", features = ["tray-icon"] }
 specta = { version = "=2.0.0-rc.22", features = ["derive", "function"] }
 tauri-specta = { version = "=2.0.0-rc.21", features = ["derive", "typescript"] }

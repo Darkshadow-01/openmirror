@@ -91,9 +91,10 @@ object InputInjector {
                 keycode,
                 0, // repeat
                 0, // metaState
-                InputDevice.SOURCE_KEYBOARD,
+                0, // deviceId
+                0, // scanCode
                 0, // flags
-                0  // scanCode
+                InputDevice.SOURCE_KEYBOARD
             )
 
             method.invoke(im, event, 0)

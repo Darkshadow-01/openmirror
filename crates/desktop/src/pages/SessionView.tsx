@@ -497,8 +497,12 @@ export default function SessionView() {
       const a = document.createElement("a");
       a.href = url;
       a.download = `screenshot-${session.deviceSerial}-${Date.now()}.png`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      // WebKit/Chromium read the blob URL after click() returns; revoking it
+      // in the same tick cancels the download.
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast.success("Screenshot saved"); // HF 7: success is confirmed, not silent
     } catch (e) {
       console.error("Failed to take screenshot:", e);
@@ -945,10 +949,12 @@ export default function SessionView() {
       // scroll + viewport pan). suppressDefault would trap panning to the
       // backdrop-only; custom wheel arbitration is out of scope for D3 — revisit
       // with a dedicated pan mode if the quirk bites.
+      // Android AXIS_VSCROLL>0 scrolls the viewport up (content down) — the
+      // opposite of Web WheelEvent deltaY>0; AXIS_HSCROLL matches deltaX.
       invoke("send_scroll", {
         serial: session!.deviceSerial,
         hscroll: e.deltaX,
-        vscroll: e.deltaY,
+        vscroll: -e.deltaY,
       }).catch((err) => console.error("scroll:", err));
     },
     [session],
