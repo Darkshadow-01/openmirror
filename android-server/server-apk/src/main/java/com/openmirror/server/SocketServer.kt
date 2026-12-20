@@ -10,12 +10,10 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
-import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
-import javax.crypto.Mac
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import org.bouncycastle.crypto.agreement.X25519Agreement
@@ -590,16 +588,7 @@ class SocketServer(
 
             // Compute SAS fingerprint (order-independent: sort keys lexicographically)
             val rawPub = ourPub.encoded
-            val rawPubHex = rawPub.joinToString("") { "%02x".format(it) }
-            val peerPubHex = peerRawPubKey.joinToString("") { "%02x".format(it) }
-            val (key1, key2) = if (rawPubHex <= peerPubHex) {
-                Pair(rawPub, peerRawPubKey)
-            } else {
-                Pair(peerRawPubKey, rawPub)
-            }
-            val combined = key1 + key2
-            val digest = MessageDigest.getInstance("SHA-256").digest(combined)
-            val sas = digest.take(6).joinToString("") { "%02x".format(it) }
+            val sas = computeSasFingerprint(rawPub, peerRawPubKey)
 
             // Send our public key back
             val respLen = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(32).array()
@@ -613,20 +602,6 @@ class SocketServer(
             Log.e(TAG, "Handshake error: ${e.message}", e)
             return null
         }
-    }
-
-    private fun hkdfSha256(salt: ByteArray, ikm: ByteArray, info: ByteArray, length: Int): ByteArray {
-        // Extract: PRK = HMAC-SHA256(salt, IKM)
-        val extractMac = Mac.getInstance("HmacSHA256")
-        extractMac.init(SecretKeySpec(salt, "HmacSHA256"))
-        val prk = extractMac.doFinal(ikm)
-
-        // Expand: OKM = HMAC-SHA256(PRK, info || counter)
-        val expandMac = Mac.getInstance("HmacSHA256")
-        expandMac.init(SecretKeySpec(prk, "HmacSHA256"))
-        expandMac.update(info)
-        expandMac.update(byteArrayOf(0x01))
-        return expandMac.doFinal().copyOf(length)
     }
 
     private fun readExact(input: java.io.InputStream, n: Int): ByteArray {

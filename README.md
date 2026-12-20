@@ -8,8 +8,10 @@ Open-source, end-to-end encrypted screen mirroring and control for Android over 
 
 ## Status
 
-Current tree is the Android-over-USB core. Other planned features in `docs/`
-(iOS, WiFi/QUIC, audio, clipboard, CLI, relay) are deferred.
+Current tree is the Android-over-USB core. The Android agent also carries the
+Phase 2e LAN server (QUIC/mDNS/audio/notifications/clipboard/file transfer) pending
+a desktop QUIC peer; no desktop WiFi/QUIC transport exists yet. Other planned
+features in `docs/` (iOS, CLI, relay) are deferred.
 
 - USB deploy and launch of the Android server APK over ADB
 - Encrypted video streaming (X25519 + ChaCha20-Poly1305)

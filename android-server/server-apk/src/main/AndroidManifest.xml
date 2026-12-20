@@ -12,6 +12,9 @@
     <!-- F1: needed so this app itself passes the TRUST broadcast permission
          check when its notification PendingIntent sends TRUST_DESKTOP. -->
     <uses-permission android:name="com.openmirror.server.permission.TRUST" />
+    <!-- Phase 2e: AudioPlaybackCapture (API 29+) needs RECORD_AUDIO; the
+         mirror still starts if the user denies it (audio stays off). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- F1: pre-API 33 has no RECEIVER_NOT_EXPORTED, so the trust-confirmation
          broadcast is gated on this signature permission (registerReceiver's
@@ -47,6 +50,18 @@
             android:name=".MirrorService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
+
+        <!-- Phase 2e: notification mirroring + quick reply. User must grant
+             notification access in system settings; system-only binding via
+             the signature permission. -->
+        <service
+            android:name=".NotificationRelay"
+            android:exported="false"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
     </application>
 

@@ -23,6 +23,12 @@ class PermissionActivity : ComponentActivity() {
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
+    ) { requestAudioThenProjection() }
+
+    // Phase 2e: AudioPlaybackCapture needs RECORD_AUDIO (API 29+). Denial
+    // still starts mirroring; audio capture then logs and stays off.
+    private val audioPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
     ) { startProjection() }
 
     private val permissionLauncher = registerForActivityResult(
@@ -84,6 +90,16 @@ class PermissionActivity : ComponentActivity() {
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            requestAudioThenProjection()
+        }
+    }
+
+    private fun requestAudioThenProjection() {
+        if (Build.VERSION.SDK_INT >= 29 &&
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            audioPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
         } else {
             startProjection()
         }
