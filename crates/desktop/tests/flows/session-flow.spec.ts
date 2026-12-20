@@ -202,11 +202,11 @@ test.describe("Session Flow - Keyboard Shortcuts", () => {
     );
     expect(stops).toBe(0);
 
-    // Confirm: exactly one stop_session (honest user_stop) → back to the S1
-    // surface (hint card; no navigation). A real double-click (both clicks
-    // in one task, before the first's await settles) must also produce
-    // exactly one — disconnectingRef guards the second (appsec U1 🟡4; the
-    // old single .click() never exercised it).
+    // Confirm: exactly one stop_session → back to the S1 surface (hint card;
+    // no navigation). A real double-click (both clicks in one task, before
+    // the first's await settles) must also produce exactly one —
+    // disconnectingRef guards the second (appsec U1 🟡4; the old single
+    // .click() never exercised it).
     await page.keyboard.press("Control+w");
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.evaluate(() => {
@@ -225,7 +225,7 @@ test.describe("Session Flow - Keyboard Shortcuts", () => {
     const stop = await page.evaluate(
       () => window.__TAURI_MOCK__.calls.filter((c) => c.cmd === "stop_session")[0],
     );
-    expect(stop.args.reason).toBe("user_stop");
+    expect(stop.args.serial).toBe("MOCKUSB1");
   });
 
   test("Escape closes the disconnect dialog without stopping", async ({ page }) => {
@@ -269,13 +269,12 @@ test.describe("S3 connect-pill cancel (handshake phase)", () => {
 
     await pill.click();
 
-    // Exactly ONE stop_session, with the honest §1.3 user reason — no second
-    // attempt, no empty reason.
+    // Exactly ONE stop_session, scoped to this serial — no second attempt.
     const stops = await page.evaluate(
       () => window.__TAURI_MOCK__.calls.filter((c) => c.cmd === "stop_session"),
     );
     expect(stops).toHaveLength(1);
-    expect(stops[0].args.reason).toBe("user_stop");
+    expect(stops[0].args.serial).toBe("MOCKUSB1");
 
     // Cancel lands on S1 (the same terminal state as the forward_port cancel).
     await expect(page.locator("#mirror-canvas")).toHaveCount(0);

@@ -44,16 +44,13 @@ Maintainer: OpenMirror Contributors <dev@openmirror.dev>
 Homepage: https://github.com/openmirror/openmirror
 Description: Open-source, E2E encrypted screen mirroring
  OpenMirror provides real-time screen mirroring and control
- for Android devices over USB and WiFi with end-to-end encryption.
+ for Android devices over USB with end-to-end encryption.
 EOF
 
 # Create changelog
 cat > "${DEB_DIR}/usr/share/doc/${PKG_NAME}/changelog" << EOF
 openmirror (${VERSION}) unstable; urgency=low
 
-  * WiFi mirroring via QUIC transport
-  * mDNS device discovery
-  * Adaptive bitrate
   * USB mirroring with E2E encryption
   * Touch, keyboard, and scroll control
 

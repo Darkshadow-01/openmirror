@@ -5,7 +5,7 @@ import { useDeviceStore } from "@/stores/deviceStore";
  *  device frame. Copy is spec-fixed (design/redesign-spec.md §3.1); the
  *  ADB-error variant reuses the old EmptyState error text verbatim. */
 interface HintCardProps {
-  /** S3: forward_port/connect_wifi in flight (or first connect, pre-frame). */
+  /** S3: forward_port in flight (or first connect, pre-frame). */
   connecting: boolean;
   /** Primary button → Connect picker popover (S1 → S2). */
   onConnectClick: () => void;

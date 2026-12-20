@@ -69,7 +69,7 @@ class MirrorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        Log.i(TAG, "onStartCommand: extras=${intent?.extras}")
+        Log.i(TAG, "onStartCommand: startId=$startId hasIntent=${intent != null}")
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, -999) ?: -999
         val data = intent?.getParcelableExtra(EXTRA_RESULT_DATA) as? Intent
 
@@ -95,7 +95,7 @@ class MirrorService : Service() {
 
         val enc = H264Encoder(width, height)
         val trustStore = DesktopTrust(DesktopTrust.PrefsTrustStore(this))
-        val sock = SocketServer(port = 7100, trust = trustStore, context = this)
+        val sock = SocketServer(port = 7100, trust = trustStore)
         val cap = ScreenCapture(application as Application, mediaProjection, enc, width, height, densityDpi) {
             // Projection ended externally (system UI) — tear the pipeline down with it.
             stopSelf()
@@ -136,6 +136,10 @@ class MirrorService : Service() {
         }
 
         Log.i(TAG, "onStartCommand: starting SocketServer")
+        InjectorBridge.configure(
+            intent.getIntExtra(EXTRA_INJECTOR_PORT, -1),
+            intent.getStringExtra(EXTRA_INJECTOR_TOKEN),
+        )
         sock.start()
         // Trust receiver is registered once in onCreate (G1④) — not here.
         Log.i(TAG, "onStartCommand: SocketServer started, starting encoder")
@@ -152,6 +156,7 @@ class MirrorService : Service() {
     }
 
     override fun onDestroy() {
+        InjectorBridge.close()
         try { unregisterReceiver(trustReceiver) } catch (_: IllegalArgumentException) {}
         capture?.stop()
         encoder?.stop()
@@ -226,5 +231,7 @@ class MirrorService : Service() {
         const val EXTRA_WIDTH = "display_width"
         const val EXTRA_HEIGHT = "display_height"
         const val EXTRA_DENSITY = "display_density"
+        const val EXTRA_INJECTOR_PORT = "injector_port"
+        const val EXTRA_INJECTOR_TOKEN = "injector_token"
     }
 }

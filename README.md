@@ -1,25 +1,22 @@
 # OpenMirror
 
-Open-source, end-to-end encrypted, cross-platform screen mirroring and control.
+Open-source, end-to-end encrypted screen mirroring and control for Android over USB.
 
-**Android USB + WiFi** · **iOS Read-only** · **E2E encrypted** · **Touch + keyboard control**
+**Android USB** · **E2E encrypted** · **Touch + keyboard control**
 
 ---
 
 ## Status
 
-v1.0.0: Full-featured screen mirroring with iOS support.
+Current tree is the Android-over-USB core. Other planned features in `docs/`
+(iOS, WiFi/QUIC, audio, clipboard, CLI, relay) are deferred.
 
+- USB deploy and launch of the Android server APK over ADB
 - Encrypted video streaming (X25519 + ChaCha20-Poly1305)
-- WiFi mirroring via QUIC transport with mDNS discovery
-- iOS companion app (read-only mirroring via ReplayKit)
-- Audio forwarding (Opus codec)
-- Adaptive bitrate (1-20 Mbps)
-- Touch input injection (tap, swipe)
-- Keyboard input injection
-- Dashboard with device discovery and session management
-- Device-frame mirror view (true aspect, rounded bezel, theme backdrop — macOS iPhone Mirroring style)
-- CLI automation interface
+- SAS fingerprint verification and rejection in the desktop UI
+- Touch, key, keycode, scroll, rotate, and screenshot controls
+- Local desktop database (`app.db`) initialized with `app_settings` schema
+- Device-frame mirror view (true aspect, rounded bezel, theme backdrop)
 
 ## Mirror view
 
@@ -29,16 +26,15 @@ v1.0.0: Full-featured screen mirroring with iOS support.
 
 ### Desktop
 - **OS**: Linux (X11/Wayland), macOS 12+, or Windows 10+
-- **ADB**: Must be installed and in PATH (for Android)
+- **OS keychain**: the desktop identity is stored in the OS keychain; on Linux this requires Secret Service (GNOME Keyring or KWallet). If unavailable, the session fails instead of silently regenerating the TOFU identity.
+- **Linux build deps**: `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `libdbus-1-dev` (Debian/Ubuntu names)
+- **ADB**: Must be installed and in PATH
 - **Rust**: stable toolchain (pinned in `rust-toolchain.toml`)
+- **Node.js**: for building the desktop frontend
 
 ### Android
 - Device with USB debugging enabled
-- Android 5.0+ (API 21+)
-
-### iOS
-- iOS 14+ device
-- Companion app installed via Xcode
+- Android 6.0+ (API 23+)
 
 ## Installation
 
@@ -55,65 +51,31 @@ Download the latest release from [GitHub Releases](https://github.com/openmirror
 ### Build from Source
 
 ```bash
-# Clone the repository
-git clone https://github.com/openmirror/openmirror.git
-cd openmirror
-
 # Build the desktop app
 cargo build --release -p openmirror-desktop
 
-# Build the Android APK
-cd android-server && ./gradlew assembleDebug
-
-# Build the iOS app (requires Xcode)
-cd ios-app && xcodebuild -scheme OpenMirrorApp
+# Build the Android server APK
+cd android-server && ./gradlew :server-apk:assembleDebug
 ```
 
 ## Quick Start
 
-### Android
-
-1. Connect your Android device via USB
-2. Run `openmirror devices` to verify connection
-3. Run `openmirror deploy <path/to/server.apk>` to install the server APK
-4. Run `openmirror connect` to start mirroring
-5. Grant screen capture permission on the device
-
-### iOS
-
-1. Open `ios-app/OpenMirrorApp.xcodeproj` in Xcode
-2. Build and install on your iOS device
-3. Open OpenMirror on your desktop
-4. Your iOS device will appear automatically via WiFi
-5. Click "Mirror" to start mirroring
-
-### CLI
-
-```bash
-# List connected devices
-openmirror devices
-
-# Connect to a device
-openmirror connect <serial>
-
-# Send input events
-openmirror input tap 500 500
-openmirror input swipe 100 500 500 500
-openmirror input key 4  # Back key
-openmirror input text "Hello World"
-
-# Capture screenshot
-openmirror screenshot --output screenshot.png
-```
+1. Connect your Android device via USB with USB debugging enabled
+2. Launch the desktop app
+3. Connect to the device; the app deploys and launches the server APK over ADB
+4. Grant screen capture permission on the device
+5. Verify the SAS fingerprint shown on both sides, then control the device from the desktop
 
 ## Known Issues
 
-- CLI input (`openmirror input …`) runs the on-device `input` command over ADB, adding ADB round-trip latency; mirror-view control uses the encrypted control channel with on-device `InputManager` injection instead
-- Input injection requires `INJECT_EVENTS` (signature-level); on failure events are dropped; logged when the injector is unavailable or throws (logcat tag `OpenMirrorInput`)
-- Scroll is delivered as an `ACTION_SCROLL` axis event at the device's last touch position, not under the desktop cursor
-- iOS mirroring is read-only (control coming in future release)
-- WiFi mirroring requires both devices on the same network
-- Some Android devices may require additional configuration for audio forwarding
+- Input injection uses a shell-UID helper launched over ADB (`app_process`)
+  because `INJECT_EVENTS` is signature-level and not grantable to sideloaded
+  apps. The app forwards only already-decrypted, SAS-trusted control events to
+  the helper over per-deployment token-authenticated device loopback IPC;
+  desktop↔device video and control transport stays E2E encrypted. If the
+  helper is unavailable or injection fails, events are dropped and logged
+  under `OpenMirrorInput` / `OpenMirrorInjector`.
+- Scroll is delivered as an `ACTION_SCROLL` axis event at the device's last touch position, not under the desktop cursor.
 
 ## Troubleshooting
 
@@ -127,35 +89,20 @@ openmirror screenshot --output screenshot.png
 
 1. Check that the OpenMirror server is running on the device
 2. Ensure port 7100 is not blocked by firewall
-3. Try connecting via WiFi instead of USB
-
-### No Audio
-
-1. Ensure audio forwarding is enabled in settings
-2. Check that the device is not muted
-3. Verify audio permissions are granted
-
-### Low Frame Rate
-
-1. Reduce bitrate in settings
-2. Ensure USB 3.0 connection (for USB mirroring)
-3. Check network congestion (for WiFi mirroring)
+3. Reconnect the USB cable and retry
 
 ## Architecture
 
 | Path | Purpose |
 |------|---------|
-| `crates/core` | Shared Rust library: crypto, protocol, transport |
+| `crates/core` | Shared Rust library: crypto, protocol, transport, local settings store |
 | `crates/desktop` | Tauri desktop app (video render + input injection) |
-| `crates/cli` | CLI automation interface |
 | `android-server/` | Kotlin server APK (capture + encode + stream) |
-| `ios-app/` | iOS companion app (ReplayKit capture) |
 
 ## License
 
 Full texts: [`LICENSE`](LICENSE) (Apache-2.0) and [`LICENSE-AGPL`](LICENSE-AGPL) (AGPL-3.0); scope summary in [`NOTICE`](NOTICE).
 
-- Core crates (`crates/core`, `crates/desktop`, `crates/cli`): **Apache 2.0**
+- Core crates (`crates/core`, `crates/desktop`): **Apache 2.0**
 - Android server (`android-server/`): **Apache 2.0**
-- iOS app (`ios-app/`): **Apache 2.0**
 - Relay server (`relay-server/`, planned per `docs/TRD`): **AGPL-3.0**

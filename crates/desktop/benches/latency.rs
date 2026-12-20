@@ -19,6 +19,7 @@
 //   cargo bench -p openmirror-desktop --bench latency             # full
 //   cargo bench -p openmirror-desktop --bench latency -- --quick  # quick (local — CI runs the core bench only)
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -233,7 +234,7 @@ fn main() {
         pts: 0,
         width: WIDTH,
         height: HEIGHT,
-        nv12_data: nv12,
+        nv12_data: Arc::new(nv12),
         is_keyframe: false,
     });
     let samples = run_sync(n_sync, warmup, || {

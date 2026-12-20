@@ -3,8 +3,6 @@
 //     COVERS the frame (not just inside it), and own the hit-test at the click
 //     point — the causal "blocks input" proof, with frameSize live where the
 //     short-circuit would otherwise make a zero-touch assert vacuous
-//   - iOS read-only banner anchored to the frame bottom (D6 change 2);
-//     enforcement = input guards, proven non-vacuously with frame 1 fed
 //   - toolbar stays viewport-level (never inside the frame)
 //   - per-theme mirror backdrop token (plan §10 Q3): light #fff, dark #0f172a
 //   - radius scales with the frame, clamped (plan §10 Q1)
@@ -17,9 +15,7 @@ import { test, expect, type Page } from "@playwright/test";
 import {
   FRAME_W,
   FRAME_H,
-  installTauriMock,
   openMirrorSession,
-  openConnectPopover,
   openSessionMenu,
   waitForSessionPage,
   feedFrame,
@@ -121,10 +117,15 @@ test.describe("Mirror View — overlays anchored to the device frame (D6)", () =
     await page.mouse.click(px, py);
     expect(await readTouches(page)).toEqual([]); // non-vacuous: frameSize set
 
-    // Causal release: TOFU trust → overlay gone → the SAME point reaches the
-    // canvas and records a touch.
-    await page.evaluate(() => window.__TAURI_MOCK__.emit("session:auto-trusted", "MOCKUSB1"));
+    // Causal release: verify the SAS → overlay gone → the SAME point reaches
+    // the canvas and records a touch.
+    await page.getByRole("button", { name: "Verify now" }).click();
+    await page.getByRole("button", { name: "I've verified this code" }).click();
     await page.waitForSelector('.device-frame [data-overlay="sas"]', { state: "detached" });
+    // The panel stays open showing "Verified" and still owns the hit-test;
+    // dismiss it before clicking through to the canvas.
+    await page.keyboard.press("Escape");
+    await page.waitForSelector('[role="dialog"]', { state: "detached" });
     await page.mouse.click(px, py);
     expect((await readTouches(page)).length).toBeGreaterThan(0);
 
@@ -203,74 +204,6 @@ test.describe("Mirror View — overlays anchored to the device frame (D6)", () =
     });
     expect(scale.found).toBe(true);
     expect(scale.inside).toBe(false);
-    expect(pageErrors).toEqual([]);
-  });
-});
-
-test.describe("Mirror View — iOS read-only (plan D6 change 2, App_Flow §3.3)", () => {
-  test("bottom banner anchors to the frame; input stays blocked with frames live", async ({ page }) => {
-    // HF verdict (U1 #3): first-sighting auto-connect is ANDROID-only now —
-    // an iOS serial never rides openMirrorSession's connect path (it parked
-    // on /dashboard forever), so the session opens through the card's own
-    // "Mirror" action — manual connect, exactly as the src change intends.
-    const pageErrors: Error[] = [];
-    page.on("pageerror", (e) => pageErrors.push(e));
-    await page.setViewportSize({ width: 1280, height: 720 });
-    await installTauriMock(page, "fit", { platform: "ios" });
-    await page.goto("/");
-    await expect(page.locator("[data-hint]")).toBeVisible({ timeout: 10000 });
-    // Pin the verdict itself (same shape as HF 2's autoConnectUsb-off test):
-    // the iOS device must WAIT on the surface, never connect itself.
-    await page.waitForTimeout(1500);
-    expect(page.url()).not.toContain("/session/");
-    // Manual connect through the dock's picker (the card's own "Mirror" action).
-    await openConnectPopover(page);
-    await page
-      .locator('[role="dialog"][aria-label="Connect a device"]')
-      .getByRole("button", { name: "Mirror", exact: true })
-      .click();
-    await waitForSessionPage(page);
-    await page.waitForSelector('.device-frame [data-overlay="readonly"]');
-
-    const info = await page.evaluate(() => {
-      const frame = document.querySelector(".device-frame")!;
-      const el = frame.querySelector('[data-overlay="readonly"]') as HTMLElement | null;
-      if (!el) throw new Error("ios banner not found inside frame");
-      const fr = frame.getBoundingClientRect();
-      const er = el.getBoundingClientRect();
-      return {
-        bottomAligned: Math.abs(er.bottom - fr.bottom) <= 1,
-        fullSpan: Math.abs(er.width - fr.width) <= 1,
-        pointerEvents: getComputedStyle(el).pointerEvents,
-        text: el.textContent ?? "",
-      };
-    });
-    expect(info.bottomAligned).toBe(true); // bottom banner ON the device
-    expect(info.fullSpan).toBe(true);
-    expect(info.pointerEvents).toBe("none"); // presentation; guards enforce
-    // (k) pin updated: the old banner claimed a companion-setup path to
-    // control (implying iOS control exists); it now states the Year-1 truth.
-    expect(info.text.trim()).toBe("iPhone screen — view only. Control isn't available yet.");
-
-    // Enforcement, non-vacuously: frame 1 sets frameSize (sendTouch would fire),
-    // the banner is transparent to hit-testing so the click DOES reach the
-    // canvas — and every input handler early-returns on platform "ios".
-    await feedFrame(page, FRAME_W, FRAME_H);
-    await waitForFrameSettle(page);
-    const m = await getFrameMetrics(page);
-    const cx = m.frameLeft + m.frameW / 2;
-    const cy = m.frameTop + m.frameH / 2;
-    // Prove what owns the click point: the canvas (pointer-events:none banner
-    // passes hit-testing through; a toolbar/overlay regression would not).
-    expect(
-      await page.evaluate(
-        ([x, y]) => document.elementFromPoint(x as number, y as number)?.id,
-        [cx, cy],
-      ),
-    ).toBe("mirror-canvas");
-    await page.mouse.click(cx, cy);
-    expect(await readTouches(page)).toEqual([]);
-
     expect(pageErrors).toEqual([]);
   });
 });

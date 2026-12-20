@@ -1,7 +1,6 @@
 // X25519 keypair generation using x25519-dalek.
 
 use crate::error::CryptoError;
-use rand::rngs::OsRng;
 use x25519_dalek::{PublicKey as DalekPublicKey, StaticSecret};
 use zeroize::Zeroize;
 
@@ -81,7 +80,7 @@ impl Drop for KeyPair {
 
 impl KeyPair {
     pub fn generate() -> Self {
-        let secret = StaticSecret::random_from_rng(OsRng);
+        let secret = StaticSecret::random();
         let public = DalekPublicKey::from(&secret);
         KeyPair {
             private: PrivateKey(secret.to_bytes()),

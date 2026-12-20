@@ -30,8 +30,6 @@ specta = { workspace = true }
 tauri-specta = { workspace = true }
 specta-typescript = { workspace = true }
 ffmpeg-next = { version = "8", optional = true }
-uuid = { version = "1", features = ["v4"] }
-sentry = { workspace = true, optional = true }
 dirs = "5"
 wgpu = { version = "24", optional = true }
 bytemuck = { version = "1", features = ["derive"], optional = true }
@@ -51,6 +49,5 @@ harness = false
 [features]
 default = ["custom-protocol", "gpu"]
 custom-protocol = ["tauri/custom-protocol"]
-crash-report = ["sentry"]
 gpu = ["wgpu", "bytemuck"]
 ffmpeg = ["dep:ffmpeg-next"]

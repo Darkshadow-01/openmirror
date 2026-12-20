@@ -168,11 +168,6 @@ export function SessionMenu({ onSecurity, onClose }: SessionMenuProps) {
           <span className="badge bg-[rgb(var(--color-bg-tertiary))] text-[10px] text-[rgb(var(--color-text-secondary))]">
             {session.transport.toUpperCase()}
           </span>
-          {session.platform === "ios" && (
-            <span className="badge bg-yellow-500/20 text-[10px] text-yellow-800 dark:text-yellow-400">
-              Read-only
-            </span>
-          )}
         </div>
       )}
 
@@ -189,7 +184,7 @@ export function SessionMenu({ onSecurity, onClose }: SessionMenuProps) {
 
       <div className="dock-rule mx-2 my-1 h-px w-auto" aria-hidden="true" />
 
-      {/* Android nav cluster — iOS/paused honest-disabled (§2.2). */}
+      {/* Android nav cluster — honest-disabled (§2.2). */}
       <MenuRow
         data-key="nav-back"
         icon={<ArrowLeft className="h-4 w-4" />}
@@ -222,7 +217,7 @@ export function SessionMenu({ onSecurity, onClose }: SessionMenuProps) {
         icon={<RotateCw className="h-4 w-4" />}
         label="Rotate screen"
         reason={rotateDisabledReason}
-        badge={session?.platform === "ios" ? "View-only" : "Soon"}
+        badge="Soon"
         onClick={() => rotate?.()}
       />
       {/* Scale cycle (HF 5 pin): label carries current + next, the chip is

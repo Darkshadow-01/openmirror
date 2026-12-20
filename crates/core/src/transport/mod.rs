@@ -2,13 +2,6 @@ pub mod adb;
 pub mod common;
 pub mod encrypted_stream;
 pub mod key_state;
-pub mod quic;
-// usbmuxd is a Unix socket daemon (`tokio::net::UnixStream` does not exist
-// on Windows); gated so `openmirror-core` compiles in the windows-latest CI
-// matrix leg. Windows iOS discovery would need Apple's named-pipe service —
-// not implemented.
-#[cfg(unix)]
-pub mod usbmuxd;
 
 use crate::error::TransportError;
 use crate::protocol::control::ControlEvent;
@@ -23,7 +16,7 @@ pub struct BitrateHint {
     pub max_bitrate_bps: u32,
 }
 
-/// Transport abstraction for USB and WiFi (QUIC) connections.
+/// Transport abstraction for USB connections.
 // `async_trait`'s expansion adds a message-less `#[must_use]` to each async
 // method (they return `Pin<Box<dyn Future>>`, itself `#[must_use]`), which
 // clippy 1.99's `double_must_use` denies. The macro owns the attribute, so

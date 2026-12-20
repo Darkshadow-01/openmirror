@@ -7,7 +7,7 @@ use openmirror_core::crypto::kdf::{derive_session_keys, EncryptionKey};
 use openmirror_core::crypto::kex::compute_shared_secret;
 use openmirror_core::crypto::keypair::KeyPair;
 use openmirror_core::crypto::sas::fingerprint_to_sas_string;
-use openmirror_core::protocol::control::{ClipboardEvent, ControlEvent, TouchAction, TouchEvent};
+use openmirror_core::protocol::control::{ControlEvent, TouchAction, TouchEvent};
 use openmirror_core::protocol::frame::{Frame, FramePayload, FrameType, VideoFrame};
 use openmirror_core::protocol::frame_codec::FrameDecoder;
 use openmirror_core::transport::common::{
@@ -48,11 +48,6 @@ struct CryptoVector {
     session_info_frame_wire_hex: String,
     /// G1: raw display-name bytes inside session_info_frame_wire_hex.
     session_info_plaintext_base64: String,
-    /// C3 (Direction B): bincode plaintext of one canonical
-    /// `ControlEvent::Clipboard` — `[4B LE variant=5][8B LE UTF-8 len][bytes]`.
-    /// The sample is deliberately non-ASCII + astral so the length field's
-    /// byte-vs-char semantics stay pinned on every platform.
-    clipboard_plaintext_base64: String,
 }
 
 fn make_deterministic_keypair(seed: &[u8; 32]) -> KeyPair {
@@ -116,19 +111,6 @@ fn canonical_session_info_wire(d2s: &EncryptionKey) -> (Vec<u8>, Vec<u8>) {
     let nonce = Nonce::from_seq_and_stream(1, CONTROL_STREAM_ID);
     let ciphertext = encrypt(d2s, &nonce, CONTROL_AAD, name).expect("encrypt session-info");
     (build_session_info_frame(&ciphertext, 1, 0), name.to_vec())
-}
-
-/// Canonical C3 clipboard sample — non-ASCII + astral so both APKs prove they
-/// bound the length field in UTF-8 bytes, not chars.
-const CLIPBOARD_SAMPLE: &str = "héllo wörld ✓ 1234 🚀";
-
-/// Canonical desktop→device `ControlEvent::Clipboard` plaintext (C3):
-/// `[4B LE variant=5][8B LE UTF-8 byte length][bytes]`.
-fn canonical_clipboard_plaintext() -> Vec<u8> {
-    let event = ControlEvent::Clipboard(ClipboardEvent {
-        text: CLIPBOARD_SAMPLE.to_string(),
-    });
-    bincode::serialize(&event).expect("serialize clipboard event")
 }
 
 #[test]
@@ -196,8 +178,6 @@ fn generate_vectors() {
         session_info_frame_wire_hex: hex::encode(&session_info_wire),
         session_info_plaintext_base64: base64::engine::general_purpose::STANDARD
             .encode(&session_info_plaintext),
-        clipboard_plaintext_base64: base64::engine::general_purpose::STANDARD
-            .encode(canonical_clipboard_plaintext()),
     };
 
     let json = serde_json::to_string_pretty(&vector).unwrap();
@@ -355,30 +335,5 @@ fn verify_vectors() {
             .expect("session-info plaintext b64"),
         session_plaintext,
         "session-info plaintext mismatch"
-    );
-
-    // C3 clipboard vector: byte-exact rebuild, variant-5 tag pinned, and a
-    // round trip through the real deserializer.
-    let clipboard_plaintext = canonical_clipboard_plaintext();
-    assert_eq!(
-        base64::engine::general_purpose::STANDARD
-            .decode(&vector.clipboard_plaintext_base64)
-            .expect("clipboard plaintext b64"),
-        clipboard_plaintext,
-        "clipboard plaintext mismatch"
-    );
-    assert_eq!(
-        u32::from_le_bytes(clipboard_plaintext[0..4].try_into().unwrap()),
-        5,
-        "clipboard must be ControlEvent variant 5"
-    );
-    let decoded: ControlEvent =
-        bincode::deserialize(&clipboard_plaintext).expect("clipboard bincode decode");
-    assert_eq!(
-        decoded,
-        ControlEvent::Clipboard(ClipboardEvent {
-            text: CLIPBOARD_SAMPLE.to_string(),
-        }),
-        "clipboard vector must decode to the canonical sample"
     );
 }

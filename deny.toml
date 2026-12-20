@@ -22,16 +22,6 @@ targets = [
 version = 2
 yanked = "deny"
 ignore = [
-    # RUSTSEC-2023-0071 — rsa Marvin Attack (timing side-channel).
-    #   Reachability: only via `idevice` (iOS USB pairing, `pair` feature).
-    #   There is NO fixed version upstream, so this cannot be "upgraded away".
-    #   Marvin requires ~2^23 chosen ciphertexts over a local timing channel
-    #   against a key that is used for one pairing handshake, then discarded;
-    #   it is not exposed on the WiFi/QUIC path (that is X25519 + ChaCha20).
-    #   Revisit when: idevice drops rsa, iOS USB ships to users, or a fix
-    #   lands upstream.
-    { id = "RUSTSEC-2023-0071", reason = "no upstream fix; iOS USB pairing only, not the session path" },
-
     # --- unmaintained (RUSTSEC-2025-0141 & friends) -----------------------
     # None of these are removable today; each is pinned to its consumer, and
     # all are compile-time or wire-format dependencies rather than code that

@@ -10,6 +10,15 @@ Source of truth for the OpenMirror project, read in this order (per `AGENTS.md`)
 | 4 | [Backend_Schema](Backend_Schema) | SQLite schema (local + relay tables), relationships, key decisions |
 | 5 | [Implementation_Plan](Implementation_Plan) | 12-phase build sequence, deliverables, milestones M1–M12 |
 
+## Current scope
+
+The current tree implements the Android-over-USB core: ADB USB deploy, X25519 +
+ChaCha20-Poly1305 E2E, H.264 mirroring, touch/key/keycode/scroll/rotate/screenshot,
+SAS verify/reject, and the local SQLite `app_settings` schema. Features described in the
+source-of-truth documents beyond that core (iOS, WiFi/QUIC, audio, clipboard,
+CLI, privacy/trust extras, onboarding/tray extras) are deferred and not present
+in the current build.
+
 ## Working documents
 
 | Document | Purpose |

@@ -3,6 +3,14 @@
 ## Objective
 End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 alignment.
 
+## Stock-device input injection fix (2026-12-18)
+
+**Finding:** `InputManager.injectInputEvent()` needs signature-level `INJECT_EVENTS`, so the sideloaded app UID cannot inject on stock retail devices (the earlier C3 finding). Shell UID 2000 can: `app_process` launched via ADB injects touch/key/scroll (spike verified: `injectTouch`/`injectKey` return true, tap opened a Settings sub-activity and BACK returned).
+
+**Implementation:** per-deploy shell-UID helper `InjectorMain` (`adb shell CLASSPATH=$(pm path com.openmirror.server | cut -d: -f2) exec app_process / com.openmirror.server.InjectorMain 7101 <32-byte-hex-token>`), held by `SessionState.injector_child`, stale helper killed on deploy and helper killed on `stop_session`. The desktop passes the port/token to `PermissionActivity` → `MirrorService`; `SocketServer` keeps the existing E2E handshake, TOFU trust gate (`controlAuthorized`) and replay/AEAD gate (`decryptGated`), parses variants 0..2 via `InjectorProtocol`, and forwards through `InjectorBridge` over token-authenticated loopback TCP (`127.0.0.1:7101`). `InjectorMain` checks the token constant-time, continues listening across app reconnects, and calls `InputInjector` in shell UID; logs carry no token or control payload. Android 13+ now requests `POST_NOTIFICATIONS` so the SAS Trust notification action can be shown.
+
+**Verification:** `:server-apk:testDebugUnitTest` (incl. `InjectorProtocolTest`), `:server-apk:assembleDebug`, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`; live stock OnePlus IV2201 (Android 13) probe: app authenticated to helper (`OpenMirrorInput` touched/keyed/scrolled with no exception), touch at the Settings "Mobile network" row started `OplusSimSettingsActivity`, BACK returned to Settings. Residual: rotate remains explicit no-op; loopback IPC is plaintext local token-authenticated (desktop transport stays E2E).
+
 ## Track C step 1 — Recording removal (2026-10-10)
 
 Per `design/redesign-spec.md` §7 (single-surface redesign, implementation order §12.1): session recording removed end-to-end — desktop UI (Toolbar record button, REC badge, consent dialog, `aria-live` region), Tauri commands `start_recording`/`stop_recording` + `write_frame_to_recorder` call sites in the USB/WiFi frame readers, `crates/core::recording` (ffmpeg `Recorder`), CLI `openmirror record`. Kept deliberately (§7.4): the legacy `<data>/openmirror/recordings/` retention sweep (`run_retention_sweep` always sweeps files now — no recorder probe), the always-NULL `mirror_sessions.recording_path` column (no migration), and phone-side "Screen Recording" (ReplayKit/MediaProjection) references. Docs 15 + secondary surfaces updated; CHANGELOG Unreleased gains a Removed entry. Historical references in `CHANGELOG.md`/this file left as written.

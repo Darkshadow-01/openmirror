@@ -3,7 +3,7 @@
 // Measures the off-device stages of the v1.0 latency budget on real product
 // code (wire decode, AEAD decrypt + replay check, receive-path composition,
 // and localhost transport lower bounds). Stages that need Android hardware
-// (capture, MediaCodec encode, USB/adb forwarding, WiFi LAN RTT, H.264 decode)
+// (capture, MediaCodec encode, USB/adb forwarding, H.264 decode)
 // are NOT measured here and stay marked as targets / pending device run in
 // docs/compatibility.md — never extrapolate end-to-end numbers from this.
 //
@@ -14,7 +14,6 @@
 // Prints progress lines, then one markdown table on stdout. No thresholds:
 // CI runner timings are too noisy to gate on — the table is the artifact.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use openmirror_core::crypto::aead::{encrypt, Ciphertext, Nonce};
@@ -255,105 +254,6 @@ async fn tcp_loopback(wire: &[u8], origin: Instant, iters: usize) -> Vec<f64> {
     server.await.expect("server task")
 }
 
-/// One-way localhost QUIC write→read of one wire frame over a raw quinn
-/// endpoint (server → client = device → desktop direction), lockstep paced by
-/// a client ack stream. Measures the QUIC stack + loopback floor for the WiFi
-/// path — the 20–40 ms budget row is dominated by LAN/WiFi RTT, which a
-/// loopback run cannot observe.
-async fn quic_loopback(wire: Vec<u8>, origin: Instant, iters: usize) -> Vec<f64> {
-    // quinn's SendStream/RecvStream expose inherent write_all/read_exact.
-
-    // Self-signed bench cert; the client trusts it explicitly — no
-    // known_hosts file and no product identity state is touched.
-    //
-    // rustls cannot auto-select a CryptoProvider here: the workspace graph
-    // enables both `ring` (quinn) and `aws-lc-rs` (idevice) on rustls, so
-    // pick ring explicitly — the same provider the product installs at its
-    // seam (transport/quic.rs `make_client_endpoint`). This bench builds its
-    // own endpoint and never calls that seam, so it installs it itself.
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let certified =
-        rcgen::generate_simple_self_signed(vec!["bench.local".to_string()]).expect("rcgen cert");
-    let cert_der = certified.cert.der().clone();
-    let key_der = certified.key_pair.serialize_der();
-
-    let server_cfg = quinn::ServerConfig::with_single_cert(
-        vec![cert_der.clone()],
-        rustls::pki_types::PrivateKeyDer::Pkcs8(key_der.into()),
-    )
-    .expect("server config");
-    let server_ep = quinn::Endpoint::server(server_cfg, "127.0.0.1:0".parse().unwrap())
-        .expect("bind quic server");
-    let server_addr = server_ep.local_addr().expect("quic addr");
-
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(cert_der).expect("add trust anchor");
-    let tls = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let client_cfg = quinn::ClientConfig::new(Arc::new(
-        quinn::crypto::rustls::QuicClientConfig::try_from(tls).expect("quic client config"),
-    ));
-    let mut client_ep = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).expect("bind quic");
-    client_ep.set_default_client_config(client_cfg);
-    let frame_len = wire.len();
-    let server = tokio::spawn(async move {
-        let incoming = server_ep.accept().await.expect("incoming");
-        let conn = incoming.await.expect("quic handshake");
-        let mut video = conn.open_uni().await.expect("video stream");
-        let mut head = [0u8; 16];
-        let mut ack = [0u8; 1];
-        let mut acks: Option<quinn::RecvStream> = None;
-        // Warmup round trips are written but not timed; the client records.
-        for _ in 0..(LOOPBACK_WARMUP + iters) {
-            let t0 = origin.elapsed().as_nanos();
-            head.copy_from_slice(&t0.to_le_bytes());
-            video.write_all(&head).await.expect("write t0");
-            video.write_all(&wire).await.expect("write frame");
-            // A uni stream only becomes visible to the peer on its first
-            // write, so the client's ack stream cannot exist until it has
-            // read frame 1 — accept it lazily, never before writing.
-            if acks.is_none() {
-                acks = Some(conn.accept_uni().await.expect("ack stream"));
-            }
-            acks.as_mut()
-                .expect("ack stream")
-                .read_exact(&mut ack)
-                .await
-                .expect("read ack");
-        }
-    });
-
-    let conn = client_ep
-        .connect(server_addr, "bench.local")
-        .expect("start connect")
-        .await
-        .expect("quic connect");
-    let mut video = conn.accept_uni().await.expect("accept video");
-    let mut acks = conn.open_uni().await.expect("open ack");
-    let mut deltas = Vec::with_capacity(iters);
-    let mut head = [0u8; 16];
-    let mut rest = vec![0u8; frame_len];
-    for i in 0..(LOOPBACK_WARMUP + iters) {
-        video.read_exact(&mut head).await.expect("read t0");
-        let t0_nanos = u128::from_le_bytes(head);
-        video.read_exact(&mut rest).await.expect("read frame");
-        if i >= LOOPBACK_WARMUP {
-            let t1_nanos = origin.elapsed().as_nanos();
-            // nanos → ms (samples are consumed by `stats` as milliseconds)
-            deltas.push((t1_nanos.saturating_sub(t0_nanos)) as f64 / 1_000_000.0);
-        }
-        acks.write_all(&[0xA5]).await.expect("write ack");
-    }
-    // Flush the final ack (FIN) and stay alive until the server side drops —
-    // otherwise the last ack races the connection close and the server's
-    // final read fails intermittently.
-    acks.finish().expect("finish ack stream");
-    conn.closed().await;
-    server.await.expect("server task");
-    deltas
-}
-
 /// One composed receive-path iteration as `VideoReader` runs it (feed →
 /// try_decode → decrypt). Returns (total, decode-part, decrypt-part); the
 /// parts are captured from the same iterations so the table's cross-check
@@ -487,17 +387,6 @@ fn main() {
     println!("{} samples", samples.len());
     rows.push(Row {
         stage: "tcp_loopback_one_way",
-        payload: "P-frame 32 KiB on 127.0.0.1",
-        stats: stats(&samples),
-    });
-
-    print!("quic_loopback … ");
-    let samples = tokio::runtime::Runtime::new()
-        .expect("tokio runtime")
-        .block_on(quic_loopback(wire, origin, cfg.io_n));
-    println!("{} samples", samples.len());
-    rows.push(Row {
-        stage: "quic_loopback_one_way",
         payload: "P-frame 32 KiB on 127.0.0.1",
         stats: stats(&samples),
     });

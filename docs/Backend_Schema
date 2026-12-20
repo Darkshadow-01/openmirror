@@ -2,6 +2,8 @@
 
 Part 5 of the OpenMirror documentation: local SQLite tables for the desktop app, relay server PostgreSQL tables (planned — not yet implemented, Year 2), relationship diagrams, auth flows, and schema tech stack.
 
+> **Current scope (2026-12-18):** the current tree only creates the `app_settings` table (`crates/core/migrations/001_init.sql`). Pre-cleanup legacy tables are dropped on init and only `app_settings` is retained. The other local and relay tables below are planned/deferred and are not part of the current schema.
+
 ## 5.1 Core Tables (Local SQLite — Desktop App)
 
 ### Users Table
@@ -146,28 +148,26 @@ CREATE TABLE app_settings (
     updated_at      INTEGER NOT NULL
 );
 
--- Seed data (defaults):
+-- Seed data (defaults; pre-cleanup keys such as wifi_discovery_enabled,
+-- default_codec, max_bitrate_kbps, telemetry_endpoint,
+-- control_events_logging, require_sas_verification and
+-- crash_reporting_enabled were removed/deferred with the narrowed USB core):
 INSERT INTO app_settings VALUES
-    ('wifi_discovery_enabled', 'true', 0),
+    ('theme_preference', '"system"', 0),
     ('auto_connect_usb', 'true', 0),
-    ('require_sas_verification', 'false', 0),
-    ('default_scale_mode', '"fit"', 0),
-    ('default_codec', '"h264"', 0),
-    ('max_bitrate_kbps', '20000', 0),
-    ('telemetry_endpoint', 'null', 0),
-    ('control_events_logging', 'false', 0);
+    ('default_scale_mode', '"fit"', 0);
 
 -- NOTE (Track C): a `('recording_output_dir', 'null', 0)` seed existed here
 -- pre-recording-removal. Installs created before the removal may still carry
 -- the row — inert, no reader, contains no user data; no migration warranted.
 ```
 
-> `crash_reporting_enabled` is deliberately **absent until set** (off by
-> default, fail-safe: the crash reporter at startup treats "missing key",
-> "corrupt value", and "database unreadable" all as OFF). The Privacy tab's
-> consent toggles read/write `control_events_logging` and
-> `crash_reporting_enabled` (`'true'`/`'false'` strings — only the exact
-> string `'true'` counts as consent).
+> `crash_reporting_enabled` is not seeded (the crash reporter and its Privacy
+> consent toggle were removed with the narrowed USB core). The old fail-safe
+> contract still documents the intent if it returns: missing key, corrupt
+> value, or unreadable database all mean OFF; only the exact string `'true'`
+> would count as consent. No current Privacy-tab toggle reads or writes
+> `control_events_logging` or `crash_reporting_enabled`.
 
 ## 5.2 Relay Server Tables (PostgreSQL) — planned, not yet implemented (Year 2)
 
@@ -331,5 +331,5 @@ Relay PostgreSQL:
 
 - **No ORM for local SQLite:** sqlx macros provide compile-time query verification without heavy ORM overhead.
 - **Private keys never in database:** OS keychain only. SQLite holds public key + fingerprint only.
-- **Control events opt-in (implemented):** `control_events` rows are written only when the user flips **"Log control inputs to session history"** (Settings → Privacy) — stored in `app_settings.control_events_logging`, seeded `'false'`, read once into a cached `AtomicBool` that the input commands check per event (O(1); a failed insert never breaks input). The consent flag lives in SQLite only — never in the renderer's `localStorage` (single source of truth).
+- **Control events opt-in (deferred):** the `control_events` table and `control_events_logging` setting were removed with the narrowed USB-Android core; the current tree retains only `app_settings` and does not log control input history.
 - **Relay blindness:** The relay schema stores no session content — only metadata (IP, bytes, duration). The relay cannot decrypt session content. This is verifiable in source code.

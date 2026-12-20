@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use ffmpeg_next::codec::decoder::Video as VideoDecoder;
 use ffmpeg_next::codec::Context;
 use ffmpeg_next::format::Pixel;
@@ -190,7 +192,7 @@ impl FfmpegDecoder {
             pts,
             width,
             height,
-            nv12_data,
+            nv12_data: Arc::new(nv12_data),
             is_keyframe,
         }))
     }

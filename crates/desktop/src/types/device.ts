@@ -1,6 +1,6 @@
-export type DevicePlatform = "android" | "ios";
+export type DevicePlatform = "android";
 
-export type TransportType = "usb" | "wifi";
+export type TransportType = "usb";
 
 export type DeviceStatus = "available" | "connecting" | "connected" | "error";
 

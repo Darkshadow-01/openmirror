@@ -8,8 +8,8 @@ import android.view.MotionEvent
 
 /**
  * Injects input events using InputManager.injectInputEvent() via reflection.
- * Requires INJECT_EVENTS permission (signature-level) or root.
- * Falls back gracefully if injection fails.
+ * Runs in the shell-UID helper (InjectorMain), whose uid holds INJECT_EVENTS.
+ * The app itself cannot inject on stock devices; see InjectorBridge.
  */
 object InputInjector {
 
@@ -64,7 +64,7 @@ object InputInjector {
             event.recycle()
             Log.d(TAG, "injectTouch: action=$action x=$x y=$y")
         } catch (e: Exception) {
-            Log.e(TAG, "injectTouch failed: ${e.message}")
+            Log.e(TAG, "injectTouch failed: ${failure(e)}")
         }
     }
 
@@ -91,15 +91,16 @@ object InputInjector {
                 keycode,
                 0, // repeat
                 0, // metaState
-                InputDevice.SOURCE_KEYBOARD,
+                0, // deviceId
+                0, // scanCode
                 0, // flags
-                0  // scanCode
+                InputDevice.SOURCE_KEYBOARD
             )
 
             method.invoke(im, event, 0)
             Log.d(TAG, "injectKey: keycode=$keycode action=$action")
         } catch (e: Exception) {
-            Log.e(TAG, "injectKey failed: ${e.message}")
+            Log.e(TAG, "injectKey failed: ${failure(e)}")
         }
     }
 
@@ -155,7 +156,12 @@ object InputInjector {
             scrollEvent.recycle()
             Log.d(TAG, "injectScroll: hscroll=$hscroll vscroll=$vscroll")
         } catch (e: Exception) {
-            Log.e(TAG, "injectScroll failed: ${e.message}")
+            Log.e(TAG, "injectScroll failed: ${failure(e)}")
         }
+    }
+
+    private fun failure(e: Exception): String {
+        val cause = (e as? java.lang.reflect.InvocationTargetException)?.targetException ?: e
+        return "${cause.javaClass.simpleName}: ${cause.message}"
     }
 }

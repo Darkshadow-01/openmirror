@@ -121,19 +121,6 @@ export default function SessionView() {
   // HF finding 12: a real confirmation dialog instead of window.confirm().
   const [showDisconnectConfirm, setShowDisconnectConfirm] = useState(false);
 
-  // ── G4: inactivity auto-pause (opt-in — default off, council decision) ───
-  // Pause = stop_session for real: the desktop transport is torn down (frames
-  // + input stop HERE; the phone keeps its own capture + screen-recording
-  // indicator — disclosed in Settings), G1 audit row closes — no new protocol
-  // frame; resume mirrors the Dashboard connect flow (forward-only on USB).
-  const [paused, setPaused] = useState(false);
-  const pausedRef = useRef(false);
-  const [resuming, setResuming] = useState(false);
-  const resumingRef = useRef(false);
-  // security-reviewer F1: held across pauseSession's whole async span
-  // (stop_session) — resume must not race a stop in flight, or a
-  // return-to-desk burst can wedge against a half-dead session.
-  const stoppingRef = useRef(false);
   // appsec U1 🟡1: codes whose `down` was actually forwarded — the matching
   // `up` must survive a focus change (the Ctrl+W dialog steals focus
   // mid-chord, the canvas keyup never runs, and the phone would hold a
@@ -145,17 +132,9 @@ export default function SessionView() {
   // appsec U1 🟡4: at most one disconnect in flight per dialog open — a
   // double-click lands a second stop_session + duplicate recent-session row.
   const disconnectingRef = useRef(false);
-  const [autoPauseMin, setAutoPauseMin] = useState(0);
-  // Metrics update activeSession several times per second — the idle-timer
-  // effect below must depend on SERIAL (a primitive), never the session
-  // object, or the clock would re-arm every frame and never fire.
+  // Metrics update activeSession several times per second; the session
+  // effect keys off primitives, never the session object.
   const [sessionEpoch, setSessionEpoch] = useState(0);
-
-  useEffect(() => {
-    invoke("get_auto_pause_minutes")
-      .then(setAutoPauseMin)
-      .catch((e) => console.error("auto_pause:", e));
-  }, []);
 
   const session = activeSession;
 
@@ -205,8 +184,7 @@ export default function SessionView() {
       cancelled = true;
       cancelledRef.current = true;
     };
-    // sessionEpoch: G4 resume bumps it to re-run this effect (fresh connect /
-    // handshake) after an auto-paused stop_session.
+    // sessionEpoch: stall recovery bumps it to re-run this effect.
   }, [serial, sessionEpoch]);
 
   // Device test 2026-10-11 (U1 HF 1 re-fit): disconnect is EVENT-DRIVEN.
@@ -373,17 +351,6 @@ export default function SessionView() {
     };
   }, []);
 
-  // Listen for auto-trusted peers (TOFU: peer already trusted)
-  useEffect(() => {
-    const unlisten = listen<string>("session:auto-trusted", () => {
-      const { setSasVerified } = useSessionStore.getState();
-      setSasVerified(true);
-    });
-    return () => {
-      unlisten.then((f) => f());
-    };
-  }, []);
-
   // Sync canvas backing with the device-frame element's CSS size (the canvas
   // fills the frame 100%, so frame CSS size ≡ the touch-mapping canvas size)
   const syncCanvasSize = useCallback(() => {
@@ -455,20 +422,12 @@ export default function SessionView() {
   }, []);
 
   const handleDisconnect = async () => {
-    // appsec U1 🟡3/🟡4: no disconnect while a pause/resume is in flight (a
-    // click can land in the window before the pause's stop settles — the old
-    // path raced resume's establish_forward against stop's
-    // forward_remove_all, leaving a dangling adb forward), and exactly one
-    // in-flight disconnect per dialog open.
-    if (stoppingRef.current || resumingRef.current || disconnectingRef.current)
-      return;
+    if (disconnectingRef.current) return;
     disconnectingRef.current = true;
     if (session) {
-      // Close the audit row with an honest user-initiated reason (G4-a).
       try {
         await invoke("stop_session", {
           serial: session.deviceSerial,
-          reason: "user_stop",
         });
       } catch (e) {
         console.error("stop_session (disconnect):", e);
@@ -476,148 +435,13 @@ export default function SessionView() {
       updateSession({ state: "disconnected" });
       addRecentSession({ ...session, state: "disconnected" });
     }
-    // No navigation — the surface swaps to the S1 empty shell on the
-    // `disconnected` state itself (redesign-spec §1.3: S5/S6 → confirm → S1).
   };
-
-  // ── G4 pause/resume ──────────────────────────────────────────────────────
-  const pauseSession = useCallback(async () => {
-    if (!session || pausedRef.current) return;
-    pausedRef.current = true;
-    stoppingRef.current = true; // blocks resume until the stop completes (F1)
-    setPaused(true);
-    // appsec U1 🟡3: a stale disconnect dialog surviving into the pause would
-    // let a late "Disconnect" race the resume — dismiss it.
-    setShowDisconnectConfirm(false);
-    // End the desktop session for real — transport torn down (frames and
-    // input stop reaching THIS computer) and the G1 audit row closes at this
-    // boundary (no protocol pause frame; wire untouched). The phone keeps its
-    // own capture + screen-recording indicator running until reconnected —
-    // disclosed in the Settings copy.
-    try {
-      await invoke("stop_session", {
-        serial: session.deviceSerial,
-        reason: "auto_pause",
-      });
-    } catch (e) {
-      console.error("stop_session (auto-pause):", e);
-    } finally {
-      stoppingRef.current = false; // stop settled — a pending resume may proceed
-    }
-  }, [session]);
-
-  const resumeSession = useCallback(async () => {
-    // Single-flight (code-reviewer 🔴1 / human-factors HF-1): a return-to-desk
-    // burst and the Resume button's own pointerdown+click both land here —
-    // stacked resumes would re-run the connect path per event. stoppingRef
-    // (security-reviewer F1): the stop must settle first — resuming against a
-    // stop in flight lets stop_session tear down the fresh forward (wedge).
-    if (
-      !session ||
-      !pausedRef.current ||
-      resumingRef.current ||
-      stoppingRef.current
-    )
-      return;
-    resumingRef.current = true;
-    setResuming(true);
-    setConnStatus("connecting");
-    // Backend sas_verified was reset by stop_session — demote the frontend
-    // flag NOW so the verified badge can't lie across the resume. Nothing
-    // auto-re-verifies on USB (the session:fingerprint listener only stores
-    // the string): the user confirms once in the SecurityPanel; trusted WiFi
-    // peers come back via session:auto-trusted.
-    updateSession({ sasVerified: false });
-    const serial = session.deviceSerial;
-    try {
-      // Mirror the Dashboard connect flow, but forward-only on USB: the
-      // device service survived the pause — only the adb forward was removed,
-      // so re-deploying would force-stop it and re-prompt for screen-
-      // recording consent on the phone for nothing.
-      if (session.transport === "wifi") {
-        await invoke("connect_wifi", { serial });
-      } else {
-        await invoke("establish_forward", { serial, port: 7100 });
-      }
-      pausedRef.current = false;
-      setPaused(false);
-      // Drop the stale frame BEFORE the paint that reveals the view — no
-      // frozen pre-pause frame between the scrim and "Connecting…"
-      // (human-factors HF-4).
-      setHasReceivedFrame(false);
-      // HF finding 1: resume starts a fresh frame clock — the pause gap must
-      // not read as a stall, and a stale stalled overlay must not survive
-      // across the pause (the connection overlay owns the resume story).
-      lastFrameAtRef.current = 0;
-      if (stalledRef.current) {
-        stalledRef.current = false;
-        setStalled(false);
-        setStallSeconds(0);
-      }
-      setSessionEpoch((n) => n + 1);
-      // Button-resume leaves focus on the unmounted overlay (→ body): put it
-      // back on the canvas so typing reaches the device again (HF-5).
-      canvasRef.current?.focus();
-    } catch (e) {
-      // Stay paused — the overlay's Try-again button is the retry path.
-      console.error("resume (auto-pause):", e);
-      setConnStatus("error");
-    } finally {
-      resumingRef.current = false;
-      setResuming(false);
-    }
-  }, [session, updateSession]);
-
-  // Latest-closure refs so the idle-timer effect below depends only on
-  // primitives (metrics churn must never re-arm the clock).
-  const pauseRef = useRef(pauseSession);
-  const resumeRef = useRef(resumeSession);
-  pauseRef.current = pauseSession;
-  resumeRef.current = resumeSession;
-
-  useEffect(() => {
-    // Opt-in only (off by default); gated on a LIVE view so the clock can
-    // never fire mid-connect and tear down a forward the retry loop needs
-    // (code-reviewer 🟡5). hasReceivedFrame in the deps makes resume re-arm
-    // structurally: it flips false during reconnect (cleanup), true on frame
-    // 1 (fresh arm).
-    if (!serial || !autoPauseMin || !hasReceivedFrame) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const arm = () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (!cancelled) void pauseRef.current();
-      }, autoPauseMin * 60_000);
-    };
-    // Activity ALWAYS re-arms (unconditional — code-reviewer 🟡3 / HF-2: the
-    // resume branch must not skip arm(), or a keyboard/Resume-button resume
-    // with no further events leaves the feature silently disarmed). A timer
-    // firing while still paused hits pauseSession's pausedRef guard (no-op).
-    const onActivity = () => {
-      arm();
-      if (pausedRef.current) void resumeRef.current();
-    };
-    arm();
-    window.addEventListener("mousemove", onActivity, { passive: true });
-    window.addEventListener("pointerdown", onActivity, { passive: true });
-    window.addEventListener("keydown", onActivity);
-    window.addEventListener("wheel", onActivity, { passive: true });
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-      window.removeEventListener("mousemove", onActivity);
-      window.removeEventListener("pointerdown", onActivity);
-      window.removeEventListener("keydown", onActivity);
-      window.removeEventListener("wheel", onActivity);
-    };
-  }, [serial, autoPauseMin, hasReceivedFrame]);
 
   // HF finding 7 (success-gated actions): capture runs only against a live
   // connected frame — the Toolbar mirrors this as aria-disabled, and the
   // guard here is the actual enforcement (a dead control that still fires is
   // worse than no control).
-  const captureEnabled = hasReceivedFrame && connStatus === "connected" && !paused;
+  const captureEnabled = hasReceivedFrame && connStatus === "connected";
 
   // HF finding 10: BOTH APKs dispatch Rotate as an explicit no-op (G0 arm) —
   // the old button lied (optimistic local rotation + a "successful"
@@ -630,12 +454,12 @@ export default function SessionView() {
   }, []);
 
   // U2: Android nav cluster — a tap is a down+up pair on the raw keycode
-  // channel (no DOM code maps to BACK/APP_SWITCH). iOS and paused are dead
-  // controls: navDisabledReason carries the why, the handler re-checks for
-  // defense in depth (aria-disabled does not block clicks).
+  // channel (no DOM code maps to BACK/APP_SWITCH): navDisabledReason carries
+  // the why, the handler re-checks for defense in depth (aria-disabled does
+  // not block clicks).
   const handleNav = useCallback(
     (keycode: number) => {
-      if (!session || session.platform === "ios" || pausedRef.current) return;
+      if (!session) return;
       void (async () => {
         // A rejected `down` skips the `up` on purpose: the device never saw
         // the press, so there is nothing to release (no unmatched event —
@@ -673,8 +497,12 @@ export default function SessionView() {
       const a = document.createElement("a");
       a.href = url;
       a.download = `screenshot-${session.deviceSerial}-${Date.now()}.png`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      // WebKit/Chromium read the blob URL after click() returns; revoking it
+      // in the same tick cancels the download.
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast.success("Screenshot saved"); // HF 7: success is confirmed, not silent
     } catch (e) {
       console.error("Failed to take screenshot:", e);
@@ -691,8 +519,7 @@ export default function SessionView() {
   }, [settings.defaultScaleMode, settings.setDefaultScaleMode]);
 
   // U2 preset sizes: clean capture dims (720p/1080p — feeds the OBS story)
-  // and fit-to-device (frame at 1:1). Presentation only — live while paused
-  // and on iOS (window size is not device control). Fit adds the VIEWPORT
+  // and fit-to-device (frame at 1:1). Presentation only. Fit adds the VIEWPORT
   // content box's chrome (fixed sidebar + viewport padding) to the native
   // dims — measured off the container, never the canvas: the canvas rect
   // carries centering slack on the un-clamped axis (chrome + slack) and
@@ -753,32 +580,11 @@ export default function SessionView() {
     [],
   );
 
-  // §3.2 reasons (session-scoped). Nav keeps the shipped iOS/paused matrix;
-  // clipboard adds the new SAS gate reason (§3.2 — "Verify the device
-  // first"); rotate keeps both shipped reasons; screenshot/fit key off the
-  // live-frame contract (HF 7).
-  const navReason =
-    session?.platform === "ios"
-      ? "iPhone mirroring is view-only"
-      : paused
-        ? "Session paused"
-        : undefined;
-  const clipReason =
-    navReason ??
-    // §3.2 / C3: `send_clipboard` opens with an UNCONDITIONAL
-    // `require_sas_verified` gate (commands/input.rs) — the pill must not
-    // key off the Require-SAS *setting*, or the pill enables while every
-    // send fails closed.
-    (session && !session.sasVerified ? "Verify the device first" : undefined);
-  const rotateReason =
-    session?.platform === "ios"
-      ? "iPhone mirroring is view-only"
-      : "device-side rotation is not implemented yet";
-  const shotReason = paused
-    ? "Session paused"
-    : captureEnabled
-      ? undefined
-      : "Waiting for a live frame";
+  const navReason: string | undefined = undefined;
+  const rotateReason = "device-side rotation is not implemented yet";
+  const shotReason = captureEnabled
+    ? undefined
+    : "Waiting for a live frame";
   const fitReason =
     frameSize.w > 0 && frameSize.h > 0 ? undefined : "Waiting for a live frame";
 
@@ -793,7 +599,6 @@ export default function SessionView() {
       windowPreset: handleWindowPreset,
       disconnect: openDisconnect,
       screenshotDisabledReason: shotReason,
-      clipboardDisabledReason: clipReason,
       navDisabledReason: navReason,
       rotateDisabledReason: rotateReason,
       windowFitDisabledReason: fitReason,
@@ -808,7 +613,6 @@ export default function SessionView() {
     handleWindowPreset,
     openDisconnect,
     shotReason,
-    clipReason,
     navReason,
     rotateReason,
     fitReason,
@@ -824,7 +628,6 @@ export default function SessionView() {
       frameSeen: frameSeenRef.current,
       connStatus,
       stalled,
-      paused,
       latencyMs: session?.latencyMs ?? null,
       startedAt: session?.startedAt ?? null,
     });
@@ -833,7 +636,6 @@ export default function SessionView() {
     frameSeenRef,
     connStatus,
     stalled,
-    paused,
     session?.latencyMs,
     session?.startedAt,
   ]);
@@ -853,7 +655,7 @@ export default function SessionView() {
       // holds HERE, before the chord acts; delete-first mirrors the flusher.
       const held = [...forwardedDownRef.current];
       forwardedDownRef.current.clear();
-      if (session && !pausedRef.current) {
+      if (session) {
         for (const [code, kind] of held) forwardKey(session.deviceSerial, code, kind, "up");
       }
       if (chord === "fullscreen") {
@@ -868,10 +670,9 @@ export default function SessionView() {
           // a11y F3: Radix portals dialogs to <body>, OUTSIDE the fullscreen
           // element — ENTRY here would strand the dialog's focus trap on
           // invisible content. EXIT stays ungated (it only restores normal
-          // rendering); same early-out pattern as the Ctrl+W paused guard.
-          // Any Surface-owned overlay (settings sheet, S0 welcome, iOS guide,
-          // dock popovers) portals the same way — the publish attribute on
-          // the surface root is the single source for "an overlay is up".
+          // rendering); any Surface-owned overlay (settings sheet, dock
+          // popovers) portals the same way — the publish attribute on the
+          // surface root is the single source for "an overlay is up".
           const overlay = document
             .getElementById(SURFACE_ROOT_ID)
             ?.getAttribute("data-surface-overlay");
@@ -888,15 +689,10 @@ export default function SessionView() {
         }
         return;
       }
-      // Ctrl/Meta+W. preventDefault BEFORE the paused check (code-review
-      // 🟡5): otherwise a paused session leaks the chord to the WebView's
-      // default action. The other three chords (settings/connect/screenshot)
-      // act in Surface's listener — consumed here (flush above), not acted.
+      // Ctrl/Meta+W. The other chords (settings/connect/screenshot) act in
+      // Surface's listener — consumed here (flush above), not acted.
       if (chord !== "disconnect") return;
       e.preventDefault();
-      // G4: while paused a disconnect would race an in-flight resume
-      // (orphan forward); the window activity listener resumes instead.
-      if (pausedRef.current) return;
       // HF finding 12: a real dialog — window.confirm() blocked the
       // WebView synchronously and was neither focus-trapped nor announced.
       // a11y F3 (reverse): fullscreen exits first, so the portal lands in
@@ -915,16 +711,13 @@ export default function SessionView() {
   // canvas keyup first (target handlers before window) and IT deletes the
   // entry, so the normal path never double-sends; guards mirror the canvas
   // keyup exactly, and delete-first is safe because the keyup event itself
-  // ends the pairing (a paused/ios skip leaves nothing to flush — the session
-  // is gone).
+  // ends the pairing.
   useEffect(() => {
     const onKeyUp = (e: KeyboardEvent) => {
       // U2: flush on the same path the `down` used (nav vs mapped).
       const kind = forwardedDownRef.current.get(e.code) ?? "key";
       if (!forwardedDownRef.current.delete(e.code)) return; // not ours, or already sent
       if (!session) return;
-      if (pausedRef.current) return;
-      if (session.platform === "ios") return;
       if (e.key === "Tab" || e.key === "Escape") return;
       if (isUiShortcut(e)) return;
       forwardKey(session.deviceSerial, e.code, kind, "up");
@@ -937,9 +730,6 @@ export default function SessionView() {
 
   const sendTouch = useCallback(
     (action: string, x: number, y: number, pointerId: number) => {
-      // G4: no touch leaves the desktop while paused (defense in depth — the
-      // overlay already swallows pointer targets).
-      if (pausedRef.current) return;
       // D1 contract: x/y are CANVAS-ELEMENT-relative (handlers below use
       // nativeEvent.offsetX/offsetY and clientX - canvas.getBoundingClientRect().left),
       // both scroll-immune by construction — offset* is target-relative, and
@@ -998,10 +788,8 @@ export default function SessionView() {
 
   const handlePointerDown = useCallback(
     (e: React.PointerEvent) => {
-      if (session?.platform === "ios") return;
       if (e.button !== 0) return; // only primary button
       if (e.pointerType === "touch") return; // Touch Events own touch input
-      if (pausedRef.current) return; // never arm an id the send path would drop
       scrolledSinceDown.current = false;
       touchPointerId++;
       activePointerIdRef.current = touchPointerId;
@@ -1014,7 +802,7 @@ export default function SessionView() {
 
   const handlePointerMove = useCallback(
     (e: React.PointerEvent) => {
-      if (session?.platform === "ios" || !e.buttons) return;
+      if (!e.buttons) return;
       if (e.pointerType === "touch") return;
       if (activePointerIdRef.current == null) return; // no stray moves without a down
       lastPointerPos.current = { x: e.nativeEvent.offsetX, y: e.nativeEvent.offsetY };
@@ -1025,7 +813,6 @@ export default function SessionView() {
 
   const handlePointerUp = useCallback(
     (e: React.PointerEvent) => {
-      if (session?.platform === "ios") return;
       if (e.pointerType === "touch") return;
       if (activePointerIdRef.current == null) return;
       activePointerIdRef.current = null;
@@ -1069,7 +856,6 @@ export default function SessionView() {
 
   const handleTouchStart = useCallback(
     (e: React.TouchEvent) => {
-      if (session?.platform === "ios") return;
       e.preventDefault();
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -1086,7 +872,6 @@ export default function SessionView() {
 
   const handleTouchMove = useCallback(
     (e: React.TouchEvent) => {
-      if (session?.platform === "ios") return;
       e.preventDefault();
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -1103,7 +888,6 @@ export default function SessionView() {
 
   const handleTouchEnd = useCallback(
     (e: React.TouchEvent) => {
-      if (session?.platform === "ios") return;
       e.preventDefault();
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -1121,10 +905,6 @@ export default function SessionView() {
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      // G4: keys are activity (they resume) but never reach the device
-      // while paused — the session is gone and must not receive input.
-      if (pausedRef.current) return;
-      if (session?.platform === "ios") return;
       // P4 blocker 1 (WCAG 2.1.1/2.1.2): Tab and Escape are reserved for the
       // UI — never swallowed, never forwarded — so keyboard focus can always
       // leave the canvas. Tab moves focus out; the device never sees these keys.
@@ -1145,8 +925,6 @@ export default function SessionView() {
 
   const handleKeyUp = useCallback(
     (e: React.KeyboardEvent) => {
-      if (pausedRef.current) return;
-      if (session?.platform === "ios") return;
       if (e.key === "Tab" || e.key === "Escape") return;
       if (isUiShortcut(e.nativeEvent)) return; // HF 6: mirror of the keydown guard
       e.preventDefault();
@@ -1160,8 +938,6 @@ export default function SessionView() {
 
   const handleWheel = useCallback(
     (e: React.WheelEvent) => {
-      if (pausedRef.current) return;
-      if (session?.platform === "ios") return;
       // Mark that a scroll happened — prevents tap on mouseup
       scrolledSinceDown.current = true;
       // D3 scroll decision (plan §10 open question 2): no custom pan/drag logic.
@@ -1173,10 +949,12 @@ export default function SessionView() {
       // scroll + viewport pan). suppressDefault would trap panning to the
       // backdrop-only; custom wheel arbitration is out of scope for D3 — revisit
       // with a dedicated pan mode if the quirk bites.
+      // Android AXIS_VSCROLL>0 scrolls the viewport up (content down) — the
+      // opposite of Web WheelEvent deltaY>0; AXIS_HSCROLL matches deltaX.
       invoke("send_scroll", {
         serial: session!.deviceSerial,
         hscroll: e.deltaX,
-        vscroll: e.deltaY,
+        vscroll: -e.deltaY,
       }).catch((err) => console.error("scroll:", err));
     },
     [session],
@@ -1236,9 +1014,8 @@ export default function SessionView() {
         }`}
       >
         {/* G4 + U1 a11y arbitration: THE single screen-reader announcer for
-            connection/pause state — pause, resume, stall and recovery all
-            announce by TEXT flip here, not mount/unmount (mount-time content
-            never announces). The dock's status chip and the stall overlay are
+            connection/stall state — stall and recovery announce by TEXT flip
+            here, not mount/unmount (mount-time content never announces). The dock's status chip and the stall overlay are
             aria-hidden visual layers, so each transition is spoken exactly
             once instead of 2–3× (a11y F1/F2). The stalled branch is
             deliberately connStatus-blind: the retry loop oscillates
@@ -1246,11 +1023,7 @@ export default function SessionView() {
             every ~2s for the whole stall. (The visual chip itself moved to
             the dock — redesign-spec §1.1.) */}
         <div role="status" aria-live="polite" className="sr-only">
-          {paused
-            ? `Mirroring paused — no activity for ${autoPauseMin} min`
-            : stalled
-              ? "Connection lost"
-              : "Mirroring live"}
+          {stalled ? "Connection lost" : "Mirroring live"}
         </div>
 
         {/* Device frame: CSS does the fit (see .device-frame); overlays (D6) anchor here.
@@ -1353,12 +1126,11 @@ export default function SessionView() {
               last picture still LOOKS live — the mirror's core hazard. Same
               in-frame black-scrim pattern as the other blocked states; the
               seconds tick from the last frame; reconnect is the epoch-bumped
-              tryConnect loop (state words mirror connStatus — the paused
-              overlay below uses the same error/attempt alternation).
+              tryConnect loop (state words mirror connStatus).
               NOT a live region (a11y F1): role=status here made the 1 Hz
               seconds tick re-announce for the whole stall — the sr-only
               region above is the single announcer; this overlay is visual. */}
-          {stalled && !paused && (
+          {stalled && (
             <div
               data-overlay="stalled"
               className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-black/85 px-4 text-center"
@@ -1388,62 +1160,6 @@ export default function SessionView() {
               >
                 Try again
               </button>
-            </div>
-          )}
-
-          {/* G4 auto-pause overlay — same in-frame black-scrim pattern as the
-              connection overlay. It must cover the LAST FRAME ENTIRELY: a
-              frozen frame that looks live is the HF live-window hazard this
-              feature exists to avoid. Three honest states: Paused (waiting for
-              activity), Reconnecting… (single-flight resume in flight — no
-              button, so no repeat clicks), Couldn't reconnect (retry path).
-              NOT a live region (a11y 4.1.3, same fix as the stall overlay):
-              the sr-only region above is THE single voice — role=status here
-              double-announced every pause transition. */}
-          {paused && (
-            <div
-              data-overlay="paused"
-              className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-black/85 px-4 text-center"
-            >
-              <p className="text-sm font-semibold text-white">
-                {resuming
-                  ? "Reconnecting…"
-                  : connStatus === "error"
-                    ? "Couldn't reconnect"
-                    : `Paused — no activity for ${autoPauseMin} ${
-                        autoPauseMin === 1 ? "minute" : "minutes"
-                      }`}
-              </p>
-              <p className="text-xs text-white/80">
-                {resuming
-                  ? "This can take a moment."
-                  : connStatus === "error"
-                    ? "Check that your device is awake and nearby, then try again."
-                    : "Move the mouse, press any key, or resume below to continue mirroring."}
-              </p>
-              {!resuming && (
-                <button
-                  type="button"
-                  onClick={() => void resumeRef.current()}
-                  className="rounded-md bg-[rgb(var(--color-brand))] px-4 py-1.5 text-sm font-medium text-white"
-                >
-                  {connStatus === "error" ? "Try again" : "Resume now"}
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* iOS read-only banner (plan D6 change 2 / App_Flow §3.3): semi-
-              transparent bottom banner ON the device frame. Presentation only —
-              pointer-events stays NONE (read-only is enforced by the platform
-              guards on every input handler, not by a wall), so taps pass through
-              and get dropped upstream. */}
-          {session?.platform === "ios" && (
-            <div
-              data-overlay="readonly"
-              className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-black/70 px-3 py-1.5 text-center text-xs text-white/90"
-            >
-              iPhone screen — view only. Control isn't available yet.
             </div>
           )}
 

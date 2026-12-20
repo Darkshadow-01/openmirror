@@ -16,4 +16,3 @@ dependencyResolutionManagement {
 
 rootProject.name = "openmirror-android"
 include(":server-apk")
-include(":companion-apk")

@@ -90,37 +90,6 @@ class WireVectorTest {
     }
 
     /**
-     * C3 (Direction B): the canonical `ControlEvent::Clipboard` plaintext Rust
-     * writes must parse through the exact arm dispatch uses —
-     * `[4B LE variant=5][8B LE UTF-8 byte length][bytes]`. The sample is
-     * non-ASCII + astral, so a chars-vs-bytes drift in the length field breaks
-     * this test on every platform that reads the same vector.
-     */
-    @Test
-    fun clipboardWireParsesAsVariantFiveThroughTheArm() {
-        val plaintext = Base64.getDecoder()
-            .decode(vectors.getString("clipboard_plaintext_base64"))
-
-        assertEquals(
-            "Clipboard must be bincode variant 5",
-            5,
-            ByteBuffer.wrap(plaintext).order(ByteOrder.LITTLE_ENDIAN).int
-        )
-        val declaredLen = ByteBuffer.wrap(plaintext, 4, 8).order(ByteOrder.LITTLE_ENDIAN).long
-        assertEquals(
-            "bincode String length counts UTF-8 BYTES",
-            (plaintext.size - 12).toLong(),
-            declaredLen
-        )
-
-        assertEquals(
-            "canonical clipboard sample must round-trip through the arm",
-            "héllo wörld ✓ 1234 🚀",
-            parseClipboardText(plaintext)
-        )
-    }
-
-    /**
      * A hostile frame claiming an enormous ciphertext_len must be rejected
      * before any allocation: plain `cipherLen + 16` int arithmetic wraps
      * negative for cipherLen near Int.MAX_VALUE and would attempt a ~2 GiB
@@ -206,11 +175,9 @@ class WireVectorTest {
         )
         assertEquals("Rust Vector Desktop", parseSessionInfoName(plaintext))
         // Inverse invariant: name bytes relabeled 0x05 → 0x03 must never match
-        // a known ControlEvent variant (0..5 — Clipboard = 5) — dispatch falls
-        // to "unknown". (A name decoding as 5 would need three NUL bytes;
-        // NUL is ISO-control, so parseSessionInfoName already rejected it.)
+        // a known ControlEvent variant (0..=4) — dispatch falls to "unknown".
         val variant = ByteBuffer.wrap(plaintext, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
-        assertTrue("name-as-control variant must be unknown, got $variant", variant < 0 || variant > 5)
+        assertTrue("name-as-control variant must be unknown, got $variant", variant < 0 || variant > 4)
     }
 
     /** G1: session-info name validation — only displayable names surface. */

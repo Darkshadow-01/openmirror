@@ -1,3 +1,5 @@
+use rand::rngs::OsRng;
+use rand::RngCore;
 use serde::Serialize;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -8,6 +10,9 @@ use crate::protocol::frame::Frame;
 use crate::protocol::frame_codec::FrameDecoder;
 
 const ADB_SERVER_PORT: u16 = 5037;
+/// Loopback port for the on-device app ↔ shell-UID injector IPC.
+const INJECTOR_PORT: u16 = 7101;
+const INJECTOR_TOKEN_BYTES: usize = 32;
 
 /// Bound on length-prefixed ADB responses. The wire field is 4 hex digits
 /// (max `0xFFFF`), so today's parser can't exceed this — the cap is
@@ -191,11 +196,53 @@ pub async fn forward_remove_all(serial: &str) -> Result<(), AdbError> {
     Ok(())
 }
 
+/// Fresh per-deploy token authenticating the app ↔ shell injector loopback IPC.
+fn generate_injector_token() -> String {
+    let mut bytes = [0u8; INJECTOR_TOKEN_BYTES];
+    OsRng.fill_bytes(&mut bytes);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// Start the shell-UID injector helper and keep its `adb shell` child alive.
+/// The app has no `INJECT_EVENTS` grant on stock devices; the helper runs
+/// app_process as uid 2000 (shell), which does.
+async fn launch_injector(serial: &str, token: &str) -> Result<tokio::process::Child, AdbError> {
+    // Kill a helper left over from a crashed/previous desktop; otherwise the
+    // fixed loopback port stays bound with a stale token. Bracket avoids
+    // pkill matching the shell running the command itself.
+    let _ = Command::new("adb")
+        .args([
+            "-s",
+            serial,
+            "shell",
+            "pkill -f 'Injector[M]ain'; sleep 0.2",
+        ])
+        .output()
+        .await;
+    let cmdline = format!(
+        "CLASSPATH=$(pm path com.openmirror.server | cut -d: -f2) exec app_process / com.openmirror.server.InjectorMain {INJECTOR_PORT} {token}"
+    );
+    Command::new("adb")
+        .args(["-s", serial, "shell", &cmdline])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(AdbError::Io)
+}
+
 /// Launch the PermissionActivity on the device that starts the mirror service.
 /// Uses `adb shell` binary directly (not the ADB protocol) because `am start`
 /// can block indefinitely via the ADB protocol when the device is locked or
 /// the permission dialog is showing.
-pub async fn launch_app_process(serial: &str) -> Result<String, AdbError> {
+pub async fn launch_app_process(serial: &str, injector_token: &str) -> Result<String, AdbError> {
+    let injector_port = INJECTOR_PORT.to_string();
     let out = Command::new("adb")
         .args([
             "-s",
@@ -205,6 +252,12 @@ pub async fn launch_app_process(serial: &str) -> Result<String, AdbError> {
             "start",
             "-n",
             "com.openmirror.server/.PermissionActivity",
+            "--ei",
+            "injector_port",
+            &injector_port,
+            "--es",
+            "injector_token",
+            injector_token,
         ])
         .output()
         .await
@@ -216,12 +269,13 @@ pub async fn launch_app_process(serial: &str) -> Result<String, AdbError> {
     } else {
         format!("{stdout}\n{stderr}")
     };
+    let safe_combined = combined.replace(injector_token, "<redacted>");
     eprintln!(
         "[d2] launch_app_process exit={:?} output={}",
         out.status.code(),
-        combined
+        safe_combined
     );
-    Ok(combined)
+    Ok(safe_combined)
 }
 
 /// Full deploy flow: push APK, install via adb binary, forward port, launch service.
@@ -233,7 +287,7 @@ pub async fn deploy_and_launch(
     serial: &str,
     apk_path: &str,
     port: u16,
-) -> Result<String, AdbError> {
+) -> Result<tokio::process::Child, AdbError> {
     // Force-stop any lingering service so PermissionActivity starts fresh
     let _ = Command::new("adb")
         .args([
@@ -274,10 +328,16 @@ pub async fn deploy_and_launch(
     eprintln!("[d2] forward start");
     // ponytail: remote is now tcp:{port} (not localabstract) for Android 14+ compatibility
     forward(&format!("tcp:{port}"), &format!("tcp:{port}")).await?;
-    eprintln!("[d2] forward OK, launch_app_process");
-    let out = launch_app_process(serial).await?;
+    eprintln!("[d2] forward OK, start injector + launch_app_process");
+    let token = generate_injector_token();
+    let mut injector = launch_injector(serial, &token).await?;
+    if let Err(e) = launch_app_process(serial, &token).await {
+        let _ = injector.start_kill();
+        let _ = injector.wait().await;
+        return Err(e);
+    }
     eprintln!("[d2] launch OK");
-    Ok(out)
+    Ok(injector)
 }
 
 // ponytail: `install_apk`, `check_server_installed`, `DeviceEvent`, `watch_devices` removed — unused.
@@ -396,6 +456,17 @@ impl RawAdbStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_generate_injector_token_is_fresh_hex() {
+        let a = generate_injector_token();
+        let b = generate_injector_token();
+        assert_eq!(a.len(), INJECTOR_TOKEN_BYTES * 2);
+        assert!(a
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+        assert_ne!(a, b, "per-deploy token must be freshly random");
+    }
 
     #[test]
     fn test_parse_wm_size_physical() {

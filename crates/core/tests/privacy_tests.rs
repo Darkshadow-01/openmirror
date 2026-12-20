@@ -261,41 +261,15 @@ fn no_log_secrets_in_production_code() {
 fn e2e_encryption_enforced() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/transport");
     let common = fs::read_to_string(root.join("common.rs")).unwrap();
-    let quic = fs::read_to_string(root.join("quic.rs")).unwrap();
 
     assert!(common.contains("encrypt("), "Transport common must encrypt");
     assert!(common.contains("decrypt("), "Transport common must decrypt");
     assert!(
-        quic.contains("decrypt_video_frame"),
-        "QUIC must use decrypt_video_frame"
+        common.contains("decrypt_video_frame"),
+        "Transport common must use decrypt_video_frame"
     );
     assert!(
         common.contains("send_control_frame"),
         "Transport common must send encrypted control frames"
-    );
-}
-
-/// Council F2: the CLI's stream command carries the video session path —
-/// it must go through the E2E handshake + decryption, never the raw reader.
-#[test]
-fn cli_uses_encrypted_transport() {
-    let cli_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .join("cli/src");
-    let name = "stream.rs";
-    let content = fs::read_to_string(cli_root.join(name))
-        .unwrap_or_else(|e| panic!("failed to read {name}: {e}"));
-    assert!(
-        content.contains("encrypted_stream"),
-        "crates/cli/src/{name} must use the E2E encrypted transport (council F2)"
-    );
-    assert!(
-        !content.contains("RawAdbStream"),
-        "crates/cli/src/{name} must not use the raw plaintext transport (council F2)"
-    );
-    assert!(
-        !content.contains("localabstract:openmirror"),
-        "crates/cli/src/{name} must not target the legacy plaintext endpoint (council F2)"
     );
 }

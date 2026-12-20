@@ -8,7 +8,6 @@ use openmirror_core::crypto::fingerprint::{
 use openmirror_core::crypto::kdf::{derive_session_keys, derive_session_keys_epoch};
 use openmirror_core::crypto::kex::compute_shared_secret;
 use openmirror_core::crypto::keypair::KeyPair;
-use openmirror_core::crypto::trusted_peers::TrustedPeers;
 use openmirror_core::protocol::replay_guard::ReplayGuard;
 
 // ── Key Exchange Security ──────────────────────────────────────────────────
@@ -267,51 +266,4 @@ fn same_keys_produce_same_sas() {
     let sas1 = fingerprint_to_sas_string(&fp);
     let sas2 = fingerprint_to_sas_string(&fp);
     assert_eq!(sas1, sas2);
-}
-
-// ── Trusted Peers (TOFU) Security ──────────────────────────────────────────
-
-#[test]
-fn trusted_peers_persistence() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("trusted_peers");
-
-    // First instance: trust a peer
-    {
-        let mut peers = TrustedPeers::load_from(&path).unwrap();
-        let key = [1u8; 32];
-        peers.trust("test-device", &key).unwrap();
-    }
-
-    // Second instance: peer should be trusted
-    {
-        let peers = TrustedPeers::load_from(&path).unwrap();
-        let key = [1u8; 32];
-        assert!(peers.is_trusted("test-device", &key));
-    }
-}
-
-#[test]
-fn trusted_peers_rejects_unknown() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("trusted_peers");
-
-    let peers = TrustedPeers::load_from(&path).unwrap();
-    let key = [99u8; 32];
-    assert!(!peers.is_trusted("unknown-device", &key));
-}
-
-#[test]
-fn trusted_peers_remove() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("trusted_peers");
-
-    let mut peers = TrustedPeers::load_from(&path).unwrap();
-    let key = [1u8; 32];
-    peers.trust("test", &key).unwrap();
-
-    peers.remove("test").unwrap();
-
-    let peers2 = TrustedPeers::load_from(&path).unwrap();
-    assert!(!peers2.is_trusted("test", &key));
 }

@@ -1,5 +1,7 @@
 # App Flow — OpenMirror
 
+> **Current scope:** iOS, WiFi/QUIC, companion APK, audio, clipboard, and CLI are deferred and not present in the current tree; see [docs/README.md](README.md) for the implemented Android-over-USB core.
+
 Part 3 of the OpenMirror documentation: user journeys, the desktop navigation map, screen-by-screen behavior, navigation rules, and app-wide user states.
 
 ## 3.1 User Journey

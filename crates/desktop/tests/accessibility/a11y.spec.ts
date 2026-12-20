@@ -19,7 +19,6 @@ import {
   openConnectPopover,
   openSettingsSheet,
   feedFrame,
-  idleStreaming,
   FRAME_W,
   FRAME_H,
 } from "../support/tauri-mock";
@@ -97,48 +96,6 @@ test.describe("axe-core scans (WCAG 2.x A + AA)", () => {
     await expectNoViolations(page, "settings sheet security (dark)");
   });
 
-  test("settings sheet privacy section, light theme", async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 720 });
-    await installTauriMock(page, "fit", { theme: "light", autoConnectUsb: false });
-    await page.goto("/");
-    await openSettingsSheet(page);
-    await page.getByRole("tab", { name: "Privacy" }).click();
-    await expect(page.getByLabel("Keep session history for")).toBeVisible({ timeout: 10000 });
-    await expectNoViolations(page, "settings sheet privacy (light)");
-  });
-
-  test("settings sheet privacy section, dark theme", async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 720 });
-    await installTauriMock(page, "fit", { theme: "dark", autoConnectUsb: false });
-    await page.goto("/");
-    await openSettingsSheet(page);
-    await page.getByRole("tab", { name: "Privacy" }).click();
-    await expect(page.getByLabel("Keep session history for")).toBeVisible({ timeout: 10000 });
-    await expectNoViolations(page, "settings sheet privacy (dark)");
-  });
-
-  test("clear-history confirm dialog open, light theme", async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 720 });
-    await installTauriMock(page, "fit", { theme: "light", autoConnectUsb: false });
-    await page.goto("/");
-    await openSettingsSheet(page);
-    await page.getByRole("tab", { name: "Privacy" }).click();
-    await page.getByRole("button", { name: "Clear session history" }).click();
-    await expect(page.getByRole("dialog", { name: /clear/i })).toBeVisible();
-    await expectNoViolations(page, "clear-history dialog (light)");
-  });
-
-  test("clear-history confirm dialog open, dark theme", async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 720 });
-    await installTauriMock(page, "fit", { theme: "dark", autoConnectUsb: false });
-    await page.goto("/");
-    await openSettingsSheet(page);
-    await page.getByRole("tab", { name: "Privacy" }).click();
-    await page.getByRole("button", { name: "Clear session history" }).click();
-    await expect(page.getByRole("dialog", { name: /clear/i })).toBeVisible();
-    await expectNoViolations(page, "clear-history dialog (dark)");
-  });
-
   test("session view, light theme", async ({ page }) => {
     const pageErrors = await openMirrorSession(page, "fit", { theme: "light" });
     await feedFrame(page, FRAME_W, FRAME_H);
@@ -178,32 +135,9 @@ test.describe("axe-core scans (WCAG 2.x A + AA)", () => {
     await expect(dialog).toContainText("Security");
     await expectNoViolations(page, "security panel dialog (light)");
   });
-
-  test("auto-pause overlay, light theme", async ({ page }) => {
-    // G4: the paused state is a new surface — it must be announced (role
-    // status), name its action, and carry no axe violations. The clock must
-    // keep TICKING after install: axe's in-page analyze() uses timers, so a
-    // pauseAt freeze makes it hang until the test timeout (only fastForward
-    // the idle window — don't pause).
-    const frozen = new Date("2026-01-01T10:00:00Z");
-    await page.clock.install({ time: frozen });
-    await openMirrorSession(page, "fit", { theme: "light", autoPauseMinutes: 1 });
-    // The idle clock only arms on a LIVE view (hasReceivedFrame gate) —
-    // feed frame 1 or the timer never starts. Sliced feeding keeps the U1
-    // HF 1 frame watchdog from tripping mid-idle and tearing the timer down.
-    await feedFrame(page, FRAME_W, FRAME_H);
-    await idleStreaming(page, 61_000);
-    const overlay = page.locator('[data-overlay="paused"]');
-    await expect(overlay).toBeVisible();
-    await expect(overlay).toContainText("Paused — no activity for 1 minute");
-    await expect(
-      page.getByRole("button", { name: "Resume now" }),
-    ).toBeVisible();
-    await expectNoViolations(page, "auto-pause overlay (light)");
-  });
 });
 
-// ── 1. Canvas keyboard trap (WCAG 2.1.1 / 2.1.2) ───────────────────────────
+// ── 1b. Canvas keyboard trap (P4 blocker 1) ─────────────────────────────────
 
 test.describe("canvas keyboard (P4 blocker 1)", () => {
   test("focus can leave the canvas; Tab/Escape never reach the device", async ({ page }) => {
