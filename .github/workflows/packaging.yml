@@ -1,0 +1,60 @@
+name: Packaging
+
+# Packaging manifests, release scripts and checksum tooling. Target-OS
+# installer builds still run only on their own runners (release.yml); this
+# workflow gates the manifests, version pins, udev rules and scripts that
+# can be validated on any Linux host.
+on:
+  push:
+    branches: [master, main]
+    paths:
+      - "packaging/**"
+      - "scripts/**"
+      - ".github/workflows/packaging.yml"
+      - "crates/desktop/tauri.conf.json"
+      - "Cargo.toml"
+  pull_request:
+    branches: [master, main]
+    paths:
+      - "packaging/**"
+      - "scripts/**"
+      - ".github/workflows/packaging.yml"
+      - "crates/desktop/tauri.conf.json"
+      - "Cargo.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  manifests:
+    name: Manifests & release scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # PyYAML parses the Flatpak/winget manifests and workflow YAML.
+      - name: Install YAML parser
+        run: sudo apt-get update && sudo apt-get install -y python3-yaml
+      - name: Validate packaging + release scripts
+        run: scripts/check-packaging.sh
+
+  checksums:
+    name: Checksum generation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate and verify SHA256SUMS over fixture artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          printf 'msi fixture' > dist/OpenMirror_0.0.0_x64_en-US.msi
+          printf 'deb fixture' > dist/openmirror_0.0.0_amd64.deb
+          scripts/generate-checksums.sh dist
+          (cd dist && sha256sum -c SHA256SUMS)
+          test "$(wc -l < dist/SHA256SUMS)" -eq 2
+          # Tampering must fail verification.
+          printf 'tampered' >> dist/openmirror_0.0.0_amd64.deb
+          if (cd dist && sha256sum -c SHA256SUMS >/dev/null 2>&1); then
+            echo "tampered artifact passed checksum verification" >&2
+            exit 1
+          fi

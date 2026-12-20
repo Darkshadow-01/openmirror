@@ -18,6 +18,7 @@ Targets:
   android    Gradle APK unit tests
   audit      cargo audit
   deny       cargo deny check
+  packaging  packaging manifests, release scripts, checksums self-test
   all        run every target above
 EOF
 }
@@ -58,6 +59,8 @@ run_deny() {
   cargo deny check
 }
 
+run_packaging() { scripts/check-packaging.sh; }
+
 if [[ $# -eq 0 ]]; then
   usage
   exit 2
@@ -73,6 +76,7 @@ for target in "$@"; do
     android) run_android ;;
     audit) run_audit ;;
     deny) run_deny ;;
+    packaging) run_packaging ;;
     all)
       run_fmt
       run_clippy
@@ -82,6 +86,7 @@ for target in "$@"; do
       run_android
       run_audit
       run_deny
+      run_packaging
       ;;
     -h|--help|help) usage ;;
     *)
