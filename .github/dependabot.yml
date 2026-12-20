@@ -24,6 +24,18 @@ updates:
       npm-minor-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+      react-major:
+        patterns:
+          - "react"
+          - "react-dom"
+          - "@types/react"
+          - "@types/react-dom"
+        update-types: ["major"]
+      vite-major:
+        patterns:
+          - "vite"
+          - "@vitejs/plugin-react"
+        update-types: ["major"]
     labels:
       - dependencies
       - frontend
