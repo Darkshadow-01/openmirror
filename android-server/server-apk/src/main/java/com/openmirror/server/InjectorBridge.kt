@@ -26,10 +26,12 @@ internal object InjectorBridge {
     private var token: ByteArray? = null
     private var socket: Socket? = null
     private var output: DataOutputStream? = null
+    private var warnedUnconfigured = false
 
     fun configure(port: Int, tokenHex: String?) {
         synchronized(lock) {
             closeLocked()
+            warnedUnconfigured = false
             val decoded = tokenHex?.let(::decodeInjectorToken)
             if (port !in 1..65535 || decoded == null) {
                 this.port = null
@@ -45,8 +47,15 @@ internal object InjectorBridge {
 
     fun send(command: InjectionCommand) {
         synchronized(lock) {
-            val p = port ?: return
-            val t = token ?: return
+            val p = port
+            val t = token
+            if (p == null || t == null) {
+                if (!warnedUnconfigured) {
+                    Log.w(TAG, "injector not configured; dropping control event")
+                    warnedUnconfigured = true
+                }
+                return
+            }
             try {
                 val out = ensureConnectedLocked(p, t)
                 command.writeTo(out)

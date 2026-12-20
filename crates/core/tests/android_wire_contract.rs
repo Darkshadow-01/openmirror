@@ -92,6 +92,37 @@ fn android_wire_format_matches_rust_contract() {
     );
 }
 
+/// Loopback injector port and 32-byte token length are pinned on both sides
+/// of the wire: Rust launches the helper and generates the token, Kotlin
+/// validates it. Drift on either side silently breaks shell-UID injection.
+#[test]
+fn injector_port_and_token_length_match_cross_language() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent() // crates/
+        .and_then(|p| p.parent()) // repo root
+        .unwrap();
+    let protocol =
+        fs::read_to_string(root.join(
+            "android-server/server-apk/src/main/java/com/openmirror/server/InjectorProtocol.kt",
+        ))
+        .expect("read InjectorProtocol.kt");
+    assert!(
+        protocol.contains("internal const val INJECTOR_TOKEN_LEN = 32"),
+        "InjectorProtocol.kt: INJECTOR_TOKEN_LEN must be 32 (Rust INJECTOR_TOKEN_BYTES)"
+    );
+
+    let adb =
+        fs::read_to_string(root.join("crates/core/src/transport/adb.rs")).expect("read adb.rs");
+    assert!(
+        adb.contains("const INJECTOR_TOKEN_BYTES: usize = 32;"),
+        "adb.rs: INJECTOR_TOKEN_BYTES must be 32 (Kotlin INJECTOR_TOKEN_LEN)"
+    );
+    assert!(
+        adb.contains("const INJECTOR_PORT: u16 = 7101;"),
+        "adb.rs: INJECTOR_PORT must be 7101"
+    );
+}
+
 /// Stock Android `INJECT_EVENTS` is signature-level, so the app must not call
 /// `InputInjector` directly: dispatch goes through the token-authenticated
 /// shell-UID helper (behind the same `controlAuthorized` trust gate).
