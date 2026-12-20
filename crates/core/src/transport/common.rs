@@ -135,7 +135,7 @@ fn sanitize_display_name(name: &str) -> String {
 /// Android APKs assert their control-frame parser against the exact bytes
 /// produced here (G0 wire repair).
 pub fn build_control_frame(ciphertext: &Ciphertext, seq: u64, epoch: u32) -> Vec<u8> {
-    build_encrypted_frame(0x03, ciphertext, seq, epoch)
+    build_encrypted_frame(0x03, ciphertext, seq, epoch, CONTROL_STREAM_ID)
 }
 
 /// Build the binary wire frame for a session-info (display name) envelope.
@@ -143,19 +143,25 @@ pub fn build_control_frame(ciphertext: &Ciphertext, seq: u64, epoch: u32) -> Vec
 /// Same layout and key material as a control frame, only the frame type
 /// differs — the device's control decrypt path parses it unchanged (G1).
 pub fn build_session_info_frame(ciphertext: &Ciphertext, seq: u64, epoch: u32) -> Vec<u8> {
-    build_encrypted_frame(SESSION_INFO_FRAME_TYPE, ciphertext, seq, epoch)
+    build_encrypted_frame(
+        SESSION_INFO_FRAME_TYPE,
+        ciphertext,
+        seq,
+        epoch,
+        CONTROL_STREAM_ID,
+    )
 }
 
 /// Shared desktop→device envelope:
 /// [4B total_len][4B frame_type][4B epoch][8B seq][4B stream_id]
 /// [4B ciphertext_len][ciphertext][16B tag].
-fn build_encrypted_frame(
+pub(crate) fn build_encrypted_frame(
     frame_type: u32,
     ciphertext: &Ciphertext,
     seq: u64,
     epoch: u32,
+    stream_id: u32,
 ) -> Vec<u8> {
-    let stream_id: u32 = CONTROL_STREAM_ID;
     let data_len = ciphertext.data.len() as u32;
     let total_len = 4 + 4 + 8 + 4 + 4 + ciphertext.data.len() + 16;
     let mut buf = Vec::with_capacity(4 + total_len);

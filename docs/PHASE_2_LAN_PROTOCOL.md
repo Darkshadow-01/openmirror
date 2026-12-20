@@ -1,12 +1,13 @@
 # Phase 2 — Wireless LAN (QUIC) & Continuity Wire Specification
 
-Status: **Phase 2a protocol layer + Phase 2e Android LAN runtime implemented; desktop
-peer/runtime pending.** The append-only wire types, strict bounded codecs, Kotlin
-mirror, and cross-language golden vectors in §3.1 exist in the tree today, and the
-Android agent now runs a Phase 2e QUIC/mDNS server (see §3.2). The desktop QUIC peer,
-seamless USB ↔ LAN handoff runtime, video/control-over-LAN streaming, and desktop
-continuity commands/events are **not implemented yet** (desktop UI controls stay
-gated behind `get_capabilities`).
+Status: **Phase 2a protocol layer, Phase 2b core QUIC transport, and Phase 2e Android
+LAN runtime implemented; desktop runtime/UI integration pending.** The append-only wire
+types, strict bounded codecs, Kotlin mirror, and cross-language golden vectors in §3.1
+exist in the tree today. `crates/core/src/transport/quic` implements the desktop `quinn`
+peer (§3.3) against the same wire contract as the Android Phase 2e QUIC/mDNS server
+(§3.2). Seamless USB ↔ LAN handoff runtime, mDNS discovery on desktop, video/control
+streaming over LAN on Android, and desktop continuity commands/events are **not
+implemented yet** (desktop UI controls stay gated behind `get_capabilities`).
 
 ## 1. mDNS Discovery (`_openmirror._tcp.local`)
 
@@ -43,11 +44,12 @@ idle ──► usb_active ──(USB unplugged + LAN reachable)──► lan_fal
 | `5` | Notifications | Bidirectional | Notification payload (`appName`, `title`, `body`, `supportsQuickReply`) + reply frame |
 | `6+` | File Transfer | Bidirectional | Chunked (`256 KiB` default), resumable, SHA-256 verified, background priority |
 
-Phase 2e Android runtime status: stream `0` handshake/control (HELLO, capability
+Phase 2e Android runtime status: stream `0` handshake/control (capability
 negotiation, heartbeat, handoff ack), `2` audio, `4` clipboard, `5` notifications/reply,
 and `6` file transfer are wired in the Android agent. Stream `1` video stays on USB and
-stream `3` input-control injection over LAN is not wired yet (desktop peer absent and
-the device-side injector is USB-session-bound).
+stream `3` input-control injection over LAN is not wired yet (device-side injector is
+USB-session-bound). The Phase 2b desktop core peer opens one bidirectional stream per
+negotiated channel, but its runtime dispatch and UI commands are the handoff ticket.
 
 ### 3.1 Phase 2a wire additions (protocol layer implemented)
 
@@ -70,6 +72,7 @@ New envelope frame types are append-only:
 | `0x0D` | `FRAME_TYPE_CAPABILITY_NEGOTIATION` | `protocol_version: u16` (1..=2), `capabilities: u32` (known bits only), `display_name: str` (1..=64 bytes, non-blank, no controls) |
 | `0x0E` | `FRAME_TYPE_HEARTBEAT` | `seq: u64`, `timestamp_us: u64`, `reply_to: Option<u64>` |
 | `0x0F` | `FRAME_TYPE_ABR_FEEDBACK` | `seq: u64`, `rtt_us: u32` (≤ 60_000_000), `decode_p50_us: u32` (≤ 60_000_000), `target_bitrate_kbps: u32` (1000..=25000) |
+| `0x10` | `FRAME_TYPE_HANDOFF_ACK` | `[1B version=1][1B transport 0=USB/1=LAN][1B accepted 0/1][8B LE session_id]` (11 bytes; `session_id` non-negative) |
 
 Known capability bits: `VIDEO = 1 << 0`, `AUDIO = 1 << 1`, `CONTROL = 1 << 2`,
 `CLIPBOARD = 1 << 3`, `NOTIFICATIONS = 1 << 4`, `FILE_TRANSFER = 1 << 5`.
@@ -96,10 +99,10 @@ tests.
 
 **Not in Phase 2a:** QUIC stream framing/transport, mDNS, handoff runtime,
 desktop `send_clipboard` UI command/runtime transport, and runtime dispatch for
-audio/notification/file-transfer/capability/heartbeat/ABR. Phase 2e below implements
-the Android half.
+audio/notification/file-transfer/capability/heartbeat/ABR. Phase 2e/2b below implement
+the transport halves.
 
-### 3.2 Phase 2e Android LAN runtime (Android-only; Rust/desktop contract pending)
+### 3.2 Phase 2e Android LAN runtime (Android; wire contract pinned by Rust)
 
 The Android agent (`android-server/server-apk`) adds the Phase 2e LAN runtime on
 `tech.kwik:kwik:0.10.3` (pure-Java QUIC, Java 11 bytecode; API 26+ gate because kwik
@@ -114,15 +117,16 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
   parsed by the same `parseControlWire`, with `stream_id = channel`.
 - **Payload crypto:** payloads stay AEAD-encrypted even inside QUIC TLS. Keys are the
   existing X25519/HKDF-SHA256 `s2d`/`d2s` session keys; nonces reuse
-  `buildWireNonce(epoch, seq, channel)`; AAD is the Android-local constant
-  `openmirror-lan-v1:<channel>`. **Pending Rust pin:** the desktop QUIC peer must adopt
-  the same AAD constant before cross-language interop is claimed.
+  `buildWireNonce(epoch, seq, channel)`; AAD is `openmirror-lan-v1:<channel>`, pinned by
+  Rust `transport::quic::framing::lan_aad` so both peers interoperate.
 - **Handshake/trust:** raw 32-byte X25519 public keys are exchanged on stream `0`
-  (little-endian length-prefixed, like other LAN frames), the 6-word SAS is derived with
-  the shared USB `computeSasFingerprint`, and `DesktopTrust` TOFU gating applies. Until
-  the peer key is pinned/trusted, every non-handshake channel is refused. Capability
-  negotiation (`0x0D`) validates both sides and intersects masks fail-closed; the
-  Android mask gates `audio` on API 29+.
+  (little-endian length-prefixed, like other LAN frames), the SAS is derived with
+  the shared USB fingerprint over both keys, and `DesktopTrust` TOFU gating applies.
+  Until the peer key is pinned/trusted, every non-handshake channel is refused.
+  Capability negotiation (`0x0D`) validates both sides and intersects masks fail-closed;
+  the Android mask gates `audio` on API 29+. Computed keys and the first 6 fingerprint
+  bytes match the Rust peer; Android renders the fingerprint as 12 hex digits while the
+  Rust desktop renders the same bytes as 6 words.
 - **mDNS:** `NsdManager` advertises `_openmirror._tcp.` on port `7200` with TXT keys
   `v=2`, `plat=android`, `fp`, `caps` (`video,audio,control,clip,notif,file`).
   `fp` is a stable placeholder: a random 32-byte seed stored in app-private
@@ -146,21 +150,76 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
   final whole-file SHA-256, and write to app-private `files/incoming/` using the strict
   file-name validation (`0x09`..`0x0C`).
 - **Handoff ack + state machine:** `Handoff.kt` implements the documented transport
-  state machine (session id preserved) and a local handoff ack frame type `0x10`
+  state machine (session id preserved) and the handoff ack frame type `0x10`
   (`[1B version=1][1B transport 0=USB/1=LAN][1B accepted][8B LE session_id]`, 11 bytes)
-  carried on stream `0`. **Pending Rust pin:** `0x10` is the next append-only frame type
-  and does not exist in `crates/core` yet; the runtime does not pause/resume USB or
-  switch transports automatically — the ack codec/state machine and send/receive hooks
-  are in place only.
+  carried plaintext on stream `0`. Rust pins the same frame type and codec
+  (`FRAME_TYPE_HANDOFF_ACK`, `HandoffAck`, stream-0 `send_handoff_ack`). The runtime
+  does not pause/resume USB or switch transports automatically — the ack codec and
+  state-machine hooks are in place only (handoff runtime is the follow-up ticket).
+- **Handshake key persistence:** Android currently generates a fresh X25519 keypair per
+  QUIC connection; identity-key storage is not wired yet. Desktop `DesktopTrust` pins
+  therefore only hold for a stable peer identity and need Android identity-key
+  persistence before silent LAN reconnects work end-to-end.
 
 **Verification:** pure-JVM JUnit tests cover framing, AEAD round trip/tampering,
 discovery TXT contract, capability negotiation, clipboard echo guard, resumable
 file transfer, handoff codec/state machine, and shared HKDF/SAS vectors; Gradle
-`:server-apk:testDebugUnitTest` and `:server-apk:assembleDebug` pass. **Not verified on
-hardware or against a desktop peer** (desktop Rust has no QUIC/mDNS peer yet): kwik
-on Android/TLS ECDHE behavior, NsdManager registration, AudioPlaybackCapture/Opus
-encoder availability, NotificationListener quick reply, and real LAN transfer remain
-device-run items.
+`:server-apk:testDebugUnitTest` and `:server-apk:assembleDebug` pass. **Not yet verified
+on hardware or cross-language against the Rust peer** (both sides have unit/loopback
+coverage against the same pinned contract): kwik on Android/TLS ECDHE behavior,
+NsdManager registration, AudioPlaybackCapture/Opus encoder availability,
+NotificationListener quick reply, and real LAN transfer remain device-run items.
+
+### 3.3 Phase 2b desktop core QUIC transport (`crates/core`)
+
+`crates/core/src/transport/quic` implements the desktop LAN transport with
+`quinn 0.11` + `rustls` (ring provider) and a second `Transport` implementation beside
+USB. It follows the §3.2 contract; Phase 2a wire types and codecs are unchanged.
+
+- **Handshake.** ALPN `openmirror/2`. The client opens stream `0`, writes channel byte
+  `0`, and the peers exchange raw 32-byte X25519 public keys
+  (`[4B LE len=32][pubkey]`). Session keys are the shared HKDF over
+  `X25519(own private, peer public)` (`openmirror-v1-d2s-enc` / `-s2d-enc`); the client
+  transmits with `d2s`, the device with `s2d`. Both sides then exchange the Phase 2a
+  `CapabilityNegotiation` (`0x0D`) in plaintext stream-0 frames and intersect masks
+  fail-closed. Every frame and length is bounded before allocation.
+- **TOFU/SAS.** The 6-word SAS is the existing combined fingerprint over the exchanged
+  public keys (same first 6 digest bytes Android displays as hex). A trusted reconnect
+  passes `expected_peer` and fails closed on mismatch; a first pairing (`None`) leaves
+  **all data channels locked** until `confirm_sas()` is called. Once trusted, the client
+  opens one bidirectional QUIC stream per negotiated channel (preceded by its channel
+  byte) so the device can send back; the server accepts and binds those streams.
+- **Framing.** Data streams carry `[4B LE length][envelope]` frames (max 4 MiB):
+  `[4B frame_type][4B epoch=0][8B seq][4B channel][4B ct_len][ct][16B tag]`. Payloads
+  are AEAD-sealed with per-channel AAD `openmirror-lan-v1:<channel>`, nonce
+  `Nonce::from_seq_and_stream(seq, channel)`, and a monotonic per-channel sequence
+  starting at `0`; a shared `ReplayGuard` rejects duplicate or out-of-order sequences
+  before decryption. A nonzero epoch, wrong channel, malformed envelope or auth failure
+  fails closed. Data channels (`1..=6`) have no plaintext path.
+- **Streams and priorities.** `3/0` control/input `0`, `1` video `1`, `2` audio `2`,
+  `4/5` clipboard/notifications `4`, `6` file transfer `6`. Sending on a channel whose
+  capability was not negotiated fails closed; file/audio/notification/clipboard payloads
+  use the Phase 2a codecs and `ControlEvent::Clipboard`.
+- **Stream-0 control.** Capability negotiation (`0x0D`), `Heartbeat` (`0x0E`),
+  `AbrFeedback` (`0x0F`), and `HandoffAck` (`0x10`) travel as plaintext
+  `[4B len][4B type][payload]` frames on stream `0` (the §3.2 Android contract);
+  `send_bitrate_hint` clamps targets to the 1–25 Mbps range. Stream 0 carries only
+  protocol control, never mirror/input/clipboard/notification/file payloads.
+- **TLS role.** QUIC TLS uses an ephemeral self-signed certificate and accepts any
+  server certificate because the certificate is not the identity; peer identity and
+  end-to-end keys come from the app-layer X25519 handshake. Each transport transition
+  opens a fresh QUIC connection with fresh TLS ephemeral keys; app-layer keys follow the
+  §3.2 contract (one exchanged X25519 key per peer, so identity keys drive KDF).
+  Known limit: a future dual-key/Noise-style handshake would add forward-secret
+  app-layer keys; today that requires a protocol revision on both peers.
+
+**Still pending:** mDNS discovery on desktop, USB ↔ LAN handoff runtime and state
+machine wiring, Android `kwik` video/control stream handlers, Tauri desktop
+commands/events (`pair_lan_device`, `transport:handoff`, `clipboard:remote`, …), runtime
+dispatch for audio/notification/file-transfer/heartbeat/ABR frames, and hardware
+cross-language verification. Desktop `get_capabilities` therefore keeps `lan`, `audio`,
+`clipboard_sync`, `notifications` and `file_transfer` false until the handoff ticket
+wires the runtime.
 
 ## 4. Continuity Safeguards
 

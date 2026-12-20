@@ -28,6 +28,8 @@ pub struct CapabilitiesPayload {
 }
 
 impl CapabilitiesPayload {
+    // Phase 2b core QUIC transport exists in `openmirror-core`, but the LAN
+    // commands/events are #66. Keep every flag false until the UI path ships.
     pub const fn current() -> Self {
         Self {
             lan: false,
