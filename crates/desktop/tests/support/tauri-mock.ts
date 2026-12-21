@@ -13,6 +13,11 @@
 // settingsState into sessionStorage so a test's reload sees persisted values.
 
 import type { Page } from "@playwright/test";
+import {
+  BACKEND_CAPABILITIES_WIRE,
+  DEFAULT_SETTINGS_STATE,
+  SETTING_KEYS,
+} from "../../src/lib/ipcFixture";
 
 export type ScaleMode = "fit" | "native" | "integer";
 
@@ -121,7 +126,15 @@ export async function installTauriMock(
   seed: MockSeed = {},
 ): Promise<void> {
   await page.addInitScript(
-    ([mode, s]: [string, MockSeed]) => {
+    ([mode, s, fixture]: [
+      string,
+      MockSeed,
+      {
+        settingKeys: readonly string[];
+        defaultSettingsState: Record<string, string>;
+        defaultCapabilities: Record<string, boolean>;
+      },
+    ]) => {
     const mock: any = {
       calls: [],
       touches: [],
@@ -197,20 +210,10 @@ export async function installTauriMock(
       persisted = null;
     }
     const settingsState: Record<string, string> = {
+      ...fixture.defaultSettingsState,
       theme_preference: JSON.stringify(s.theme ?? "system"),
       auto_connect_usb: JSON.stringify(s.autoConnectUsb ?? true),
       default_scale_mode: JSON.stringify(mode),
-      auto_connect_lan: JSON.stringify(false),
-      usb_fallback_to_lan: JSON.stringify(false),
-      clipboard_sync: JSON.stringify(false),
-      clipboard_paused: JSON.stringify(true),
-      notification_mirroring: JSON.stringify(false),
-      drag_drop_transfer: JSON.stringify(false),
-      audio_forwarding: JSON.stringify(false),
-      audio_muted: JSON.stringify(false),
-      audio_volume: JSON.stringify(80),
-      audio_output_device: JSON.stringify(""),
-      max_bitrate_kbps: JSON.stringify(16000),
       ...(persisted ?? {}),
     };
     mock.settingsState = settingsState;
@@ -256,35 +259,17 @@ export async function installTauriMock(
               );
           case "get_capabilities":
             return Promise.resolve({
-              lan: true,
-              audio: true,
-              clipboard_sync: true,
-              notifications: true,
-              file_transfer: true,
-              ios_control: false,
-              rotate: false,
+              ...fixture.defaultCapabilities,
               ...(s.capabilities ?? {}),
             });
-          case "get_app_settings":
+          case "get_app_settings": {
             markSettingsReady();
-            return Promise.resolve({
-              theme_preference: JSON.parse(settingsState.theme_preference),
-              auto_connect_usb: JSON.parse(settingsState.auto_connect_usb),
-              default_scale_mode: JSON.parse(settingsState.default_scale_mode),
-              auto_connect_lan: JSON.parse(settingsState.auto_connect_lan),
-              usb_fallback_to_lan: JSON.parse(settingsState.usb_fallback_to_lan),
-              clipboard_sync: JSON.parse(settingsState.clipboard_sync),
-              clipboard_paused: JSON.parse(settingsState.clipboard_paused),
-              notification_mirroring: JSON.parse(
-                settingsState.notification_mirroring,
-              ),
-              drag_drop_transfer: JSON.parse(settingsState.drag_drop_transfer),
-              audio_forwarding: JSON.parse(settingsState.audio_forwarding),
-              audio_muted: JSON.parse(settingsState.audio_muted),
-              audio_volume: JSON.parse(settingsState.audio_volume),
-              audio_output_device: JSON.parse(settingsState.audio_output_device),
-              max_bitrate_kbps: JSON.parse(settingsState.max_bitrate_kbps),
-            });
+            const payload: Record<string, unknown> = {};
+            for (const key of fixture.settingKeys) {
+              payload[key] = JSON.parse(settingsState[key]);
+            }
+            return Promise.resolve(payload);
+          }
           case "list_audio_output_devices":
             return Promise.resolve([
               { name: "Mock Speakers", is_default: true },
@@ -364,7 +349,15 @@ export async function installTauriMock(
     };
     (window as any).__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
     },
-    [defaultScaleMode, seed] as [string, MockSeed],
+    [
+      defaultScaleMode,
+      seed,
+      {
+        settingKeys: SETTING_KEYS,
+        defaultSettingsState: DEFAULT_SETTINGS_STATE,
+        defaultCapabilities: BACKEND_CAPABILITIES_WIRE,
+      },
+    ] as const,
   );
 }
 

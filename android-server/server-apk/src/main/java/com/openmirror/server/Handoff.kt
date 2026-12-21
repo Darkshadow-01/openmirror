@@ -10,9 +10,9 @@ import java.nio.ByteOrder
  * session id across transitions. The ack is a small handshake-stream message:
  * `[1B version=1][1B transport][1B accepted][8B LE session_id]`.
  *
- * Rust does not define a handoff frame type yet; [LAN_FRAME_TYPE_HANDOFF_ACK]
- * is the next append-only value (`0x10`) and is marked pending a Rust-side
- * contract pin in docs/PHASE_2_LAN_PROTOCOL.md §3.2.
+ * Rust pins the matching handoff ack constants as `FRAME_TYPE_HANDOFF_ACK`,
+ * `HANDOFF_ACK_VERSION` and `HANDOFF_ACK_BYTES` in protocol/continuity.rs;
+ * Kotlin mirrors them via `wire-constants.json`.
  *
  * Pure JVM so the codec and transitions are unit-tested.
  */

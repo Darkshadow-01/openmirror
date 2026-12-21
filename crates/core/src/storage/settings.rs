@@ -23,16 +23,6 @@ pub const SETTING_MAX_BITRATE_KBPS: &str = "max_bitrate_kbps";
 pub const AUDIO_VOLUME_MAX: u8 = 100;
 pub const AUDIO_OUTPUT_DEVICE_MAX_BYTES: usize = 256;
 
-const BOOL_SETTING_KEYS: &[&str] = &[
-    SETTING_AUTO_CONNECT_USB,
-    SETTING_AUTO_CONNECT_LAN,
-    SETTING_USB_FALLBACK_TO_LAN,
-    SETTING_CLIPBOARD_SYNC,
-    SETTING_CLIPBOARD_PAUSED,
-    SETTING_NOTIFICATION_MIRRORING,
-    SETTING_DRAG_DROP_TRANSFER,
-];
-
 pub const ALLOWED_SETTING_KEYS: &[&str] = &[
     SETTING_THEME,
     SETTING_AUTO_CONNECT_USB,
@@ -50,7 +40,7 @@ pub const ALLOWED_SETTING_KEYS: &[&str] = &[
     SETTING_MAX_BITRATE_KBPS,
 ];
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct AppSettingsValues {
     pub theme_preference: String,
     pub auto_connect_usb: bool,
@@ -94,69 +84,128 @@ pub fn valid_audio_output_device(name: &str) -> bool {
     name.len() <= AUDIO_OUTPUT_DEVICE_MAX_BYTES && !name.chars().any(char::is_control)
 }
 
-pub fn validate_setting_value(key: &str, value_json: &str) -> Result<String, StorageError> {
+fn parse_setting_json<T: serde::de::DeserializeOwned>(
+    key: &str,
+    value_json: &str,
+) -> Result<T, StorageError> {
+    serde_json::from_str(value_json)
+        .map_err(|_| StorageError::InvalidData(format!("invalid JSON for {key}")))
+}
+
+fn encode_setting_json<T: Serialize>(key: &str, value: &T) -> Result<String, StorageError> {
+    serde_json::to_string(value)
+        .map_err(|_| StorageError::InvalidData(format!("encode failed for {key}")))
+}
+
+/// Single key → validate/apply table: validate a JSON value, normalize it,
+/// and write it into `values`. `validate_setting_value` runs the same table
+/// against a scratch value so persistence and live effects cannot drift.
+pub fn apply_setting_value(
+    values: &mut AppSettingsValues,
+    key: &str,
+    value_json: &str,
+) -> Result<String, StorageError> {
     match key {
         SETTING_THEME => {
-            let parsed: String = serde_json::from_str(value_json)
-                .map_err(|_| StorageError::InvalidData(format!("invalid JSON for {key}")))?;
-            if matches!(parsed.as_str(), "system" | "light" | "dark") {
-                serde_json::to_string(&parsed)
-                    .map_err(|_| StorageError::InvalidData(format!("encode failed for {key}")))
-            } else {
-                Err(StorageError::InvalidData(format!(
+            let parsed: String = parse_setting_json(key, value_json)?;
+            if !matches!(parsed.as_str(), "system" | "light" | "dark") {
+                return Err(StorageError::InvalidData(format!(
                     "unsupported {key}: {parsed}"
-                )))
+                )));
             }
+            let normalized = encode_setting_json(key, &parsed)?;
+            values.theme_preference = parsed;
+            Ok(normalized)
         }
-        key if BOOL_SETTING_KEYS.contains(&key) => {
-            let parsed: bool = serde_json::from_str(value_json)
-                .map_err(|_| StorageError::InvalidData(format!("invalid JSON for {key}")))?;
-            serde_json::to_string(&parsed)
-                .map_err(|_| StorageError::InvalidData(format!("encode failed for {key}")))
+        SETTING_AUTO_CONNECT_USB => {
+            let parsed: bool = parse_setting_json(key, value_json)?;
+            let normalized = encode_setting_json(key, &parsed)?;
+            values.auto_connect_usb = parsed;
+            Ok(normalized)
         }
         SETTING_DEFAULT_SCALE_MODE => {
-            let parsed: String = serde_json::from_str(value_json)
-                .map_err(|_| StorageError::InvalidData(format!("invalid JSON for {key}")))?;
-            if matches!(parsed.as_str(), "fit" | "native" | "integer") {
-                serde_json::to_string(&parsed)
-                    .map_err(|_| StorageError::InvalidData(format!("encode failed for {key}")))
-            } else {
-                Err(StorageError::InvalidData(format!(
+            let parsed: String = parse_setting_json(key, value_json)?;
+            if !matches!(parsed.as_str(), "fit" | "native" | "integer") {
+                return Err(StorageError::InvalidData(format!(
                     "unsupported {key}: {parsed}"
-                )))
+                )));
             }
+            let normalized = encode_setting_json(key, &parsed)?;
+            values.default_scale_mode = parsed;
+            Ok(normalized)
         }
-        SETTING_AUDIO_FORWARDING | SETTING_AUDIO_MUTED => {
-            let parsed: bool = serde_json::from_str(value_json)
-                .map_err(|_| StorageError::InvalidData(format!("invalid JSON for {key}")))?;
-            serde_json::to_string(&parsed)
-                .map_err(|_| StorageError::InvalidData(format!("encode failed for {key}")))
+        SETTING_AUTO_CONNECT_LAN => {
+            let parsed: bool = parse_setting_json(key, value_json)?;
+            let normalized = encode_setting_json(key, &parsed)?;
+            values.auto_connect_lan = parsed;
+            Ok(normalized)
+        }
+        SETTING_USB_FALLBACK_TO_LAN => {
+            let parsed: bool = parse_setting_json(key, value_json)?;
+            let normalized = encode_setting_json(key, &parsed)?;
+            values.usb_fallback_to_lan = parsed;
+            Ok(normalized)
+        }
+        SETTING_CLIPBOARD_SYNC => {
+            let parsed: bool = parse_setting_json(key, value_json)?;
+            let normalized = encode_setting_json(key, &parsed)?;
+            values.clipboard_sync = parsed;
+            Ok(normalized)
+        }
+        SETTING_CLIPBOARD_PAUSED => {
+            let parsed: bool = parse_setting_json(key, value_json)?;
+            let normalized = encode_setting_json(key, &parsed)?;
+            values.clipboard_paused = parsed;
+            Ok(normalized)
+        }
+        SETTING_NOTIFICATION_MIRRORING => {
+            let parsed: bool = parse_setting_json(key, value_json)?;
+            let normalized = encode_setting_json(key, &parsed)?;
+            values.notification_mirroring = parsed;
+            Ok(normalized)
+        }
+        SETTING_DRAG_DROP_TRANSFER => {
+            let parsed: bool = parse_setting_json(key, value_json)?;
+            let normalized = encode_setting_json(key, &parsed)?;
+            values.drag_drop_transfer = parsed;
+            Ok(normalized)
+        }
+        SETTING_AUDIO_FORWARDING => {
+            let parsed: bool = parse_setting_json(key, value_json)?;
+            let normalized = encode_setting_json(key, &parsed)?;
+            values.audio_forwarding = parsed;
+            Ok(normalized)
+        }
+        SETTING_AUDIO_MUTED => {
+            let parsed: bool = parse_setting_json(key, value_json)?;
+            let normalized = encode_setting_json(key, &parsed)?;
+            values.audio_muted = parsed;
+            Ok(normalized)
         }
         SETTING_AUDIO_VOLUME => {
-            let parsed: u8 = serde_json::from_str(value_json)
-                .map_err(|_| StorageError::InvalidData(format!("invalid JSON for {key}")))?;
+            let parsed: u8 = parse_setting_json(key, value_json)?;
             if parsed > AUDIO_VOLUME_MAX {
                 return Err(StorageError::InvalidData(format!(
                     "unsupported {key}: {parsed}"
                 )));
             }
-            serde_json::to_string(&parsed)
-                .map_err(|_| StorageError::InvalidData(format!("encode failed for {key}")))
+            let normalized = encode_setting_json(key, &parsed)?;
+            values.audio_volume = parsed;
+            Ok(normalized)
         }
         SETTING_AUDIO_OUTPUT_DEVICE => {
-            let parsed: String = serde_json::from_str(value_json)
-                .map_err(|_| StorageError::InvalidData(format!("invalid JSON for {key}")))?;
+            let parsed: String = parse_setting_json(key, value_json)?;
             if !valid_audio_output_device(&parsed) {
                 return Err(StorageError::InvalidData(format!(
                     "unsupported {key}: {parsed}"
                 )));
             }
-            serde_json::to_string(&parsed)
-                .map_err(|_| StorageError::InvalidData(format!("encode failed for {key}")))
+            let normalized = encode_setting_json(key, &parsed)?;
+            values.audio_output_device = parsed;
+            Ok(normalized)
         }
         SETTING_MAX_BITRATE_KBPS => {
-            let parsed: u32 = serde_json::from_str(value_json)
-                .map_err(|_| StorageError::InvalidData(format!("invalid JSON for {key}")))?;
+            let parsed: u32 = parse_setting_json(key, value_json)?;
             if !(crate::protocol::continuity::ABR_MIN_BITRATE_KBPS
                 ..=crate::protocol::continuity::ABR_MAX_BITRATE_KBPS)
                 .contains(&parsed)
@@ -165,13 +214,18 @@ pub fn validate_setting_value(key: &str, value_json: &str) -> Result<String, Sto
                     "unsupported {key}: {parsed}"
                 )));
             }
-            serde_json::to_string(&parsed)
-                .map_err(|_| StorageError::InvalidData(format!("encode failed for {key}")))
+            let normalized = encode_setting_json(key, &parsed)?;
+            values.max_bitrate_kbps = parsed;
+            Ok(normalized)
         }
         _ => Err(StorageError::InvalidData(format!(
             "unknown setting key: {key}"
         ))),
     }
+}
+
+pub fn validate_setting_value(key: &str, value_json: &str) -> Result<String, StorageError> {
+    apply_setting_value(&mut AppSettingsValues::default(), key, value_json)
 }
 
 impl Database {
@@ -199,107 +253,18 @@ impl Database {
 
     pub fn get_app_settings(&self) -> Result<AppSettingsValues, StorageError> {
         let mut out = AppSettingsValues::default();
-
-        if let Some(raw) = self.get_setting(SETTING_THEME)? {
-            match serde_json::from_str::<String>(&raw) {
-                Ok(v) if matches!(v.as_str(), "system" | "light" | "dark") => {
-                    out.theme_preference = v;
-                }
-                _ => tracing::warn!(
-                    key = SETTING_THEME,
+        for &key in ALLOWED_SETTING_KEYS {
+            let Some(raw) = self.get_setting(key)? else {
+                continue;
+            };
+            if let Err(error) = apply_setting_value(&mut out, key, &raw) {
+                tracing::warn!(
+                    key,
+                    %error,
                     "corrupt app_settings value; falling back to default"
-                ),
+                );
             }
         }
-
-        for (key, slot) in [
-            (SETTING_AUTO_CONNECT_USB, &mut out.auto_connect_usb),
-            (SETTING_AUTO_CONNECT_LAN, &mut out.auto_connect_lan),
-            (SETTING_USB_FALLBACK_TO_LAN, &mut out.usb_fallback_to_lan),
-            (SETTING_CLIPBOARD_SYNC, &mut out.clipboard_sync),
-            (SETTING_CLIPBOARD_PAUSED, &mut out.clipboard_paused),
-            (
-                SETTING_NOTIFICATION_MIRRORING,
-                &mut out.notification_mirroring,
-            ),
-            (SETTING_DRAG_DROP_TRANSFER, &mut out.drag_drop_transfer),
-        ] {
-            if let Some(raw) = self.get_setting(key)? {
-                match serde_json::from_str::<bool>(&raw) {
-                    Ok(v) => *slot = v,
-                    _ => tracing::warn!(key, "corrupt app_settings value; falling back to default"),
-                }
-            }
-        }
-
-        if let Some(raw) = self.get_setting(SETTING_DEFAULT_SCALE_MODE)? {
-            match serde_json::from_str::<String>(&raw) {
-                Ok(v) if matches!(v.as_str(), "fit" | "native" | "integer") => {
-                    out.default_scale_mode = v;
-                }
-                _ => tracing::warn!(
-                    key = SETTING_DEFAULT_SCALE_MODE,
-                    "corrupt app_settings value; falling back to default"
-                ),
-            }
-        }
-
-        if let Some(raw) = self.get_setting(SETTING_AUDIO_FORWARDING)? {
-            match serde_json::from_str::<bool>(&raw) {
-                Ok(v) => out.audio_forwarding = v,
-                _ => tracing::warn!(
-                    key = SETTING_AUDIO_FORWARDING,
-                    "corrupt app_settings value; falling back to default"
-                ),
-            }
-        }
-
-        if let Some(raw) = self.get_setting(SETTING_AUDIO_MUTED)? {
-            match serde_json::from_str::<bool>(&raw) {
-                Ok(v) => out.audio_muted = v,
-                _ => tracing::warn!(
-                    key = SETTING_AUDIO_MUTED,
-                    "corrupt app_settings value; falling back to default"
-                ),
-            }
-        }
-
-        if let Some(raw) = self.get_setting(SETTING_AUDIO_VOLUME)? {
-            match serde_json::from_str::<u8>(&raw) {
-                Ok(v) if v <= AUDIO_VOLUME_MAX => out.audio_volume = v,
-                _ => tracing::warn!(
-                    key = SETTING_AUDIO_VOLUME,
-                    "corrupt app_settings value; falling back to default"
-                ),
-            }
-        }
-
-        if let Some(raw) = self.get_setting(SETTING_AUDIO_OUTPUT_DEVICE)? {
-            match serde_json::from_str::<String>(&raw) {
-                Ok(v) if valid_audio_output_device(&v) => out.audio_output_device = v,
-                _ => tracing::warn!(
-                    key = SETTING_AUDIO_OUTPUT_DEVICE,
-                    "corrupt app_settings value; falling back to default"
-                ),
-            }
-        }
-
-        if let Some(raw) = self.get_setting(SETTING_MAX_BITRATE_KBPS)? {
-            match serde_json::from_str::<u32>(&raw) {
-                Ok(v)
-                    if (crate::protocol::continuity::ABR_MIN_BITRATE_KBPS
-                        ..=crate::protocol::continuity::ABR_MAX_BITRATE_KBPS)
-                        .contains(&v) =>
-                {
-                    out.max_bitrate_kbps = v;
-                }
-                _ => tracing::warn!(
-                    key = SETTING_MAX_BITRATE_KBPS,
-                    "corrupt app_settings value; falling back to default"
-                ),
-            }
-        }
-
         Ok(out)
     }
 }

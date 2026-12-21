@@ -1,6 +1,15 @@
 import { create } from "zustand";
 import { toast } from "sonner";
 import { invoke } from "@/lib/ipc";
+import {
+  DEFAULT_APP_SETTINGS,
+  SAFE_CAPABILITIES,
+  SETTING_KEYS,
+  clampAudioVolume,
+  clampMaxBitrateKbps,
+  parseWireCapabilities,
+  parseWireSettings,
+} from "@/lib/ipcFixture";
 import type { AppSettings, BackendCapabilities, ThemeMode } from "@/types/settings";
 
 const LEGACY_STORAGE_KEYS = [
@@ -8,24 +17,6 @@ const LEGACY_STORAGE_KEYS = [
   "openmirror-continuity",
   "openmirror-ios-dev-checklist",
 ] as const;
-
-const DEFAULT_CAPABILITIES: BackendCapabilities = {
-  lan: false,
-  audio: false,
-  clipboardSync: false,
-  notifications: false,
-  fileTransfer: false,
-  iosControl: false,
-  rotate: false,
-};
-
-function isThemeMode(value: string): value is ThemeMode {
-  return value === "system" || value === "light" || value === "dark";
-}
-
-function isScaleMode(value: string): value is AppSettings["defaultScaleMode"] {
-  return value === "fit" || value === "native" || value === "integer";
-}
 
 function purgeLegacyLocalStorage(): void {
   if (typeof window === "undefined") return;
@@ -76,21 +67,7 @@ interface SettingsStore extends AppSettings {
   setIosDeveloperModeControl: (enabled: boolean) => void;
 }
 
-type PersistedSettingKey =
-  | "theme_preference"
-  | "auto_connect_usb"
-  | "default_scale_mode"
-  | "auto_connect_lan"
-  | "usb_fallback_to_lan"
-  | "clipboard_sync"
-  | "clipboard_paused"
-  | "notification_mirroring"
-  | "drag_drop_transfer"
-  | "audio_forwarding"
-  | "audio_muted"
-  | "audio_volume"
-  | "audio_output_device"
-  | "max_bitrate_kbps";
+type PersistedSettingKey = (typeof SETTING_KEYS)[number];
 
 function persistSqlSetting(
   key: PersistedSettingKey,
@@ -107,27 +84,25 @@ function persistSqlSetting(
   });
 }
 
-export const useSettingsStore = create<SettingsStore>()((set, get) => ({
-  theme: "system",
-  autoConnectUsb: true,
-  autoConnectLan: false,
-  usbFallbackToLan: false,
-  // Backend enforces SAS verification unconditionally on all input commands.
-  requireSasVerification: true,
-  defaultScaleMode: "fit",
-  defaultCodec: "h264",
-  maxBitrateKbps: 16000,
-  audioForwarding: false,
-  audioMuted: false,
-  audioVolume: 80,
-  audioOutputDevice: "",
-  clipboardSync: false,
-  clipboardPaused: true,
-  notificationMirroring: false,
-  dragDropTransfer: false,
-  iosDeveloperModeControl: false,
+function persistField<K extends keyof AppSettings>(
+  set: (partial: Partial<SettingsStore>) => void,
+  get: () => SettingsStore,
+  field: K,
+  wireKey: PersistedSettingKey,
+  value: AppSettings[K],
+  requires?: keyof BackendCapabilities,
+): void {
+  if (requires && !get().capabilities[requires]) return;
+  const prev = get()[field];
+  set({ [field]: value } as Partial<SettingsStore>);
+  persistSqlSetting(wireKey, value as string | boolean | number, () =>
+    set({ [field]: prev } as Partial<SettingsStore>),
+  );
+}
 
-  capabilities: { ...DEFAULT_CAPABILITIES },
+export const useSettingsStore = create<SettingsStore>()((set, get) => ({
+  ...DEFAULT_APP_SETTINGS,
+  capabilities: { ...SAFE_CAPABILITIES },
   hydrated: false,
 
   hydrate: async () => {
@@ -139,58 +114,16 @@ export const useSettingsStore = create<SettingsStore>()((set, get) => ({
 
     const nextCapabilities: BackendCapabilities =
       capsResult.status === "fulfilled"
-        ? {
-            lan: !!capsResult.value.lan,
-            audio: !!capsResult.value.audio,
-            clipboardSync: !!capsResult.value.clipboard_sync,
-            notifications: !!capsResult.value.notifications,
-            fileTransfer: !!capsResult.value.file_transfer,
-            iosControl: !!capsResult.value.ios_control,
-            rotate: !!capsResult.value.rotate,
-          }
-        : { ...DEFAULT_CAPABILITIES };
+        ? parseWireCapabilities(capsResult.value)
+        : { ...SAFE_CAPABILITIES };
 
     if (capsResult.status === "rejected") {
       console.warn("get_capabilities failed; defaulting to safe off:", capsResult.reason);
     }
 
     if (settingsResult.status === "fulfilled" && settingsResult.value) {
-      const s = settingsResult.value;
       set({
-        theme: isThemeMode(s.theme_preference) ? s.theme_preference : "system",
-        autoConnectUsb:
-          typeof s.auto_connect_usb === "boolean" ? s.auto_connect_usb : true,
-        defaultScaleMode: isScaleMode(s.default_scale_mode)
-          ? s.default_scale_mode
-          : "fit",
-        autoConnectLan:
-          typeof s.auto_connect_lan === "boolean" ? s.auto_connect_lan : false,
-        usbFallbackToLan:
-          typeof s.usb_fallback_to_lan === "boolean" ? s.usb_fallback_to_lan : false,
-        clipboardSync:
-          typeof s.clipboard_sync === "boolean" ? s.clipboard_sync : false,
-        clipboardPaused:
-          typeof s.clipboard_paused === "boolean" ? s.clipboard_paused : true,
-        notificationMirroring:
-          typeof s.notification_mirroring === "boolean"
-            ? s.notification_mirroring
-            : false,
-        dragDropTransfer:
-          typeof s.drag_drop_transfer === "boolean" ? s.drag_drop_transfer : false,
-        audioForwarding:
-          typeof s.audio_forwarding === "boolean" ? s.audio_forwarding : false,
-        audioMuted: typeof s.audio_muted === "boolean" ? s.audio_muted : false,
-        audioVolume:
-          typeof s.audio_volume === "number"
-            ? Math.max(0, Math.min(100, Math.round(s.audio_volume)))
-            : 80,
-        audioOutputDevice:
-          typeof s.audio_output_device === "string" ? s.audio_output_device : "",
-        maxBitrateKbps:
-          typeof s.max_bitrate_kbps === "number"
-            ? Math.max(1000, Math.min(25000, Math.round(s.max_bitrate_kbps)))
-            : 16000,
-        requireSasVerification: true,
+        ...parseWireSettings(settingsResult.value),
         capabilities: nextCapabilities,
         hydrated: true,
       });
@@ -199,125 +132,86 @@ export const useSettingsStore = create<SettingsStore>()((set, get) => ({
         console.warn("get_app_settings failed; using safe defaults:", settingsResult.reason);
       }
       set({
-        requireSasVerification: true,
+        ...DEFAULT_APP_SETTINGS,
         capabilities: nextCapabilities,
         hydrated: true,
       });
     }
   },
 
-  setTheme: (theme) => {
-    const prev = get().theme;
-    set({ theme });
-    persistSqlSetting("theme_preference", theme, () => set({ theme: prev }));
-  },
-  setAutoConnectUsb: (enabled) => {
-    const prev = get().autoConnectUsb;
-    set({ autoConnectUsb: enabled });
-    persistSqlSetting("auto_connect_usb", enabled, () =>
-      set({ autoConnectUsb: prev }),
-    );
-  },
-  setAutoConnectLan: (enabled) => {
-    if (!get().capabilities.lan) return;
-    const prev = get().autoConnectLan;
-    set({ autoConnectLan: enabled });
-    persistSqlSetting("auto_connect_lan", enabled, () =>
-      set({ autoConnectLan: prev }),
-    );
-  },
-  setUsbFallbackToLan: (enabled) => {
-    if (!get().capabilities.lan) return;
-    const prev = get().usbFallbackToLan;
-    set({ usbFallbackToLan: enabled });
-    persistSqlSetting("usb_fallback_to_lan", enabled, () =>
-      set({ usbFallbackToLan: prev }),
-    );
-  },
+  setTheme: (theme) =>
+    persistField(set, get, "theme", "theme_preference", theme),
+  setAutoConnectUsb: (enabled) =>
+    persistField(set, get, "autoConnectUsb", "auto_connect_usb", enabled),
+  setAutoConnectLan: (enabled) =>
+    persistField(set, get, "autoConnectLan", "auto_connect_lan", enabled, "lan"),
+  setUsbFallbackToLan: (enabled) =>
+    persistField(set, get, "usbFallbackToLan", "usb_fallback_to_lan", enabled, "lan"),
   // Locked always-on to match unconditional backend SAS gate.
   setRequireSas: () => set({ requireSasVerification: true }),
-  setDefaultScaleMode: (mode) => {
-    const prev = get().defaultScaleMode;
-    set({ defaultScaleMode: mode });
-    persistSqlSetting("default_scale_mode", mode, () =>
-      set({ defaultScaleMode: prev }),
-    );
-  },
+  setDefaultScaleMode: (mode) =>
+    persistField(set, get, "defaultScaleMode", "default_scale_mode", mode),
   // Only H.264 is implemented until codec negotiation lands.
   setDefaultCodec: () => set({ defaultCodec: "h264" }),
-  setAudioForwarding: (enabled) => {
-    if (!get().capabilities.audio) return;
-    const prev = get().audioForwarding;
-    set({ audioForwarding: enabled });
-    persistSqlSetting("audio_forwarding", enabled, () =>
-      set({ audioForwarding: prev }),
-    );
-  },
-  setAudioMuted: (muted) => {
-    if (!get().capabilities.audio) return;
-    const prev = get().audioMuted;
-    set({ audioMuted: muted });
-    persistSqlSetting("audio_muted", muted, () =>
-      set({ audioMuted: prev }),
-    );
-  },
-  setAudioVolume: (volume) => {
-    if (!get().capabilities.audio) return;
-    const prev = get().audioVolume;
-    const next = Math.max(0, Math.min(100, Math.round(volume)));
-    set({ audioVolume: next });
-    persistSqlSetting("audio_volume", next, () =>
-      set({ audioVolume: prev }),
-    );
-  },
-  setAudioOutputDevice: (device) => {
-    if (!get().capabilities.audio) return;
-    const prev = get().audioOutputDevice;
-    set({ audioOutputDevice: device });
-    persistSqlSetting("audio_output_device", device, () =>
-      set({ audioOutputDevice: prev }),
-    );
-  },
-  setMaxBitrateKbps: (kbps) => {
-    const prev = get().maxBitrateKbps;
-    const next = Math.max(1000, Math.min(25000, Math.round(kbps)));
-    set({ maxBitrateKbps: next });
-    persistSqlSetting("max_bitrate_kbps", next, () =>
-      set({ maxBitrateKbps: prev }),
-    );
-  },
-  setClipboardSync: (enabled) => {
-    if (!get().capabilities.clipboardSync) return;
-    const prev = get().clipboardSync;
-    set({ clipboardSync: enabled });
-    persistSqlSetting("clipboard_sync", enabled, () =>
-      set({ clipboardSync: prev }),
-    );
-  },
-  setClipboardPaused: (paused) => {
-    if (!get().capabilities.clipboardSync) return;
-    const prev = get().clipboardPaused;
-    set({ clipboardPaused: paused });
-    persistSqlSetting("clipboard_paused", paused, () =>
-      set({ clipboardPaused: prev }),
-    );
-  },
-  setNotificationMirroring: (enabled) => {
-    if (!get().capabilities.notifications) return;
-    const prev = get().notificationMirroring;
-    set({ notificationMirroring: enabled });
-    persistSqlSetting("notification_mirroring", enabled, () =>
-      set({ notificationMirroring: prev }),
-    );
-  },
-  setDragDropTransfer: (enabled) => {
-    if (!get().capabilities.fileTransfer) return;
-    const prev = get().dragDropTransfer;
-    set({ dragDropTransfer: enabled });
-    persistSqlSetting("drag_drop_transfer", enabled, () =>
-      set({ dragDropTransfer: prev }),
-    );
-  },
+  setAudioForwarding: (enabled) =>
+    persistField(set, get, "audioForwarding", "audio_forwarding", enabled, "audio"),
+  setAudioMuted: (muted) =>
+    persistField(set, get, "audioMuted", "audio_muted", muted, "audio"),
+  setAudioVolume: (volume) =>
+    persistField(
+      set,
+      get,
+      "audioVolume",
+      "audio_volume",
+      clampAudioVolume(volume),
+      "audio",
+    ),
+  setAudioOutputDevice: (device) =>
+    persistField(
+      set,
+      get,
+      "audioOutputDevice",
+      "audio_output_device",
+      device,
+      "audio",
+    ),
+  setMaxBitrateKbps: (kbps) =>
+    persistField(
+      set,
+      get,
+      "maxBitrateKbps",
+      "max_bitrate_kbps",
+      clampMaxBitrateKbps(kbps),
+    ),
+  setClipboardSync: (enabled) =>
+    persistField(set, get, "clipboardSync", "clipboard_sync", enabled, "clipboardSync"),
+  setClipboardPaused: (paused) =>
+    persistField(
+      set,
+      get,
+      "clipboardPaused",
+      "clipboard_paused",
+      paused,
+      "clipboardSync",
+    ),
+  setNotificationMirroring: (enabled) =>
+    persistField(
+      set,
+      get,
+      "notificationMirroring",
+      "notification_mirroring",
+      enabled,
+      "notifications",
+    ),
+  setDragDropTransfer: (enabled) =>
+    persistField(
+      set,
+      get,
+      "dragDropTransfer",
+      "drag_drop_transfer",
+      enabled,
+      "fileTransfer",
+    ),
   setIosDeveloperModeControl: (enabled) => {
     if (!get().capabilities.iosControl) return;
     set({ iosDeveloperModeControl: enabled });

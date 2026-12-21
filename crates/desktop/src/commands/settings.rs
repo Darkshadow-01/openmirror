@@ -2,34 +2,13 @@
 
 use std::sync::Arc;
 
-use openmirror_core::storage::settings::{
-    validate_setting_value, SETTING_AUDIO_FORWARDING, SETTING_AUDIO_MUTED,
-    SETTING_AUDIO_OUTPUT_DEVICE, SETTING_AUDIO_VOLUME, SETTING_MAX_BITRATE_KBPS,
-};
+use openmirror_core::storage::settings::{apply_setting_value, AppSettingsValues};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
 
 use super::continuity::ContinuityState;
 use super::DatabaseState;
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct AppSettingsPayload {
-    pub theme_preference: String,
-    pub auto_connect_usb: bool,
-    pub default_scale_mode: String,
-    pub auto_connect_lan: bool,
-    pub usb_fallback_to_lan: bool,
-    pub clipboard_sync: bool,
-    pub clipboard_paused: bool,
-    pub notification_mirroring: bool,
-    pub drag_drop_transfer: bool,
-    pub audio_forwarding: bool,
-    pub audio_muted: bool,
-    pub audio_volume: u8,
-    pub audio_output_device: String,
-    pub max_bitrate_kbps: u32,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct CapabilitiesPayload {
@@ -67,67 +46,44 @@ pub fn get_capabilities() -> CapabilitiesPayload {
     CapabilitiesPayload::current()
 }
 
-/// Read validated application settings from SQLite `app_settings`.
+/// Shared command body: read validated settings from SQLite `app_settings`.
 /// Corrupt or missing values fail safe to defaults with a warning log.
-#[tauri::command]
-#[specta::specta]
-pub async fn get_app_settings(
-    db_state: State<'_, Arc<DatabaseState>>,
-) -> Result<AppSettingsPayload, String> {
+pub async fn read_app_settings(db_state: &DatabaseState) -> Result<AppSettingsValues, String> {
     let guard = db_state.db.lock().await;
     let db = guard
         .as_ref()
         .ok_or_else(|| "settings database is not initialized".to_string())?;
-    let values = db.get_app_settings().map_err(|e| e.to_string())?;
-    Ok(AppSettingsPayload {
-        theme_preference: values.theme_preference,
-        auto_connect_usb: values.auto_connect_usb,
-        default_scale_mode: values.default_scale_mode,
-        auto_connect_lan: values.auto_connect_lan,
-        usb_fallback_to_lan: values.usb_fallback_to_lan,
-        clipboard_sync: values.clipboard_sync,
-        clipboard_paused: values.clipboard_paused,
-        notification_mirroring: values.notification_mirroring,
-        drag_drop_transfer: values.drag_drop_transfer,
-        audio_forwarding: values.audio_forwarding,
-        audio_muted: values.audio_muted,
-        audio_volume: values.audio_volume,
-        audio_output_device: values.audio_output_device,
-        max_bitrate_kbps: values.max_bitrate_kbps,
-    })
+    db.get_app_settings().map_err(|e| e.to_string())
 }
 
-/// Keep the live audio runtime in sync with validated SQLite settings.
-fn apply_audio_setting(
+/// Shared command body: validate + persist an allowlisted JSON setting and
+/// apply the resulting values to the live audio runtime.
+pub async fn write_app_setting(
+    db_state: &DatabaseState,
     continuity: &ContinuityState,
     key: &str,
-    normalized_json: &str,
+    value: &str,
 ) -> Result<(), String> {
-    let audio = continuity.audio();
-    match key {
-        SETTING_AUDIO_FORWARDING => {
-            let value: bool = serde_json::from_str(normalized_json).map_err(|e| e.to_string())?;
-            audio.set_forwarding(value);
-        }
-        SETTING_AUDIO_MUTED => {
-            let value: bool = serde_json::from_str(normalized_json).map_err(|e| e.to_string())?;
-            audio.set_muted(value);
-        }
-        SETTING_AUDIO_VOLUME => {
-            let value: u8 = serde_json::from_str(normalized_json).map_err(|e| e.to_string())?;
-            audio.set_volume(value);
-        }
-        SETTING_AUDIO_OUTPUT_DEVICE => {
-            let value: String = serde_json::from_str(normalized_json).map_err(|e| e.to_string())?;
-            audio.set_output_device(&value)?;
-        }
-        SETTING_MAX_BITRATE_KBPS => {
-            let value: u32 = serde_json::from_str(normalized_json).map_err(|e| e.to_string())?;
-            audio.set_max_bitrate_kbps(value);
-        }
-        _ => {}
-    }
+    let guard = db_state.db.lock().await;
+    let db = guard
+        .as_ref()
+        .ok_or_else(|| "settings database is not initialized".to_string())?;
+    let mut values = db.get_app_settings().map_err(|e| e.to_string())?;
+    let normalized = apply_setting_value(&mut values, key, value).map_err(|e| e.to_string())?;
+    db.set_setting(key, &normalized)
+        .map_err(|e| e.to_string())?;
+    drop(guard);
+    continuity.audio().apply_settings(&values);
     Ok(())
+}
+
+/// Read validated application settings from SQLite `app_settings`.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_app_settings(
+    db_state: State<'_, Arc<DatabaseState>>,
+) -> Result<AppSettingsValues, String> {
+    read_app_settings(db_state.inner()).await
 }
 
 /// Persist an allowlisted JSON-encoded setting value in SQLite `app_settings`.
@@ -139,13 +95,7 @@ pub async fn set_app_setting(
     db_state: State<'_, Arc<DatabaseState>>,
     continuity: State<'_, Arc<ContinuityState>>,
 ) -> Result<(), String> {
-    let normalized = validate_setting_value(&key, &value).map_err(|e| e.to_string())?;
-    apply_audio_setting(&continuity, &key, &normalized)?;
-    let guard = db_state.db.lock().await;
-    let db = guard
-        .as_ref()
-        .ok_or_else(|| "settings database is not initialized".to_string())?;
-    db.set_setting(&key, &normalized).map_err(|e| e.to_string())
+    write_app_setting(db_state.inner(), continuity.inner(), &key, &value).await
 }
 
 #[cfg(test)]
@@ -164,9 +114,15 @@ mod tests {
         assert!(!caps.rotate);
     }
 
-    #[test]
-    fn apply_audio_setting_syncs_the_live_runtime_and_rejects_bad_devices() {
+    #[tokio::test]
+    async fn write_app_setting_persists_and_syncs_live_audio_runtime() {
         use std::sync::Mutex;
+
+        use openmirror_core::storage::settings::{
+            SETTING_AUDIO_FORWARDING, SETTING_AUDIO_MUTED, SETTING_AUDIO_OUTPUT_DEVICE,
+            SETTING_AUDIO_VOLUME, SETTING_MAX_BITRATE_KBPS,
+        };
+        use openmirror_core::storage::Database;
 
         use crate::audio::{AudioOutputDevice, AudioSink};
 
@@ -188,8 +144,13 @@ mod tests {
             }
         }
 
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(dir.path().join("settings.db")).unwrap();
+        let db_state = DatabaseState::new();
+        *db_state.db.lock().await = Some(db);
         let sink = Arc::new(MemorySink::default());
         let continuity = ContinuityState::with_audio_sink(sink.clone());
+
         for (key, json) in [
             (SETTING_AUDIO_FORWARDING, "true"),
             (SETTING_AUDIO_MUTED, "true"),
@@ -197,7 +158,9 @@ mod tests {
             (SETTING_MAX_BITRATE_KBPS, "8000"),
             (SETTING_AUDIO_OUTPUT_DEVICE, "\"Speakers\""),
         ] {
-            apply_audio_setting(&continuity, key, json).expect("apply setting");
+            write_app_setting(&db_state, &continuity, key, json)
+                .await
+                .expect("apply setting");
         }
         let settings = continuity.audio().settings();
         assert!(settings.forwarding);
@@ -207,8 +170,21 @@ mod tests {
         assert_eq!(settings.output_device, "Speakers");
         assert_eq!(*sink.device.lock().unwrap(), "Speakers");
 
-        let bad = apply_audio_setting(&continuity, SETTING_AUDIO_OUTPUT_DEVICE, "\"bad\\n\"");
+        let bad = write_app_setting(
+            &db_state,
+            &continuity,
+            SETTING_AUDIO_OUTPUT_DEVICE,
+            "\"bad\\n\"",
+        )
+        .await;
         assert!(bad.is_err());
         assert_eq!(continuity.audio().settings().output_device, "Speakers");
+
+        write_app_setting(&db_state, &continuity, "clipboard_sync", "true")
+            .await
+            .unwrap();
+        let stored = read_app_settings(&db_state).await.unwrap();
+        assert!(stored.clipboard_sync);
+        assert_eq!(stored.audio_volume, 42);
     }
 }

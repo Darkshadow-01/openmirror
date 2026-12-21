@@ -1,0 +1,538 @@
+use std::collections::VecDeque;
+use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+
+use openmirror_core::crypto::keystore::IdentityStore;
+use openmirror_core::discovery::pairing::{
+    expected_peer, KeychainPeerPins, PairingSession, PeerPinStore,
+};
+use openmirror_core::discovery::{discovery_fingerprint, LanEndpoint, Platform};
+use openmirror_core::error::TransportError;
+use openmirror_core::protocol::continuity::{
+    validate_file_name, Heartbeat, QuickReply, ABR_MAX_RTT_US, FRAME_TYPE_AUDIO,
+    FRAME_TYPE_HEARTBEAT, STREAM_ID_AUDIO, STREAM_ID_FILE_TRANSFER, STREAM_ID_HANDSHAKE,
+};
+use openmirror_core::protocol::control::validate_clipboard_text;
+use openmirror_core::transport::quic::{connect, IncomingFrame, QuicConfig, QuicTransport};
+use tauri::{AppHandle, Emitter, State};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{Instant, MissedTickBehavior};
+
+use crate::audio::{AudioRuntime, AudioSession};
+
+use super::transfers::{handle_incoming_file_frame, send_file_frames, OutgoingFile};
+use super::{
+    dispatch_incoming, ContinuityState, DatabaseState, LanEvent, LanPairingPayload,
+    DESKTOP_LAN_CAPABILITIES, EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED,
+    EVENT_TRANSFER_UPDATE, EVENT_TRANSPORT_HANDOFF,
+};
+
+pub(super) const DISPLAY_NAME: &str = "OpenMirror Desktop";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+const COMMAND_QUEUE: usize = 16;
+const EVENT_QUEUE: usize = 64;
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
+const PLAYBACK_TICK: Duration = Duration::from_millis(20);
+const PENDING_HEARTBEATS: usize = 8;
+
+enum LanCommand {
+    ConfirmSas(oneshot::Sender<Result<(), String>>),
+    Clipboard {
+        text: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    NotificationReply {
+        id: u64,
+        text: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    SendFile {
+        ui_id: String,
+        transfer_id: u64,
+        file_name: String,
+        data: Vec<u8>,
+        sha256: [u8; 32],
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    Stop,
+}
+
+pub(super) struct LanHandle {
+    cmd_tx: mpsc::Sender<LanCommand>,
+    task: tokio::task::JoinHandle<()>,
+    pairing: PairingSession,
+    trusted: bool,
+}
+
+impl ContinuityState {
+    /// Confirm the SAS of a pending first pairing: pins the peer key in the
+    /// OS keychain and unlocks the LAN data channels. No-op when no LAN
+    /// session exists (USB-only `verify_fingerprint`).
+    pub async fn confirm_sas(&self) -> Result<(), String> {
+        let mut guard = self.inner.lock().await;
+        let Some(handle) = guard.as_mut() else {
+            return Ok(());
+        };
+        if !handle.trusted {
+            let pairing = handle.pairing.clone();
+            tokio::task::spawn_blocking(move || pairing.confirm(&KeychainPeerPins, true))
+                .await
+                .map_err(|e| format!("pairing task failed: {e}"))?
+                .map_err(|e| e.to_string())?;
+            handle.trusted = true;
+        }
+        let (tx, rx) = oneshot::channel();
+        handle
+            .cmd_tx
+            .send(LanCommand::ConfirmSas(tx))
+            .await
+            .map_err(|_| "LAN session is not running".to_string())?;
+        drop(guard);
+        rx.await.map_err(|_| "LAN session closed".to_string())?
+    }
+
+    /// Install the single active LAN leg: spawns its runtime task and stores
+    /// the command handle. The caller stops any previous leg first.
+    pub(crate) async fn install_lan(
+        self: &Arc<Self>,
+        transport: QuicTransport,
+        pairing: PairingSession,
+        trusted: bool,
+        fingerprint: String,
+        event_tx: mpsc::Sender<LanEvent>,
+    ) {
+        let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_QUEUE);
+        let task = tokio::spawn(run_lan_session(
+            transport,
+            fingerprint,
+            cmd_rx,
+            event_tx,
+            self.clone(),
+        ));
+        *self.inner.lock().await = Some(LanHandle {
+            cmd_tx,
+            task,
+            pairing,
+            trusted,
+        });
+    }
+
+    /// Stop the LAN leg (reject SAS, or replace on a new pairing).
+    pub async fn stop_lan(&self) {
+        let Some(handle) = self.inner.lock().await.take() else {
+            return;
+        };
+        let _ = handle.cmd_tx.send(LanCommand::Stop).await;
+        let _ = tokio::time::timeout(STOP_TIMEOUT, handle.task).await;
+    }
+
+    pub async fn send_clipboard(&self, text: String) -> Result<(), String> {
+        validate_clipboard_text(&text).map_err(|e| e.to_string())?;
+        self.note_outgoing_clipboard(&text);
+        let guard = self.inner.lock().await;
+        let handle = guard
+            .as_ref()
+            .ok_or_else(|| "no active LAN session".to_string())?;
+        let (tx, rx) = oneshot::channel();
+        handle
+            .cmd_tx
+            .send(LanCommand::Clipboard { text, reply: tx })
+            .await
+            .map_err(|_| "LAN session is not running".to_string())?;
+        drop(guard);
+        rx.await.map_err(|_| "LAN session closed".to_string())?
+    }
+
+    pub async fn send_file(
+        &self,
+        ui_id: String,
+        file_name: String,
+        data: Vec<u8>,
+        sha256: [u8; 32],
+    ) -> Result<(), String> {
+        validate_file_name(&file_name).map_err(|e| e.to_string())?;
+        if ui_id.is_empty() || ui_id.len() > 128 || ui_id.chars().any(char::is_control) {
+            return Err("invalid transfer id".into());
+        }
+        let transfer_id = self.next_transfer_id.fetch_add(1, Ordering::Relaxed);
+        let guard = self.inner.lock().await;
+        let handle = guard
+            .as_ref()
+            .ok_or_else(|| "no active LAN session".to_string())?;
+        let (tx, rx) = oneshot::channel();
+        handle
+            .cmd_tx
+            .send(LanCommand::SendFile {
+                ui_id,
+                transfer_id,
+                file_name,
+                data,
+                sha256,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| "LAN session is not running".to_string())?;
+        drop(guard);
+        rx.await.map_err(|_| "LAN session closed".to_string())?
+    }
+
+    pub async fn send_notification_reply(&self, id: u64, text: String) -> Result<(), String> {
+        let quick_reply = QuickReply {
+            notification_id: id,
+            text: text.clone(),
+        };
+        quick_reply.validate().map_err(|e| e.to_string())?;
+        let guard = self.inner.lock().await;
+        let handle = guard
+            .as_ref()
+            .ok_or_else(|| "no active LAN session".to_string())?;
+        let (tx, rx) = oneshot::channel();
+        handle
+            .cmd_tx
+            .send(LanCommand::NotificationReply {
+                id,
+                text,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| "LAN session is not running".to_string())?;
+        drop(guard);
+        rx.await.map_err(|_| "LAN session closed".to_string())?
+    }
+}
+
+async fn forward_events(mut rx: mpsc::Receiver<LanEvent>, app: AppHandle) {
+    while let Some(event) = rx.recv().await {
+        match event {
+            LanEvent::Handoff(payload) => {
+                let _ = app.emit(EVENT_TRANSPORT_HANDOFF, payload);
+            }
+            LanEvent::Clipboard(payload) => {
+                let _ = app.emit(EVENT_CLIPBOARD_REMOTE, payload);
+            }
+            LanEvent::Notification(payload) => {
+                let _ = app.emit(EVENT_NOTIFICATION_RECEIVED, payload);
+            }
+            LanEvent::Transfer(payload) => {
+                let _ = app.emit(EVENT_TRANSFER_UPDATE, payload);
+            }
+        }
+    }
+}
+
+enum Step {
+    Frame(Result<IncomingFrame, TransportError>),
+    Command(Option<LanCommand>),
+    Heartbeat,
+    Playback,
+}
+
+async fn send_audio_feedback(
+    transport: &QuicTransport,
+    audio: &mut AudioSession,
+    runtime: &AudioRuntime,
+    rtt_us: u32,
+) {
+    let feedback = audio.feedback(runtime, rtt_us);
+    if let Err(error) = transport.send_abr_feedback(&feedback).await {
+        tracing::debug!(%error, "[lan] ABR feedback send failed");
+    }
+}
+
+/// Owns the LAN transport for one session: reads frames, answers commands,
+/// plays encrypted Opus audio on a 20 ms cadence, runs heartbeat/ABR feedback,
+/// and emits `transport:handoff` `idle` when the leg drops.
+async fn run_lan_session(
+    mut transport: QuicTransport,
+    fingerprint: String,
+    mut cmd_rx: mpsc::Receiver<LanCommand>,
+    event_tx: mpsc::Sender<LanEvent>,
+    continuity: Arc<ContinuityState>,
+) {
+    let mut audio = AudioSession::new();
+    let mut heartbeat_tick = tokio::time::interval(HEARTBEAT_INTERVAL);
+    heartbeat_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut playback_tick = tokio::time::interval(PLAYBACK_TICK);
+    playback_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut pending_heartbeats: VecDeque<(u64, Instant)> = VecDeque::new();
+    let mut last_rtt_us: u32 = 0;
+
+    loop {
+        let step = tokio::select! {
+            frame = transport.recv() => Step::Frame(frame),
+            command = cmd_rx.recv() => Step::Command(command),
+            _ = heartbeat_tick.tick() => Step::Heartbeat,
+            _ = playback_tick.tick() => Step::Playback,
+        };
+        match step {
+            Step::Frame(Ok(frame)) => {
+                if frame.stream_id == STREAM_ID_HANDSHAKE
+                    && frame.frame_type == FRAME_TYPE_HEARTBEAT
+                {
+                    if let Ok(heartbeat) = Heartbeat::decode(&frame.payload) {
+                        if let Some(reply_to) = heartbeat.reply_to {
+                            if let Some(index) = pending_heartbeats
+                                .iter()
+                                .position(|(seq, _)| *seq == reply_to)
+                            {
+                                if let Some((_, sent_at)) = pending_heartbeats.remove(index) {
+                                    last_rtt_us =
+                                        sent_at.elapsed().as_micros().min(ABR_MAX_RTT_US as u128)
+                                            as u32;
+                                }
+                            }
+                        } else if let Err(error) =
+                            transport.send_heartbeat_reply(heartbeat.seq).await
+                        {
+                            tracing::debug!(%error, "[lan] heartbeat reply failed");
+                        }
+                    }
+                } else if frame.stream_id == STREAM_ID_AUDIO && frame.frame_type == FRAME_TYPE_AUDIO
+                {
+                    audio.accept_frame(&frame.payload, &continuity.audio);
+                    if audio.wants_feedback() {
+                        send_audio_feedback(&transport, &mut audio, &continuity.audio, last_rtt_us)
+                            .await;
+                    }
+                } else if frame.stream_id == STREAM_ID_FILE_TRANSFER {
+                    handle_incoming_file_frame(&mut transport, frame, &continuity, &event_tx).await;
+                    continue;
+                } else if let Some(event) =
+                    dispatch_incoming(frame, &continuity.handoff, &fingerprint, &continuity)
+                {
+                    if event_tx.send(event).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            Step::Frame(Err(error)) => {
+                tracing::info!("[lan] session ended: {error}");
+                break;
+            }
+            Step::Command(Some(LanCommand::ConfirmSas(reply))) => {
+                let result = transport.confirm_sas().await.map_err(|e| e.to_string());
+                let _ = reply.send(result);
+            }
+            Step::Command(Some(LanCommand::Clipboard { text, reply })) => {
+                let result = transport
+                    .send_clipboard(&text)
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = reply.send(result);
+            }
+            Step::Command(Some(LanCommand::NotificationReply { id, text, reply })) => {
+                let result = transport
+                    .send_notification_reply(&QuickReply {
+                        notification_id: id,
+                        text,
+                    })
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = reply.send(result);
+            }
+            Step::Command(Some(LanCommand::SendFile {
+                ui_id,
+                transfer_id,
+                file_name,
+                data,
+                sha256,
+                reply,
+            })) => {
+                let result = send_file_frames(
+                    &transport,
+                    OutgoingFile {
+                        ui_id,
+                        transfer_id,
+                        file_name,
+                        data,
+                        sha256,
+                    },
+                    &continuity,
+                    &event_tx,
+                )
+                .await;
+                let _ = reply.send(result);
+            }
+            Step::Command(Some(LanCommand::Stop)) | Step::Command(None) => break,
+            Step::Heartbeat => match transport.send_heartbeat_seq().await {
+                Ok(seq) => {
+                    pending_heartbeats.push_back((seq, Instant::now()));
+                    while pending_heartbeats.len() > PENDING_HEARTBEATS {
+                        pending_heartbeats.pop_front();
+                    }
+                }
+                Err(error) => tracing::debug!(%error, "[lan] heartbeat send skipped"),
+            },
+            Step::Playback => {
+                if audio.play_tick(&continuity.audio) && audio.wants_feedback() {
+                    send_audio_feedback(&transport, &mut audio, &continuity.audio, last_rtt_us)
+                        .await;
+                }
+            }
+        }
+    }
+
+    let lost = {
+        let mut machine = continuity.handoff.lock().unwrap_or_else(|e| e.into_inner());
+        machine.lan_lost()
+    };
+    if let Some(transition) = lost {
+        let payload = continuity.handoff_payload(&fingerprint, &transition);
+        let _ = event_tx.send(LanEvent::Handoff(payload)).await;
+    }
+}
+
+async fn resolve_addr(host: &str, port: u16) -> Result<SocketAddr, String> {
+    let mut addrs = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    .map_err(|_| "LAN host lookup timed out".to_string())?
+    .map_err(|e| format!("LAN host lookup failed: {e}"))?;
+    addrs
+        .next()
+        .ok_or_else(|| "LAN host resolved to no address".to_string())
+}
+
+/// Pair and connect to a LAN device over encrypted QUIC (PHASE_2 §1/§5).
+/// Returns the 6-word SAS; a first pairing stays locked until
+/// `verify_fingerprint` confirms it.
+#[tauri::command]
+#[specta::specta]
+pub async fn pair_lan_device(
+    host: String,
+    port: u16,
+    label: Option<String>,
+    continuity: State<'_, Arc<ContinuityState>>,
+    db_state: State<'_, Arc<DatabaseState>>,
+    app: AppHandle,
+) -> Result<LanPairingPayload, String> {
+    let probe = LanEndpoint {
+        fingerprint_hex: "0000000000000000".into(),
+        label: "probe".into(),
+        platform: Platform::Android,
+        capabilities: 0,
+        host: host.clone(),
+        port,
+    };
+    probe.validate().map_err(|e| e.to_string())?;
+
+    let saved = {
+        let guard = db_state.db.lock().await;
+        guard
+            .as_ref()
+            .and_then(|db| db.list_lan_endpoints().ok())
+            .and_then(|list| list.into_iter().find(|e| e.host == host && e.port == port))
+    };
+    let expected = match saved.clone() {
+        Some(endpoint) => Some(
+            tokio::task::spawn_blocking(move || expected_peer(&KeychainPeerPins, &endpoint))
+                .await
+                .map_err(|e| format!("pin lookup task failed: {e}"))?
+                .map_err(|e| e.to_string())?,
+        ),
+        None => None,
+    };
+
+    let identity = tokio::task::spawn_blocking(|| {
+        IdentityStore::new()
+            .and_then(|store| store.load_or_generate())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("identity task failed: {e}"))??;
+
+    let addr = resolve_addr(&host, port).await?;
+    let config = QuicConfig {
+        identity: identity.clone(),
+        expected_peer: expected.flatten(),
+        capabilities: DESKTOP_LAN_CAPABILITIES,
+        display_name: DISPLAY_NAME.to_string(),
+    };
+    let mut transport = tokio::time::timeout(CONNECT_TIMEOUT, connect(addr, config))
+        .await
+        .map_err(|_| "LAN connection timed out".to_string())?
+        .map_err(|e| e.to_string())?;
+
+    let peer_key =
+        openmirror_core::crypto::keypair::PublicKey::from_slice(&transport.peer_identity())
+            .map_err(|e| e.to_string())?;
+    let fingerprint = discovery_fingerprint(&peer_key);
+    let pin_store = KeychainPeerPins::new();
+    let pinned = {
+        let fp = fingerprint.clone();
+        tokio::task::spawn_blocking(move || pin_store.pinned_key(&fp))
+            .await
+            .map_err(|e| format!("pin lookup task failed: {e}"))?
+            .map_err(|e| e.to_string())?
+    };
+    let trusted = match pinned {
+        Some(pin) if pin != peer_key => {
+            return Err("peer key does not match the pinned key".into());
+        }
+        Some(_) => true,
+        None => false,
+    };
+
+    let label = label
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .or_else(|| saved.as_ref().map(|e| e.label.clone()))
+        .unwrap_or_else(|| format!("LAN device {fingerprint}"));
+    let endpoint = LanEndpoint {
+        fingerprint_hex: fingerprint.clone(),
+        label: label.clone(),
+        platform: saved
+            .as_ref()
+            .map(|e| e.platform)
+            .unwrap_or(Platform::Android),
+        capabilities: transport.capabilities(),
+        host,
+        port,
+    };
+    let pairing =
+        PairingSession::begin(endpoint, identity.public(), peer_key).map_err(|e| e.to_string())?;
+    let sas = pairing.sas().to_string();
+
+    if trusted {
+        transport.confirm_sas().await.map_err(|e| e.to_string())?;
+    }
+
+    let app_settings = {
+        let guard = db_state.db.lock().await;
+        guard
+            .as_ref()
+            .and_then(|db| db.get_app_settings().ok())
+            .unwrap_or_default()
+    };
+    continuity.audio().apply_settings(&app_settings);
+
+    let continuity_arc = continuity.inner().clone();
+    continuity_arc.stop_lan().await;
+    let (event_tx, event_rx) = mpsc::channel(EVENT_QUEUE);
+    tokio::spawn(forward_events(event_rx, app));
+    continuity_arc
+        .install_lan(
+            transport,
+            pairing,
+            trusted,
+            fingerprint.clone(),
+            event_tx.clone(),
+        )
+        .await;
+
+    if let Some(payload) = continuity.establish_lan(&fingerprint) {
+        let _ = event_tx.send(LanEvent::Handoff(payload)).await;
+    }
+
+    Ok(LanPairingPayload {
+        fingerprint,
+        label,
+        sas,
+        trusted,
+    })
+}

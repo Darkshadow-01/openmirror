@@ -2,6 +2,12 @@
 // Activates only when running outside the Tauri desktop shell (and when no
 // test harness like Playwright's tauri-mock.ts has already installed one).
 
+import {
+  BACKEND_CAPABILITIES_WIRE,
+  DEFAULT_SETTINGS_STATE,
+  settingsPayloadFromState,
+} from "./ipcFixture";
+
 interface EventRecord {
   id: number;
   handler: number;
@@ -19,20 +25,7 @@ function installTauriBrowserShim(): void {
   const listeners: Record<string, EventRecord[]> = {};
 
   const previewSettings: Record<string, string> = {
-    theme_preference: JSON.stringify("system"),
-    auto_connect_usb: JSON.stringify(true),
-    default_scale_mode: JSON.stringify("fit"),
-    auto_connect_lan: JSON.stringify(false),
-    usb_fallback_to_lan: JSON.stringify(false),
-    clipboard_sync: JSON.stringify(false),
-    clipboard_paused: JSON.stringify(true),
-    notification_mirroring: JSON.stringify(false),
-    drag_drop_transfer: JSON.stringify(false),
-    audio_forwarding: JSON.stringify(false),
-    audio_muted: JSON.stringify(false),
-    audio_volume: JSON.stringify(80),
-    audio_output_device: JSON.stringify(""),
-    max_bitrate_kbps: JSON.stringify(16000),
+    ...DEFAULT_SETTINGS_STATE,
   };
 
   win.__TAURI_INTERNALS__ = {
@@ -45,37 +38,9 @@ function installTauriBrowserShim(): void {
         case "get_app_info":
           return Promise.resolve({ version: "0.2.0", platform: "web" });
         case "get_capabilities":
-          // Preview matches the desktop backend for LAN/QUIC, clipboard,
-          // notifications and file transfer (#66/#68), but has no native
-          // audio output or keychain, so `audio` stays false.
-          return Promise.resolve({
-            lan: true,
-            audio: false,
-            clipboard_sync: true,
-            notifications: true,
-            file_transfer: true,
-            ios_control: false,
-            rotate: false,
-          });
+          return Promise.resolve({ ...BACKEND_CAPABILITIES_WIRE });
         case "get_app_settings":
-          return Promise.resolve({
-            theme_preference: JSON.parse(previewSettings.theme_preference),
-            auto_connect_usb: JSON.parse(previewSettings.auto_connect_usb),
-            default_scale_mode: JSON.parse(previewSettings.default_scale_mode),
-            auto_connect_lan: JSON.parse(previewSettings.auto_connect_lan),
-            usb_fallback_to_lan: JSON.parse(previewSettings.usb_fallback_to_lan),
-            clipboard_sync: JSON.parse(previewSettings.clipboard_sync),
-            clipboard_paused: JSON.parse(previewSettings.clipboard_paused),
-            notification_mirroring: JSON.parse(
-              previewSettings.notification_mirroring,
-            ),
-            drag_drop_transfer: JSON.parse(previewSettings.drag_drop_transfer),
-            audio_forwarding: JSON.parse(previewSettings.audio_forwarding),
-            audio_muted: JSON.parse(previewSettings.audio_muted),
-            audio_volume: JSON.parse(previewSettings.audio_volume),
-            audio_output_device: JSON.parse(previewSettings.audio_output_device),
-            max_bitrate_kbps: JSON.parse(previewSettings.max_bitrate_kbps),
-          });
+          return Promise.resolve(settingsPayloadFromState(previewSettings));
         case "list_audio_output_devices":
           return Promise.resolve([]);
         case "set_app_setting": {

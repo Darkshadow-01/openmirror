@@ -11,8 +11,8 @@ use crate::protocol::frame_codec::FrameDecoder;
 
 const ADB_SERVER_PORT: u16 = 5037;
 /// Loopback port for the on-device app ↔ shell-UID injector IPC.
-const INJECTOR_PORT: u16 = 7101;
-const INJECTOR_TOKEN_BYTES: usize = 32;
+pub const INJECTOR_PORT: u16 = 7101;
+pub const INJECTOR_TOKEN_BYTES: usize = 32;
 
 /// Bound on length-prefixed ADB responses. The wire field is 4 hex digits
 /// (max `0xFFFF`), so today's parser can't exceed this — the cap is

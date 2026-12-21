@@ -1,0 +1,321 @@
+// Phase 2d (#66): desktop LAN continuity runtime and Tauri contract
+// (PHASE_2 §2 handoff state machine, §5 commands/events).
+//
+// A single LAN session owns its `QuicTransport` inside one task that selects
+// between incoming encrypted frames and commands from Tauri (single owner, no
+// lock held across `recv`). Pairing goes through the OS keychain pins
+// (`discovery::pairing`); a first pairing returns the 6-word SAS and keeps
+// every data channel locked until `verify_fingerprint` confirms it. Clipboard
+// text and notifications stay in RAM only — nothing here touches SQLite.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex as StdMutex};
+
+use base64::Engine;
+
+use openmirror_core::protocol::continuity::{
+    validate_file_name, HandoffAck, NotificationMessage, CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD,
+    CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, FRAME_TYPE_HANDOFF_ACK,
+    FRAME_TYPE_NOTIFICATION, STREAM_ID_CLIPBOARD, STREAM_ID_HANDSHAKE, STREAM_ID_NOTIFICATIONS,
+};
+use openmirror_core::protocol::control::parse_clipboard_event;
+use openmirror_core::protocol::frame::FrameType;
+use openmirror_core::transport::file_transfer::{verify_file_digest, FileTransferReceiver};
+use openmirror_core::transport::handoff::HandoffMachine;
+use openmirror_core::transport::quic::IncomingFrame;
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::State;
+use tokio::sync::Mutex;
+
+use crate::audio::{AudioRuntime, AudioSink, CpalSink};
+
+use super::DatabaseState;
+
+mod clipboard;
+mod handoff;
+mod lan_session;
+mod transfers;
+
+pub use clipboard::validate_clipboard_sync;
+pub use lan_session::pair_lan_device;
+
+use handoff::fresh_session_id;
+
+pub const EVENT_TRANSPORT_HANDOFF: &str = "transport:handoff";
+pub const EVENT_CLIPBOARD_REMOTE: &str = "clipboard:remote";
+pub const EVENT_NOTIFICATION_RECEIVED: &str = "notification:received";
+pub const EVENT_TRANSFER_UPDATE: &str = "transfer:update";
+
+/// Channels the desktop LAN peer actually implements today (negotiated
+/// intersection). Video/input stay off until their desktop runtime lands.
+pub(crate) const DESKTOP_LAN_CAPABILITIES: u32 =
+    CAPABILITY_CLIPBOARD | CAPABILITY_NOTIFICATIONS | CAPABILITY_FILE_TRANSFER | CAPABILITY_AUDIO;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TransportHandoffPayload {
+    pub serial: String,
+    /// Current (or last) carrier: `"usb"` or `"lan"`.
+    pub transport: String,
+    pub handoff: String,
+    #[serde(rename = "rttMs", skip_serializing_if = "Option::is_none")]
+    pub rtt_ms: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ClipboardRemotePayload {
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct NotificationReceivedPayload {
+    pub id: u64,
+    #[serde(rename = "appName")]
+    pub app_name: String,
+    pub title: String,
+    pub body: String,
+    pub timestamp: u64,
+    #[serde(rename = "supportsQuickReply")]
+    pub supports_quick_reply: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferUpdatePayload {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub transferred: u64,
+    /// `"transferring"`, `"completed"`, `"error"` or `"cancelled"`.
+    pub status: String,
+    pub error: Option<String>,
+    pub path: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct LanPairingPayload {
+    pub fingerprint: String,
+    pub label: String,
+    /// 6-word SAS for first pairing; identical to `QuicTransport::sas`.
+    pub sas: String,
+    /// True when the peer key was already pinned (silent reconnect).
+    pub trusted: bool,
+}
+
+/// Event waiting to be emitted by the forwarding task (keeps the runtime
+/// testable without a Tauri `AppHandle`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LanEvent {
+    Handoff(TransportHandoffPayload),
+    Clipboard(ClipboardRemotePayload),
+    Notification(NotificationReceivedPayload),
+    Transfer(TransferUpdatePayload),
+}
+
+/// Managed continuity state: the active LAN leg plus the handoff machine.
+pub struct ContinuityState {
+    inner: Mutex<Option<lan_session::LanHandle>>,
+    handoff: StdMutex<HandoffMachine>,
+    usb_serial: StdMutex<Option<String>>,
+    last_clipboard_hash: StdMutex<Option<String>>,
+    next_transfer_id: AtomicU64,
+    cancelled_transfers: StdMutex<HashSet<String>>,
+    incoming_files: StdMutex<HashMap<u64, FileTransferReceiver>>,
+    transfer_dir: StdMutex<Option<PathBuf>>,
+    audio: Arc<AudioRuntime>,
+}
+
+impl ContinuityState {
+    pub fn new() -> Self {
+        Self::with_audio_sink(Arc::new(CpalSink::new()))
+    }
+
+    /// Construct with an injected audio sink (hardware-free tests/loopback).
+    pub fn with_audio_sink(sink: Arc<dyn AudioSink>) -> Self {
+        Self {
+            inner: Mutex::new(None),
+            handoff: StdMutex::new(HandoffMachine::new(fresh_session_id())),
+            usb_serial: StdMutex::new(None),
+            last_clipboard_hash: StdMutex::new(None),
+            next_transfer_id: AtomicU64::new(1),
+            cancelled_transfers: StdMutex::new(HashSet::new()),
+            incoming_files: StdMutex::new(HashMap::new()),
+            transfer_dir: StdMutex::new(None),
+            audio: Arc::new(AudioRuntime::new(sink)),
+        }
+    }
+
+    pub fn audio(&self) -> &Arc<AudioRuntime> {
+        &self.audio
+    }
+
+    /// Override the incoming file directory (tests); defaults to
+    /// `~/Downloads/OpenMirror`.
+    #[cfg(any(test, feature = "test-bridge"))]
+    pub fn set_transfer_dir(&self, dir: PathBuf) {
+        *self.transfer_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+    }
+}
+
+impl Default for ContinuityState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Decode one incoming LAN frame into a UI event (or `None` when the frame is
+/// not a client-facing channel or fails validation; fail closed).
+pub fn dispatch_incoming(
+    frame: IncomingFrame,
+    handoff: &StdMutex<HandoffMachine>,
+    serial_fallback: &str,
+    continuity: &ContinuityState,
+) -> Option<LanEvent> {
+    match (frame.stream_id, frame.frame_type) {
+        (STREAM_ID_CLIPBOARD, kind) if kind == FrameType::ControlEvent as u32 => {
+            let text = parse_clipboard_event(&frame.payload).ok()?;
+            if !continuity.accept_incoming_clipboard(&text) {
+                return None;
+            }
+            Some(LanEvent::Clipboard(ClipboardRemotePayload { text }))
+        }
+        (STREAM_ID_NOTIFICATIONS, FRAME_TYPE_NOTIFICATION) => {
+            let notification = NotificationMessage::decode(&frame.payload).ok()?;
+            Some(LanEvent::Notification(NotificationReceivedPayload {
+                id: notification.id,
+                app_name: notification.app_name,
+                title: notification.title,
+                body: notification.body,
+                timestamp: notification.timestamp_ms,
+                supports_quick_reply: notification.supports_quick_reply,
+            }))
+        }
+        (STREAM_ID_HANDSHAKE, FRAME_TYPE_HANDOFF_ACK) => {
+            let ack = HandoffAck::decode(&frame.payload).ok()?;
+            let transition = {
+                let mut machine = handoff.lock().unwrap_or_else(|e| e.into_inner());
+                match machine.apply_ack(&ack) {
+                    Ok(transition) => transition,
+                    Err(error) => {
+                        tracing::warn!(%error, "[lan] rejected handoff ack");
+                        None
+                    }
+                }
+            }?;
+            Some(LanEvent::Handoff(
+                continuity.handoff_payload(serial_fallback, &transition),
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// Shared command body: validate the clipboard digest and ship it over LAN.
+pub async fn sync_clipboard_command(
+    continuity: &ContinuityState,
+    text: String,
+    sha256: String,
+) -> Result<(), String> {
+    validate_clipboard_sync(&text, &sha256)?;
+    continuity.send_clipboard(text).await
+}
+
+/// Shared command body: send a quick reply over the LAN notifications channel.
+pub async fn send_notification_reply_command(
+    continuity: &ContinuityState,
+    id: u64,
+    text: String,
+) -> Result<(), String> {
+    continuity.send_notification_reply(id, text).await
+}
+
+/// Shared command body: validate and stream one drag-dropped file over LAN.
+pub async fn send_file_command(
+    continuity: &ContinuityState,
+    transfer_id: String,
+    file_name: String,
+    data_base64: String,
+    sha256: String,
+) -> Result<(), String> {
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.as_bytes())
+        .map_err(|_| "file data is not valid base64".to_string())?;
+    validate_file_name(&file_name).map_err(|e| e.to_string())?;
+    let digest = verify_file_digest(&data, &sha256)?;
+    continuity
+        .send_file(transfer_id, file_name, data, digest)
+        .await
+}
+
+/// Shared command body: cancel an in-flight outgoing file transfer.
+pub fn cancel_file_transfer_command(
+    continuity: &ContinuityState,
+    transfer_id: String,
+) -> Result<(), String> {
+    if transfer_id.is_empty() || transfer_id.len() > 128 {
+        return Err("invalid transfer id".into());
+    }
+    continuity.cancel_transfer(&transfer_id);
+    Ok(())
+}
+
+/// Send UTF-8 clipboard text to the paired device over the encrypted LAN
+/// clipboard channel. The caller supplies the SHA-256 echo-loop digest.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_clipboard(
+    text: String,
+    sha256: String,
+    continuity: State<'_, Arc<ContinuityState>>,
+) -> Result<(), String> {
+    sync_clipboard_command(continuity.inner(), text, sha256).await
+}
+
+/// Send a quick reply for a mirrored notification over the encrypted LAN
+/// notifications channel.
+#[tauri::command]
+#[specta::specta]
+pub async fn send_notification_reply(
+    id: u64,
+    text: String,
+    continuity: State<'_, Arc<ContinuityState>>,
+) -> Result<(), String> {
+    send_notification_reply_command(continuity.inner(), id, text).await
+}
+
+/// Stream one drag-and-dropped file to the paired device over the encrypted
+/// LAN file channel. The caller supplies the SHA-256 of the bytes; mismatches
+/// are rejected before any frame is sent.
+#[tauri::command]
+#[specta::specta]
+pub async fn send_file(
+    transfer_id: String,
+    file_name: String,
+    data_base64: String,
+    sha256: String,
+    continuity: State<'_, Arc<ContinuityState>>,
+) -> Result<(), String> {
+    send_file_command(
+        continuity.inner(),
+        transfer_id,
+        file_name,
+        data_base64,
+        sha256,
+    )
+    .await
+}
+
+/// Cancel an in-flight outgoing file transfer between chunks.
+#[tauri::command]
+#[specta::specta]
+pub fn cancel_file_transfer(
+    transfer_id: String,
+    continuity: State<'_, Arc<ContinuityState>>,
+) -> Result<(), String> {
+    cancel_file_transfer_command(continuity.inner(), transfer_id)
+}
+
+#[cfg(test)]
+mod tests;
