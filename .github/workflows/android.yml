@@ -8,12 +8,12 @@ name: Android
 # Path-filtered so desktop-only PRs don't spend Actions minutes on it.
 on:
   push:
-    branches: [master, main]
+    branches: [master, main, work/master]
     paths:
       - "android-server/**"
       - ".github/workflows/android.yml"
   pull_request:
-    branches: [master, main]
+    branches: [master, main, work/master]
     paths:
       - "android-server/**"
       - ".github/workflows/android.yml"

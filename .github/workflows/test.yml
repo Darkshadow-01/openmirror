@@ -2,9 +2,9 @@ name: Test (Extended)
 
 on:
   push:
-    branches: [master, main]
+    branches: [master, main, work/master]
   pull_request:
-    branches: [master, main]
+    branches: [master, main, work/master]
   schedule:
     - cron: "0 6 * * 1" # Every Monday 6AM UTC
 

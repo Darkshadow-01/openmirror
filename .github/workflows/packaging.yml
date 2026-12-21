@@ -6,7 +6,7 @@ name: Packaging
 # can be validated on any Linux host.
 on:
   push:
-    branches: [master, main]
+    branches: [master, main, work/master]
     paths:
       - "packaging/**"
       - "scripts/**"
@@ -14,7 +14,7 @@ on:
       - "crates/desktop/tauri.conf.json"
       - "Cargo.toml"
   pull_request:
-    branches: [master, main]
+    branches: [master, main, work/master]
     paths:
       - "packaging/**"
       - "scripts/**"
