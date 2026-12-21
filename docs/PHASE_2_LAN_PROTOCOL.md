@@ -3,7 +3,8 @@
 Status: **Phase 2a protocol layer, Phase 2b core QUIC transport, Phase 2c mDNS
 discovery/pairing/persistence, Phase 2d desktop continuity runtime (#66), Phase 2e
 Android LAN runtime, Phase 2f desktop clipboard/notifications/file-transfer wiring
-(#68), and Phase 3 desktop audio playback + closed-loop ABR (#70) implemented.** The
+(#68), Phase 2g integration/fault-injection/system tests + hardware smoke checklist
+(#69), and Phase 3 desktop audio playback + closed-loop ABR (#70) implemented.** The
 append-only wire types, strict bounded codecs, Kotlin mirror, and cross-language
 golden vectors in §3.1 exist in the tree today.
 `crates/core/src/transport/quic` implements the desktop `quinn` peer (§3.3) against the
@@ -334,6 +335,19 @@ intact), requests explicit `Notification` permission for desktop alerts, calls
 `send_notification_reply` for quick replies, and drives the TransferTray from
 `send_file`/`cancel_file_transfer`/`transfer:update`.
 
+**Phase 2g tests & hardware checklist (#69):** `crates/core/tests/fault_injection.rs`
+adds a loopback QUIC fake-device harness over a lossy UDP relay (packet loss),
+abrupt mid-mirror close/unplug, and hostile/oversized frame rejection.
+`QuicTransport::recv` now also watches `conn.closed()` so peer unplug surfaces
+immediately instead of waiting for the idle timeout. Desktop runtime loopback tests
+cover duplicate clipboard/echo loops, bad file hash cleanup, oversized header/chunk
+rejection, first-pairing channel lock for every data command, and USB unplug → LAN
+fallback → idle. Playwright `tests/flows/real-backend.spec.ts` drives the real
+backend (feature-gated `openmirror-test-bridge`: SQLite settings, loopback QUIC
+device events, clipboard, quick reply, drag-drop file, unplug) and skips when the
+bridge binary is not built. Hardware-only checks are enumerated per OS/device in
+`docs/PHASE_2_HARDWARE_SMOKE.md` and remain **pending hardware**.
+
 **Phase 3 desktop audio runtime (#70):**
 - **Playback (`crates/desktop/src/audio.rs`):** one dedicated worker thread owns cpal
   `Stream`/device objects; decoded stereo 48 kHz f32 PCM feeds a bounded 48,000-frame
@@ -362,8 +376,9 @@ intact), requests explicit `Notification` permission for desktop alerts, calls
 **Still pending:** Android `kwik` video/control stream handlers, Android consumption of
 `FRAME_TYPE_ABR_FEEDBACK`, desktop runtime dispatch for video, hardware cross-language
 verification (including cpal output on Windows/macOS and on-device Android audio), and
-the known file-transfer limits (outgoing sender starts at offset 0; base64 crosses IPC;
-incoming path collision/resume across reconnects is not persisted).
+the known file-transfer limits (outgoing sender starts at offset 0; emits its own
+`FileResume` for the peer but does not yet consume a peer resume offset; base64 crosses
+IPC; incoming path collision/resume across reconnects is not persisted).
 
 ## 4. Continuity Safeguards
 

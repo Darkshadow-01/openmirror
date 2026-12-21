@@ -3,6 +3,9 @@ mod commands;
 mod controls;
 mod render;
 
+#[cfg(feature = "test-bridge")]
+pub mod bridge;
+
 // U3 bench seam (benches/latency.rs): re-export the render-stage items that
 // are already `pub` inside `mod render`, so the bench can measure the real
 // functions without widening anything else.

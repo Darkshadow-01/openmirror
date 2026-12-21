@@ -58,7 +58,7 @@ pub const EVENT_TRANSFER_UPDATE: &str = "transfer:update";
 
 /// Channels the desktop LAN peer actually implements today (negotiated
 /// intersection). Video/input stay off until their desktop runtime lands.
-const DESKTOP_LAN_CAPABILITIES: u32 =
+pub(crate) const DESKTOP_LAN_CAPABILITIES: u32 =
     CAPABILITY_CLIPBOARD | CAPABILITY_NOTIFICATIONS | CAPABILITY_FILE_TRANSFER | CAPABILITY_AUDIO;
 
 const DISPLAY_NAME: &str = "OpenMirror Desktop";
@@ -213,7 +213,7 @@ impl ContinuityState {
 
     /// Override the incoming file directory (tests); defaults to
     /// `~/Downloads/OpenMirror`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-bridge"))]
     pub fn set_transfer_dir(&self, dir: PathBuf) {
         *self.transfer_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
     }
@@ -360,9 +360,18 @@ impl ContinuityState {
         rx.await.map_err(|_| "LAN session closed".to_string())?
     }
 
+    /// Mark the LAN leg as established when no USB session owns the mirror.
+    pub(crate) fn establish_lan(&self, serial_fallback: &str) -> Option<TransportHandoffPayload> {
+        let transition = {
+            let mut machine = self.handoff.lock().unwrap_or_else(|e| e.into_inner());
+            machine.lan_established()
+        }?;
+        Some(self.handoff_payload(serial_fallback, &transition))
+    }
+
     /// Install the single active LAN leg: spawns its runtime task and stores
     /// the command handle. The caller stops any previous leg first.
-    async fn install_lan(
+    pub(crate) async fn install_lan(
         self: &Arc<Self>,
         transport: QuicTransport,
         pairing: PairingSession,
@@ -1148,11 +1157,7 @@ pub async fn pair_lan_device(
         )
         .await;
 
-    if let Some(transition) = {
-        let mut machine = continuity.handoff.lock().unwrap_or_else(|e| e.into_inner());
-        machine.lan_established()
-    } {
-        let payload = continuity.handoff_payload(&fingerprint, &transition);
+    if let Some(payload) = continuity.establish_lan(&fingerprint) {
         let _ = event_tx.send(LanEvent::Handoff(payload)).await;
     }
 
@@ -1237,8 +1242,9 @@ mod tests {
         PROTOCOL_VERSION,
     };
     use openmirror_core::protocol::control::ControlEvent;
-    use openmirror_core::transport::file_transfer::file_sha256;
+    use openmirror_core::transport::file_transfer::{file_sha256, FileTransferSender};
     use openmirror_core::transport::quic::QuicServer;
+    use openmirror_core::transport::Transport;
 
     fn handoff_machine_promoting() -> StdMutex<HandoffMachine> {
         let mut machine = HandoffMachine::new(42);
@@ -1689,7 +1695,7 @@ mod tests {
         let mut device = accept.await.unwrap().unwrap();
         assert!(client.is_first_pairing());
 
-        // Unconfirmed: data channels are locked.
+        // Unconfirmed: every data channel is locked (clipboard, quick reply, file).
         let before = client.send_clipboard("blocked").await;
         assert!(before.is_err());
 
@@ -1700,6 +1706,20 @@ mod tests {
             .install_lan(client, pairing, true, "fp".into(), event_tx)
             .await;
         assert!(continuity.send_clipboard("blocked".into()).await.is_err());
+        assert!(continuity
+            .send_notification_reply(1, "blocked".into())
+            .await
+            .is_err());
+        let digest = file_sha256(b"blocked");
+        assert!(continuity
+            .send_file(
+                "ui-blocked".into(),
+                "a.txt".into(),
+                b"blocked".to_vec(),
+                digest
+            )
+            .await
+            .is_err());
         continuity.confirm_sas().await.expect("confirm_sas unlocks");
         continuity
             .send_clipboard("unlocked".into())
@@ -2036,5 +2056,251 @@ mod tests {
         assert_eq!(std::fs::read(path).unwrap(), data);
         assert!(!dir.path().join("incoming.txt.part").exists());
         continuity.stop_lan().await;
+    }
+
+    #[tokio::test]
+    async fn loopback_runtime_drops_duplicate_clipboard_and_echo_loops() {
+        let (client, mut device) = loopback().await;
+        let pairing = pair_session(&client);
+        let continuity = Arc::new(ContinuityState::new());
+        let (event_tx, mut event_rx) = mpsc::channel(16);
+        continuity
+            .install_lan(client, pairing, true, "fp".into(), event_tx)
+            .await;
+
+        device.transport.send_clipboard("dup").await.unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
+            .await
+            .expect("event timeout")
+            .expect("event");
+        assert_eq!(
+            event,
+            LanEvent::Clipboard(ClipboardRemotePayload { text: "dup".into() })
+        );
+        // Duplicate remote clipboard payload: dropped before emitting again.
+        device.transport.send_clipboard("dup").await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), event_rx.recv())
+                .await
+                .is_err(),
+            "duplicate clipboard must not be emitted twice"
+        );
+
+        device.transport.send_clipboard("fresh").await.unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
+            .await
+            .expect("event timeout")
+            .expect("event");
+        assert_eq!(
+            event,
+            LanEvent::Clipboard(ClipboardRemotePayload {
+                text: "fresh".into()
+            })
+        );
+
+        // Desktop outgoing clipboard echoed back by the device: dropped.
+        continuity
+            .send_clipboard("out".into())
+            .await
+            .expect("send clipboard");
+        let frame = next_data_frame(&mut device.transport).await;
+        assert_eq!(parse_clipboard_event(&frame.payload).unwrap(), "out");
+
+        device.transport.send_clipboard("out").await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), event_rx.recv())
+                .await
+                .is_err(),
+            "echo of our own clipboard must not be emitted"
+        );
+        continuity.stop_lan().await;
+    }
+
+    #[tokio::test]
+    async fn loopback_runtime_rejects_tampered_incoming_file_and_removes_partial() {
+        let (client, mut device) = loopback().await;
+        let pairing = pair_session(&client);
+        let dir = tempfile::tempdir().unwrap();
+        let continuity = Arc::new(ContinuityState::new());
+        continuity.set_transfer_dir(dir.path().to_path_buf());
+        let (event_tx, mut event_rx) = mpsc::channel(64);
+        continuity
+            .install_lan(client, pairing, true, "fp".into(), event_tx)
+            .await;
+
+        let original = b"original payload".to_vec();
+        let mut tampered = original.clone();
+        tampered[0] ^= 0xff;
+        let sender = FileTransferSender::new(
+            11,
+            "bad.txt",
+            original.clone(),
+            None,
+            Some(file_sha256(&original)),
+        )
+        .unwrap();
+
+        device
+            .transport
+            .send_file_header(&sender.header(0).unwrap())
+            .await
+            .unwrap();
+        let resume = next_data_frame(&mut device.transport).await;
+        assert_eq!(resume.frame_type, FRAME_TYPE_FILE_RESUME);
+        device
+            .transport
+            .send_file_chunk(&FileChunk {
+                transfer_id: 11,
+                offset: 0,
+                data: tampered,
+            })
+            .await
+            .unwrap();
+        // Sender's original prefix hash no longer matches the tampered bytes.
+        device
+            .transport
+            .send_file_hash(&sender.hash_at(original.len() as u64).unwrap())
+            .await
+            .unwrap();
+
+        let error = loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
+                .await
+                .expect("event timeout")
+                .expect("event");
+            if let LanEvent::Transfer(payload) = event {
+                if payload.status == "error" {
+                    break payload;
+                }
+            }
+        };
+        assert_eq!(error.id, "recv-11");
+        assert!(error
+            .error
+            .unwrap_or_default()
+            .contains("file hash verification failed"));
+        assert!(!dir.path().join("bad.txt").exists());
+        assert!(!dir.path().join("bad.txt.part").exists());
+        continuity.stop_lan().await;
+    }
+
+    #[tokio::test]
+    async fn loopback_runtime_rejects_oversized_incoming_file_payloads() {
+        let (client, mut device) = loopback().await;
+        let pairing = pair_session(&client);
+        let dir = tempfile::tempdir().unwrap();
+        let continuity = Arc::new(ContinuityState::new());
+        continuity.set_transfer_dir(dir.path().to_path_buf());
+        let (event_tx, mut event_rx) = mpsc::channel(64);
+        continuity
+            .install_lan(client, pairing, true, "fp".into(), event_tx)
+            .await;
+
+        let oversized = FileTransferHeader {
+            transfer_id: 21,
+            file_name: "huge.bin".into(),
+            total_size: openmirror_core::transport::file_transfer::FILE_TRANSFER_MAX_BYTES + 1,
+            chunk_size: openmirror_core::protocol::continuity::FILE_CHUNK_DEFAULT_BYTES as u32,
+            resume_offset: 0,
+            sha256: [0; 32],
+        };
+        device.transport.send_file_header(&oversized).await.unwrap();
+        let error = loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
+                .await
+                .expect("event timeout")
+                .expect("event");
+            if let LanEvent::Transfer(payload) = event {
+                if payload.status == "error" {
+                    break payload;
+                }
+            }
+        };
+        assert_eq!(error.id, "recv-21");
+        assert!(error
+            .error
+            .unwrap_or_default()
+            .contains("maximum transfer size"));
+        assert!(!dir.path().join("huge.bin.part").exists());
+
+        // Chunk larger than the header's negotiated chunk_size is rejected.
+        let header = FileTransferHeader {
+            transfer_id: 22,
+            file_name: "over-chunk.bin".into(),
+            total_size: 4,
+            chunk_size: 4,
+            resume_offset: 0,
+            sha256: file_sha256(b"abcd"),
+        };
+        device.transport.send_file_header(&header).await.unwrap();
+        let _resume = next_data_frame(&mut device.transport).await;
+        device
+            .transport
+            .send_file_chunk(&FileChunk {
+                transfer_id: 22,
+                offset: 0,
+                data: vec![0; 10],
+            })
+            .await
+            .unwrap();
+        let error = loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
+                .await
+                .expect("event timeout")
+                .expect("event");
+            if let LanEvent::Transfer(payload) = event {
+                if payload.status == "error" {
+                    break payload;
+                }
+            }
+        };
+        assert_eq!(error.id, "recv-22");
+        assert!(error
+            .error
+            .unwrap_or_default()
+            .contains("exceeds negotiated chunk_size"));
+        assert!(!dir.path().join("over-chunk.bin.part").exists());
+        continuity.stop_lan().await;
+    }
+
+    #[tokio::test]
+    async fn loopback_unplug_during_mirror_falls_back_to_lan_then_reports_idle() {
+        let (client, mut device) = loopback().await;
+        let pairing = pair_session(&client);
+        let continuity = Arc::new(ContinuityState::new());
+        let (event_tx, mut event_rx) = mpsc::channel(16);
+        continuity
+            .install_lan(client, pairing, true, "fp".into(), event_tx)
+            .await;
+
+        let up = continuity.usb_connected("MOCKUSB1");
+        assert_eq!(up.len(), 1);
+        assert_eq!(up[0].handoff, "usb_active");
+
+        // Unplug USB while mirroring: the live LAN leg takes over unchanged.
+        let down = continuity.usb_lost("MOCKUSB1", true);
+        assert_eq!(down.len(), 1);
+        assert_eq!(down[0].transport, "lan");
+        assert_eq!(down[0].handoff, "lan_fallback");
+        continuity
+            .send_clipboard("still here".into())
+            .await
+            .expect("LAN fallback stays live");
+        let frame = next_data_frame(&mut device.transport).await;
+        assert_eq!(parse_clipboard_event(&frame.payload).unwrap(), "still here");
+
+        // Then the LAN leg drops too: runtime emits handoff idle.
+        device.transport.disconnect();
+        let event = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
+            .await
+            .expect("event timeout")
+            .expect("event");
+        match event {
+            LanEvent::Handoff(payload) => {
+                assert_eq!(payload.handoff, "idle");
+                assert_eq!(payload.transport, "lan");
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
     }
 }
