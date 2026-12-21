@@ -385,19 +385,21 @@ impl AudioRuntime {
 
     pub fn apply_settings(&self, values: &AppSettingsValues) -> Result<(), String> {
         let next = AudioRuntimeSettings::from(values);
-        let (device_changed, device) = {
-            let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-            let changed = settings.output_device != next.output_device;
-            let device = next.output_device.clone();
-            *settings = next;
-            (changed, device)
+        let device_changed = {
+            let settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+            settings.output_device != next.output_device
         };
         if device_changed {
-            if let Err(error) = self.sink.set_device(&device) {
-                tracing::warn!(device = %device, error = %error, "[audio] device selection failed; keeping previous output");
+            if let Err(error) = self.sink.set_device(&next.output_device) {
+                tracing::warn!(
+                    device = %next.output_device,
+                    error = %error,
+                    "[audio] device selection failed; keeping previous output"
+                );
                 return Err(error);
             }
         }
+        *self.settings.lock().unwrap_or_else(|e| e.into_inner()) = next;
         Ok(())
     }
 
@@ -677,8 +679,12 @@ mod tests {
         assert!(runtime
             .apply_settings(&AppSettingsValues::default())
             .is_err());
-        // Runtime keeps desired settings; sink failure is logged not fatal.
-        assert_eq!(runtime.settings().output_device, "");
+        // Failed device selection keeps the previous runtime settings.
+        assert_eq!(runtime.settings().output_device, "HDMI 0");
+        // Retrying the same rejected device still fails instead of becoming a no-op.
+        assert!(runtime
+            .apply_settings(&AppSettingsValues::default())
+            .is_err());
     }
 
     #[test]
