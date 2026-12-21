@@ -153,6 +153,30 @@ async sendNotificationReply(id: number, text: string) : Promise<Result<null, str
 }
 },
 /**
+ * Stream one drag-and-dropped file to the paired device over the encrypted
+ * LAN file channel. The caller supplies the SHA-256 of the bytes; mismatches
+ * are rejected before any frame is sent.
+ */
+async sendFile(transferId: string, fileName: string, dataBase64: string, sha256: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("send_file", { transferId, fileName, dataBase64, sha256 }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Cancel an in-flight outgoing file transfer between chunks.
+ */
+async cancelFileTransfer(transferId: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cancel_file_transfer", { transferId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Encrypted video session with E2E encryption and control support.
  * Reads H.264 frames from the ADB-forwarded port via the encrypted transport.
  * Probes the connection first — the ADB TCP forward can succeed even when the
@@ -264,16 +288,16 @@ async takeScreenshot(serial: string) : Promise<Result<number[], string>> {
 /** user-defined types **/
 
 export type AppInfo = { version: string; platform: string }
-export type AppSettingsPayload = { theme_preference: string; auto_connect_usb: boolean; default_scale_mode: string }
+export type AppSettingsPayload = { theme_preference: string; auto_connect_usb: boolean; default_scale_mode: string; auto_connect_lan: boolean; usb_fallback_to_lan: boolean; clipboard_sync: boolean; clipboard_paused: boolean; notification_mirroring: boolean; drag_drop_transfer: boolean }
 export type CapabilitiesPayload = { lan: boolean; audio: boolean; clipboard_sync: boolean; notifications: boolean; file_transfer: boolean; ios_control: boolean; rotate: boolean }
 export type ClipboardRemotePayload = { text: string }
 export type DeviceInfo = { serial: string; state: string }
 export type LanEndpointPayload = { fingerprint: string; label: string; platform: string; capabilities: number; host: string; port: number }
-export type LanPairingPayload = { fingerprint: string; label: string; 
+export type LanPairingPayload = { fingerprint: string; label: string;
 /**
  * 6-word SAS for first pairing; identical to `QuicTransport::sas`.
  */
-sas: string; 
+sas: string;
 /**
  * True when the peer key was already pinned (silent reconnect).
  */
@@ -285,7 +309,12 @@ export type NotificationReceivedPayload = { id: number; appName: string; title: 
  * (not the DPR-scaled backing store); `frame_w`/`frame_h` are the device frame.
  */
 export type TouchInput = { action: string; x: number; y: number; pointer_id: number; width: number; height: number; frame_w: number; frame_h: number }
-export type TransportHandoffPayload = { serial: string; 
+export type TransferUpdatePayload = { id: string; name: string; size: number; transferred: number;
+/**
+ * `"transferring"`, `"completed"`, `"error"` or `"cancelled"`.
+ */
+status: string; error: string | null; path: string | null }
+export type TransportHandoffPayload = { serial: string;
 /**
  * Current (or last) carrier: `"usb"` or `"lan"`.
  */

@@ -80,6 +80,12 @@ mod tests {
         assert_eq!(defaults.theme_preference, "system");
         assert!(defaults.auto_connect_usb);
         assert_eq!(defaults.default_scale_mode, "fit");
+        assert!(!defaults.auto_connect_lan);
+        assert!(!defaults.usb_fallback_to_lan);
+        assert!(!defaults.clipboard_sync);
+        assert!(defaults.clipboard_paused);
+        assert!(!defaults.notification_mirroring);
+        assert!(!defaults.drag_drop_transfer);
 
         db.set_setting(settings::SETTING_THEME, "\"dark\"").unwrap();
         db.set_setting(settings::SETTING_AUTO_CONNECT_USB, "false")
@@ -98,6 +104,24 @@ mod tests {
             .unwrap();
         let recovered = db.get_app_settings().unwrap();
         assert_eq!(recovered, defaults);
+
+        db.set_setting(settings::SETTING_CLIPBOARD_SYNC, "true")
+            .unwrap();
+        db.set_setting(settings::SETTING_CLIPBOARD_PAUSED, "false")
+            .unwrap();
+        db.set_setting(settings::SETTING_DRAG_DROP_TRANSFER, "true")
+            .unwrap();
+        let continuity = db.get_app_settings().unwrap();
+        assert!(continuity.clipboard_sync);
+        assert!(!continuity.clipboard_paused);
+        assert!(continuity.drag_drop_transfer);
+        // Corrupt continuity keys fail safe per key without touching siblings.
+        db.set_setting(settings::SETTING_CLIPBOARD_SYNC, "\"yes\"")
+            .unwrap();
+        let partially_corrupt = db.get_app_settings().unwrap();
+        assert!(!partially_corrupt.clipboard_sync);
+        assert!(!partially_corrupt.clipboard_paused);
+        assert!(partially_corrupt.drag_drop_transfer);
     }
 
     #[test]
@@ -135,6 +159,12 @@ mod tests {
                 settings::SETTING_THEME,
                 settings::SETTING_AUTO_CONNECT_USB,
                 settings::SETTING_DEFAULT_SCALE_MODE,
+                settings::SETTING_AUTO_CONNECT_LAN,
+                settings::SETTING_USB_FALLBACK_TO_LAN,
+                settings::SETTING_CLIPBOARD_SYNC,
+                settings::SETTING_CLIPBOARD_PAUSED,
+                settings::SETTING_NOTIFICATION_MIRRORING,
+                settings::SETTING_DRAG_DROP_TRANSFER,
             ]
         );
         for value in ["\"system\"", "\"light\"", "\"dark\""] {
@@ -150,12 +180,18 @@ mod tests {
                 value
             );
         }
-        for value in ["true", "false"] {
-            assert_eq!(
-                settings::validate_setting_value(settings::SETTING_AUTO_CONNECT_USB, value)
-                    .unwrap(),
-                value
-            );
+        for key in [
+            settings::SETTING_AUTO_CONNECT_USB,
+            settings::SETTING_AUTO_CONNECT_LAN,
+            settings::SETTING_USB_FALLBACK_TO_LAN,
+            settings::SETTING_CLIPBOARD_SYNC,
+            settings::SETTING_CLIPBOARD_PAUSED,
+            settings::SETTING_NOTIFICATION_MIRRORING,
+            settings::SETTING_DRAG_DROP_TRANSFER,
+        ] {
+            for value in ["true", "false"] {
+                assert_eq!(settings::validate_setting_value(key, value).unwrap(), value);
+            }
         }
 
         let invalid = [

@@ -73,8 +73,19 @@ interface SettingsStore extends AppSettings {
   setIosDeveloperModeControl: (enabled: boolean) => void;
 }
 
+type PersistedSettingKey =
+  | "theme_preference"
+  | "auto_connect_usb"
+  | "default_scale_mode"
+  | "auto_connect_lan"
+  | "usb_fallback_to_lan"
+  | "clipboard_sync"
+  | "clipboard_paused"
+  | "notification_mirroring"
+  | "drag_drop_transfer";
+
 function persistSqlSetting(
-  key: "theme_preference" | "auto_connect_usb" | "default_scale_mode",
+  key: PersistedSettingKey,
   value: string | boolean,
   rollback: () => void,
 ): void {
@@ -142,6 +153,20 @@ export const useSettingsStore = create<SettingsStore>()((set, get) => ({
         defaultScaleMode: isScaleMode(s.default_scale_mode)
           ? s.default_scale_mode
           : "fit",
+        autoConnectLan:
+          typeof s.auto_connect_lan === "boolean" ? s.auto_connect_lan : false,
+        usbFallbackToLan:
+          typeof s.usb_fallback_to_lan === "boolean" ? s.usb_fallback_to_lan : false,
+        clipboardSync:
+          typeof s.clipboard_sync === "boolean" ? s.clipboard_sync : false,
+        clipboardPaused:
+          typeof s.clipboard_paused === "boolean" ? s.clipboard_paused : true,
+        notificationMirroring:
+          typeof s.notification_mirroring === "boolean"
+            ? s.notification_mirroring
+            : false,
+        dragDropTransfer:
+          typeof s.drag_drop_transfer === "boolean" ? s.drag_drop_transfer : false,
         requireSasVerification: true,
         capabilities: nextCapabilities,
         hydrated: true,
@@ -172,11 +197,19 @@ export const useSettingsStore = create<SettingsStore>()((set, get) => ({
   },
   setAutoConnectLan: (enabled) => {
     if (!get().capabilities.lan) return;
+    const prev = get().autoConnectLan;
     set({ autoConnectLan: enabled });
+    persistSqlSetting("auto_connect_lan", enabled, () =>
+      set({ autoConnectLan: prev }),
+    );
   },
   setUsbFallbackToLan: (enabled) => {
     if (!get().capabilities.lan) return;
+    const prev = get().usbFallbackToLan;
     set({ usbFallbackToLan: enabled });
+    persistSqlSetting("usb_fallback_to_lan", enabled, () =>
+      set({ usbFallbackToLan: prev }),
+    );
   },
   // Locked always-on to match unconditional backend SAS gate.
   setRequireSas: () => set({ requireSasVerification: true }),
@@ -199,19 +232,35 @@ export const useSettingsStore = create<SettingsStore>()((set, get) => ({
   },
   setClipboardSync: (enabled) => {
     if (!get().capabilities.clipboardSync) return;
+    const prev = get().clipboardSync;
     set({ clipboardSync: enabled });
+    persistSqlSetting("clipboard_sync", enabled, () =>
+      set({ clipboardSync: prev }),
+    );
   },
   setClipboardPaused: (paused) => {
     if (!get().capabilities.clipboardSync) return;
+    const prev = get().clipboardPaused;
     set({ clipboardPaused: paused });
+    persistSqlSetting("clipboard_paused", paused, () =>
+      set({ clipboardPaused: prev }),
+    );
   },
   setNotificationMirroring: (enabled) => {
     if (!get().capabilities.notifications) return;
+    const prev = get().notificationMirroring;
     set({ notificationMirroring: enabled });
+    persistSqlSetting("notification_mirroring", enabled, () =>
+      set({ notificationMirroring: prev }),
+    );
   },
   setDragDropTransfer: (enabled) => {
     if (!get().capabilities.fileTransfer) return;
+    const prev = get().dragDropTransfer;
     set({ dragDropTransfer: enabled });
+    persistSqlSetting("drag_drop_transfer", enabled, () =>
+      set({ dragDropTransfer: prev }),
+    );
   },
   setIosDeveloperModeControl: (enabled) => {
     if (!get().capabilities.iosControl) return;
