@@ -64,20 +64,15 @@ pub async fn write_app_setting(
     key: &str,
     value: &str,
 ) -> Result<(), String> {
-    let (values, normalized) = {
-        let guard = db_state.db.lock().await;
-        let db = guard
-            .as_ref()
-            .ok_or_else(|| "settings database is not initialized".to_string())?;
-        let mut values = db.get_app_settings().map_err(|e| e.to_string())?;
-        let normalized = apply_setting_value(&mut values, key, value).map_err(|e| e.to_string())?;
-        (values, normalized)
-    };
-    continuity.audio().apply_settings(&values)?;
+    // Hold the settings lock across apply+persist so concurrent writes cannot
+    // leave the live audio runtime on a stale snapshot.
     let guard = db_state.db.lock().await;
     let db = guard
         .as_ref()
         .ok_or_else(|| "settings database is not initialized".to_string())?;
+    let mut values = db.get_app_settings().map_err(|e| e.to_string())?;
+    let normalized = apply_setting_value(&mut values, key, value).map_err(|e| e.to_string())?;
+    continuity.audio().apply_settings(&values)?;
     db.set_setting(key, &normalized).map_err(|e| e.to_string())
 }
 

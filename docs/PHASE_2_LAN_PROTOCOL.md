@@ -11,7 +11,7 @@ golden vectors in §3.1 exist in the tree today.
 same wire contract as the Android Phase 2e QUIC/mDNS server (§3.2),
 `crates/core/src/discovery` implements the mDNS contract, TOFU/SAS pairing, and saved
 LAN endpoints (§1.1) with desktop Tauri commands, and `crates/core/src/transport/handoff`
-plus `crates/desktop/src/commands/continuity.rs` wire the USB ↔ LAN handoff state
+plus `crates/desktop/src/commands/continuity/` wire the USB ↔ LAN handoff state
 machine and desktop LAN session runtime (`pair_lan_device`, `sync_clipboard`,
 `send_notification_reply`, `send_file`, `cancel_file_transfer`; `transport:handoff`,
 `clipboard:remote`, `notification:received`, `transfer:update`). Phase 3 (#70) adds the
@@ -310,7 +310,7 @@ USB. It follows the §3.2 contract; Phase 2a wire types and codecs are unchanged
   Known limit: a future dual-key/Noise-style handshake would add forward-secret
   app-layer keys; today that requires a protocol revision on both peers.
 
-**Desktop runtime (#66/#68/#70):** `crates/desktop/src/commands/continuity.rs` composes
+**Desktop runtime (#66/#68/#70):** `crates/desktop/src/commands/continuity/` composes
 the QUIC client, discovery fingerprints, keychain pins, and the handoff state machine.
 Incoming frames are dispatched to `clipboard:remote` / `notification:received` /
 `transfer:update` (validated codecs, echo guard on clipboard), stream-0 `HandoffAck`
