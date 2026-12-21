@@ -10,11 +10,13 @@ use openmirror_core::storage::Database;
 
 pub mod device;
 pub mod input;
+pub mod lan;
 pub mod session;
 pub mod settings;
 
 pub use device::*;
 pub use input::*;
+pub use lan::*;
 pub use session::*;
 pub use settings::*;
 

@@ -1,3 +1,4 @@
+pub mod lan_endpoints;
 pub mod settings;
 
 use crate::error::StorageError;
