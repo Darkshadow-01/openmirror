@@ -68,7 +68,7 @@ mod tests {
         let settings: i64 = conn
             .query_row("SELECT count(*) FROM app_settings", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(settings, 3);
+        assert_eq!(settings, 8);
     }
 
     #[test]
@@ -135,6 +135,11 @@ mod tests {
                 settings::SETTING_THEME,
                 settings::SETTING_AUTO_CONNECT_USB,
                 settings::SETTING_DEFAULT_SCALE_MODE,
+                settings::SETTING_AUDIO_FORWARDING,
+                settings::SETTING_AUDIO_MUTED,
+                settings::SETTING_AUDIO_VOLUME,
+                settings::SETTING_AUDIO_OUTPUT_DEVICE,
+                settings::SETTING_MAX_BITRATE_KBPS,
             ]
         );
         for value in ["\"system\"", "\"light\"", "\"dark\""] {

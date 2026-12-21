@@ -6,11 +6,25 @@ use serde::{Deserialize, Serialize};
 pub const SETTING_THEME: &str = "theme_preference";
 pub const SETTING_AUTO_CONNECT_USB: &str = "auto_connect_usb";
 pub const SETTING_DEFAULT_SCALE_MODE: &str = "default_scale_mode";
+// Phase 3 (#70): audio playback settings.
+pub const SETTING_AUDIO_FORWARDING: &str = "audio_forwarding";
+pub const SETTING_AUDIO_MUTED: &str = "audio_muted";
+pub const SETTING_AUDIO_VOLUME: &str = "audio_volume";
+pub const SETTING_AUDIO_OUTPUT_DEVICE: &str = "audio_output_device";
+pub const SETTING_MAX_BITRATE_KBPS: &str = "max_bitrate_kbps";
+
+pub const AUDIO_VOLUME_MAX: u8 = 100;
+pub const AUDIO_OUTPUT_DEVICE_MAX_BYTES: usize = 256;
 
 pub const ALLOWED_SETTING_KEYS: &[&str] = &[
     SETTING_THEME,
     SETTING_AUTO_CONNECT_USB,
     SETTING_DEFAULT_SCALE_MODE,
+    SETTING_AUDIO_FORWARDING,
+    SETTING_AUDIO_MUTED,
+    SETTING_AUDIO_VOLUME,
+    SETTING_AUDIO_OUTPUT_DEVICE,
+    SETTING_MAX_BITRATE_KBPS,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,6 +32,11 @@ pub struct AppSettingsValues {
     pub theme_preference: String,
     pub auto_connect_usb: bool,
     pub default_scale_mode: String,
+    pub audio_forwarding: bool,
+    pub audio_muted: bool,
+    pub audio_volume: u8,
+    pub audio_output_device: String,
+    pub max_bitrate_kbps: u32,
 }
 
 impl Default for AppSettingsValues {
@@ -26,8 +45,18 @@ impl Default for AppSettingsValues {
             theme_preference: "system".to_string(),
             auto_connect_usb: true,
             default_scale_mode: "fit".to_string(),
+            audio_forwarding: false,
+            audio_muted: false,
+            audio_volume: 80,
+            audio_output_device: String::new(),
+            max_bitrate_kbps: 16_000,
         }
     }
+}
+
+/// Validate an `audio_output_device` value (empty means system default).
+pub fn valid_audio_output_device(name: &str) -> bool {
+    name.len() <= AUDIO_OUTPUT_DEVICE_MAX_BYTES && !name.chars().any(char::is_control)
 }
 
 pub fn validate_setting_value(key: &str, value_json: &str) -> Result<String, StorageError> {
@@ -61,6 +90,48 @@ pub fn validate_setting_value(key: &str, value_json: &str) -> Result<String, Sto
                     "unsupported {key}: {parsed}"
                 )))
             }
+        }
+        SETTING_AUDIO_FORWARDING | SETTING_AUDIO_MUTED => {
+            let parsed: bool = serde_json::from_str(value_json)
+                .map_err(|_| StorageError::InvalidData(format!("invalid JSON for {key}")))?;
+            serde_json::to_string(&parsed)
+                .map_err(|_| StorageError::InvalidData(format!("encode failed for {key}")))
+        }
+        SETTING_AUDIO_VOLUME => {
+            let parsed: u8 = serde_json::from_str(value_json)
+                .map_err(|_| StorageError::InvalidData(format!("invalid JSON for {key}")))?;
+            if parsed > AUDIO_VOLUME_MAX {
+                return Err(StorageError::InvalidData(format!(
+                    "unsupported {key}: {parsed}"
+                )));
+            }
+            serde_json::to_string(&parsed)
+                .map_err(|_| StorageError::InvalidData(format!("encode failed for {key}")))
+        }
+        SETTING_AUDIO_OUTPUT_DEVICE => {
+            let parsed: String = serde_json::from_str(value_json)
+                .map_err(|_| StorageError::InvalidData(format!("invalid JSON for {key}")))?;
+            if !valid_audio_output_device(&parsed) {
+                return Err(StorageError::InvalidData(format!(
+                    "unsupported {key}: {parsed}"
+                )));
+            }
+            serde_json::to_string(&parsed)
+                .map_err(|_| StorageError::InvalidData(format!("encode failed for {key}")))
+        }
+        SETTING_MAX_BITRATE_KBPS => {
+            let parsed: u32 = serde_json::from_str(value_json)
+                .map_err(|_| StorageError::InvalidData(format!("invalid JSON for {key}")))?;
+            if !(crate::protocol::continuity::ABR_MIN_BITRATE_KBPS
+                ..=crate::protocol::continuity::ABR_MAX_BITRATE_KBPS)
+                .contains(&parsed)
+            {
+                return Err(StorageError::InvalidData(format!(
+                    "unsupported {key}: {parsed}"
+                )));
+            }
+            serde_json::to_string(&parsed)
+                .map_err(|_| StorageError::InvalidData(format!("encode failed for {key}")))
         }
         _ => Err(StorageError::InvalidData(format!(
             "unknown setting key: {key}"
@@ -128,6 +199,150 @@ impl Database {
             }
         }
 
+        if let Some(raw) = self.get_setting(SETTING_AUDIO_FORWARDING)? {
+            match serde_json::from_str::<bool>(&raw) {
+                Ok(v) => out.audio_forwarding = v,
+                _ => tracing::warn!(
+                    key = SETTING_AUDIO_FORWARDING,
+                    "corrupt app_settings value; falling back to default"
+                ),
+            }
+        }
+
+        if let Some(raw) = self.get_setting(SETTING_AUDIO_MUTED)? {
+            match serde_json::from_str::<bool>(&raw) {
+                Ok(v) => out.audio_muted = v,
+                _ => tracing::warn!(
+                    key = SETTING_AUDIO_MUTED,
+                    "corrupt app_settings value; falling back to default"
+                ),
+            }
+        }
+
+        if let Some(raw) = self.get_setting(SETTING_AUDIO_VOLUME)? {
+            match serde_json::from_str::<u8>(&raw) {
+                Ok(v) if v <= AUDIO_VOLUME_MAX => out.audio_volume = v,
+                _ => tracing::warn!(
+                    key = SETTING_AUDIO_VOLUME,
+                    "corrupt app_settings value; falling back to default"
+                ),
+            }
+        }
+
+        if let Some(raw) = self.get_setting(SETTING_AUDIO_OUTPUT_DEVICE)? {
+            match serde_json::from_str::<String>(&raw) {
+                Ok(v) if valid_audio_output_device(&v) => out.audio_output_device = v,
+                _ => tracing::warn!(
+                    key = SETTING_AUDIO_OUTPUT_DEVICE,
+                    "corrupt app_settings value; falling back to default"
+                ),
+            }
+        }
+
+        if let Some(raw) = self.get_setting(SETTING_MAX_BITRATE_KBPS)? {
+            match serde_json::from_str::<u32>(&raw) {
+                Ok(v)
+                    if (crate::protocol::continuity::ABR_MIN_BITRATE_KBPS
+                        ..=crate::protocol::continuity::ABR_MAX_BITRATE_KBPS)
+                        .contains(&v) =>
+                {
+                    out.max_bitrate_kbps = v;
+                }
+                _ => tracing::warn!(
+                    key = SETTING_MAX_BITRATE_KBPS,
+                    "corrupt app_settings value; falling back to default"
+                ),
+            }
+        }
+
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db() -> (tempfile::TempDir, Database) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(dir.path().join("settings.db")).unwrap();
+        (dir, db)
+    }
+
+    #[test]
+    fn audio_setting_values_are_strictly_validated() {
+        for raw in ["true", "false"] {
+            assert!(validate_setting_value(SETTING_AUDIO_FORWARDING, raw).is_ok());
+            assert!(validate_setting_value(SETTING_AUDIO_MUTED, raw).is_ok());
+        }
+        assert!(validate_setting_value(SETTING_AUDIO_MUTED, "1").is_err());
+        assert!(validate_setting_value(SETTING_AUDIO_MUTED, r#""true""#).is_err());
+
+        assert!(validate_setting_value(SETTING_AUDIO_VOLUME, "0").is_ok());
+        assert!(validate_setting_value(SETTING_AUDIO_VOLUME, "100").is_ok());
+        assert!(validate_setting_value(SETTING_AUDIO_VOLUME, "101").is_err());
+        assert!(validate_setting_value(SETTING_AUDIO_VOLUME, "-1").is_err());
+        assert!(validate_setting_value(SETTING_AUDIO_VOLUME, "50.5").is_err());
+        assert!(validate_setting_value(SETTING_AUDIO_VOLUME, r#""50""#).is_err());
+
+        assert!(validate_setting_value(SETTING_AUDIO_OUTPUT_DEVICE, r#""""#).is_ok());
+        assert!(validate_setting_value(SETTING_AUDIO_OUTPUT_DEVICE, r#""HDMI 0""#).is_ok());
+        assert!(validate_setting_value(SETTING_AUDIO_OUTPUT_DEVICE, "123").is_err());
+        assert!(validate_setting_value(SETTING_AUDIO_OUTPUT_DEVICE, r#""bad\nname""#).is_err());
+        let too_long = format!("\"{}\"", "a".repeat(AUDIO_OUTPUT_DEVICE_MAX_BYTES + 1));
+        assert!(validate_setting_value(SETTING_AUDIO_OUTPUT_DEVICE, &too_long).is_err());
+
+        assert!(validate_setting_value(SETTING_MAX_BITRATE_KBPS, "1000").is_ok());
+        assert!(validate_setting_value(SETTING_MAX_BITRATE_KBPS, "25000").is_ok());
+        assert!(validate_setting_value(SETTING_MAX_BITRATE_KBPS, "999").is_err());
+        assert!(validate_setting_value(SETTING_MAX_BITRATE_KBPS, "25001").is_err());
+        assert!(validate_setting_value(SETTING_MAX_BITRATE_KBPS, r#""16000""#).is_err());
+        assert!(validate_setting_value("not_a_setting", "true").is_err());
+    }
+
+    #[test]
+    fn audio_settings_round_trip_through_sqlite() {
+        let (_dir, db) = db();
+        assert_eq!(db.get_app_settings().unwrap(), AppSettingsValues::default());
+
+        let updates = [
+            (SETTING_AUDIO_FORWARDING, "true"),
+            (SETTING_AUDIO_MUTED, "true"),
+            (SETTING_AUDIO_VOLUME, "35"),
+            (SETTING_AUDIO_OUTPUT_DEVICE, r#""HDMI Monitor""#),
+            (SETTING_MAX_BITRATE_KBPS, "25000"),
+        ];
+        for (key, value) in updates {
+            let normalized = validate_setting_value(key, value).unwrap();
+            db.set_setting(key, &normalized).unwrap();
+        }
+        let got = db.get_app_settings().unwrap();
+        assert!(got.audio_forwarding);
+        assert!(got.audio_muted);
+        assert_eq!(got.audio_volume, 35);
+        assert_eq!(got.audio_output_device, "HDMI Monitor");
+        assert_eq!(got.max_bitrate_kbps, 25_000);
+        // Existing settings stay intact.
+        assert_eq!(got.theme_preference, "system");
+        assert!(got.auto_connect_usb);
+    }
+
+    #[test]
+    fn corrupt_audio_settings_fail_safe_to_defaults() {
+        let (_dir, db) = db();
+        // Bypass validation like a hand-edited/corrupt database.
+        db.set_setting(SETTING_AUDIO_FORWARDING, "1").unwrap();
+        db.set_setting(SETTING_AUDIO_MUTED, r#""yes""#).unwrap();
+        db.set_setting(SETTING_AUDIO_VOLUME, "900").unwrap();
+        db.set_setting(SETTING_AUDIO_OUTPUT_DEVICE, r#""bad\u0000device""#)
+            .unwrap();
+        db.set_setting(SETTING_MAX_BITRATE_KBPS, "999999").unwrap();
+        let got = db.get_app_settings().unwrap();
+        let defaults = AppSettingsValues::default();
+        assert_eq!(got.audio_forwarding, defaults.audio_forwarding);
+        assert_eq!(got.audio_muted, defaults.audio_muted);
+        assert_eq!(got.audio_volume, defaults.audio_volume);
+        assert_eq!(got.audio_output_device, defaults.audio_output_device);
+        assert_eq!(got.max_bitrate_kbps, defaults.max_bitrate_kbps);
     }
 }

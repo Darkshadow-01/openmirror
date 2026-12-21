@@ -16,7 +16,12 @@ CREATE TABLE IF NOT EXISTS app_settings (
 INSERT OR IGNORE INTO app_settings VALUES
     ('theme_preference', '"system"', 0),
     ('auto_connect_usb', 'true', 0),
-    ('default_scale_mode', '"fit"', 0);
+    ('default_scale_mode', '"fit"', 0),
+    ('audio_forwarding', 'false', 0),
+    ('audio_muted', 'false', 0),
+    ('audio_volume', '80', 0),
+    ('audio_output_device', '""', 0),
+    ('max_bitrate_kbps', '16000', 0);
 
 -- Phase 2c (#65): saved LAN endpoints. Discovery metadata only — peer public
 -- keys are pinned in the OS keychain, never here.

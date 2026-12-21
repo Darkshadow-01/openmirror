@@ -3,6 +3,15 @@
 ## Objective
 End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 alignment.
 
+## Phase 3 — Desktop audio playback, jitter buffer & closed-loop ABR (#70, 2026-12-21)
+
+- **Core audio (`crates/core/src/audio`):** pure `AudioDecoder` (Opus 48 kHz mono/stereo, decode-time telemetry), `JitterBuffer` (20 ms frames, reorder/PLC/drop late+duplicate/overflow), `AbrController`/`DecodeStats` (RTT + decode P50 + queue depth → 1–25 Mbps target, ceiling clamp), and `AudioSession`/`AudioRuntime` seams covered by unit tests without audio hardware.
+- **Desktop playback (`crates/desktop/src/audio.rs`):** cpal output via PipeWire/ALSA/WASAPI/CoreAudio; one dedicated thread owns `!Send`/`!Sync` cpal stream and device objects; bounded 48,000-frame stereo ring drops oldest under overload; device enumeration/selection with validation and log-only fallback on failure. Known limit: 48 kHz-only output configs are opened (non-48 kHz-only devices fail closed, no resampling).
+- **LAN runtime (`commands/continuity.rs`):** accepts stream-2 encrypted audio frames through `AudioSession`, sends stream-0 heartbeats for RTT measurement, replies to device heartbeats, and emits `FRAME_TYPE_ABR_FEEDBACK` every 5 played frames or on congestion, clamped by the user ceiling. Audio forwarding defaults off and drops frames when disabled. Loopback tests cover real Opus decode into a recording sink, malformed-frame rejection, heartbeat reply/RTT, and ceiling-respecting ABR feedback.
+- **Settings & UI:** SQLite `app_settings` adds `audio_forwarding`, `audio_muted`, `audio_volume` (0–100 default 80), `audio_output_device` (validated ≤256 B), `max_bitrate_kbps` (1–25 Mbps default 16000), applied live via `set_app_setting` and `apply_audio_setting`. New `list_audio_output_devices` command; Settings → Continuity unlocks Audio forwarding; Continuity drawer has volume/mute, output-device select, and bitrate ceiling; session-menu mute unlocks once forwarding is on; web preview keeps `audio: false`.
+- **Capabilities/docs:** desktop `get_capabilities` truthfully enables `lan` + `audio`; `bindings.ts` regenerated; `docs/PHASE_2_LAN_PROTOCOL.md`, `docs/Backend_Schema`, and `CHANGELOG.md` updated.
+- **Pending:** Android `QuicLanServer` does not yet consume `FRAME_TYPE_ABR_FEEDBACK` to adapt its Opus encoder (closed-loop ABR verified in Rust/desktop loopback only); non-48 kHz output resampling; hardware verification on Windows/macOS and on-device Android audio; remaining #68 UI flows.
+
 ## Phase 2d — Desktop LAN continuity runtime & handoff state machine (#66, 2026-12-21)
 
 - **Handoff state machine:** new `crates/core/src/transport/handoff.rs` implements the PHASE_2 §2 transitions (`idle ↔ usb_active ↔ lan_fallback ↔ promoting_usb`) with session id fixed at construction, `key_epoch` bump + `rekey` flag whenever a new transport leg opens (fresh QUIC connection/ephemeral keys), failed USB promotion returning to `lan_fallback` (never dropping the mirror), and `apply_ack(&HandoffAck)` rejecting mismatched session ids and ignoring non-USB/outside-promotion acks. Loopback integration test `crates/core/tests/handoff.rs` drives a real QUIC handshake/ack across legs and pins plaintext/tampering/replay rejection at the framing boundary.
@@ -10,7 +19,7 @@ End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 
 - **Capabilities:** `get_capabilities` now reports `lan: true`; `audio`, `clipboard_sync`, `notifications`, `file_transfer`, `ios_control`, `rotate` remain false (remaining UI/runtime #68).
 - **Bindings/tests/frontend:** regenerated `bindings.ts` (new commands + payload types); updated `ipc.ts`, `types/continuity.ts`, `useContinuityEvents.ts` (typed LAN payloads, listeners still capability-gated), Settings LAN enabled hint, Playwright capability gating spec (`lan-continuity.spec.ts`) and updated `u2-controls.spec.ts`. Rust unit/integration tests cover machine transitions/failures, payload JSON contract, sha256 mismatch, dispatch/echo guard/stale ack, and loopback QUIC sessions.
 - **Docs:** `docs/PHASE_2_LAN_PROTOCOL.md` status/§1.1/§2/§3/§3.3/§5 and `CHANGELOG.md` updated.
-- **Pending:** Android `kwik` video/control stream handlers, desktop audio/video/file-transfer runtime dispatch, remaining continuity UI flows (#68), and hardware cross-language verification.
+- **Pending (as of #66; audio dispatch landed in #70):** Android `kwik` video/control stream handlers, desktop video/file-transfer runtime dispatch, remaining continuity UI flows (#68), and hardware cross-language verification.
 
 ## Objective
 End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 alignment.

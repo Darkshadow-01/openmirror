@@ -66,6 +66,11 @@ export interface LanPairingResult {
   trusted: boolean;
 }
 
+export interface AudioOutputDevice {
+  name: string;
+  is_default: boolean;
+}
+
 export interface AudioConfig {
   codec: "opus";
   sampleRateHz: 48000;

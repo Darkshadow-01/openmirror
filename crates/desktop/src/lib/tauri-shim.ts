@@ -22,6 +22,11 @@ function installTauriBrowserShim(): void {
     theme_preference: JSON.stringify("system"),
     auto_connect_usb: JSON.stringify(true),
     default_scale_mode: JSON.stringify("fit"),
+    audio_forwarding: JSON.stringify(false),
+    audio_muted: JSON.stringify(false),
+    audio_volume: JSON.stringify(80),
+    audio_output_device: JSON.stringify(""),
+    max_bitrate_kbps: JSON.stringify(16000),
   };
 
   win.__TAURI_INTERNALS__ = {
@@ -34,8 +39,8 @@ function installTauriBrowserShim(): void {
         case "get_app_info":
           return Promise.resolve({ version: "0.2.0", platform: "web" });
         case "get_capabilities":
-          // Preview matches the desktop backend: LAN/QUIC continuity is wired
-          // (#66); audio/clipboard/notification/file-transfer UI stays off.
+          // Web preview has no native audio output or keychain; LAN
+          // continuity commands are available through the native shell.
           return Promise.resolve({
             lan: true,
             audio: false,
@@ -50,7 +55,14 @@ function installTauriBrowserShim(): void {
             theme_preference: JSON.parse(previewSettings.theme_preference),
             auto_connect_usb: JSON.parse(previewSettings.auto_connect_usb),
             default_scale_mode: JSON.parse(previewSettings.default_scale_mode),
+            audio_forwarding: JSON.parse(previewSettings.audio_forwarding),
+            audio_muted: JSON.parse(previewSettings.audio_muted),
+            audio_volume: JSON.parse(previewSettings.audio_volume),
+            audio_output_device: JSON.parse(previewSettings.audio_output_device),
+            max_bitrate_kbps: JSON.parse(previewSettings.max_bitrate_kbps),
           });
+        case "list_audio_output_devices":
+          return Promise.resolve([]);
         case "set_app_setting": {
           const key = String(args.key ?? "");
           const value = String(args.value ?? "");

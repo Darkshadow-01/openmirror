@@ -334,36 +334,45 @@ test.describe("U2 — dock chrome", () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test("only enabled capabilities unlock controls; audio/clipboard stay honestly disabled", async ({
+  test("enabled capabilities unlock controls; unimplemented channels stay honestly disabled", async ({
     page,
   }) => {
     const pageErrors = await openMirrorSession(page, "fit");
     await openSessionMenu(page);
-    for (const key of ["audio-toggle", "clipboard-toggle"]) {
-      const row = page.locator(`[data-key="${key}"]`);
-      await expect(row).toHaveAttribute("aria-disabled", "true");
-      await expect(row).toHaveAccessibleName(/not implemented yet/i);
-    }
+    const audioRow = page.locator('[data-key="audio-toggle"]');
+    const clipboardRow = page.locator('[data-key="clipboard-toggle"]');
+    await expect(audioRow).toHaveAttribute("aria-disabled", "true");
+    await expect(audioRow).toHaveAccessibleName(/enable audio forwarding in settings/i);
+    await expect(clipboardRow).toHaveAttribute("aria-disabled", "true");
+    await expect(clipboardRow).toHaveAccessibleName(/not implemented yet/i);
     await page.keyboard.press("Escape");
 
     await openSettingsSheet(page);
     const sheet = page.getByRole("dialog", { name: "Settings" });
     await sheet.getByRole("tab", { name: "Continuity" }).click();
-    // #66: LAN/QUIC is wired, so the LAN toggles are usable.
+    // #66 + #70: LAN/QUIC and desktop audio are wired, so their toggles work.
     for (const name of [
       "Auto-connect over Wi-Fi LAN",
       "Seamless USB ↔ LAN fallback",
+      "Audio forwarding",
     ]) {
       await expect(sheet.getByRole("switch", { name })).toBeEnabled();
     }
     for (const name of [
-      "Audio forwarding",
       "Clipboard sync",
       "Mirror phone notifications",
       "Drag-and-drop file transfer",
     ]) {
       await expect(sheet.getByRole("switch", { name })).toBeDisabled();
     }
+    await sheet.getByRole("switch", { name: "Audio forwarding" }).click();
+    await page.keyboard.press("Escape");
+
+    // Once forwarding is enabled, the quick mute toggle unlocks and persists.
+    await openSessionMenu(page);
+    await expect(audioRow).not.toHaveAttribute("aria-disabled", "true");
+    await audioRow.click();
+    await expect(audioRow).toHaveAccessibleName(/unmute device audio/i);
     expect(pageErrors).toEqual([]);
   });
 });

@@ -34,7 +34,7 @@ export interface MockSeed {
    *  auto-connect — the device card waits for a manual click (HF 2). */
   autoConnectUsb?: boolean;
   /** Override backend capability flags (default matches the real desktop
-   *  backend: LAN on, continuity UI still off). */
+   *  backend: LAN + audio wired, other continuity channels off). */
   capabilities?: Partial<{
     lan: boolean;
     audio: boolean;
@@ -190,6 +190,11 @@ export async function installTauriMock(
       theme_preference: JSON.stringify(s.theme ?? "system"),
       auto_connect_usb: JSON.stringify(s.autoConnectUsb ?? true),
       default_scale_mode: JSON.stringify(mode),
+      audio_forwarding: JSON.stringify(false),
+      audio_muted: JSON.stringify(false),
+      audio_volume: JSON.stringify(80),
+      audio_output_device: JSON.stringify(""),
+      max_bitrate_kbps: JSON.stringify(16000),
       ...(persisted ?? {}),
     };
     mock.settingsState = settingsState;
@@ -236,7 +241,7 @@ export async function installTauriMock(
           case "get_capabilities":
             return Promise.resolve({
               lan: true,
-              audio: false,
+              audio: true,
               clipboard_sync: false,
               notifications: false,
               file_transfer: false,
@@ -250,7 +255,16 @@ export async function installTauriMock(
               theme_preference: JSON.parse(settingsState.theme_preference),
               auto_connect_usb: JSON.parse(settingsState.auto_connect_usb),
               default_scale_mode: JSON.parse(settingsState.default_scale_mode),
+              audio_forwarding: JSON.parse(settingsState.audio_forwarding),
+              audio_muted: JSON.parse(settingsState.audio_muted),
+              audio_volume: JSON.parse(settingsState.audio_volume),
+              audio_output_device: JSON.parse(settingsState.audio_output_device),
+              max_bitrate_kbps: JSON.parse(settingsState.max_bitrate_kbps),
             });
+          case "list_audio_output_devices":
+            return Promise.resolve([
+              { name: "Mock Speakers", is_default: true },
+            ]);
           case "set_app_setting":
             if (args.key in settingsState) {
               settingsState[args.key] = String(args.value);
@@ -484,6 +498,11 @@ export async function readPersistedSettings(page: Page): Promise<{
   theme: string;
   autoConnectUsb: boolean;
   defaultScaleMode: ScaleMode;
+  audioForwarding: boolean;
+  audioMuted: boolean;
+  audioVolume: number;
+  audioOutputDevice: string;
+  maxBitrateKbps: number;
 }> {
   return page.evaluate(() => {
     const raw = window.__TAURI_MOCK__.settingsState;
@@ -491,6 +510,11 @@ export async function readPersistedSettings(page: Page): Promise<{
       theme: JSON.parse(raw.theme_preference),
       autoConnectUsb: JSON.parse(raw.auto_connect_usb),
       defaultScaleMode: JSON.parse(raw.default_scale_mode),
+      audioForwarding: JSON.parse(raw.audio_forwarding),
+      audioMuted: JSON.parse(raw.audio_muted),
+      audioVolume: JSON.parse(raw.audio_volume),
+      audioOutputDevice: JSON.parse(raw.audio_output_device),
+      maxBitrateKbps: JSON.parse(raw.max_bitrate_kbps),
     };
   });
 }

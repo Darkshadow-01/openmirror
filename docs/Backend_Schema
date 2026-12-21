@@ -149,13 +149,19 @@ CREATE TABLE app_settings (
 );
 
 -- Seed data (defaults; pre-cleanup keys such as wifi_discovery_enabled,
--- default_codec, max_bitrate_kbps, telemetry_endpoint,
--- control_events_logging, require_sas_verification and
--- crash_reporting_enabled were removed/deferred with the narrowed USB core):
+-- default_codec, telemetry_endpoint, control_events_logging,
+-- require_sas_verification and crash_reporting_enabled were removed/deferred
+-- with the narrowed USB core; Phase 3 #70 re-adds the audio settings and the
+-- 1–25 Mbps bitrate ceiling):
 INSERT INTO app_settings VALUES
     ('theme_preference', '"system"', 0),
     ('auto_connect_usb', 'true', 0),
-    ('default_scale_mode', '"fit"', 0);
+    ('default_scale_mode', '"fit"', 0),
+    ('audio_forwarding', 'false', 0),
+    ('audio_muted', 'false', 0),
+    ('audio_volume', '80', 0),
+    ('audio_output_device', '""', 0),
+    ('max_bitrate_kbps', '16000', 0);
 
 -- NOTE (Track C): a `('recording_output_dir', 'null', 0)` seed existed here
 -- pre-recording-removal. Installs created before the removal may still carry

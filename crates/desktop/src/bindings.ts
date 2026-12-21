@@ -71,6 +71,17 @@ async setAppSetting(key: string, value: string) : Promise<Result<null, string>> 
 }
 },
 /**
+ * List available desktop audio output devices (default marked).
+ */
+async listAudioOutputDevices() : Promise<Result<AudioOutputDevice[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_audio_output_devices") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Browse `_openmirror._tcp.local.` for a bounded window and return validated
  * LAN endpoints. Timeout is clamped to 500..=10000 ms (default 3000).
  */
@@ -264,7 +275,8 @@ async takeScreenshot(serial: string) : Promise<Result<number[], string>> {
 /** user-defined types **/
 
 export type AppInfo = { version: string; platform: string }
-export type AppSettingsPayload = { theme_preference: string; auto_connect_usb: boolean; default_scale_mode: string }
+export type AppSettingsPayload = { theme_preference: string; auto_connect_usb: boolean; default_scale_mode: string; audio_forwarding: boolean; audio_muted: boolean; audio_volume: number; audio_output_device: string; max_bitrate_kbps: number }
+export type AudioOutputDevice = { name: string; is_default: boolean }
 export type CapabilitiesPayload = { lan: boolean; audio: boolean; clipboard_sync: boolean; notifications: boolean; file_transfer: boolean; ios_control: boolean; rotate: boolean }
 export type ClipboardRemotePayload = { text: string }
 export type DeviceInfo = { serial: string; state: string }
