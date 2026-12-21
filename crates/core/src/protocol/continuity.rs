@@ -94,7 +94,7 @@ fn validate_display_name(name: &str) -> Result<(), ProtocolError> {
     Ok(())
 }
 
-fn validate_file_name(name: &str) -> Result<(), ProtocolError> {
+pub fn validate_file_name(name: &str) -> Result<(), ProtocolError> {
     if name.is_empty() || name.len() > FILE_NAME_MAX_BYTES {
         return Err(invalid("file name length out of bounds"));
     }

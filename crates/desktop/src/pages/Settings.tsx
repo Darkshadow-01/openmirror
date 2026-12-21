@@ -171,7 +171,7 @@ export function SettingsSheet({
                 <h2 className="text-sm font-semibold">Continuity</h2>
                 <p className="rounded-lg border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] px-3 py-2 text-xs text-[rgb(var(--color-text-secondary))]">
                   {settings.capabilities.lan
-                    ? "LAN continuity (mDNS discovery, encrypted QUIC pairing, transport handoff) is available. Audio, clipboard sync, notifications, and file transfer unlock as each backend channel lands."
+                    ? "LAN continuity (mDNS discovery, encrypted QUIC pairing, transport handoff) is available. Clipboard sync, notification mirroring and file transfer run over dedicated encrypted QUIC streams; Opus audio unlocks when the Phase 3 pipeline lands."
                     : "Unavailable in the current USB-only build. These controls unlock automatically once each backend transport lands (Phases 2–3)."}
                 </p>
                 <SettingRow

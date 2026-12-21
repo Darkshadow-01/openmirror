@@ -1,8 +1,8 @@
 # Phase 2 — Wireless LAN (QUIC) & Continuity Wire Specification
 
 Status: **Phase 2a protocol layer, Phase 2b core QUIC transport, Phase 2c mDNS
-discovery/pairing/persistence, Phase 2d desktop continuity runtime (#66), and Phase 2e
-Android LAN runtime implemented.** The append-only wire types, strict bounded codecs,
+discovery/pairing/persistence, Phase 2d desktop continuity runtime (#66), Phase 2e
+Android LAN runtime, and Phase 2f desktop continuity wiring (#68) implemented.** The append-only wire types, strict bounded codecs,
 Kotlin mirror, and cross-language golden vectors in §3.1 exist in the tree today.
 `crates/core/src/transport/quic` implements the desktop `quinn` peer (§3.3) against the
 same wire contract as the Android Phase 2e QUIC/mDNS server (§3.2),
@@ -11,9 +11,12 @@ LAN endpoints (§1.1) with desktop Tauri commands, and `crates/core/src/transpor
 plus `crates/desktop/src/commands/continuity.rs` wire the USB ↔ LAN handoff state
 machine and desktop LAN session runtime (`pair_lan_device`, `sync_clipboard`,
 `send_notification_reply`; `transport:handoff`, `clipboard:remote`,
-`notification:received`). `get_capabilities` turns on `lan` only. Video/control
-streaming over LAN on Android, desktop video/audio/file-transfer runtime dispatch, and
-the remaining continuity UI flows stay gated off (remaining UI work is #68).
+`notification:received`, `transfer:update`). Phase 2f adds the resumable SHA-256 file
+transfer module (`crates/core/src/transport/file_transfer.rs`), desktop `send_file` /
+`cancel_file_transfer` runtime dispatch, and real clipboard/notification/file-transfer
+frontend flows. `get_capabilities` turns on `lan`, `clipboard_sync`, `notifications`
+and `file_transfer`; `audio`, `ios_control` and `rotate` stay off. Video/control
+streaming over LAN on Android and desktop audio/video runtime dispatch remain pending.
 
 ## 1. mDNS Discovery (`_openmirror._tcp.local`)
 
@@ -293,18 +296,40 @@ USB. It follows the §3.2 contract; Phase 2a wire types and codecs are unchanged
   Known limit: a future dual-key/Noise-style handshake would add forward-secret
   app-layer keys; today that requires a protocol revision on both peers.
 
-**Desktop runtime (#66):** `crates/desktop/src/commands/continuity.rs` composes the
+**Desktop runtime (#66/#68):** `crates/desktop/src/commands/continuity.rs` composes the
 QUIC client, discovery fingerprints, keychain pins, and the handoff state machine.
 Incoming frames are dispatched to `clipboard:remote` / `notification:received` (validated
-codecs, echo guard on clipboard) and stream-0 `HandoffAck` frames; outbound commands
-`pair_lan_device`, `sync_clipboard`, and `send_notification_reply` are registered and
-emitted in `bindings.ts`. `get_capabilities` sets only `lan: true`.
+codecs, echo guard on clipboard), `transfer:update` (stream 6 file transfer), and
+stream-0 `HandoffAck` frames. Outbound commands `pair_lan_device`, `sync_clipboard`,
+`send_notification_reply`, `send_file` (base64 file + caller SHA-256 validated before
+transport; progress emitted per chunk) and `cancel_file_transfer` are registered and
+emitted in `bindings.ts`. Incoming stream-6 headers start a `FileTransferReceiver` in
+`~/Downloads/OpenMirror` (test override in `cfg(test)` only), reply with `FileResume`,
+write to a `.part` file, verify whole-file SHA-256 and rename only on match, and emit
+`transfer:update` (`{ id, name, size, transferred, status, error, path }`, incoming ids
+`recv-<id>`). Chunks are paced by `TransferRate` (default 16 Mbps, clamped 1..=25 Mbps).
+`get_capabilities` reports `lan`, `clipboard_sync`, `notifications` and `file_transfer`
+true; `audio`, `ios_control`, `rotate` remain false.
 
-**Still pending:** Android `kwik` video/control stream handlers, desktop runtime
-dispatch for audio/video/file-transfer/heartbeat/ABR frames, the remaining UI flows
-(`clipboard_sync`/`notifications`/`file_transfer`/`audio` flags stay false until #68,
-which gates the frontend listeners and controls), and hardware cross-language
-verification.
+**Phase 2f settings & UI (#68):** SQLite `app_settings` now persists the allowlisted
+booleans `auto_connect_lan`, `usb_fallback_to_lan`, `clipboard_sync`,
+`clipboard_paused`, `notification_mirroring` and `drag_drop_transfer` with strict
+validation and per-key fail-safe reads (missing/corrupt values fall back to defaults;
+no clipboard/notification content is stored). Clipboard and notification history stays
+volatile in RAM only. The desktop UI calls sync_clipboard` after local SHA-256 dedupe,
+sends only when clipboard sync is enabled and not paused, writes incoming remote text to
+the OS clipboard only when browser permission allows (failure leaves the RAM entry
+intact), requests explicit `Notification` permission for desktop alerts, calls
+`send_notification_reply` for quick replies, and drives the TransferTray from
+`send_file`/`cancel_file_transfer`/`transfer:update`.
+
+**Known limits:** the desktop sender streams buffered file bytes from offset 0 and
+emits its own `FileResume` for the peer but does not yet consume a peer resume offset
+(core `FileTransferSender`/`FileTransferReceiver` support resume; runtime wiring of an
+inbound `FileResume` is pending). Outgoing file bytes cross the Tauri IPC command as
+base64 (no streaming file picker yet). Incoming path collision/resume across reconnects
+is not persisted. Hardware cross-language verification and Android video/control stream
+handlers remain pending.
 
 ## 4. Continuity Safeguards
 
@@ -323,6 +348,9 @@ verification.
 | `pair_lan_device` | UI → Rust | `{ host, port, label? }` → `{ fingerprint, label, sas, trusted }` (implemented #66) |
 | `sync_clipboard` | UI → Rust | `{ text, sha256 }` → `()` (implemented #66) |
 | `send_notification_reply` | UI → Rust | `{ id, text }` → `()` (implemented #66) |
+| `transfer:update` | Rust → UI | `{ id, name, size, transferred, status: "transferring" \| "completed" \| "error" \| "cancelled", error, path }` (implemented #68) |
+| `send_file` | UI → Rust | `{ transferId, fileName, dataBase64, sha256 }` → `()` (implemented #68) |
+| `cancel_file_transfer` | UI → Rust | `{ transferId }` → `()` (implemented #68) |
 | `discover_lan_devices` | UI → Rust | `{ timeoutMs? }` → `[{ fingerprint, label, platform, capabilities, host, port }]` (implemented #65) |
 | `list_saved_lan_endpoints` | UI → Rust | `[]` → `[{ fingerprint, label, platform, capabilities, host, port }]` (implemented #65) |
 | `save_lan_endpoint` | UI → Rust | `{ fingerprint, label, platform, capabilities, host, port }` (implemented #65) |

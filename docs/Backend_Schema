@@ -157,6 +157,13 @@ INSERT INTO app_settings VALUES
     ('auto_connect_usb', 'true', 0),
     ('default_scale_mode', '"fit"', 0);
 
+-- Runtime continuity settings (Phase 2f, #68) are not seeded: `auto_connect_lan`,
+-- `usb_fallback_to_lan`, `clipboard_sync`, `clipboard_paused`,
+-- `notification_mirroring` and `drag_drop_transfer` are allowlisted booleans
+-- validated in `crates/core/src/storage/settings.rs`; missing or corrupt rows
+-- fail safe per key to defaults (all false except `clipboard_paused = true`).
+-- Clipboard/notification contents are never written to `app_settings`.
+
 -- NOTE (Track C): a `('recording_output_dir', 'null', 0)` seed existed here
 -- pre-recording-removal. Installs created before the removal may still carry
 -- the row — inert, no reader, contains no user data; no migration warranted.
