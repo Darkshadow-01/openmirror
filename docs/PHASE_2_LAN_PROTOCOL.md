@@ -366,7 +366,7 @@ missing. Hardware-only checks are enumerated per OS/device in
 - **Settings:** `audio_forwarding`, `audio_muted`, `audio_volume` (0–100, default 80),
   `audio_output_device` (≤256 bytes, no control chars), and `max_bitrate_kbps`
   (1000–25000, default 16000) persist in SQLite `app_settings` and apply live via
-  `set_app_setting`/`apply_audio_setting`; PCM gain scales by volume and mutes to
+  `set_app_setting`; PCM gain scales by volume and mutes to
   silence. Forwarding defaults off.
 - **Closed-loop ABR:** `AudioSession` emits `FRAME_TYPE_ABR_FEEDBACK` every 5 played
   frames (100 ms) or after congestion and resets feedback state when forwarding is off;
@@ -374,7 +374,7 @@ missing. Hardware-only checks are enumerated per OS/device in
 - **UI:** Settings → Continuity unlocks Audio forwarding; the Continuity drawer exposes
   volume/mute, output-device selection from `list_audio_output_devices`, and the LAN
   bitrate ceiling; the session-menu quick-mute unlocks once forwarding is on. The
-  web-preview shim keeps `audio: false` because it has no native output.
+  web-preview shim mirrors the desktop capability payload (no native audio playback).
 
 **Still pending:** Android `kwik` video/control stream handlers, desktop runtime
 dispatch for video, hardware cross-language verification (including cpal output on
