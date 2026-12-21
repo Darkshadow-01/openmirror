@@ -171,8 +171,8 @@ export function SettingsSheet({
                 <h2 className="text-sm font-semibold">Continuity</h2>
                 <p className="rounded-lg border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] px-3 py-2 text-xs text-[rgb(var(--color-text-secondary))]">
                   {settings.capabilities.lan
-                    ? "LAN continuity (mDNS discovery, encrypted QUIC pairing, transport handoff) is available. Remaining channels unlock as each backend channel lands."
-                    : "Unavailable in the current USB-only build. These controls unlock automatically once each backend transport lands."}
+                    ? "LAN continuity (mDNS discovery, encrypted QUIC pairing, transport handoff) is available. Clipboard sync, notification mirroring and file transfer run over dedicated encrypted QUIC streams, and Opus audio plays on desktop output."
+                    : "Unavailable in the current USB-only build. These controls unlock automatically once each backend transport lands (Phases 2–3)."}
                 </p>
                 <SettingRow
                   label="Auto-connect over Wi-Fi LAN"

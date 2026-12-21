@@ -334,37 +334,39 @@ test.describe("U2 — dock chrome", () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test("enabled capabilities unlock controls; unimplemented channels stay honestly disabled", async ({
+  test("wired capabilities unlock controls; audio mute unlocks once forwarding is on", async ({
     page,
   }) => {
     const pageErrors = await openMirrorSession(page, "fit");
     await openSessionMenu(page);
     const audioRow = page.locator('[data-key="audio-toggle"]');
-    const clipboardRow = page.locator('[data-key="clipboard-toggle"]');
     await expect(audioRow).toHaveAttribute("aria-disabled", "true");
     await expect(audioRow).toHaveAccessibleName(/enable audio forwarding in settings/i);
-    await expect(clipboardRow).toHaveAttribute("aria-disabled", "true");
-    await expect(clipboardRow).toHaveAccessibleName(/not implemented yet/i);
+    // Clipboard backend is wired (#68) but opt-in, so the quick toggle points
+    // at Settings instead of claiming the feature is missing.
+    await expect(page.locator('[data-key="clipboard-toggle"]')).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    await expect(page.locator('[data-key="clipboard-toggle"]')).toHaveAccessibleName(
+      /enable clipboard sync in settings/i,
+    );
     await page.keyboard.press("Escape");
 
     await openSettingsSheet(page);
     const sheet = page.getByRole("dialog", { name: "Settings" });
     await sheet.getByRole("tab", { name: "Continuity" }).click();
-    // #66 + #70: LAN/QUIC and desktop audio are wired, so their toggles work.
     for (const name of [
       "Auto-connect over Wi-Fi LAN",
       "Seamless USB ↔ LAN fallback",
+      "Clipboard sync",
+      "Mirror phone notifications",
+      "Drag-and-drop file transfer",
       "Audio forwarding",
     ]) {
       await expect(sheet.getByRole("switch", { name })).toBeEnabled();
     }
-    for (const name of [
-      "Clipboard sync",
-      "Mirror phone notifications",
-      "Drag-and-drop file transfer",
-    ]) {
-      await expect(sheet.getByRole("switch", { name })).toBeDisabled();
-    }
+    await sheet.getByRole("switch", { name: "Auto-connect over Wi-Fi LAN" }).isEnabled();
     await sheet.getByRole("switch", { name: "Audio forwarding" }).click();
     await page.keyboard.press("Escape");
 

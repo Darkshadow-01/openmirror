@@ -1,7 +1,9 @@
 import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { toast } from "sonner";
 import { useContinuityStore } from "@/stores/continuityStore";
 import { useSettingsStore } from "@/stores/settingsStore";
+import { useTransferStore, type TransferUpdatePayload } from "@/stores/transferStore";
 import type {
   NotificationReceivedPayload,
   RemoteClipboardPayload,
@@ -15,6 +17,7 @@ export function useContinuityEvents(): void {
   const lan = useSettingsStore((s) => s.capabilities.lan);
   const clipboardSync = useSettingsStore((s) => s.capabilities.clipboardSync);
   const notifications = useSettingsStore((s) => s.capabilities.notifications);
+  const fileTransfer = useSettingsStore((s) => s.capabilities.fileTransfer);
 
   useEffect(() => {
     const cleanups: Array<Promise<() => void>> = [];
@@ -74,10 +77,23 @@ export function useContinuityEvents(): void {
       );
     }
 
+    if (fileTransfer) {
+      cleanups.push(
+        listen<TransferUpdatePayload>("transfer:update", (event) => {
+          const payload = event.payload;
+          if (!payload?.id) return;
+          useTransferStore.getState().applyTransferUpdate(payload);
+          if (payload.status === "error" && payload.error) {
+            toast.error(`File transfer failed: ${payload.error}`);
+          }
+        }),
+      );
+    }
+
     return () => {
       for (const p of cleanups) {
         void p.then((unlisten) => unlisten());
       }
     };
-  }, [lan, clipboardSync, notifications]);
+  }, [lan, clipboardSync, notifications, fileTransfer]);
 }

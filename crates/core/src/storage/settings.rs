@@ -6,6 +6,13 @@ use serde::{Deserialize, Serialize};
 pub const SETTING_THEME: &str = "theme_preference";
 pub const SETTING_AUTO_CONNECT_USB: &str = "auto_connect_usb";
 pub const SETTING_DEFAULT_SCALE_MODE: &str = "default_scale_mode";
+pub const SETTING_AUTO_CONNECT_LAN: &str = "auto_connect_lan";
+pub const SETTING_USB_FALLBACK_TO_LAN: &str = "usb_fallback_to_lan";
+pub const SETTING_CLIPBOARD_SYNC: &str = "clipboard_sync";
+pub const SETTING_CLIPBOARD_PAUSED: &str = "clipboard_paused";
+pub const SETTING_NOTIFICATION_MIRRORING: &str = "notification_mirroring";
+pub const SETTING_DRAG_DROP_TRANSFER: &str = "drag_drop_transfer";
+
 // Phase 3 (#70): audio playback settings.
 pub const SETTING_AUDIO_FORWARDING: &str = "audio_forwarding";
 pub const SETTING_AUDIO_MUTED: &str = "audio_muted";
@@ -16,10 +23,26 @@ pub const SETTING_MAX_BITRATE_KBPS: &str = "max_bitrate_kbps";
 pub const AUDIO_VOLUME_MAX: u8 = 100;
 pub const AUDIO_OUTPUT_DEVICE_MAX_BYTES: usize = 256;
 
+const BOOL_SETTING_KEYS: &[&str] = &[
+    SETTING_AUTO_CONNECT_USB,
+    SETTING_AUTO_CONNECT_LAN,
+    SETTING_USB_FALLBACK_TO_LAN,
+    SETTING_CLIPBOARD_SYNC,
+    SETTING_CLIPBOARD_PAUSED,
+    SETTING_NOTIFICATION_MIRRORING,
+    SETTING_DRAG_DROP_TRANSFER,
+];
+
 pub const ALLOWED_SETTING_KEYS: &[&str] = &[
     SETTING_THEME,
     SETTING_AUTO_CONNECT_USB,
     SETTING_DEFAULT_SCALE_MODE,
+    SETTING_AUTO_CONNECT_LAN,
+    SETTING_USB_FALLBACK_TO_LAN,
+    SETTING_CLIPBOARD_SYNC,
+    SETTING_CLIPBOARD_PAUSED,
+    SETTING_NOTIFICATION_MIRRORING,
+    SETTING_DRAG_DROP_TRANSFER,
     SETTING_AUDIO_FORWARDING,
     SETTING_AUDIO_MUTED,
     SETTING_AUDIO_VOLUME,
@@ -32,6 +55,12 @@ pub struct AppSettingsValues {
     pub theme_preference: String,
     pub auto_connect_usb: bool,
     pub default_scale_mode: String,
+    pub auto_connect_lan: bool,
+    pub usb_fallback_to_lan: bool,
+    pub clipboard_sync: bool,
+    pub clipboard_paused: bool,
+    pub notification_mirroring: bool,
+    pub drag_drop_transfer: bool,
     pub audio_forwarding: bool,
     pub audio_muted: bool,
     pub audio_volume: u8,
@@ -45,6 +74,12 @@ impl Default for AppSettingsValues {
             theme_preference: "system".to_string(),
             auto_connect_usb: true,
             default_scale_mode: "fit".to_string(),
+            auto_connect_lan: false,
+            usb_fallback_to_lan: false,
+            clipboard_sync: false,
+            clipboard_paused: true,
+            notification_mirroring: false,
+            drag_drop_transfer: false,
             audio_forwarding: false,
             audio_muted: false,
             audio_volume: 80,
@@ -73,7 +108,7 @@ pub fn validate_setting_value(key: &str, value_json: &str) -> Result<String, Sto
                 )))
             }
         }
-        SETTING_AUTO_CONNECT_USB => {
+        key if BOOL_SETTING_KEYS.contains(&key) => {
             let parsed: bool = serde_json::from_str(value_json)
                 .map_err(|_| StorageError::InvalidData(format!("invalid JSON for {key}")))?;
             serde_json::to_string(&parsed)
@@ -177,13 +212,23 @@ impl Database {
             }
         }
 
-        if let Some(raw) = self.get_setting(SETTING_AUTO_CONNECT_USB)? {
-            match serde_json::from_str::<bool>(&raw) {
-                Ok(v) => out.auto_connect_usb = v,
-                _ => tracing::warn!(
-                    key = SETTING_AUTO_CONNECT_USB,
-                    "corrupt app_settings value; falling back to default"
-                ),
+        for (key, slot) in [
+            (SETTING_AUTO_CONNECT_USB, &mut out.auto_connect_usb),
+            (SETTING_AUTO_CONNECT_LAN, &mut out.auto_connect_lan),
+            (SETTING_USB_FALLBACK_TO_LAN, &mut out.usb_fallback_to_lan),
+            (SETTING_CLIPBOARD_SYNC, &mut out.clipboard_sync),
+            (SETTING_CLIPBOARD_PAUSED, &mut out.clipboard_paused),
+            (
+                SETTING_NOTIFICATION_MIRRORING,
+                &mut out.notification_mirroring,
+            ),
+            (SETTING_DRAG_DROP_TRANSFER, &mut out.drag_drop_transfer),
+        ] {
+            if let Some(raw) = self.get_setting(key)? {
+                match serde_json::from_str::<bool>(&raw) {
+                    Ok(v) => *slot = v,
+                    _ => tracing::warn!(key, "corrupt app_settings value; falling back to default"),
+                }
             }
         }
 

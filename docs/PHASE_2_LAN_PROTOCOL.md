@@ -2,23 +2,25 @@
 
 Status: **Phase 2a protocol layer, Phase 2b core QUIC transport, Phase 2c mDNS
 discovery/pairing/persistence, Phase 2d desktop continuity runtime (#66), Phase 2e
-Android LAN runtime, and Phase 3 desktop audio playback + closed-loop ABR (#70)
-implemented.** The append-only wire types, strict bounded codecs, Kotlin mirror, and
-cross-language golden vectors in §3.1 exist in the tree today.
+Android LAN runtime, Phase 2f desktop clipboard/notifications/file-transfer wiring
+(#68), and Phase 3 desktop audio playback + closed-loop ABR (#70) implemented.** The
+append-only wire types, strict bounded codecs, Kotlin mirror, and cross-language
+golden vectors in §3.1 exist in the tree today.
 `crates/core/src/transport/quic` implements the desktop `quinn` peer (§3.3) against the
 same wire contract as the Android Phase 2e QUIC/mDNS server (§3.2),
 `crates/core/src/discovery` implements the mDNS contract, TOFU/SAS pairing, and saved
 LAN endpoints (§1.1) with desktop Tauri commands, and `crates/core/src/transport/handoff`
 plus `crates/desktop/src/commands/continuity.rs` wire the USB ↔ LAN handoff state
 machine and desktop LAN session runtime (`pair_lan_device`, `sync_clipboard`,
-`send_notification_reply`; `transport:handoff`, `clipboard:remote`,
-`notification:received`). Phase 3 (#70) adds the tested Opus decoder/jitter/ABR core
-(`crates/core/src/audio`), cpal playback via PipeWire/ALSA/WASAPI/CoreAudio
-(`crates/desktop/src/audio.rs`), stream-0 heartbeats with RTT measurement, and
-`AbrFeedback` emission respecting the persisted 1–25 Mbps ceiling. `get_capabilities`
-turns on `lan` and `audio`. Video/control streaming over LAN on Android, desktop
-video/file-transfer runtime dispatch, Android consumption of `AbrFeedback`, and the
-remaining continuity UI flows stay gated off (remaining UI work is #68).
+`send_notification_reply`, `send_file`, `cancel_file_transfer`; `transport:handoff`,
+`clipboard:remote`, `notification:received`, `transfer:update`). Phase 3 (#70) adds the
+tested Opus decoder/jitter/ABR core (`crates/core/src/audio`), cpal playback via
+PipeWire/ALSA/WASAPI/CoreAudio (`crates/desktop/src/audio.rs`), stream-0 heartbeats
+with RTT measurement, and `AbrFeedback` emission respecting the persisted 1–25 Mbps
+ceiling. `get_capabilities` turns on `lan`, `audio`, `clipboard_sync`, `notifications`
+and `file_transfer`; `ios_control` and `rotate` stay off, and video/control streaming
+over LAN on Android, Android consumption of `AbrFeedback`, and hardware
+cross-language verification remain pending.
 
 ## 1. mDNS Discovery (`_openmirror._tcp.local`)
 
@@ -306,37 +308,62 @@ USB. It follows the §3.2 contract; Phase 2a wire types and codecs are unchanged
   Known limit: a future dual-key/Noise-style handshake would add forward-secret
   app-layer keys; today that requires a protocol revision on both peers.
 
-**Desktop runtime (#66):** `crates/desktop/src/commands/continuity.rs` composes the
-QUIC client, discovery fingerprints, keychain pins, and the handoff state machine.
-Incoming frames are dispatched to `clipboard:remote` / `notification:received` (validated
-codecs, echo guard on clipboard) and stream-0 `HandoffAck` frames; outbound commands
-`pair_lan_device`, `sync_clipboard`, `send_notification_reply`, and
-`list_audio_output_devices` are registered and emitted in `bindings.ts`.
-`get_capabilities` sets `lan` and `audio`. Phase 3 desktop audio runtime details:
+**Desktop runtime (#66/#68/#70):** `crates/desktop/src/commands/continuity.rs` composes
+the QUIC client, discovery fingerprints, keychain pins, and the handoff state machine.
+Incoming frames are dispatched to `clipboard:remote` / `notification:received` /
+`transfer:update` (validated codecs, echo guard on clipboard), stream-0 `HandoffAck`
+frames, and stream-2 audio frames. Outbound commands `pair_lan_device`, `sync_clipboard`,
+`send_notification_reply`, `send_file` (base64 file + caller SHA-256 validated before
+transport; progress emitted per chunk), `cancel_file_transfer`, and
+`list_audio_output_devices` are registered and emitted in `bindings.ts`. Incoming
+stream-6 headers start a `FileTransferReceiver` in `~/Downloads/OpenMirror` (test
+override in `cfg(test)` only), reply with `FileResume`, write to a `.part` file, verify
+whole-file SHA-256 and rename only on match, and emit `transfer:update`
+(`{ id, name, size, transferred, status, error, path }`, incoming ids `recv-<id>`).
+Chunks are paced by `TransferRate` (default 16 Mbps, clamped 1..=25 Mbps).
+
+**Phase 2f settings & UI (#68):** SQLite `app_settings` persists the allowlisted
+booleans `auto_connect_lan`, `usb_fallback_to_lan`, `clipboard_sync`,
+`clipboard_paused`, `notification_mirroring` and `drag_drop_transfer` with strict
+validation and per-key fail-safe reads (missing/corrupt values fall back to defaults;
+no clipboard/notification content is stored). Clipboard and notification history stays
+volatile in RAM only. The desktop UI calls `sync_clipboard` after local SHA-256 dedupe,
+sends only when clipboard sync is enabled and not paused, writes incoming remote text to
+the OS clipboard only when browser permission allows (failure leaves the RAM entry
+intact), requests explicit `Notification` permission for desktop alerts, calls
+`send_notification_reply` for quick replies, and drives the TransferTray from
+`send_file`/`cancel_file_transfer`/`transfer:update`.
+
+**Phase 3 desktop audio runtime (#70):**
 - **Playback (`crates/desktop/src/audio.rs`):** one dedicated worker thread owns cpal
   `Stream`/device objects; decoded stereo 48 kHz f32 PCM feeds a bounded 48,000-frame
   ring (oldest dropped under overload). Device names are validated; a failed selection
   logs and keeps the previous stream. **Known limit:** only 48 kHz output
   configurations are opened; non-48 kHz-only devices fail closed rather than resample
   (`shortcut:` documented in `open_stream`).
+- **Core audio (`crates/core/src/audio`):** `AudioDecoder` (Opus 48 kHz mono/stereo,
+  decode-time telemetry), `JitterBuffer` (20 ms frames, reorder/PLC/drop late+duplicate/
+  overflow), `AbrController`/`DecodeStats` (RTT + decode P50 + queue depth → 1–25 Mbps
+  target clamped by the user ceiling), and `AudioSession`/`AudioRuntime` seams covered
+  by unit tests without audio hardware.
 - **Settings:** `audio_forwarding`, `audio_muted`, `audio_volume` (0–100, default 80),
   `audio_output_device` (≤256 bytes, no control chars), and `max_bitrate_kbps`
-  (1000–25000, default 16000) persist in SQLite `app_settings` and apply live; PCM gain
-  scales by volume and mutes to silence. Forwarding defaults off.
-- **Closed-loop ABR (`crates/core/src/audio/abr.rs`):** `AbrController` combines
-  measured RTT, decode P50, and max jitter-queue depth into a target bitrate clamped to
-  1–25 Mbps and the user ceiling. `AudioSession` emits feedback every 5 played frames
-  (100 ms) or after congestion and resets feedback state when forwarding is off.
+  (1000–25000, default 16000) persist in SQLite `app_settings` and apply live via
+  `set_app_setting`/`apply_audio_setting`; PCM gain scales by volume and mutes to
+  silence. Forwarding defaults off.
+- **Closed-loop ABR:** `AudioSession` emits `FRAME_TYPE_ABR_FEEDBACK` every 5 played
+  frames (100 ms) or after congestion and resets feedback state when forwarding is off;
+  stream-0 heartbeats measure RTT and are replied to for device-initiated probes.
 - **UI:** Settings → Continuity unlocks Audio forwarding; the Continuity drawer exposes
   volume/mute, output-device selection from `list_audio_output_devices`, and the LAN
-  bitrate ceiling; the session menu quick-mute unlocks once forwarding is on. The
+  bitrate ceiling; the session-menu quick-mute unlocks once forwarding is on. The
   web-preview shim keeps `audio: false` because it has no native output.
 
 **Still pending:** Android `kwik` video/control stream handlers, Android consumption of
-`FRAME_TYPE_ABR_FEEDBACK`, desktop runtime dispatch for video/file transfer, the
-remaining UI flows (`clipboard_sync`/`notifications`/`file_transfer` stay false until
-#68, which gates the frontend listeners and controls), and hardware cross-language
-verification (including cpal output on Windows/macOS).
+`FRAME_TYPE_ABR_FEEDBACK`, desktop runtime dispatch for video, hardware cross-language
+verification (including cpal output on Windows/macOS and on-device Android audio), and
+the known file-transfer limits (outgoing sender starts at offset 0; base64 crosses IPC;
+incoming path collision/resume across reconnects is not persisted).
 
 ## 4. Continuity Safeguards
 
@@ -355,6 +382,9 @@ verification (including cpal output on Windows/macOS).
 | `pair_lan_device` | UI → Rust | `{ host, port, label? }` → `{ fingerprint, label, sas, trusted }` (implemented #66) |
 | `sync_clipboard` | UI → Rust | `{ text, sha256 }` → `()` (implemented #66) |
 | `send_notification_reply` | UI → Rust | `{ id, text }` → `()` (implemented #66) |
+| `transfer:update` | Rust → UI | `{ id, name, size, transferred, status: "transferring" \| "completed" \| "error" \| "cancelled", error, path }` (implemented #68) |
+| `send_file` | UI → Rust | `{ transferId, fileName, dataBase64, sha256 }` → `()` (implemented #68) |
+| `cancel_file_transfer` | UI → Rust | `{ transferId }` → `()` (implemented #68) |
 | `discover_lan_devices` | UI → Rust | `{ timeoutMs? }` → `[{ fingerprint, label, platform, capabilities, host, port }]` (implemented #65) |
 | `list_saved_lan_endpoints` | UI → Rust | `[]` → `[{ fingerprint, label, platform, capabilities, host, port }]` (implemented #65) |
 | `save_lan_endpoint` | UI → Rust | `{ fingerprint, label, platform, capabilities, host, port }` (implemented #65) |

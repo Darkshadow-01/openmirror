@@ -44,6 +44,8 @@ pub fn run() {
             pair_lan_device,
             sync_clipboard,
             send_notification_reply,
+            send_file,
+            cancel_file_transfer,
             start_raw_session,
             stop_session,
             verify_fingerprint,
@@ -58,6 +60,7 @@ pub fn run() {
         .typ::<TransportHandoffPayload>()
         .typ::<ClipboardRemotePayload>()
         .typ::<NotificationReceivedPayload>()
+        .typ::<TransferUpdatePayload>()
         .typ::<LanPairingPayload>()
         .typ::<AudioOutputDevice>();
 
@@ -266,6 +269,8 @@ mod tests {
                 pair_lan_device,
                 sync_clipboard,
                 send_notification_reply,
+                send_file,
+                cancel_file_transfer,
                 start_raw_session,
                 stop_session,
                 verify_fingerprint,
@@ -280,6 +285,7 @@ mod tests {
             .typ::<TransportHandoffPayload>()
             .typ::<ClipboardRemotePayload>()
             .typ::<NotificationReceivedPayload>()
+            .typ::<TransferUpdatePayload>()
             .typ::<LanPairingPayload>()
             .typ::<AudioOutputDevice>();
 

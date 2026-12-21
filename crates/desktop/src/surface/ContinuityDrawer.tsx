@@ -15,9 +15,9 @@ import {
 } from "lucide-react";
 import * as Tabs from "@radix-ui/react-tabs";
 import { toast } from "sonner";
-import { useContinuityStore } from "@/stores/continuityStore";
-import { useSettingsStore } from "@/stores/settingsStore";
 import { invoke } from "@/lib/ipc";
+import { sha256TextHex, useContinuityStore } from "@/stores/continuityStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 import type { AudioOutputDevice } from "@/types/continuity";
 import { usePopoverAnchor, usePopoverDismiss } from "./usePopover";
 import { CONTINUITY_DRAWER_ID } from "./overlayIds";
@@ -121,13 +121,20 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
         return;
       }
       const res = await recordClipboard(text, "local");
-      toast.info(
-        res === "duplicate"
-          ? "Already captured locally (SHA-256 matched)"
-          : "Captured locally in memory (echo-loop hash recorded)",
-      );
-    } catch {
-      toast.error("Allow clipboard access to read clipboard text.");
+      if (res === "duplicate") {
+        toast.info("Already synced (SHA-256 matched)");
+        return;
+      }
+      const sha256 = await sha256TextHex(text);
+      await invoke("sync_clipboard", { text, sha256 });
+      toast.success("Clipboard sent over encrypted LAN");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (/clipboard|permission|denied|not allowed|read/i.test(message)) {
+        toast.error("Allow clipboard access to read clipboard text.");
+      } else {
+        toast.error(message || "Could not sync clipboard");
+      }
     }
   };
 
@@ -151,20 +158,31 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
     setAddressInput("");
     setLabelInput("");
     toast.info(
-      `Added ${res.endpoint.label} in memory — LAN pairing arrives in Phase 2`,
+      `Added ${res.endpoint.label} in memory`,
     );
   };
 
-  const handleQuickReply = (id: string) => {
+  const handleQuickReply = async (id: string) => {
     const draft = (replyDrafts[id] ?? "").trim();
     if (!draft) return;
     if (!settings.capabilities.notifications) {
-      toast.info("Notification reply backend is not implemented yet (Phase 2).");
+      toast.info("Notification replies are not available in this build.");
       return;
     }
-    markNotificationRead(id);
-    setReplyDrafts((prev) => ({ ...prev, [id]: "" }));
-    toast.info("Quick-reply requires an active native device session.");
+    const numericId = Number(id);
+    if (!Number.isSafeInteger(numericId) || numericId < 0) {
+      toast.error("This notification cannot be replied to.");
+      return;
+    }
+    try {
+      await invoke("send_notification_reply", { id: numericId, text: draft });
+      markNotificationRead(id);
+      setReplyDrafts((prev) => ({ ...prev, [id]: "" }));
+      toast.success("Reply sent over encrypted LAN");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      toast.error(message || "Could not send reply");
+    }
   };
 
   return (
@@ -243,7 +261,7 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
 
           {!settings.capabilities.notifications && (
             <p className="rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] px-3 py-2 text-[11px] text-[rgb(var(--color-text-secondary))]">
-              Not available in this USB-only build. Notification mirroring and quick-reply land in Phase 2.
+              Notification mirroring is not available in this build.
             </p>
           )}
 
@@ -253,7 +271,7 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
                 No mirrored notifications
               </p>
               <p className="mt-1 text-[11px] text-[rgb(var(--color-text-secondary))]">
-                Once Phase 2 ships, notifications forwarded from paired devices will appear here in memory only.
+                Notifications forwarded from paired devices appear here in memory only.
               </p>
             </div>
           ) : (
@@ -311,7 +329,7 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
                         />
                         <button
                           type="button"
-                          onClick={() => handleQuickReply(n.id)}
+                          onClick={() => void handleQuickReply(n.id)}
                           aria-label="Send reply"
                           className="btn-primary px-2 py-1"
                         >
@@ -329,7 +347,7 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
         <Tabs.Content value="clipboard" className="space-y-2.5 focus:outline-none">
           {!settings.capabilities.clipboardSync && (
             <p className="rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] px-3 py-2 text-[11px] text-[rgb(var(--color-text-secondary))]">
-              Not available in this USB-only build. Encrypted clipboard sync lands in Phase 2.
+              Clipboard sync is not available in this build.
             </p>
           )}
           <div className="flex items-center gap-2">
@@ -338,7 +356,7 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
               disabled={!settings.capabilities.clipboardSync}
               aria-label={
                 !settings.capabilities.clipboardSync
-                  ? "Clipboard sync unavailable — not implemented yet (Phase 2)"
+                  ? "Clipboard sync unavailable"
                   : settings.clipboardPaused
                     ? "Resume clipboard sync"
                     : "Pause clipboard sync"
@@ -349,12 +367,12 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
               {settings.clipboardPaused ? (
                 <>
                   <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Resume sync</span>
+                  <span>Resume clipboard sync</span>
                 </>
               ) : (
                 <>
                   <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Pause sync</span>
+                  <span>Pause clipboard sync</span>
                 </>
               )}
             </button>
@@ -363,7 +381,7 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
               disabled={!settings.capabilities.clipboardSync}
               aria-label={
                 !settings.capabilities.clipboardSync
-                  ? "Sync clipboard unavailable — not implemented yet (Phase 2)"
+                  ? "Sync clipboard unavailable"
                   : "Sync clipboard"
               }
               onClick={() => void handleSyncLocalClipboard()}
@@ -426,7 +444,7 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
         <Tabs.Content value="lan" className="space-y-3 focus:outline-none">
           {!settings.capabilities.lan && (
             <p className="rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] px-3 py-2 text-[11px] text-[rgb(var(--color-text-secondary))]">
-              Not available in this build. LAN continuity is unavailable.
+              LAN continuity and Opus audio are not available in this build.
             </p>
           )}
           <div className="rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] px-3 py-2 text-xs">

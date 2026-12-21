@@ -71,6 +71,13 @@ type ArgsMap = {
   pair_lan_device: { host: string; port: number; label?: string | null };
   sync_clipboard: { text: string; sha256: string };
   send_notification_reply: { id: number; text: string };
+  send_file: {
+    transferId: string;
+    fileName: string;
+    dataBase64: string;
+    sha256: string;
+  };
+  cancel_file_transfer: { transferId: string };
 };
 
 /** Invoke a registered command with throwing (raw-invoke) semantics.

@@ -8,10 +8,14 @@
 // every data channel locked until `verify_fingerprint` confirms it. Clipboard
 // text and notifications stay in RAM only — nothing here touches SQLite.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use base64::Engine;
 
 use openmirror_core::crypto::keystore::IdentityStore;
 use openmirror_core::discovery::pairing::{
@@ -20,15 +24,21 @@ use openmirror_core::discovery::pairing::{
 use openmirror_core::discovery::{discovery_fingerprint, LanEndpoint, Platform};
 use openmirror_core::error::TransportError;
 use openmirror_core::protocol::continuity::{
-    HandoffAck, HandoffTransport, Heartbeat, NotificationMessage, QuickReply, ABR_MAX_RTT_US,
-    CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD, CAPABILITY_NOTIFICATIONS, FRAME_TYPE_AUDIO,
+    validate_file_name, FileHashHeader, FileTransferHeader, HandoffAck, HandoffTransport,
+    Heartbeat, NotificationMessage, QuickReply, ABR_MAX_RTT_US, CAPABILITY_AUDIO,
+    CAPABILITY_CLIPBOARD, CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, FRAME_TYPE_AUDIO,
+    FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_TRANSFER_HEADER,
     FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_HEARTBEAT, FRAME_TYPE_NOTIFICATION, STREAM_ID_AUDIO,
-    STREAM_ID_CLIPBOARD, STREAM_ID_HANDSHAKE, STREAM_ID_NOTIFICATIONS,
+    STREAM_ID_CLIPBOARD, STREAM_ID_FILE_TRANSFER, STREAM_ID_HANDSHAKE, STREAM_ID_NOTIFICATIONS,
 };
 use openmirror_core::protocol::control::{
     clipboard_text_sha256_hex, parse_clipboard_event, validate_clipboard_text,
 };
 use openmirror_core::protocol::frame::FrameType;
+use openmirror_core::transport::file_transfer::{
+    verify_file_digest, FileTransferReceiver, FileTransferSender, TransferRate,
+    DEFAULT_TRANSFER_RATE_MBPS,
+};
 use openmirror_core::transport::handoff::{HandoffMachine, HandoffTransition};
 use openmirror_core::transport::quic::{connect, IncomingFrame, QuicConfig, QuicTransport};
 use serde::{Deserialize, Serialize};
@@ -44,12 +54,12 @@ use super::DatabaseState;
 pub const EVENT_TRANSPORT_HANDOFF: &str = "transport:handoff";
 pub const EVENT_CLIPBOARD_REMOTE: &str = "clipboard:remote";
 pub const EVENT_NOTIFICATION_RECEIVED: &str = "notification:received";
+pub const EVENT_TRANSFER_UPDATE: &str = "transfer:update";
 
-/// Channels the desktop LAN peer actually implements today (enable/foreach
-/// over the negotiated intersection). Video/input/files stay ungated off
-/// until their desktop runtime lands.
+/// Channels the desktop LAN peer actually implements today (negotiated
+/// intersection). Video/input stay off until their desktop runtime lands.
 const DESKTOP_LAN_CAPABILITIES: u32 =
-    CAPABILITY_CLIPBOARD | CAPABILITY_NOTIFICATIONS | CAPABILITY_AUDIO;
+    CAPABILITY_CLIPBOARD | CAPABILITY_NOTIFICATIONS | CAPABILITY_FILE_TRANSFER | CAPABILITY_AUDIO;
 
 const DISPLAY_NAME: &str = "OpenMirror Desktop";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -88,6 +98,19 @@ pub struct NotificationReceivedPayload {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferUpdatePayload {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub transferred: u64,
+    /// `"transferring"`, `"completed"`, `"error"` or `"cancelled"`.
+    pub status: String,
+    pub error: Option<String>,
+    pub path: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct LanPairingPayload {
     pub fingerprint: String,
     pub label: String,
@@ -104,6 +127,7 @@ pub enum LanEvent {
     Handoff(TransportHandoffPayload),
     Clipboard(ClipboardRemotePayload),
     Notification(NotificationReceivedPayload),
+    Transfer(TransferUpdatePayload),
 }
 
 enum LanCommand {
@@ -115,6 +139,14 @@ enum LanCommand {
     NotificationReply {
         id: u64,
         text: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    SendFile {
+        ui_id: String,
+        transfer_id: u64,
+        file_name: String,
+        data: Vec<u8>,
+        sha256: [u8; 32],
         reply: oneshot::Sender<Result<(), String>>,
     },
     Stop,
@@ -133,6 +165,10 @@ pub struct ContinuityState {
     handoff: StdMutex<HandoffMachine>,
     usb_serial: StdMutex<Option<String>>,
     last_clipboard_hash: StdMutex<Option<String>>,
+    next_transfer_id: AtomicU64,
+    cancelled_transfers: StdMutex<HashSet<String>>,
+    incoming_files: StdMutex<HashMap<u64, FileTransferReceiver>>,
+    transfer_dir: StdMutex<Option<PathBuf>>,
     audio: Arc<AudioRuntime>,
 }
 
@@ -163,12 +199,51 @@ impl ContinuityState {
             handoff: StdMutex::new(HandoffMachine::new(fresh_session_id())),
             usb_serial: StdMutex::new(None),
             last_clipboard_hash: StdMutex::new(None),
+            next_transfer_id: AtomicU64::new(1),
+            cancelled_transfers: StdMutex::new(HashSet::new()),
+            incoming_files: StdMutex::new(HashMap::new()),
+            transfer_dir: StdMutex::new(None),
             audio: Arc::new(AudioRuntime::new(sink)),
         }
     }
 
     pub fn audio(&self) -> &Arc<AudioRuntime> {
         &self.audio
+    }
+
+    /// Override the incoming file directory (tests); defaults to
+    /// `~/Downloads/OpenMirror`.
+    #[cfg(test)]
+    pub fn set_transfer_dir(&self, dir: PathBuf) {
+        *self.transfer_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+    }
+
+    fn incoming_dir(&self) -> PathBuf {
+        if let Some(dir) = self
+            .transfer_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return dir;
+        }
+        dirs::download_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("OpenMirror")
+    }
+
+    pub fn cancel_transfer(&self, id: &str) {
+        self.cancelled_transfers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_string());
+    }
+
+    fn is_transfer_cancelled(&self, id: &str) -> bool {
+        self.cancelled_transfers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(id)
     }
 
     fn handoff_payload(
@@ -337,6 +412,39 @@ impl ContinuityState {
         rx.await.map_err(|_| "LAN session closed".to_string())?
     }
 
+    pub async fn send_file(
+        &self,
+        ui_id: String,
+        file_name: String,
+        data: Vec<u8>,
+        sha256: [u8; 32],
+    ) -> Result<(), String> {
+        validate_file_name(&file_name).map_err(|e| e.to_string())?;
+        if ui_id.is_empty() || ui_id.len() > 128 || ui_id.chars().any(char::is_control) {
+            return Err("invalid transfer id".into());
+        }
+        let transfer_id = self.next_transfer_id.fetch_add(1, Ordering::Relaxed);
+        let guard = self.inner.lock().await;
+        let handle = guard
+            .as_ref()
+            .ok_or_else(|| "no active LAN session".to_string())?;
+        let (tx, rx) = oneshot::channel();
+        handle
+            .cmd_tx
+            .send(LanCommand::SendFile {
+                ui_id,
+                transfer_id,
+                file_name,
+                data,
+                sha256,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| "LAN session is not running".to_string())?;
+        drop(guard);
+        rx.await.map_err(|_| "LAN session closed".to_string())?
+    }
+
     pub async fn send_notification_reply(&self, id: u64, text: String) -> Result<(), String> {
         let quick_reply = QuickReply {
             notification_id: id,
@@ -441,7 +549,300 @@ async fn forward_events(mut rx: mpsc::Receiver<LanEvent>, app: AppHandle) {
             LanEvent::Notification(payload) => {
                 let _ = app.emit(EVENT_NOTIFICATION_RECEIVED, payload);
             }
+            LanEvent::Transfer(payload) => {
+                let _ = app.emit(EVENT_TRANSFER_UPDATE, payload);
+            }
         }
+    }
+}
+
+fn transfer_update(
+    id: &str,
+    name: &str,
+    size: u64,
+    transferred: u64,
+    status: &str,
+    error: Option<String>,
+    path: Option<String>,
+) -> TransferUpdatePayload {
+    TransferUpdatePayload {
+        id: id.to_string(),
+        name: name.to_string(),
+        size,
+        transferred,
+        status: status.to_string(),
+        error,
+        path,
+    }
+}
+
+async fn emit_transfer(event_tx: &mpsc::Sender<LanEvent>, payload: TransferUpdatePayload) {
+    let _ = event_tx.send(LanEvent::Transfer(payload)).await;
+}
+
+struct OutgoingFile {
+    ui_id: String,
+    transfer_id: u64,
+    file_name: String,
+    data: Vec<u8>,
+    sha256: [u8; 32],
+}
+
+async fn send_file_frames(
+    transport: &QuicTransport,
+    file: OutgoingFile,
+    continuity: &ContinuityState,
+    event_tx: &mpsc::Sender<LanEvent>,
+) -> Result<(), String> {
+    let OutgoingFile {
+        ui_id,
+        transfer_id,
+        file_name,
+        data,
+        sha256,
+    } = file;
+    let ui_id = ui_id.as_str();
+    let file_name = file_name.as_str();
+    let sender = FileTransferSender::new(transfer_id, file_name, data, None, Some(sha256))
+        .map_err(|e| e.to_string())?;
+    let header = sender.header(0).map_err(|e| e.to_string())?;
+    let size = sender.total_size();
+    let rate = TransferRate::from_mbps(DEFAULT_TRANSFER_RATE_MBPS);
+    transport
+        .send_file_header(&header)
+        .await
+        .map_err(|e| e.to_string())?;
+    emit_transfer(
+        event_tx,
+        transfer_update(ui_id, file_name, size, 0, "transferring", None, None),
+    )
+    .await;
+    let mut offset = 0u64;
+    while let Some(chunk) = sender.chunk_at(offset) {
+        if continuity.is_transfer_cancelled(ui_id) {
+            emit_transfer(
+                event_tx,
+                transfer_update(ui_id, file_name, size, offset, "cancelled", None, None),
+            )
+            .await;
+            return Err("transfer cancelled".into());
+        }
+        transport
+            .send_file_chunk(&chunk)
+            .await
+            .map_err(|e| e.to_string())?;
+        offset += chunk.data.len() as u64;
+        emit_transfer(
+            event_tx,
+            transfer_update(ui_id, file_name, size, offset, "transferring", None, None),
+        )
+        .await;
+        let delay = rate.delay_for(chunk.data.len());
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+    }
+    if continuity.is_transfer_cancelled(ui_id) {
+        emit_transfer(
+            event_tx,
+            transfer_update(ui_id, file_name, size, offset, "cancelled", None, None),
+        )
+        .await;
+        return Err("transfer cancelled".into());
+    }
+    let hash = sender
+        .hash_at(offset)
+        .ok_or_else(|| "file hash offset out of range".to_string())?;
+    transport
+        .send_file_hash(&hash)
+        .await
+        .map_err(|e| e.to_string())?;
+    emit_transfer(
+        event_tx,
+        transfer_update(ui_id, file_name, size, offset, "completed", None, None),
+    )
+    .await;
+    Ok(())
+}
+
+async fn handle_incoming_file_frame(
+    transport: &mut QuicTransport,
+    frame: IncomingFrame,
+    continuity: &ContinuityState,
+    event_tx: &mpsc::Sender<LanEvent>,
+) {
+    match frame.frame_type {
+        FRAME_TYPE_FILE_TRANSFER_HEADER => {
+            let Ok(header) = FileTransferHeader::decode(&frame.payload) else {
+                return;
+            };
+            let ui_id = format!("recv-{}", header.transfer_id);
+            let already = continuity
+                .incoming_files
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&header.transfer_id);
+            if already {
+                return;
+            }
+            let dir = continuity.incoming_dir();
+            let receiver = match FileTransferReceiver::start(&header, &dir) {
+                Ok(receiver) => receiver,
+                Err(error) => {
+                    emit_transfer(
+                        event_tx,
+                        transfer_update(
+                            &ui_id,
+                            &header.file_name,
+                            header.total_size,
+                            0,
+                            "error",
+                            Some(error.to_string()),
+                            None,
+                        ),
+                    )
+                    .await;
+                    return;
+                }
+            };
+            let resume = receiver.resume_message();
+            let received = receiver.received();
+            let name = header.file_name.clone();
+            let total = header.total_size;
+            continuity
+                .incoming_files
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(header.transfer_id, receiver);
+            emit_transfer(
+                event_tx,
+                transfer_update(&ui_id, &name, total, received, "transferring", None, None),
+            )
+            .await;
+            let _ = transport.send_file_resume(&resume).await;
+        }
+        FRAME_TYPE_FILE_CHUNK => {
+            let Ok(chunk) =
+                openmirror_core::protocol::continuity::FileChunk::decode(&frame.payload)
+            else {
+                return;
+            };
+            let ui_id = format!("recv-{}", chunk.transfer_id);
+            let update = {
+                let mut files = continuity
+                    .incoming_files
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let result = files
+                    .get_mut(&chunk.transfer_id)
+                    .map(|receiver| receiver.on_chunk(&chunk));
+                match result {
+                    Some(Ok(())) => files.get(&chunk.transfer_id).map(|receiver| {
+                        transfer_update(
+                            &ui_id,
+                            receiver.file_name(),
+                            receiver.total_size(),
+                            receiver.received(),
+                            "transferring",
+                            None,
+                            None,
+                        )
+                    }),
+                    Some(Err(error)) => {
+                        let message = error.to_string();
+                        files.remove(&chunk.transfer_id).map(|receiver| {
+                            let payload = transfer_update(
+                                &ui_id,
+                                receiver.file_name(),
+                                receiver.total_size(),
+                                receiver.received(),
+                                "error",
+                                Some(message),
+                                None,
+                            );
+                            receiver.abort();
+                            payload
+                        })
+                    }
+                    None => None,
+                }
+            };
+            if let Some(update) = update {
+                emit_transfer(event_tx, update).await;
+            }
+        }
+        FRAME_TYPE_FILE_HASH => {
+            let Ok(hash) = FileHashHeader::decode(&frame.payload) else {
+                return;
+            };
+            let ui_id = format!("recv-{}", hash.transfer_id);
+            let outcome = {
+                let mut files = continuity
+                    .incoming_files
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let hash_matches = files
+                    .get(&hash.transfer_id)
+                    .map(|receiver| receiver.on_hash(&hash));
+                match hash_matches {
+                    Some(true) => {
+                        let complete = files
+                            .get(&hash.transfer_id)
+                            .is_some_and(FileTransferReceiver::is_complete);
+                        if complete {
+                            files.remove(&hash.transfer_id).map(|receiver| {
+                                let name = receiver.file_name().to_string();
+                                let size = receiver.total_size();
+                                match receiver.finish() {
+                                    Ok(path) => transfer_update(
+                                        &ui_id,
+                                        &name,
+                                        size,
+                                        size,
+                                        "completed",
+                                        None,
+                                        Some(path.to_string_lossy().into_owned()),
+                                    ),
+                                    Err(error) => transfer_update(
+                                        &ui_id,
+                                        &name,
+                                        size,
+                                        size,
+                                        "error",
+                                        Some(error.to_string()),
+                                        None,
+                                    ),
+                                }
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                    Some(false) => files.remove(&hash.transfer_id).map(|receiver| {
+                        let payload = transfer_update(
+                            &ui_id,
+                            receiver.file_name(),
+                            receiver.total_size(),
+                            receiver.received(),
+                            "error",
+                            Some("file hash verification failed".into()),
+                            None,
+                        );
+                        receiver.abort();
+                        payload
+                    }),
+                    None => None,
+                }
+            };
+            if let Some(update) = outcome {
+                let completed = update.status == "completed";
+                emit_transfer(event_tx, update).await;
+                if completed {
+                    let _ = transport.send_file_hash(&hash).await;
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -519,6 +920,9 @@ async fn run_lan_session(
                         send_audio_feedback(&transport, &mut audio, &continuity.audio, last_rtt_us)
                             .await;
                     }
+                } else if frame.stream_id == STREAM_ID_FILE_TRANSFER {
+                    handle_incoming_file_frame(&mut transport, frame, &continuity, &event_tx).await;
+                    continue;
                 } else if let Some(event) =
                     dispatch_incoming(frame, &continuity.handoff, &fingerprint, &continuity)
                 {
@@ -550,6 +954,29 @@ async fn run_lan_session(
                     })
                     .await
                     .map_err(|e| e.to_string());
+                let _ = reply.send(result);
+            }
+            Step::Command(Some(LanCommand::SendFile {
+                ui_id,
+                transfer_id,
+                file_name,
+                data,
+                sha256,
+                reply,
+            })) => {
+                let result = send_file_frames(
+                    &transport,
+                    OutgoingFile {
+                        ui_id,
+                        transfer_id,
+                        file_name,
+                        data,
+                        sha256,
+                    },
+                    &continuity,
+                    &event_tx,
+                )
+                .await;
                 let _ = reply.send(result);
             }
             Step::Command(Some(LanCommand::Stop)) | Step::Command(None) => break,
@@ -762,15 +1189,55 @@ pub async fn send_notification_reply(
     continuity.inner().send_notification_reply(id, text).await
 }
 
+/// Stream one drag-and-dropped file to the paired device over the encrypted
+/// LAN file channel. The caller supplies the SHA-256 of the bytes; mismatches
+/// are rejected before any frame is sent.
+#[tauri::command]
+#[specta::specta]
+pub async fn send_file(
+    transfer_id: String,
+    file_name: String,
+    data_base64: String,
+    sha256: String,
+    continuity: State<'_, Arc<ContinuityState>>,
+) -> Result<(), String> {
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.as_bytes())
+        .map_err(|_| "file data is not valid base64".to_string())?;
+    validate_file_name(&file_name).map_err(|e| e.to_string())?;
+    let digest = verify_file_digest(&data, &sha256)?;
+    continuity
+        .inner()
+        .send_file(transfer_id, file_name, data, digest)
+        .await
+}
+
+/// Cancel an in-flight outgoing file transfer between chunks.
+#[tauri::command]
+#[specta::specta]
+pub fn cancel_file_transfer(
+    transfer_id: String,
+    continuity: State<'_, Arc<ContinuityState>>,
+) -> Result<(), String> {
+    if transfer_id.is_empty() || transfer_id.len() > 128 {
+        return Err("invalid transfer id".into());
+    }
+    continuity.inner().cancel_transfer(&transfer_id);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use openmirror_core::crypto::keypair::KeyPair;
     use openmirror_core::protocol::continuity::{
-        AbrFeedback, AudioFrame, CapabilityNegotiation, FRAME_TYPE_ABR_FEEDBACK,
-        FRAME_TYPE_HANDOFF_ACK, PROTOCOL_VERSION,
+        AbrFeedback, AudioFrame, CapabilityNegotiation, FileChunk, FileHashHeader, FileResume,
+        FileTransferHeader, FRAME_TYPE_ABR_FEEDBACK, FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH,
+        FRAME_TYPE_FILE_RESUME, FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_HANDOFF_ACK,
+        PROTOCOL_VERSION,
     };
     use openmirror_core::protocol::control::ControlEvent;
+    use openmirror_core::transport::file_transfer::file_sha256;
     use openmirror_core::transport::quic::QuicServer;
 
     fn handoff_machine_promoting() -> StdMutex<HandoffMachine> {
@@ -785,6 +1252,7 @@ mod tests {
         assert_eq!(EVENT_TRANSPORT_HANDOFF, "transport:handoff");
         assert_eq!(EVENT_CLIPBOARD_REMOTE, "clipboard:remote");
         assert_eq!(EVENT_NOTIFICATION_RECEIVED, "notification:received");
+        assert_eq!(EVENT_TRANSFER_UPDATE, "transfer:update");
     }
 
     #[test]
@@ -1048,6 +1516,24 @@ mod tests {
             .await
             .is_err());
         assert!(continuity.confirm_sas().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn send_file_rejects_missing_session_and_bad_id() {
+        let continuity = ContinuityState::new();
+        let digest = file_sha256(b"hi");
+        assert!(continuity
+            .send_file("ui-1".into(), "a.txt".into(), b"hi".to_vec(), digest)
+            .await
+            .is_err());
+        assert!(continuity
+            .send_file(String::new(), "a.txt".into(), b"hi".to_vec(), digest)
+            .await
+            .is_err());
+        assert!(continuity
+            .send_file("ui-1".into(), "../evil".into(), b"hi".to_vec(), digest)
+            .await
+            .is_err());
     }
 
     #[tokio::test]
@@ -1343,6 +1829,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn loopback_desktop_sends_chunked_verified_file_with_progress() {
+        let (client, mut device) = loopback().await;
+        let pairing = pair_session(&client);
+        let continuity = Arc::new(ContinuityState::new());
+        let (event_tx, mut event_rx) = mpsc::channel(64);
+        continuity
+            .install_lan(client, pairing, true, "fp".into(), event_tx)
+            .await;
+
+        let data = b"hello openmirror file".to_vec();
+        let digest = file_sha256(&data);
+        continuity
+            .send_file(
+                "ui-transfer".into(),
+                "note.txt".into(),
+                data.clone(),
+                digest,
+            )
+            .await
+            .expect("send file");
+
+        let header_frame = next_data_frame(&mut device.transport).await;
+        assert_eq!(header_frame.stream_id, STREAM_ID_FILE_TRANSFER);
+        assert_eq!(header_frame.frame_type, FRAME_TYPE_FILE_TRANSFER_HEADER);
+        let header = FileTransferHeader::decode(&header_frame.payload).unwrap();
+        assert_eq!(header.file_name, "note.txt");
+        assert_eq!(header.total_size, data.len() as u64);
+        assert_eq!(header.sha256, digest);
+
+        let chunk_frame = next_data_frame(&mut device.transport).await;
+        assert_eq!(chunk_frame.frame_type, FRAME_TYPE_FILE_CHUNK);
+        let chunk = FileChunk::decode(&chunk_frame.payload).unwrap();
+        assert_eq!(chunk.offset, 0);
+        assert_eq!(chunk.data, data);
+
+        let hash_frame = next_data_frame(&mut device.transport).await;
+        assert_eq!(hash_frame.frame_type, FRAME_TYPE_FILE_HASH);
+        let hash = FileHashHeader::decode(&hash_frame.payload).unwrap();
+        assert_eq!(hash.offset, data.len() as u64);
+        assert_eq!(hash.sha256, digest);
+
+        let mut statuses = Vec::new();
+        while let Ok(event) = event_rx.try_recv() {
+            if let LanEvent::Transfer(payload) = event {
+                statuses.push((payload.status, payload.transferred));
+            }
+        }
+        assert!(statuses.contains(&("transferring".to_string(), 0)));
+        assert!(statuses.contains(&("transferring".to_string(), data.len() as u64)));
+        assert!(statuses.contains(&("completed".to_string(), data.len() as u64)));
+
+        continuity.stop_lan().await;
+    }
+
+    #[tokio::test]
     async fn loopback_heartbeat_reply_and_abr_feedback_respect_bitrate_ceiling() {
         let (client, mut device) = loopback().await;
         let sink = Arc::new(RecordingSink::default());
@@ -1404,6 +1945,96 @@ mod tests {
             feedback.target_bitrate_kbps
         );
         assert!(feedback.rtt_us <= ABR_MAX_RTT_US);
+        continuity.stop_lan().await;
+    }
+
+    #[tokio::test]
+    async fn loopback_cancelled_file_transfer_stops_between_chunks() {
+        let (client, _device) = loopback().await;
+        let pairing = pair_session(&client);
+        let continuity = Arc::new(ContinuityState::new());
+        let (event_tx, _event_rx) = mpsc::channel(64);
+        continuity
+            .install_lan(client, pairing, true, "fp".into(), event_tx)
+            .await;
+        continuity.cancel_transfer("ui-cancel");
+        let data = b"cancel me".to_vec();
+        let error = continuity
+            .send_file(
+                "ui-cancel".into(),
+                "cancel.txt".into(),
+                data.clone(),
+                file_sha256(&data),
+            )
+            .await
+            .expect_err("cancelled transfer must fail");
+        assert!(error.contains("cancelled"));
+        continuity.stop_lan().await;
+    }
+
+    #[tokio::test]
+    async fn loopback_desktop_receives_verified_file_and_writes_final_path() {
+        let (client, mut device) = loopback().await;
+        let pairing = pair_session(&client);
+        let dir = tempfile::tempdir().unwrap();
+        let continuity = Arc::new(ContinuityState::new());
+        continuity.set_transfer_dir(dir.path().to_path_buf());
+        let (event_tx, mut event_rx) = mpsc::channel(64);
+        continuity
+            .install_lan(client, pairing, true, "fp".into(), event_tx)
+            .await;
+
+        let data = b"incoming bytes".to_vec();
+        let digest = file_sha256(&data);
+        let transfer_id = 9u64;
+        let sender = FileTransferSender::new(
+            transfer_id,
+            "incoming.txt",
+            data.clone(),
+            Some(4),
+            Some(digest),
+        )
+        .unwrap();
+        device
+            .transport
+            .send_file_header(&sender.header(0).unwrap())
+            .await
+            .unwrap();
+        let resume_frame = next_data_frame(&mut device.transport).await;
+        assert_eq!(resume_frame.stream_id, STREAM_ID_FILE_TRANSFER);
+        assert_eq!(resume_frame.frame_type, FRAME_TYPE_FILE_RESUME);
+        let resume = FileResume::decode(&resume_frame.payload).unwrap();
+        assert_eq!(resume.transfer_id, transfer_id);
+        assert_eq!(resume.next_offset, 0);
+
+        let mut offset = 0;
+        while let Some(chunk) = sender.chunk_at(offset) {
+            device.transport.send_file_chunk(&chunk).await.unwrap();
+            offset += chunk.data.len() as u64;
+        }
+        device
+            .transport
+            .send_file_hash(&sender.hash_at(offset).unwrap())
+            .await
+            .unwrap();
+
+        let completed = loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
+                .await
+                .expect("event timeout")
+                .expect("event");
+            if let LanEvent::Transfer(payload) = event {
+                if payload.status == "completed" {
+                    break payload;
+                }
+            }
+        };
+        assert_eq!(completed.id, "recv-9");
+        assert_eq!(completed.name, "incoming.txt");
+        assert_eq!(completed.transferred, data.len() as u64);
+        let path = completed.path.expect("final path");
+        assert_eq!(std::fs::read(path).unwrap(), data);
+        assert!(!dir.path().join("incoming.txt.part").exists());
         continuity.stop_lan().await;
     }
 }

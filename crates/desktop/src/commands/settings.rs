@@ -18,6 +18,12 @@ pub struct AppSettingsPayload {
     pub theme_preference: String,
     pub auto_connect_usb: bool,
     pub default_scale_mode: String,
+    pub auto_connect_lan: bool,
+    pub usb_fallback_to_lan: bool,
+    pub clipboard_sync: bool,
+    pub clipboard_paused: bool,
+    pub notification_mirroring: bool,
+    pub drag_drop_transfer: bool,
     pub audio_forwarding: bool,
     pub audio_muted: bool,
     pub audio_volume: u8,
@@ -37,19 +43,17 @@ pub struct CapabilitiesPayload {
 }
 
 impl CapabilitiesPayload {
-    // LAN discovery/pairing/handoff (#66) and Phase 3 desktop audio playback
-    // + ABR feedback (#70) are wired end-to-end, so `lan` and `audio` are
-    // truthfully on. Clipboard/notification/file-transfer *UI* flows stay off
-    // until #68 lands (their commands exist, but the flags gate the listeners
-    // and controls). iOS control is read-only Year 1; rotate is still a no-op
-    // on device.
+    // Phase 2d (#66) LAN discovery/pairing/handoff, Phase 2f (#68) clipboard,
+    // notifications and file transfer, and Phase 3 (#70) desktop audio + ABR
+    // are wired end-to-end, so their flags are truthfully on. iOS control is
+    // read-only Year 1; rotate is still a no-op on device.
     pub const fn current() -> Self {
         Self {
             lan: true,
             audio: true,
-            clipboard_sync: false,
-            notifications: false,
-            file_transfer: false,
+            clipboard_sync: true,
+            notifications: true,
+            file_transfer: true,
             ios_control: false,
             rotate: false,
         }
@@ -79,6 +83,12 @@ pub async fn get_app_settings(
         theme_preference: values.theme_preference,
         auto_connect_usb: values.auto_connect_usb,
         default_scale_mode: values.default_scale_mode,
+        auto_connect_lan: values.auto_connect_lan,
+        usb_fallback_to_lan: values.usb_fallback_to_lan,
+        clipboard_sync: values.clipboard_sync,
+        clipboard_paused: values.clipboard_paused,
+        notification_mirroring: values.notification_mirroring,
+        drag_drop_transfer: values.drag_drop_transfer,
         audio_forwarding: values.audio_forwarding,
         audio_muted: values.audio_muted,
         audio_volume: values.audio_volume,
@@ -143,13 +153,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lan_and_audio_are_enabled_and_other_channels_stay_honest() {
+    fn capabilities_match_wired_continuity_backends() {
         let caps = get_capabilities();
         assert!(caps.lan);
         assert!(caps.audio);
-        assert!(!caps.clipboard_sync);
-        assert!(!caps.notifications);
-        assert!(!caps.file_transfer);
+        assert!(caps.clipboard_sync);
+        assert!(caps.notifications);
+        assert!(caps.file_transfer);
         assert!(!caps.ios_control);
         assert!(!caps.rotate);
     }

@@ -33,8 +33,11 @@ export interface MockSeed {
   /** Seed settings.autoConnectUsb (default: true). false = no first-sighting
    *  auto-connect — the device card waits for a manual click (HF 2). */
   autoConnectUsb?: boolean;
+  /** Hold `send_file` open so tests can drive `transfer:update` progress and
+   *  resolve/reject the call deterministically via `pendingFileTransfers`. */
+  holdFileTransfer?: boolean;
   /** Override backend capability flags (default matches the real desktop
-   *  backend: LAN + audio wired, other continuity channels off). */
+   *  backend: LAN, audio, clipboard, notifications and file transfer wired). */
   capabilities?: Partial<{
     lan: boolean;
     audio: boolean;
@@ -79,6 +82,12 @@ export interface TauriMockApi {
   frameFetches: number;
   /** start_raw_session invocations so far (holdConnectFrom pins a call). */
   startCalls: number;
+  /** Pending held send_file calls created by `holdFileTransfer`. */
+  pendingFileTransfers: {
+    args: any;
+    resolve: () => void;
+    reject: (message?: string) => void;
+  }[];
 }
 
 declare global {
@@ -121,6 +130,7 @@ export async function installTauriMock(
       listeners: {},
       frameFetches: 0,
       startCalls: 0,
+      pendingFileTransfers: [],
       callbacks: {},
       nextId: 1,
       emit(event: string, payload: unknown) {
@@ -190,6 +200,12 @@ export async function installTauriMock(
       theme_preference: JSON.stringify(s.theme ?? "system"),
       auto_connect_usb: JSON.stringify(s.autoConnectUsb ?? true),
       default_scale_mode: JSON.stringify(mode),
+      auto_connect_lan: JSON.stringify(false),
+      usb_fallback_to_lan: JSON.stringify(false),
+      clipboard_sync: JSON.stringify(false),
+      clipboard_paused: JSON.stringify(true),
+      notification_mirroring: JSON.stringify(false),
+      drag_drop_transfer: JSON.stringify(false),
       audio_forwarding: JSON.stringify(false),
       audio_muted: JSON.stringify(false),
       audio_volume: JSON.stringify(80),
@@ -242,9 +258,9 @@ export async function installTauriMock(
             return Promise.resolve({
               lan: true,
               audio: true,
-              clipboard_sync: false,
-              notifications: false,
-              file_transfer: false,
+              clipboard_sync: true,
+              notifications: true,
+              file_transfer: true,
               ios_control: false,
               rotate: false,
               ...(s.capabilities ?? {}),
@@ -255,6 +271,14 @@ export async function installTauriMock(
               theme_preference: JSON.parse(settingsState.theme_preference),
               auto_connect_usb: JSON.parse(settingsState.auto_connect_usb),
               default_scale_mode: JSON.parse(settingsState.default_scale_mode),
+              auto_connect_lan: JSON.parse(settingsState.auto_connect_lan),
+              usb_fallback_to_lan: JSON.parse(settingsState.usb_fallback_to_lan),
+              clipboard_sync: JSON.parse(settingsState.clipboard_sync),
+              clipboard_paused: JSON.parse(settingsState.clipboard_paused),
+              notification_mirroring: JSON.parse(
+                settingsState.notification_mirroring,
+              ),
+              drag_drop_transfer: JSON.parse(settingsState.drag_drop_transfer),
               audio_forwarding: JSON.parse(settingsState.audio_forwarding),
               audio_muted: JSON.parse(settingsState.audio_muted),
               audio_volume: JSON.parse(settingsState.audio_volume),
@@ -265,6 +289,23 @@ export async function installTauriMock(
             return Promise.resolve([
               { name: "Mock Speakers", is_default: true },
             ]);
+          case "send_file":
+            if (s.holdFileTransfer) {
+              return new Promise((resolve, reject) => {
+                mock.pendingFileTransfers.push({
+                  args,
+                  resolve: () => resolve(null),
+                  reject: (message?: string) =>
+                    reject(new Error(message ?? "mock: send_file failed")),
+                });
+              });
+            }
+            return Promise.resolve(null);
+          case "cancel_file_transfer":
+            return Promise.resolve(null);
+          case "sync_clipboard":
+          case "send_notification_reply":
+            return Promise.resolve(null);
           case "set_app_setting":
             if (args.key in settingsState) {
               settingsState[args.key] = String(args.value);

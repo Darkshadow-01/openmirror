@@ -209,7 +209,7 @@ export function Surface() {
     if (files.length === 0) return;
     void enqueueFiles(files, sessionLive);
     toast.info(
-      `Computed SHA-256 locally for ${files.length} file${files.length === 1 ? "" : "s"} — sending is not implemented yet (Phase 2)`,
+      `Preparing ${files.length} file${files.length === 1 ? "" : "s"} for encrypted SHA-256-verified transfer…`,
     );
   };
 
@@ -264,7 +264,7 @@ export function Surface() {
               aria-hidden="true"
             />
             <p className="text-sm font-semibold text-[rgb(var(--color-text))]">
-              Drop files to verify &amp; queue
+              Drop files to send securely
             </p>
             <p className="mt-0.5 text-xs text-[rgb(var(--color-text-secondary))]">
               Encrypted chunked transfer with SHA-256 integrity check

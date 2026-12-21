@@ -22,6 +22,12 @@ function installTauriBrowserShim(): void {
     theme_preference: JSON.stringify("system"),
     auto_connect_usb: JSON.stringify(true),
     default_scale_mode: JSON.stringify("fit"),
+    auto_connect_lan: JSON.stringify(false),
+    usb_fallback_to_lan: JSON.stringify(false),
+    clipboard_sync: JSON.stringify(false),
+    clipboard_paused: JSON.stringify(true),
+    notification_mirroring: JSON.stringify(false),
+    drag_drop_transfer: JSON.stringify(false),
     audio_forwarding: JSON.stringify(false),
     audio_muted: JSON.stringify(false),
     audio_volume: JSON.stringify(80),
@@ -39,14 +45,15 @@ function installTauriBrowserShim(): void {
         case "get_app_info":
           return Promise.resolve({ version: "0.2.0", platform: "web" });
         case "get_capabilities":
-          // Web preview has no native audio output or keychain; LAN
-          // continuity commands are available through the native shell.
+          // Preview matches the desktop backend for LAN/QUIC, clipboard,
+          // notifications and file transfer (#66/#68), but has no native
+          // audio output or keychain, so `audio` stays false.
           return Promise.resolve({
             lan: true,
             audio: false,
-            clipboard_sync: false,
-            notifications: false,
-            file_transfer: false,
+            clipboard_sync: true,
+            notifications: true,
+            file_transfer: true,
             ios_control: false,
             rotate: false,
           });
@@ -55,6 +62,14 @@ function installTauriBrowserShim(): void {
             theme_preference: JSON.parse(previewSettings.theme_preference),
             auto_connect_usb: JSON.parse(previewSettings.auto_connect_usb),
             default_scale_mode: JSON.parse(previewSettings.default_scale_mode),
+            auto_connect_lan: JSON.parse(previewSettings.auto_connect_lan),
+            usb_fallback_to_lan: JSON.parse(previewSettings.usb_fallback_to_lan),
+            clipboard_sync: JSON.parse(previewSettings.clipboard_sync),
+            clipboard_paused: JSON.parse(previewSettings.clipboard_paused),
+            notification_mirroring: JSON.parse(
+              previewSettings.notification_mirroring,
+            ),
+            drag_drop_transfer: JSON.parse(previewSettings.drag_drop_transfer),
             audio_forwarding: JSON.parse(previewSettings.audio_forwarding),
             audio_muted: JSON.parse(previewSettings.audio_muted),
             audio_volume: JSON.parse(previewSettings.audio_volume),
@@ -86,6 +101,14 @@ function installTauriBrowserShim(): void {
           listeners[event] = list.filter((item) => item.id !== eventId);
           return Promise.resolve();
         }
+        case "pair_lan_device":
+        case "sync_clipboard":
+        case "send_notification_reply":
+        case "send_file":
+        case "cancel_file_transfer":
+          return Promise.reject(
+            new Error("Continuity transfers require the OpenMirror desktop app and a paired LAN device."),
+          );
         case "forward_port":
         case "establish_forward":
         case "start_raw_session":
