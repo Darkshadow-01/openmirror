@@ -140,11 +140,11 @@ frames, and emits the `clipboard:remote`, `notification:received`, and
 played through cpal when `audio_forwarding` is enabled. The runtime sends stream-0
 heartbeats (`FRAME_TYPE_HEARTBEAT`) to measure RTT and emits `FRAME_TYPE_ABR_FEEDBACK`
 every 5 decoded/played 20 ms frames or when queue congestion is detected; the target is
-clamped to 1–25 Mbps and the persisted `max_bitrate_kbps` ceiling. Known device-side
-gap: Android `QuicLanServer` handles heartbeats but does not yet consume
-`FRAME_TYPE_ABR_FEEDBACK` to adapt the Opus encoder, so closed-loop ABR is verified in
-Rust/desktop loopback tests but not on Android hardware. Video/file-transfer desktop
-dispatch and the remaining UI flows remain pending (#68).
+clamped to 1–25 Mbps and the persisted `max_bitrate_kbps` ceiling. Android
+`QuicLanServer` consumes `FRAME_TYPE_ABR_FEEDBACK` and applies the desktop-computed,
+ceiling-clamped target to the H.264 video encoder; the desktop (`AudioSession`/Rust
+`AbrController`) owns the rate policy. Live on-device verification remains pending.
+Video/file-transfer desktop dispatch and the remaining UI flows remain pending (#68).
 
 ### 3.1 Phase 2a wire additions (protocol layer implemented)
 

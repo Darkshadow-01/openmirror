@@ -69,9 +69,6 @@ internal class QuicLanServer(
 
     private val abr = AbrRateController { kbps -> onBitrateTarget?.invoke(kbps) }
 
-    /** Latest bounded video target (kbps) applied from LAN ABR feedback. */
-    fun targetBitrateKbps(): Int = abr.targetKbps
-
     fun start(): Boolean {
         if (Build.VERSION.SDK_INT < 26) {
             Log.w(TAG, "LAN QUIC requires API 26+ (java.time in kwik)")
@@ -125,7 +122,13 @@ internal class QuicLanServer(
     fun isTrusted(): Boolean = activeSession?.isAuthorized() == true
 
     /** Pin the current LAN peer after explicit SAS confirmation. */
-    fun trustCurrentDesktop(): Boolean = activeSession?.trustCurrentDesktop() ?: false
+    fun trustCurrentDesktop(): Boolean {
+        val session = activeSession ?: return false
+        val wasAuthorized = session.isAuthorized()
+        val trusted = session.trustCurrentDesktop()
+        if (trusted && !wasAuthorized) abr.reset()
+        return trusted
+    }
 
     fun sendAudio(frame: AudioFrame): Boolean {
         val payload = encodeAudioFrame(frame) ?: return false
@@ -250,6 +253,7 @@ internal class QuicLanServer(
 
         val authorized = trust != null && trust.isTrusted(peerPub)
         session.setAuthorized(authorized)
+        if (authorized) abr.reset()
         onConnected?.invoke(sas, authorized)
         Log.i(TAG, "LAN handshake complete, trusted=$authorized")
 

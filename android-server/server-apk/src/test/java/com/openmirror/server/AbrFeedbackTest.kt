@@ -9,20 +9,27 @@ import org.junit.Test
 
 class AbrFeedbackTest {
 
+    private fun recordingController(
+        maxKbps: Int = ABR_MAX_BITRATE_KBPS,
+    ): Pair<AbrRateController, MutableList<Int>> {
+        val applied = mutableListOf<Int>()
+        val controller = AbrRateController(maxKbps = maxKbps) { applied += it }
+        return controller to applied
+    }
+
     @Test
     fun validFeedbackRoundTripsAndClampsToConfiguredCeiling() {
         val feedback = AbrFeedback(
             seq = 7,
-            rttUs = ABR_RTT_HEALTHY_US,
-            decodeP50Us = ABR_DECODE_HEALTHY_US,
+            rttUs = 10_000,
+            decodeP50Us = 1_000,
             targetBitrateKbps = 20_000,
         )
         val encoded = encodeAbrFeedback(feedback)
         assertNotNull(encoded)
         assertEquals(feedback, decodeAbrFeedback(encoded!!))
 
-        val applied = mutableListOf<Int>()
-        val controller = AbrRateController(maxKbps = 12_000) { applied += it }
+        val (controller, applied) = recordingController(12_000)
         assertTrue(controller.applyFeedback(decodeAbrFeedback(encoded)!!))
         assertEquals(12_000, controller.targetKbps)
         assertEquals(listOf(12_000), applied)
@@ -45,8 +52,7 @@ class AbrFeedbackTest {
         assertNull(decodeAbrFeedback(ByteArray(0)))
 
         // Malformed/oversized payloads never reach the encoder.
-        val applied = mutableListOf<Int>()
-        val controller = AbrRateController { applied += it }
+        val (controller, applied) = recordingController()
         assertFalse(
             controller.applyFeedback(valid.copy(decodeP50Us = ABR_MAX_DECODE_P50_US + 1))
         )
@@ -74,8 +80,7 @@ class AbrFeedbackTest {
         assertNull(decodeAbrFeedback(withTarget(bytes, ABR_MAX_BITRATE_KBPS + 1)))
         assertNull(decodeAbrFeedback(withTarget(bytes, ABR_MIN_BITRATE_KBPS - 1)))
 
-        val applied = mutableListOf<Int>()
-        val controller = AbrRateController { applied += it }
+        val (controller, applied) = recordingController()
         assertFalse(controller.applyFeedback(valid.copy(targetBitrateKbps = ABR_MAX_BITRATE_KBPS + 1)))
         assertFalse(controller.applyFeedback(valid.copy(targetBitrateKbps = 0)))
         assertFalse(controller.applyFeedback(valid.copy(rttUs = ABR_MAX_RTT_US + 1)))
@@ -84,41 +89,56 @@ class AbrFeedbackTest {
     }
 
     @Test
-    fun feedbackAdaptsRateDownOnCongestionAndUpOnHealthyTelemetry() {
-        val applied = mutableListOf<Int>()
-        val controller = AbrRateController { applied += it }
+    fun feedbackFollowsDesktopTargetWithoutLocalAdaptation() {
+        val (controller, applied) = recordingController()
 
-        // Congestion telemetry reduces immediately even if the desktop target
-        // has not yet dropped.
+        // Congested telemetry alone never changes the rate; the desktop target
+        // is the only input to the applied rate.
         val congested = AbrFeedback(
             seq = 0,
-            rttUs = ABR_RTT_CONGESTED_US + 1,
-            decodeP50Us = ABR_DECODE_CONGESTED_US + 1,
-            targetBitrateKbps = 16_000,
+            rttUs = 250_000,
+            decodeP50Us = 20_000,
+            targetBitrateKbps = ABR_START_KBPS,
         )
         assertTrue(controller.applyFeedback(congested))
-        assertEquals(12_000, controller.targetKbps)
-        assertTrue(controller.targetKbps < ABR_START_KBPS)
+        assertEquals(ABR_START_KBPS, controller.targetKbps)
+        assertEquals(listOf(ABR_START_KBPS), applied)
 
-        // A lower desktop target (e.g. queue pressure) applies immediately.
+        // A lower desktop target applies immediately.
         assertTrue(controller.applyFeedback(AbrFeedback(1, 10_000, 1_000, 6_000)))
         assertEquals(6_000, controller.targetKbps)
 
-        // Healthy telemetry climbs back up toward the desktop target, one
-        // bounded step per feedback, never exceeding the target.
-        val healthy = AbrFeedback(
-            seq = 2,
-            rttUs = ABR_RTT_HEALTHY_US,
-            decodeP50Us = ABR_DECODE_HEALTHY_US,
-            targetBitrateKbps = 16_000,
-        )
-        assertTrue(controller.applyFeedback(healthy))
-        assertEquals(6_600, controller.targetKbps)
-        for (i in 3..20) {
-            assertTrue(controller.applyFeedback(healthy.copy(seq = i.toLong())))
-        }
+        // A higher desktop target applies immediately, with no local step/streak.
+        assertTrue(controller.applyFeedback(AbrFeedback(2, 10_000, 1_000, 16_000)))
         assertEquals(16_000, controller.targetKbps)
-        assertTrue(controller.targetKbps > 6_000)
-        assertEquals(controller.targetKbps, applied.last())
+        assertEquals(16_000, applied.last())
+
+        // Replayed or duplicate seq is rejected and applies nothing.
+        val appliedCount = applied.size
+        assertFalse(controller.applyFeedback(AbrFeedback(2, 10_000, 1_000, 4_000)))
+        assertFalse(controller.applyFeedback(AbrFeedback(0, 10_000, 1_000, 4_000)))
+        assertEquals(appliedCount, applied.size)
+        assertEquals(16_000, controller.targetKbps)
+
+        // Desktop target still clamps to the configured ceiling.
+        val (clamped, clampedApplied) = recordingController(maxKbps = 12_000)
+        assertTrue(clamped.applyFeedback(AbrFeedback(0, 10_000, 1_000, 20_000)))
+        assertEquals(12_000, clamped.targetKbps)
+        assertEquals(listOf(12_000), clampedApplied)
+    }
+
+    @Test
+    fun resetClearsReplayGuardWithoutChangingTarget() {
+        val (controller, applied) = recordingController()
+        assertTrue(controller.applyFeedback(AbrFeedback(5, 10_000, 1_000, 6_000)))
+        assertEquals(6_000, controller.targetKbps)
+        assertFalse(controller.applyFeedback(AbrFeedback(0, 10_000, 1_000, 8_000)))
+
+        controller.reset()
+        assertEquals(6_000, controller.targetKbps)
+        assertEquals(listOf(6_000), applied)
+        assertTrue(controller.applyFeedback(AbrFeedback(0, 10_000, 1_000, 8_000)))
+        assertEquals(8_000, controller.targetKbps)
+        assertEquals(listOf(6_000, 8_000), applied)
     }
 }

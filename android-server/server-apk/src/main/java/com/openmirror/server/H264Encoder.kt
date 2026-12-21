@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicLong
 class H264Encoder(
     private val width: Int,
     private val height: Int,
-    bitrateKbps: Int = 20_000,
+    bitrateKbps: Int = ABR_START_KBPS,
     private val frameRate: Int = 60,
     private val keyframeIntervalUs: Long = 500_000,
 ) {
@@ -23,9 +23,6 @@ class H264Encoder(
 
     val encoderSurface: Surface
         get() = checkNotNull(_encoderSurface) { "encoder not configured" }
-
-    val bitrateKbps: Int
-        get() = currentBitrateKbps
 
     fun start() {
         val format = MediaFormat.createVideoFormat("video/avc", width, height).apply {
