@@ -383,17 +383,22 @@ impl AudioRuntime {
         self.sink.list_devices()
     }
 
-    pub fn apply_settings(&self, values: &AppSettingsValues) {
+    pub fn apply_settings(&self, values: &AppSettingsValues) -> Result<(), String> {
         let next = AudioRuntimeSettings::from(values);
-        let device_changed = {
+        let (device_changed, device) = {
             let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
             let changed = settings.output_device != next.output_device;
+            let device = next.output_device.clone();
             *settings = next;
-            changed
+            (changed, device)
         };
         if device_changed {
-            self.apply_device();
+            if let Err(error) = self.sink.set_device(&device) {
+                tracing::warn!(device = %device, error = %error, "[audio] device selection failed; keeping previous output");
+                return Err(error);
+            }
         }
+        Ok(())
     }
 
     pub fn play(&self, samples: &[f32]) {
@@ -411,13 +416,6 @@ impl AudioRuntime {
         } else {
             let scaled: Vec<f32> = samples.iter().map(|sample| sample * gain).collect();
             self.sink.play(&scaled);
-        }
-    }
-
-    fn apply_device(&self) {
-        let device = self.settings().output_device;
-        if let Err(error) = self.sink.set_device(&device) {
-            tracing::warn!(device = %device, error = %error, "[audio] device selection failed; keeping previous output");
         }
     }
 }
@@ -626,7 +624,7 @@ mod tests {
             ..Default::default()
         };
         update(&mut values);
-        runtime.apply_settings(&values);
+        runtime.apply_settings(&values).expect("apply settings");
     }
 
     #[test]
@@ -667,7 +665,7 @@ mod tests {
             max_bitrate_kbps: 9_000,
             ..Default::default()
         };
-        runtime.apply_settings(&values);
+        runtime.apply_settings(&values).expect("apply settings");
         let settings = runtime.settings();
         assert_eq!(settings.output_device, "HDMI 0");
         assert!(settings.muted);
@@ -676,7 +674,9 @@ mod tests {
         assert_eq!(*sink.device.lock().unwrap(), "HDMI 0");
 
         *sink.device_error.lock().unwrap() = Some("missing device".into());
-        runtime.apply_settings(&AppSettingsValues::default());
+        assert!(runtime
+            .apply_settings(&AppSettingsValues::default())
+            .is_err());
         // Runtime keeps desired settings; sink failure is logged not fatal.
         assert_eq!(runtime.settings().output_device, "");
     }

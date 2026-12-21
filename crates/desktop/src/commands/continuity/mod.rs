@@ -222,15 +222,6 @@ pub async fn sync_clipboard_command(
     continuity.send_clipboard(text).await
 }
 
-/// Shared command body: send a quick reply over the LAN notifications channel.
-pub async fn send_notification_reply_command(
-    continuity: &ContinuityState,
-    id: u64,
-    text: String,
-) -> Result<(), String> {
-    continuity.send_notification_reply(id, text).await
-}
-
 /// Shared command body: validate and stream one drag-dropped file over LAN.
 pub async fn send_file_command(
     continuity: &ContinuityState,
@@ -282,7 +273,7 @@ pub async fn send_notification_reply(
     text: String,
     continuity: State<'_, Arc<ContinuityState>>,
 ) -> Result<(), String> {
-    send_notification_reply_command(continuity.inner(), id, text).await
+    continuity.send_notification_reply(id, text).await
 }
 
 /// Stream one drag-and-dropped file to the paired device over the encrypted

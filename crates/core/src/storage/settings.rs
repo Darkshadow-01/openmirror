@@ -97,6 +97,21 @@ fn encode_setting_json<T: Serialize>(key: &str, value: &T) -> Result<String, Sto
         .map_err(|_| StorageError::InvalidData(format!("encode failed for {key}")))
 }
 
+fn bool_setting_slot<'a>(values: &'a mut AppSettingsValues, key: &str) -> Option<&'a mut bool> {
+    Some(match key {
+        SETTING_AUTO_CONNECT_USB => &mut values.auto_connect_usb,
+        SETTING_AUTO_CONNECT_LAN => &mut values.auto_connect_lan,
+        SETTING_USB_FALLBACK_TO_LAN => &mut values.usb_fallback_to_lan,
+        SETTING_CLIPBOARD_SYNC => &mut values.clipboard_sync,
+        SETTING_CLIPBOARD_PAUSED => &mut values.clipboard_paused,
+        SETTING_NOTIFICATION_MIRRORING => &mut values.notification_mirroring,
+        SETTING_DRAG_DROP_TRANSFER => &mut values.drag_drop_transfer,
+        SETTING_AUDIO_FORWARDING => &mut values.audio_forwarding,
+        SETTING_AUDIO_MUTED => &mut values.audio_muted,
+        _ => return None,
+    })
+}
+
 /// Single key → validate/apply table: validate a JSON value, normalize it,
 /// and write it into `values`. `validate_setting_value` runs the same table
 /// against a scratch value so persistence and live effects cannot drift.
@@ -105,6 +120,12 @@ pub fn apply_setting_value(
     key: &str,
     value_json: &str,
 ) -> Result<String, StorageError> {
+    if let Some(slot) = bool_setting_slot(values, key) {
+        let parsed: bool = parse_setting_json(key, value_json)?;
+        let normalized = encode_setting_json(key, &parsed)?;
+        *slot = parsed;
+        return Ok(normalized);
+    }
     match key {
         SETTING_THEME => {
             let parsed: String = parse_setting_json(key, value_json)?;
@@ -117,12 +138,6 @@ pub fn apply_setting_value(
             values.theme_preference = parsed;
             Ok(normalized)
         }
-        SETTING_AUTO_CONNECT_USB => {
-            let parsed: bool = parse_setting_json(key, value_json)?;
-            let normalized = encode_setting_json(key, &parsed)?;
-            values.auto_connect_usb = parsed;
-            Ok(normalized)
-        }
         SETTING_DEFAULT_SCALE_MODE => {
             let parsed: String = parse_setting_json(key, value_json)?;
             if !matches!(parsed.as_str(), "fit" | "native" | "integer") {
@@ -132,54 +147,6 @@ pub fn apply_setting_value(
             }
             let normalized = encode_setting_json(key, &parsed)?;
             values.default_scale_mode = parsed;
-            Ok(normalized)
-        }
-        SETTING_AUTO_CONNECT_LAN => {
-            let parsed: bool = parse_setting_json(key, value_json)?;
-            let normalized = encode_setting_json(key, &parsed)?;
-            values.auto_connect_lan = parsed;
-            Ok(normalized)
-        }
-        SETTING_USB_FALLBACK_TO_LAN => {
-            let parsed: bool = parse_setting_json(key, value_json)?;
-            let normalized = encode_setting_json(key, &parsed)?;
-            values.usb_fallback_to_lan = parsed;
-            Ok(normalized)
-        }
-        SETTING_CLIPBOARD_SYNC => {
-            let parsed: bool = parse_setting_json(key, value_json)?;
-            let normalized = encode_setting_json(key, &parsed)?;
-            values.clipboard_sync = parsed;
-            Ok(normalized)
-        }
-        SETTING_CLIPBOARD_PAUSED => {
-            let parsed: bool = parse_setting_json(key, value_json)?;
-            let normalized = encode_setting_json(key, &parsed)?;
-            values.clipboard_paused = parsed;
-            Ok(normalized)
-        }
-        SETTING_NOTIFICATION_MIRRORING => {
-            let parsed: bool = parse_setting_json(key, value_json)?;
-            let normalized = encode_setting_json(key, &parsed)?;
-            values.notification_mirroring = parsed;
-            Ok(normalized)
-        }
-        SETTING_DRAG_DROP_TRANSFER => {
-            let parsed: bool = parse_setting_json(key, value_json)?;
-            let normalized = encode_setting_json(key, &parsed)?;
-            values.drag_drop_transfer = parsed;
-            Ok(normalized)
-        }
-        SETTING_AUDIO_FORWARDING => {
-            let parsed: bool = parse_setting_json(key, value_json)?;
-            let normalized = encode_setting_json(key, &parsed)?;
-            values.audio_forwarding = parsed;
-            Ok(normalized)
-        }
-        SETTING_AUDIO_MUTED => {
-            let parsed: bool = parse_setting_json(key, value_json)?;
-            let normalized = encode_setting_json(key, &parsed)?;
-            values.audio_muted = parsed;
             Ok(normalized)
         }
         SETTING_AUDIO_VOLUME => {

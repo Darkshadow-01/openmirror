@@ -64,17 +64,21 @@ pub async fn write_app_setting(
     key: &str,
     value: &str,
 ) -> Result<(), String> {
+    let (values, normalized) = {
+        let guard = db_state.db.lock().await;
+        let db = guard
+            .as_ref()
+            .ok_or_else(|| "settings database is not initialized".to_string())?;
+        let mut values = db.get_app_settings().map_err(|e| e.to_string())?;
+        let normalized = apply_setting_value(&mut values, key, value).map_err(|e| e.to_string())?;
+        (values, normalized)
+    };
+    continuity.audio().apply_settings(&values)?;
     let guard = db_state.db.lock().await;
     let db = guard
         .as_ref()
         .ok_or_else(|| "settings database is not initialized".to_string())?;
-    let mut values = db.get_app_settings().map_err(|e| e.to_string())?;
-    let normalized = apply_setting_value(&mut values, key, value).map_err(|e| e.to_string())?;
-    db.set_setting(key, &normalized)
-        .map_err(|e| e.to_string())?;
-    drop(guard);
-    continuity.audio().apply_settings(&values);
-    Ok(())
+    db.set_setting(key, &normalized).map_err(|e| e.to_string())
 }
 
 /// Read validated application settings from SQLite `app_settings`.
@@ -129,12 +133,16 @@ mod tests {
         #[derive(Default)]
         struct MemorySink {
             device: Mutex<String>,
+            fail: Mutex<Option<String>>,
         }
 
         impl AudioSink for MemorySink {
             fn play(&self, _samples: &[f32]) {}
 
             fn set_device(&self, device: &str) -> Result<(), String> {
+                if let Some(error) = self.fail.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                    return Err(error);
+                }
                 *self.device.lock().unwrap_or_else(|e| e.into_inner()) = device.to_string();
                 Ok(())
             }
@@ -186,5 +194,17 @@ mod tests {
         let stored = read_app_settings(&db_state).await.unwrap();
         assert!(stored.clipboard_sync);
         assert_eq!(stored.audio_volume, 42);
+
+        *sink.fail.lock().unwrap() = Some("missing device".into());
+        let failed = write_app_setting(
+            &db_state,
+            &continuity,
+            SETTING_AUDIO_OUTPUT_DEVICE,
+            "\"Missing\"",
+        )
+        .await;
+        assert!(failed.is_err());
+        let stored = read_app_settings(&db_state).await.unwrap();
+        assert_eq!(stored.audio_output_device, "Speakers");
     }
 }

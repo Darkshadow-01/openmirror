@@ -190,9 +190,22 @@ export function parseWireCapabilities(
 export function settingsPayloadFromState(
   state: Record<string, string>,
 ): AppSettingsValues {
-  const payload: Record<string, unknown> = {};
-  for (const key of SETTING_KEYS) {
-    payload[key] = JSON.parse(state[key] ?? JSON.stringify(DEFAULT_WIRE_SETTINGS[key]));
-  }
-  return payload as unknown as AppSettingsValues;
+  const parse = <K extends SettingKey>(key: K): AppSettingsValues[K] =>
+    JSON.parse(state[key] ?? JSON.stringify(DEFAULT_WIRE_SETTINGS[key]));
+  return {
+    theme_preference: parse("theme_preference"),
+    auto_connect_usb: parse("auto_connect_usb"),
+    default_scale_mode: parse("default_scale_mode"),
+    auto_connect_lan: parse("auto_connect_lan"),
+    usb_fallback_to_lan: parse("usb_fallback_to_lan"),
+    clipboard_sync: parse("clipboard_sync"),
+    clipboard_paused: parse("clipboard_paused"),
+    notification_mirroring: parse("notification_mirroring"),
+    drag_drop_transfer: parse("drag_drop_transfer"),
+    audio_forwarding: parse("audio_forwarding"),
+    audio_muted: parse("audio_muted"),
+    audio_volume: parse("audio_volume"),
+    audio_output_device: parse("audio_output_device"),
+    max_bitrate_kbps: parse("max_bitrate_kbps"),
+  };
 }

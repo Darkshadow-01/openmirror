@@ -509,7 +509,7 @@ pub async fn pair_lan_device(
             .and_then(|db| db.get_app_settings().ok())
             .unwrap_or_default()
     };
-    continuity.audio().apply_settings(&app_settings);
+    let _ = continuity.audio().apply_settings(&app_settings);
 
     let continuity_arc = continuity.inner().clone();
     continuity_arc.stop_lan().await;

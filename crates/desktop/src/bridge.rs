@@ -35,10 +35,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::commands::{
     cancel_file_transfer_command, list_audio_output_devices_for, read_app_settings,
-    send_file_command, send_notification_reply_command, sync_clipboard_command, write_app_setting,
-    CapabilitiesPayload, ContinuityState, DatabaseState, LanEvent, DESKTOP_LAN_CAPABILITIES,
-    EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED, EVENT_TRANSFER_UPDATE,
-    EVENT_TRANSPORT_HANDOFF,
+    send_file_command, sync_clipboard_command, write_app_setting, CapabilitiesPayload,
+    ContinuityState, DatabaseState, LanEvent, DESKTOP_LAN_CAPABILITIES, EVENT_CLIPBOARD_REMOTE,
+    EVENT_NOTIFICATION_RECEIVED, EVENT_TRANSFER_UPDATE, EVENT_TRANSPORT_HANDOFF,
 };
 
 #[derive(Default)]
@@ -500,7 +499,10 @@ async fn invoke_command(state: &BridgeState, cmd: &str, args: Value) -> Result<V
                 .and_then(Value::as_u64)
                 .ok_or_else(|| "missing argument id".to_string())?;
             let text = field("text")?;
-            send_notification_reply_command(&state.continuity, id, text.to_string()).await?;
+            state
+                .continuity
+                .send_notification_reply(id, text.to_string())
+                .await?;
             Ok(Value::Null)
         }
         "send_file" => {

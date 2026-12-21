@@ -605,7 +605,10 @@ async fn loopback_audio_plays_encrypted_opus_only_when_forwarding_is_enabled() {
         audio_forwarding: true,
         ..Default::default()
     };
-    continuity.audio().apply_settings(&values);
+    continuity
+        .audio()
+        .apply_settings(&values)
+        .expect("apply settings");
     for seq in 10..13 {
         device
             .transport
@@ -699,7 +702,10 @@ async fn loopback_heartbeat_reply_and_abr_feedback_respect_bitrate_ceiling() {
         max_bitrate_kbps: 4_000,
         ..Default::default()
     };
-    continuity.audio().apply_settings(&values);
+    continuity
+        .audio()
+        .apply_settings(&values)
+        .expect("apply settings");
     let pairing = pair_session(&client);
     let (event_tx, _event_rx) = mpsc::channel(4);
     continuity
