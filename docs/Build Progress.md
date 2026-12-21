@@ -3,6 +3,15 @@
 ## Objective
 End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 alignment.
 
+## Phase 2c — mDNS discovery, TOFU pairing & saved LAN endpoints (#65, 2026-12-21)
+
+- **Discovery contract:** new `crates/core/src/discovery` implements `_openmirror._tcp.local.` (port 7200) TXT `v`/`plat`/`fp`/`caps` with bounded, fail-closed parsing (≤16 records, key ≤32 B, value ≤256 B, version 1..=2, 16 lowercase-hex `fp`, known capability names only) and validated record emission. `browser` wraps `mdns-sd 0.11.5`, caps results at 32, and maps service records through the same validator; Android's `_openmirror._tcp.` alias is accepted.
+- **TOFU/SAS pairing:** `pairing::PairingSession` uses the existing combined-fingerprint 6-word SAS over both X25519 keys. Accept pins the peer key in the OS keychain (`KeychainPeerPins`, `lan-peer-<fp>`), reject pins nothing, same-key reconnects are silent, and a changed key fails closed (`PeerKeyMismatch`). `expected_peer()` bridges pins to `QuicClientConfig::expected_peer` (#64); #66 composes the runtime.
+- **Persistence:** SQLite `lan_endpoints` stores fingerprint/label/platform/caps/host/port/last_seen only — no keys or secrets. Writes validate before storing; corrupt rows are skipped on list and error on get.
+- **Desktop commands:** `discover_lan_devices` (500–10000 ms timeout), `list_saved_lan_endpoints`, `save_lan_endpoint`, `delete_saved_lan_endpoint`; bindings regenerated. `get_capabilities` keeps `lan` false until #66 wires the runtime.
+- **Tests:** 32 tests in `crates/core/tests/lan_discovery.rs` (TXT bounds/encode, endpoint validation, SQLite round trip/upsert/corruption/no-key-columns, pairing trust rules, mocked-records → persistence → pairing over a loopback endpoint) plus desktop payload tests.
+- **Pending:** live multicast browse not verified on the build host (mdns-sd chose the point-to-point VPN interface); Android `fp` is still a placeholder seed; `pair_lan_device`/pairing events, handoff, and on-device cross-language runs remain (#66).
+
 ## Phase 5 — Packaging matrix, release scripts & CI gates (#72, 2026-12-20)
 
 - **Repairs:** Flatpak manifest source path fixed (`../../../target/release/openmirror-desktop`; was resolving under `packaging/target`). Desktop entry `Icon=` and install names aligned on `dev.openmirror.desktop` across the `.desktop` file, `.deb` and Arch PKGBUILD (was `openmirror` / mixed filenames). `.deb` script hardened (`set -euo pipefail`, binary-presence check, `install -m` modes, `/usr/lib/udev/rules.d`, `--root-owner-group`, t64-compatible GTK dependency, `/usr/share/doc` changelog). Arch PKGBUILD converted to a valid VCS package (`openmirror-git`: `git+` source, `pkgver()`, `provides`/`conflicts`, builds in `$srcdir`, `--locked`, installs LICENSE + udev rule). Udev rules verified seat-scoped (`MODE="0660"` + `TAG+="uaccess"`, no `0666`). Winget manifest placeholder SHA now quoted and explicitly `PENDING (not publishable)`.

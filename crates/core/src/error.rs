@@ -67,6 +67,21 @@ pub enum TransportError {
 }
 
 #[derive(Error, Debug)]
+pub enum DiscoveryError {
+    #[error("invalid discovery record: {0}")]
+    InvalidRecord(String),
+
+    #[error("invalid LAN endpoint: {0}")]
+    InvalidEndpoint(String),
+
+    #[error("peer key does not match the pinned key")]
+    PeerKeyMismatch,
+
+    #[error("keychain error: {0}")]
+    Keychain(String),
+}
+
+#[derive(Error, Debug)]
 pub enum StorageError {
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),

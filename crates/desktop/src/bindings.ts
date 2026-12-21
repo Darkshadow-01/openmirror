@@ -71,6 +71,51 @@ async setAppSetting(key: string, value: string) : Promise<Result<null, string>> 
 }
 },
 /**
+ * Browse `_openmirror._tcp.local.` for a bounded window and return validated
+ * LAN endpoints. Timeout is clamped to 500..=10000 ms (default 3000).
+ */
+async discoverLanDevices(timeoutMs: number | null) : Promise<Result<LanEndpointPayload[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("discover_lan_devices", { timeoutMs }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Saved LAN endpoints from SQLite (metadata only; keys live in the OS keychain).
+ */
+async listSavedLanEndpoints() : Promise<Result<LanEndpointPayload[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_saved_lan_endpoints") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Validate and persist a discovered LAN endpoint.
+ */
+async saveLanEndpoint(endpoint: LanEndpointPayload) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_lan_endpoint", { endpoint }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Remove a saved LAN endpoint. Returns whether a row existed.
+ */
+async deleteSavedLanEndpoint(fingerprint: string) : Promise<Result<boolean, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_saved_lan_endpoint", { fingerprint }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Encrypted video session with E2E encryption and control support.
  * Reads H.264 frames from the ADB-forwarded port via the encrypted transport.
  * Probes the connection first — the ADB TCP forward can succeed even when the
@@ -185,6 +230,7 @@ export type AppInfo = { version: string; platform: string }
 export type AppSettingsPayload = { theme_preference: string; auto_connect_usb: boolean; default_scale_mode: string }
 export type CapabilitiesPayload = { lan: boolean; audio: boolean; clipboard_sync: boolean; notifications: boolean; file_transfer: boolean; ios_control: boolean; rotate: boolean }
 export type DeviceInfo = { serial: string; state: string }
+export type LanEndpointPayload = { fingerprint: string; label: string; platform: string; capabilities: number; host: string; port: number }
 /**
  * Touch input payload for `send_touch`.
  * `x`/`y` are canvas-relative CSS px; `width`/`height` are the canvas CSS size

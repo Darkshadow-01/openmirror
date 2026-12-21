@@ -1,13 +1,16 @@
 # Phase 2 — Wireless LAN (QUIC) & Continuity Wire Specification
 
-Status: **Phase 2a protocol layer, Phase 2b core QUIC transport, and Phase 2e Android
-LAN runtime implemented; desktop runtime/UI integration pending.** The append-only wire
-types, strict bounded codecs, Kotlin mirror, and cross-language golden vectors in §3.1
-exist in the tree today. `crates/core/src/transport/quic` implements the desktop `quinn`
-peer (§3.3) against the same wire contract as the Android Phase 2e QUIC/mDNS server
-(§3.2). Seamless USB ↔ LAN handoff runtime, mDNS discovery on desktop, video/control
-streaming over LAN on Android, and desktop continuity commands/events are **not
-implemented yet** (desktop UI controls stay gated behind `get_capabilities`).
+Status: **Phase 2a protocol layer, Phase 2b core QUIC transport, Phase 2c mDNS
+discovery/pairing/persistence, and Phase 2e Android LAN runtime implemented; desktop
+runtime/UI integration pending.** The append-only wire types, strict bounded codecs,
+Kotlin mirror, and cross-language golden vectors in §3.1 exist in the tree today.
+`crates/core/src/transport/quic` implements the desktop `quinn` peer (§3.3) against the
+same wire contract as the Android Phase 2e QUIC/mDNS server (§3.2), and
+`crates/core/src/discovery` implements the mDNS contract, TOFU/SAS pairing, and saved
+LAN endpoints (§1.1) with desktop Tauri commands. Seamless USB ↔ LAN handoff runtime,
+video/control streaming over LAN on Android, and the remaining desktop continuity
+events are **not implemented yet** (desktop UI controls stay gated behind
+`get_capabilities`).
 
 ## 1. mDNS Discovery (`_openmirror._tcp.local`)
 
@@ -18,6 +21,49 @@ implemented yet** (desktop UI controls stay gated behind `get_capabilities`).
   - `fp`: truncated SHA-256 hex fingerprint of the device's X25519 identity key
   - `caps`: comma-separated capabilities (`video`, `audio`, `control`, `clip`, `notif`, `file`)
 - **Trust rule**: TOFU on first pairing with 6-word/6-digit SAS verification. Reconnects verify the peer's public key silently against the OS keychain (`KWallet` / `Secret Service` / `Credential Manager` / `Keychain`).
+
+### 1.1 Phase 2c desktop discovery, pairing & saved endpoints (#65)
+
+`crates/core/src/discovery` implements the contract above for the desktop; the
+transport/runtime composition is the handoff ticket (#66).
+
+- **TXT contract:** `LanAdvertisement::parse_txt` accepts `v` in `1..=2`, `plat` =
+  `android`/`ios`, `fp` = 16 lowercase hex chars (uppercase is normalized), and `caps`
+  names `video`/`audio`/`control`/`clip`/`notif`/`file` mapped to the Phase 2a mask.
+  Unknown keys are ignored for forward compatibility; missing/duplicate known keys,
+  unknown platforms/capabilities, and out-of-range versions fail closed.
+  `encode_txt` emits the same four records and validates the advertisement first.
+- **Bounds (before allocation):** ≤ 16 TXT records, keys ≤ 32 bytes, values ≤ 256
+  bytes, labels ≤ 64 bytes, hosts ≤ 255 bytes, port 1..=65535, capability mask ⊆ known
+  bits. `browser::endpoint_from_service` re-validates the assembled `LanEndpoint`;
+  foreign service types are rejected (`_openmirror._tcp.` from Android and
+  `_openmirror._tcp.local.` from mdns-sd are the same service).
+- **Discovery:** `browser::discover_lan_devices` browses `_openmirror._tcp.local.` with
+  `mdns-sd 0.11.5` for a bounded timeout, caps results at 32, and returns one validated
+  endpoint per fingerprint. `fp` is a discovery hint only; it never authenticates.
+- **Pairing/trust:** `pairing::PairingSession` derives the shared USB combined
+  fingerprint/SAS from the X25519 keys and applies the TOFU rules: accept pins the peer
+  key on first pairing, reject pins nothing, a reconnect with the same key is silent,
+  and a key that differs from an existing pin is a hard `PeerKeyMismatch` (never
+  overwrite). Pins live in the OS keychain (`KeychainPeerPins`, service `openmirror`,
+  `lan-peer-<fp>`); `expected_peer()` returns the pinned key for
+  `QuicClientConfig::expected_peer`. The QUIC handshake already enforces the same rules
+  (`verify_peer_identity`/`confirm_sas`); #66 composes them.
+- **Persistence:** SQLite `lan_endpoints` stores `fingerprint_hex`, `label`, `platform`,
+  `capabilities`, `host`, `port`, `last_seen_at` only — no keys, secrets, or tokens.
+  Writes validate and fail closed; corrupt rows are skipped on list and error on get.
+- **Desktop commands:** `discover_lan_devices` (timeout clamped to 500..=10000 ms),
+  `list_saved_lan_endpoints`, `save_lan_endpoint`, `delete_saved_lan_endpoint`.
+  `pair_lan_device` and the pairing-confirm event remain #66.
+- **Verification:** Rust tests cover TXT parse/encode bounds, endpoint validation,
+  SQLite round trip/upsert/corruption, no-key-column schema, pairing trust rules
+  (accept/reject/reconnect/mismatch), and a mocked-records → persistence → pairing
+  integration over a loopback endpoint. A real multicast browse was not verifiable on
+  the build host (mdns-sd selected a point-to-point VPN interface), so live discovery
+  remains a host/device item.
+- **Android parity:** TXT keys/values, caps names, 16-hex `fp`, and the version range
+  match `LanDiscovery.kt`; Android's `fp` is still a random-seed placeholder (documented
+  in §3.2), which desktop treats as a hint only.
 
 ## 2. Seamless USB ↔ LAN Handoff State Machine
 
@@ -213,11 +259,13 @@ USB. It follows the §3.2 contract; Phase 2a wire types and codecs are unchanged
   Known limit: a future dual-key/Noise-style handshake would add forward-secret
   app-layer keys; today that requires a protocol revision on both peers.
 
-**Still pending:** mDNS discovery on desktop, USB ↔ LAN handoff runtime and state
-machine wiring, Android `kwik` video/control stream handlers, Tauri desktop
-commands/events (`pair_lan_device`, `transport:handoff`, `clipboard:remote`, …), runtime
-dispatch for audio/notification/file-transfer/heartbeat/ABR frames, and hardware
-cross-language verification. Desktop `get_capabilities` therefore keeps `lan`, `audio`,
+**Still pending:** wiring discovery, pinned keys, and the QUIC client runtime together
+(the pieces exist in `transport::quic` and `discovery`; the handoff ticket composes
+them), USB ↔ LAN handoff runtime and state machine wiring, Android `kwik`
+video/control stream handlers, the remaining Tauri desktop commands/events
+(`pair_lan_device`, `transport:handoff`, `clipboard:remote`, …), runtime dispatch for
+audio/notification/file-transfer/heartbeat/ABR frames, and hardware cross-language
+verification. Desktop `get_capabilities` therefore keeps `lan`, `audio`,
 `clipboard_sync`, `notifications` and `file_transfer` false until the handoff ticket
 wires the runtime.
 
@@ -238,3 +286,7 @@ wires the runtime.
 | `pair_lan_device` | UI → Rust | `{ host, port, label? }` |
 | `sync_clipboard` | UI → Rust | `{ text, sha256 }` |
 | `send_notification_reply` | UI → Rust | `{ id, text }` |
+| `discover_lan_devices` | UI → Rust | `{ timeoutMs? }` → `[{ fingerprint, label, platform, capabilities, host, port }]` (implemented #65) |
+| `list_saved_lan_endpoints` | UI → Rust | `[]` → `[{ fingerprint, label, platform, capabilities, host, port }]` (implemented #65) |
+| `save_lan_endpoint` | UI → Rust | `{ fingerprint, label, platform, capabilities, host, port }` (implemented #65) |
+| `delete_saved_lan_endpoint` | UI → Rust | `{ fingerprint }` → `bool` (implemented #65) |
