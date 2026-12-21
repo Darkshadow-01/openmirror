@@ -438,28 +438,15 @@ test.describe("Phase 2g real desktop backend system flows (#69)", () => {
     await hubAfter.getByRole("button", { name: "Unmute" }).click();
     await expect(hubAfter.locator("#audio-vol-slider")).toHaveValue("55");
 
-    // Persisted unknown device surfaces as unavailable; selecting the system
-    // default writes "" through the real UI -> settingsStore -> SQLite path.
-    await bridgePost(url, "/invoke/set_app_setting", {
-      key: "audio_output_device",
-      value: JSON.stringify("OpenMirror Test Output"),
-    });
-    await page.reload();
-    await waitForRealBackendReady(page);
-    const hubDevice = await openContinuityHub(page);
-    await hubDevice.getByRole("tab", { name: "LAN & Audio" }).click();
-    const deviceSelect = hubDevice.locator("#audio-output-device");
-    await expect(deviceSelect).toHaveValue("OpenMirror Test Output");
-    await expect(deviceSelect.locator("option:checked")).toContainText(
-      "(unavailable)",
-    );
-    await deviceSelect.selectOption("");
-    await expect
-      .poll(async () => {
-        const settings = await bridgePost(url, "/invoke/get_app_settings");
-        return settings.audio_output_device;
-      })
-      .toBe("");
+    // Unknown output devices are rejected fail-closed and leave SQLite unchanged.
+    await expect(
+      bridgePost(url, "/invoke/set_app_setting", {
+        key: "audio_output_device",
+        value: JSON.stringify("OpenMirror Test Output"),
+      }),
+    ).rejects.toThrow("/invoke/set_app_setting");
+    const afterReject = await bridgePost(url, "/invoke/get_app_settings");
+    expect(afterReject.audio_output_device).toBe("");
     expect(pageErrors).toEqual([]);
   });
 

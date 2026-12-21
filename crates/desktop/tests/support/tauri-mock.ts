@@ -38,6 +38,8 @@ export interface MockSeed {
   /** Seed settings.autoConnectUsb (default: true). false = no first-sighting
    *  auto-connect — the device card waits for a manual click (HF 2). */
   autoConnectUsb?: boolean;
+  /** Seed a persisted audio output device (e.g. one that later disappeared). */
+  audioOutputDevice?: string;
   /** Hold `send_file` open so tests can drive `transfer:update` progress and
    *  resolve/reject the call deterministically via `pendingFileTransfers`. */
   holdFileTransfer?: boolean;
@@ -214,6 +216,7 @@ export async function installTauriMock(
       theme_preference: JSON.stringify(s.theme ?? "system"),
       auto_connect_usb: JSON.stringify(s.autoConnectUsb ?? true),
       default_scale_mode: JSON.stringify(mode),
+      audio_output_device: JSON.stringify(s.audioOutputDevice ?? ""),
       ...(persisted ?? {}),
     };
     mock.settingsState = settingsState;
