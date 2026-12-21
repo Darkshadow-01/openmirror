@@ -74,6 +74,48 @@ jobs:
           path: crates/desktop/playwright-report/
           retention-days: 7
 
+  # Phase 2g (#69) real desktop backend flows. Unlike `frontend`, this job
+  # builds the feature-gated `openmirror-test-bridge` over real
+  # ContinuityState/SQLite/loopback QUIC and runs `real-backend.spec.ts`
+  # against it. OPENMIRROR_REQUIRE_REAL_BACKEND=1 turns a missing bridge into a
+  # hard failure instead of a silent skip.
+  real-backend:
+    name: Real Backend (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/linux-deps
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: crates/desktop/package-lock.json
+      - name: Install frontend dependencies and build dist/
+        working-directory: crates/desktop
+        run: npm ci && npm run build
+      - name: Build real-backend test bridge
+        run: cargo build -p openmirror-desktop --features test-bridge --bin openmirror-test-bridge
+      - name: Assert test bridge exists (real-backend specs must not skip)
+        run: test -x target/debug/openmirror-test-bridge
+      - name: Install Playwright browsers
+        working-directory: crates/desktop
+        run: npx playwright install --with-deps chromium
+      - name: Run real-backend Playwright flows
+        working-directory: crates/desktop
+        env:
+          OPENMIRROR_REQUIRE_REAL_BACKEND: "1"
+        run: npx playwright test tests/flows/real-backend.spec.ts
+      - name: Upload report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-real-backend-report
+          path: crates/desktop/playwright-report/
+          retention-days: 7
+
   # Cross-language wire compatibility. The Rust generators rebuild the golden
   # vectors byte-for-byte (crypto, control/audio/continuity frames, clipboard
   # and Phase 2a types) and the Android contract test pins the Kotlin mirror

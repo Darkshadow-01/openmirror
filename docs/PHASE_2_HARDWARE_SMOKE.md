@@ -27,8 +27,9 @@ cargo build -p openmirror-desktop --features test-bridge --bin openmirror-test-b
 cd crates/desktop && npx playwright test
 ```
 
-(The real-backend Playwright spec skips automatically when the bridge binary is
-not built; the CI frontend job has no Rust/GTK toolchain.)
+(The real-backend Playwright spec skips locally when the bridge binary is not
+built; CI's dedicated `real-backend` job builds it and sets
+`OPENMIRROR_REQUIRE_REAL_BACKEND=1` so a missing bridge fails instead of skipping.)
 
 ## Preconditions for every hardware run
 
