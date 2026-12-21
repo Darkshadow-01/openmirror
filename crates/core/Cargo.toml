@@ -39,6 +39,7 @@ hostname = "0.4.2"
 mdns-sd = { version = "0.11.5", default-features = false }
 # Phase 3 (#70): pure-Rust Opus decoder (no unsafe, no FFI).
 opus-decoder = "0.1.1"
+specta = { workspace = true }
 
 [dev-dependencies]
 # test-util: paused-clock regression tests (#[tokio::test(start_paused)]),

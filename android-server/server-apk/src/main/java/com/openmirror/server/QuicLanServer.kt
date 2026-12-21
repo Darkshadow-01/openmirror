@@ -65,12 +65,10 @@ internal class QuicLanServer(
     var onNotificationReply: ((QuickReply) -> Unit)? = null
     var onHandoffAck: ((HandoffAck) -> Unit)? = null
     var onError: ((Exception) -> Unit)? = null
-    var onBitrateTarget: ((Int) -> Unit)? = null
-
-    private val abr = AbrRateController { kbps -> onBitrateTarget?.invoke(kbps) }
-
-    /** Latest bounded video target (kbps) applied from LAN ABR feedback. */
-    fun targetBitrateKbps(): Int = abr.targetKbps
+    // shortcut: LAN ABR target has no actuator until LAN video streaming lands;
+    // never wire it to the shared USB H264Encoder because LAN audio feedback
+    // must not throttle USB streaming.
+    internal val abr = AbrRateController()
 
     fun start(): Boolean {
         if (Build.VERSION.SDK_INT < 26) {
@@ -375,7 +373,7 @@ internal class QuicLanServer(
         }
     }
 
-    private inner class Session(private val connection: QuicConnection) {
+    internal inner class Session(private val connection: QuicConnection) {
         @Volatile private var s2dKey: ByteArray? = null
         @Volatile private var d2sKey: ByteArray? = null
         @Volatile private var peerPubKey: ByteArray? = null
@@ -406,7 +404,9 @@ internal class QuicLanServer(
 
         @Synchronized
         fun setAuthorized(value: Boolean) {
+            val becameAuthorized = value && !authorized
             authorized = value
+            if (becameAuthorized) abr.reset()
         }
 
         fun setCapabilities(mask: Int) {

@@ -45,21 +45,9 @@ fn android_wire_format_matches_rust_contract() {
         "server-apk: epoch-0 nonce branch missing (Rust uses [8B seq][4B stream] at epoch 0)"
     );
 
-    // Bincode video framing: serde enum discriminants are u32 = declaration
-    // index (FrameType::VideoFrame / FramePayload::Video are both first → 0),
-    // and Vec<u8> length is u64.
-    assert!(
-        server.contains("FRAME_TYPE_VIDEO: Int = 0"),
-        "server-apk: frame_type must be bincode u32 variant 0"
-    );
-    assert!(
-        server.contains("FRAME_PAYLOAD_VIDEO_VARIANT: Int = 0"),
-        "server-apk: payload variant must be bincode u32 variant 0"
-    );
-    assert!(
-        server.contains("putLong(ciphertext.size"),
-        "server-apk: bincode Vec length must be u64"
-    );
+    // Bincode video framing (FrameType::VideoFrame / FramePayload::Video are
+    // both declaration index 0, Vec<u8> length is u64) is pinned by the
+    // byte-exact Rust vector in WireVectorTest, not by source text.
 
     // G1 session-info: desktop display name frame (frame_type 0x05), same
     // envelope/key as control, surfaced only post-TOFU-trust on device.
@@ -70,10 +58,6 @@ fn android_wire_format_matches_rust_contract() {
         "desktop: session-info not sent on the USB transport"
     );
 
-    assert!(
-        server.contains("FRAME_TYPE_SESSION_INFO: Int = 0x05"),
-        "server-apk: SESSION_INFO frame type must be 0x05 (Rust SESSION_INFO_FRAME_TYPE)"
-    );
     assert!(
         server.contains("parseControlWire(frameData, FRAME_TYPE_SESSION_INFO)"),
         "server-apk: session-info must parse through the shared envelope parser with type 0x05"
@@ -94,59 +78,10 @@ fn android_wire_format_matches_rust_contract() {
 
 /// Phase 2a: append-only message codecs and the Kotlin Clipboard arm inside
 /// the trust gate must stay byte/cap-aligned with the Rust source of truth.
+/// Constant values are checked against `wire-constants.json` by the Kotlin
+/// `WireConstantsTest`; this test covers codec/dispatch structure.
 #[test]
 fn phase2a_kotlin_mirror_and_dispatch_match_rust_contract() {
-    use openmirror_core::protocol::continuity::{
-        ABR_MAX_BITRATE_KBPS, ABR_MAX_DECODE_P50_US, ABR_MAX_RTT_US, ABR_MIN_BITRATE_KBPS,
-        AUDIO_MAX_CHANNELS, AUDIO_OPUS_FRAME_DURATION_MS, AUDIO_OPUS_MAX_BYTES,
-        AUDIO_OPUS_SAMPLE_RATE_HZ, CAPABILITY_DISPLAY_NAME_MAX_BYTES, CAPABILITY_FILE_TRANSFER,
-        FILE_CHUNK_DEFAULT_BYTES, FILE_CHUNK_MAX_BYTES, FILE_NAME_MAX_BYTES, FILE_SHA256_LEN,
-        FRAME_TYPE_ABR_FEEDBACK, FRAME_TYPE_AUDIO, FRAME_TYPE_CAPABILITY_NEGOTIATION,
-        FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_RESUME,
-        FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_HEARTBEAT, FRAME_TYPE_NOTIFICATION,
-        FRAME_TYPE_NOTIFICATION_REPLY, MIN_SUPPORTED_PROTOCOL_VERSION,
-        NOTIFICATION_APP_NAME_MAX_BYTES, NOTIFICATION_BODY_MAX_BYTES, NOTIFICATION_ICON_MAX_BYTES,
-        NOTIFICATION_TITLE_MAX_BYTES, PROTOCOL_VERSION, QUICK_REPLY_TEXT_MAX_BYTES,
-    };
-    use openmirror_core::protocol::control::CLIPBOARD_TEXT_MAX_BYTES;
-    use openmirror_core::protocol::frame::{SESSION_INFO_FRAME_TYPE, SESSION_INFO_MAX_BYTES};
-
-    // Rust side pins the literal values the Kotlin mirror also hard-codes.
-    assert_eq!(SESSION_INFO_FRAME_TYPE, 0x05);
-    assert_eq!(SESSION_INFO_MAX_BYTES, 64);
-    assert_eq!(CLIPBOARD_TEXT_MAX_BYTES, 262_144);
-    assert_eq!(FRAME_TYPE_AUDIO, 0x06);
-    assert_eq!(FRAME_TYPE_NOTIFICATION, 0x07);
-    assert_eq!(FRAME_TYPE_NOTIFICATION_REPLY, 0x08);
-    assert_eq!(FRAME_TYPE_FILE_TRANSFER_HEADER, 0x09);
-    assert_eq!(FRAME_TYPE_FILE_CHUNK, 0x0A);
-    assert_eq!(FRAME_TYPE_FILE_RESUME, 0x0B);
-    assert_eq!(FRAME_TYPE_FILE_HASH, 0x0C);
-    assert_eq!(FRAME_TYPE_CAPABILITY_NEGOTIATION, 0x0D);
-    assert_eq!(FRAME_TYPE_HEARTBEAT, 0x0E);
-    assert_eq!(FRAME_TYPE_ABR_FEEDBACK, 0x0F);
-    assert_eq!(AUDIO_OPUS_SAMPLE_RATE_HZ, 48_000);
-    assert_eq!(AUDIO_OPUS_FRAME_DURATION_MS, 20);
-    assert_eq!(AUDIO_OPUS_MAX_BYTES, 8_192);
-    assert_eq!(AUDIO_MAX_CHANNELS, 2);
-    assert_eq!(NOTIFICATION_APP_NAME_MAX_BYTES, 128);
-    assert_eq!(NOTIFICATION_TITLE_MAX_BYTES, 256);
-    assert_eq!(NOTIFICATION_BODY_MAX_BYTES, 4096);
-    assert_eq!(NOTIFICATION_ICON_MAX_BYTES, 65_536);
-    assert_eq!(QUICK_REPLY_TEXT_MAX_BYTES, 4096);
-    assert_eq!(FILE_CHUNK_DEFAULT_BYTES, 262_144);
-    assert_eq!(FILE_CHUNK_MAX_BYTES, 262_144);
-    assert_eq!(FILE_NAME_MAX_BYTES, 255);
-    assert_eq!(FILE_SHA256_LEN, 32);
-    assert_eq!(PROTOCOL_VERSION, 2);
-    assert_eq!(MIN_SUPPORTED_PROTOCOL_VERSION, 1);
-    assert_eq!(CAPABILITY_FILE_TRANSFER, 1 << 5);
-    assert_eq!(CAPABILITY_DISPLAY_NAME_MAX_BYTES, 64);
-    assert_eq!(ABR_MIN_BITRATE_KBPS, 1_000);
-    assert_eq!(ABR_MAX_BITRATE_KBPS, 25_000);
-    assert_eq!(ABR_MAX_RTT_US, 60_000_000);
-    assert_eq!(ABR_MAX_DECODE_P50_US, 60_000_000);
-
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent() // crates/
         .and_then(|p| p.parent()) // repo root
@@ -157,47 +92,6 @@ fn phase2a_kotlin_mirror_and_dispatch_match_rust_contract() {
     let protocol =
         read("android-server/server-apk/src/main/java/com/openmirror/server/WireProtocol.kt");
 
-    for needle in [
-        "internal const val SESSION_INFO_FRAME_TYPE: Int = 0x05",
-        "internal const val SESSION_INFO_MAX_BYTES: Int = 64",
-        "internal const val CLIPBOARD_TEXT_MAX_BYTES: Int = 262_144",
-        "internal const val FRAME_TYPE_AUDIO: Int = 0x06",
-        "internal const val FRAME_TYPE_NOTIFICATION: Int = 0x07",
-        "internal const val FRAME_TYPE_NOTIFICATION_REPLY: Int = 0x08",
-        "internal const val FRAME_TYPE_FILE_TRANSFER_HEADER: Int = 0x09",
-        "internal const val FRAME_TYPE_FILE_CHUNK: Int = 0x0A",
-        "internal const val FRAME_TYPE_FILE_RESUME: Int = 0x0B",
-        "internal const val FRAME_TYPE_FILE_HASH: Int = 0x0C",
-        "internal const val FRAME_TYPE_CAPABILITY_NEGOTIATION: Int = 0x0D",
-        "internal const val FRAME_TYPE_HEARTBEAT: Int = 0x0E",
-        "internal const val FRAME_TYPE_ABR_FEEDBACK: Int = 0x0F",
-        "internal const val AUDIO_OPUS_SAMPLE_RATE_HZ: Int = 48_000",
-        "internal const val AUDIO_OPUS_FRAME_DURATION_MS: Int = 20",
-        "internal const val AUDIO_OPUS_MAX_BYTES: Int = 8_192",
-        "internal const val AUDIO_MAX_CHANNELS: Int = 2",
-        "internal const val NOTIFICATION_APP_NAME_MAX_BYTES: Int = 128",
-        "internal const val NOTIFICATION_TITLE_MAX_BYTES: Int = 256",
-        "internal const val NOTIFICATION_BODY_MAX_BYTES: Int = 4096",
-        "internal const val NOTIFICATION_ICON_MAX_BYTES: Int = 65_536",
-        "internal const val QUICK_REPLY_TEXT_MAX_BYTES: Int = 4096",
-        "internal const val FILE_CHUNK_DEFAULT_BYTES: Int = 262_144",
-        "internal const val FILE_CHUNK_MAX_BYTES: Int = 262_144",
-        "internal const val FILE_NAME_MAX_BYTES: Int = 255",
-        "internal const val FILE_SHA256_LEN: Int = 32",
-        "internal const val PROTOCOL_VERSION: Int = 2",
-        "internal const val MIN_SUPPORTED_PROTOCOL_VERSION: Int = 1",
-        "internal const val CAPABILITY_FILE_TRANSFER: Int = 1 shl 5",
-        "internal const val CAPABILITY_DISPLAY_NAME_MAX_BYTES: Int = 64",
-        "internal const val ABR_MIN_BITRATE_KBPS: Int = 1_000",
-        "internal const val ABR_MAX_BITRATE_KBPS: Int = 25_000",
-        "internal const val ABR_MAX_RTT_US: Int = 60_000_000",
-        "internal const val ABR_MAX_DECODE_P50_US: Int = 60_000_000",
-    ] {
-        assert!(
-            protocol.contains(needle),
-            "WireProtocol.kt: missing Rust-aligned constant `{needle}`"
-        );
-    }
     for needle in [
         "internal fun parseClipboardText",
         "internal fun parseClipboardEvent",
@@ -256,33 +150,17 @@ fn phase2a_kotlin_mirror_and_dispatch_match_rust_contract() {
 /// Loopback injector port and 32-byte token length are pinned on both sides
 /// of the wire: Rust launches the helper and generates the token, Kotlin
 /// validates it. Drift on either side silently breaks shell-UID injection.
-// shortcut: pins constants by matching source-string literals, upgrade to generated constants if either side gains codegen.
+/// Kotlin `INJECTOR_TOKEN_LEN` is checked against the generated
+/// `wire-constants.json` by `WireConstantsTest`.
 #[test]
 fn injector_port_and_token_length_match_cross_language() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent() // crates/
-        .and_then(|p| p.parent()) // repo root
-        .unwrap();
-    let protocol =
-        fs::read_to_string(root.join(
-            "android-server/server-apk/src/main/java/com/openmirror/server/InjectorProtocol.kt",
-        ))
-        .expect("read InjectorProtocol.kt");
-    assert!(
-        protocol.contains("internal const val INJECTOR_TOKEN_LEN = 32"),
-        "InjectorProtocol.kt: INJECTOR_TOKEN_LEN must be 32 (Rust INJECTOR_TOKEN_BYTES)"
-    );
+    use openmirror_core::transport::adb::{INJECTOR_PORT, INJECTOR_TOKEN_BYTES};
 
-    let adb =
-        fs::read_to_string(root.join("crates/core/src/transport/adb.rs")).expect("read adb.rs");
-    assert!(
-        adb.contains("const INJECTOR_TOKEN_BYTES: usize = 32;"),
-        "adb.rs: INJECTOR_TOKEN_BYTES must be 32 (Kotlin INJECTOR_TOKEN_LEN)"
+    assert_eq!(
+        INJECTOR_TOKEN_BYTES, 32,
+        "INJECTOR_TOKEN_BYTES must stay 32 bytes"
     );
-    assert!(
-        adb.contains("const INJECTOR_PORT: u16 = 7101;"),
-        "adb.rs: INJECTOR_PORT must be 7101"
-    );
+    assert_eq!(INJECTOR_PORT, 7101, "INJECTOR_PORT must stay 7101");
 }
 
 /// Stock Android `INJECT_EVENTS` is signature-level, so the app must not call
@@ -386,6 +264,28 @@ fn crypto_vector_copies_stay_byte_identical() {
         assert_eq!(
             canonical, bytes,
             "{path} is stale — re-sync it from crates/core/tests/crypto-vectors.json"
+        );
+    }
+}
+
+/// Generated wire constants have synced copies (Rust source of truth + APK
+/// test resources); a stale Android copy would let Kotlin drift silently.
+#[test]
+fn wire_constant_copies_stay_byte_identical() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent() // crates/
+        .and_then(|p| p.parent()) // repo root
+        .unwrap();
+    let copies = [
+        "crates/core/tests/wire-constants.json",
+        "android-server/server-apk/src/test/resources/wire-constants.json",
+    ];
+    let canonical = fs::read(root.join(copies[0])).expect("read canonical wire-constants.json");
+    for path in &copies[1..] {
+        let bytes = fs::read(root.join(path)).unwrap_or_else(|e| panic!("read {path}: {e}"));
+        assert_eq!(
+            canonical, bytes,
+            "{path} is stale — re-sync it from crates/core/tests/wire-constants.json"
         );
     }
 }

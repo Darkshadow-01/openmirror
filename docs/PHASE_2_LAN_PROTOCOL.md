@@ -11,7 +11,7 @@ golden vectors in §3.1 exist in the tree today.
 same wire contract as the Android Phase 2e QUIC/mDNS server (§3.2),
 `crates/core/src/discovery` implements the mDNS contract, TOFU/SAS pairing, and saved
 LAN endpoints (§1.1) with desktop Tauri commands, and `crates/core/src/transport/handoff`
-plus `crates/desktop/src/commands/continuity.rs` wire the USB ↔ LAN handoff state
+plus `crates/desktop/src/commands/continuity/` wire the USB ↔ LAN handoff state
 machine and desktop LAN session runtime (`pair_lan_device`, `sync_clipboard`,
 `send_notification_reply`, `send_file`, `cancel_file_transfer`; `transport:handoff`,
 `clipboard:remote`, `notification:received`, `transfer:update`). Phase 3 (#70) adds the
@@ -140,11 +140,13 @@ frames, and emits the `clipboard:remote`, `notification:received`, and
 played through cpal when `audio_forwarding` is enabled. The runtime sends stream-0
 heartbeats (`FRAME_TYPE_HEARTBEAT`) to measure RTT and emits `FRAME_TYPE_ABR_FEEDBACK`
 every 5 decoded/played 20 ms frames or when queue congestion is detected; the target is
-clamped to 1–25 Mbps and the persisted `max_bitrate_kbps` ceiling. Known device-side
-gap: Android `QuicLanServer` handles heartbeats but does not yet consume
-`FRAME_TYPE_ABR_FEEDBACK` to adapt the Opus encoder, so closed-loop ABR is verified in
-Rust/desktop loopback tests but not on Android hardware. Video/file-transfer desktop
-dispatch and the remaining UI flows remain pending (#68).
+clamped to 1–25 Mbps and the persisted `max_bitrate_kbps` ceiling. Android
+`QuicLanServer` consumes `FRAME_TYPE_ABR_FEEDBACK`, validates it and tracks the
+desktop-computed, ceiling-clamped target and resets it on session authorization
+(replay-guarded); it is not applied to the shared USB H.264 encoder because LAN video
+streaming is pending. The desktop (`AudioSession`/Rust `AbrController`) owns the rate
+policy. Live on-device verification remains pending.
+Video/file-transfer desktop dispatch and the remaining UI flows remain pending (#68).
 
 ### 3.1 Phase 2a wire additions (protocol layer implemented)
 
@@ -308,7 +310,7 @@ USB. It follows the §3.2 contract; Phase 2a wire types and codecs are unchanged
   Known limit: a future dual-key/Noise-style handshake would add forward-secret
   app-layer keys; today that requires a protocol revision on both peers.
 
-**Desktop runtime (#66/#68/#70):** `crates/desktop/src/commands/continuity.rs` composes
+**Desktop runtime (#66/#68/#70):** `crates/desktop/src/commands/continuity/` composes
 the QUIC client, discovery fingerprints, keychain pins, and the handoff state machine.
 Incoming frames are dispatched to `clipboard:remote` / `notification:received` /
 `transfer:update` (validated codecs, echo guard on clipboard), stream-0 `HandoffAck`
@@ -364,7 +366,7 @@ missing. Hardware-only checks are enumerated per OS/device in
 - **Settings:** `audio_forwarding`, `audio_muted`, `audio_volume` (0–100, default 80),
   `audio_output_device` (≤256 bytes, no control chars), and `max_bitrate_kbps`
   (1000–25000, default 16000) persist in SQLite `app_settings` and apply live via
-  `set_app_setting`/`apply_audio_setting`; PCM gain scales by volume and mutes to
+  `set_app_setting`; PCM gain scales by volume and mutes to
   silence. Forwarding defaults off.
 - **Closed-loop ABR:** `AudioSession` emits `FRAME_TYPE_ABR_FEEDBACK` every 5 played
   frames (100 ms) or after congestion and resets feedback state when forwarding is off;
@@ -372,7 +374,7 @@ missing. Hardware-only checks are enumerated per OS/device in
 - **UI:** Settings → Continuity unlocks Audio forwarding; the Continuity drawer exposes
   volume/mute, output-device selection from `list_audio_output_devices`, and the LAN
   bitrate ceiling; the session-menu quick-mute unlocks once forwarding is on. The
-  web-preview shim keeps `audio: false` because it has no native output.
+  web-preview shim mirrors the desktop capability payload (no native audio playback).
 
 **Still pending:** Android `kwik` video/control stream handlers, desktop runtime
 dispatch for video, hardware cross-language verification (including cpal output on

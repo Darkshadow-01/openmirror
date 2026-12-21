@@ -23,9 +23,7 @@ use openmirror_core::protocol::continuity::{
     STREAM_ID_CLIPBOARD, STREAM_ID_FILE_TRANSFER, STREAM_ID_NOTIFICATIONS,
 };
 use openmirror_core::protocol::control::parse_clipboard_event;
-use openmirror_core::storage::settings::validate_setting_value;
 use openmirror_core::storage::Database;
-use openmirror_core::transport::file_transfer::verify_file_digest;
 use openmirror_core::transport::quic::{
     connect, IncomingFrame, QuicConfig, QuicServer, QuicTransport,
 };
@@ -35,11 +33,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::commands::CapabilitiesPayload;
 use crate::commands::{
-    validate_clipboard_sync, AppSettingsPayload, ContinuityState, DatabaseState, LanEvent,
-    DESKTOP_LAN_CAPABILITIES, EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED,
-    EVENT_TRANSFER_UPDATE, EVENT_TRANSPORT_HANDOFF,
+    cancel_file_transfer_command, list_audio_output_devices_for, read_app_settings,
+    send_file_command, sync_clipboard_command, write_app_setting, CapabilitiesPayload,
+    ContinuityState, DatabaseState, LanEvent, DESKTOP_LAN_CAPABILITIES, EVENT_CLIPBOARD_REMOTE,
+    EVENT_NOTIFICATION_RECEIVED, EVENT_TRANSFER_UPDATE, EVENT_TRANSPORT_HANDOFF,
 };
 
 #[derive(Default)]
@@ -476,53 +474,23 @@ async fn invoke_command(state: &BridgeState, cmd: &str, args: Value) -> Result<V
             serde_json::to_value(CapabilitiesPayload::current()).map_err(|e| e.to_string())
         }
         "list_audio_output_devices" => {
-            let audio = state.continuity.audio().clone();
-            let devices = tokio::task::spawn_blocking(move || audio.list_devices())
-                .await
-                .map_err(|e| e.to_string())?;
+            let devices = list_audio_output_devices_for(&state.continuity).await?;
             serde_json::to_value(devices).map_err(|e| e.to_string())
         }
         "get_app_settings" => {
-            let guard = state.db.db.lock().await;
-            let db = guard
-                .as_ref()
-                .ok_or_else(|| "settings database is not initialized".to_string())?;
-            let values = db.get_app_settings().map_err(|e| e.to_string())?;
-            let payload = AppSettingsPayload {
-                theme_preference: values.theme_preference,
-                auto_connect_usb: values.auto_connect_usb,
-                default_scale_mode: values.default_scale_mode,
-                auto_connect_lan: values.auto_connect_lan,
-                usb_fallback_to_lan: values.usb_fallback_to_lan,
-                clipboard_sync: values.clipboard_sync,
-                clipboard_paused: values.clipboard_paused,
-                notification_mirroring: values.notification_mirroring,
-                drag_drop_transfer: values.drag_drop_transfer,
-                audio_forwarding: values.audio_forwarding,
-                audio_muted: values.audio_muted,
-                audio_volume: values.audio_volume,
-                audio_output_device: values.audio_output_device,
-                max_bitrate_kbps: values.max_bitrate_kbps,
-            };
-            serde_json::to_value(payload).map_err(|e| e.to_string())
+            let values = read_app_settings(&state.db).await?;
+            serde_json::to_value(values).map_err(|e| e.to_string())
         }
         "set_app_setting" => {
             let key = field("key")?;
             let value = field("value")?;
-            let normalized = validate_setting_value(key, value).map_err(|e| e.to_string())?;
-            let guard = state.db.db.lock().await;
-            let db = guard
-                .as_ref()
-                .ok_or_else(|| "settings database is not initialized".to_string())?;
-            db.set_setting(key, &normalized)
-                .map_err(|e| e.to_string())?;
+            write_app_setting(&state.db, &state.continuity, key, value).await?;
             Ok(Value::Null)
         }
         "sync_clipboard" => {
             let text = field("text")?;
             let sha256 = field("sha256")?;
-            validate_clipboard_sync(text, sha256)?;
-            state.continuity.send_clipboard(text.to_string()).await?;
+            sync_clipboard_command(&state.continuity, text.to_string(), sha256.to_string()).await?;
             Ok(Value::Null)
         }
         "send_notification_reply" => {
@@ -542,24 +510,19 @@ async fn invoke_command(state: &BridgeState, cmd: &str, args: Value) -> Result<V
             let file_name = field("fileName")?;
             let data_base64 = field("dataBase64")?;
             let sha256 = field("sha256")?;
-            let data = base64::engine::general_purpose::STANDARD
-                .decode(data_base64.as_bytes())
-                .map_err(|_| "file data is not valid base64".to_string())?;
-            openmirror_core::protocol::continuity::validate_file_name(file_name)
-                .map_err(|e| e.to_string())?;
-            let digest = verify_file_digest(&data, sha256)?;
-            state
-                .continuity
-                .send_file(transfer_id.to_string(), file_name.to_string(), data, digest)
-                .await?;
+            send_file_command(
+                &state.continuity,
+                transfer_id.to_string(),
+                file_name.to_string(),
+                data_base64.to_string(),
+                sha256.to_string(),
+            )
+            .await?;
             Ok(Value::Null)
         }
         "cancel_file_transfer" => {
             let transfer_id = field("transferId")?;
-            if transfer_id.is_empty() || transfer_id.len() > 128 {
-                return Err("invalid transfer id".into());
-            }
-            state.continuity.cancel_transfer(transfer_id);
+            cancel_file_transfer_command(&state.continuity, transfer_id.to_string())?;
             Ok(Value::Null)
         }
         "forward_port" | "establish_forward" | "start_raw_session" | "stop_session"

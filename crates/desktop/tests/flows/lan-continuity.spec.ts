@@ -182,6 +182,25 @@ test.describe("LAN continuity capabilities (#66/#68/#70)", () => {
     expect(pageErrors).toEqual([]);
   });
 
+  test("persisted unavailable audio device is shown and resets to system default", async ({
+    page,
+  }) => {
+    const pageErrors = await openMirrorSession(page, "fit", {
+      audioOutputDevice: "Gone Speaker",
+    });
+    await page.locator('[data-key="continuity"]').click();
+    const drawer = page.getByRole("dialog", { name: "Continuity hub" });
+    await drawer.getByRole("tab", { name: "LAN & Audio" }).click();
+    const device = drawer.locator("#audio-output-device");
+    await expect(device).toHaveValue("Gone Speaker");
+    await expect(device.locator("option:checked")).toContainText("(unavailable)");
+    await device.selectOption("");
+    await expect
+      .poll(async () => (await readPersistedSettings(page)).audioOutputDevice)
+      .toBe("");
+    expect(pageErrors).toEqual([]);
+  });
+
   test("disabled capability flags register no listeners", async ({ page }) => {
     const pageErrors = await openMirrorSession(page, "fit", {
       capabilities: {

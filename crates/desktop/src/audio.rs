@@ -383,56 +383,23 @@ impl AudioRuntime {
         self.sink.list_devices()
     }
 
-    pub fn apply_settings(&self, values: &AppSettingsValues) {
+    pub fn apply_settings(&self, values: &AppSettingsValues) -> Result<(), String> {
         let next = AudioRuntimeSettings::from(values);
         let device_changed = {
-            let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-            let changed = settings.output_device != next.output_device;
-            *settings = next;
-            changed
+            let settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+            settings.output_device != next.output_device
         };
         if device_changed {
-            self.apply_device();
+            if let Err(error) = self.sink.set_device(&next.output_device) {
+                tracing::warn!(
+                    device = %next.output_device,
+                    error = %error,
+                    "[audio] device selection failed; keeping previous output"
+                );
+                return Err(error);
+            }
         }
-    }
-
-    pub fn set_forwarding(&self, forwarding: bool) {
-        self.settings
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .forwarding = forwarding;
-    }
-
-    pub fn set_muted(&self, muted: bool) {
-        self.settings
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .muted = muted;
-    }
-
-    pub fn set_volume(&self, volume: u8) {
-        self.settings
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .volume = volume.min(100);
-    }
-
-    pub fn set_max_bitrate_kbps(&self, kbps: u32) {
-        self.settings
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .max_bitrate_kbps = kbps.clamp(ABR_MIN_BITRATE_KBPS, ABR_MAX_BITRATE_KBPS);
-    }
-
-    pub fn set_output_device(&self, device: &str) -> Result<(), String> {
-        if !valid_audio_output_device(device) {
-            return Err("invalid audio output device name".into());
-        }
-        self.sink.set_device(device)?;
-        self.settings
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .output_device = device.to_string();
+        *self.settings.lock().unwrap_or_else(|e| e.into_inner()) = next;
         Ok(())
     }
 
@@ -451,13 +418,6 @@ impl AudioRuntime {
         } else {
             let scaled: Vec<f32> = samples.iter().map(|sample| sample * gain).collect();
             self.sink.play(&scaled);
-        }
-    }
-
-    fn apply_device(&self) {
-        let device = self.settings().output_device;
-        if let Err(error) = self.sink.set_device(&device) {
-            tracing::warn!(device = %device, error = %error, "[audio] device selection failed; keeping previous output");
         }
     }
 }
@@ -655,25 +615,43 @@ mod tests {
         }
     }
 
+    fn apply(runtime: &AudioRuntime, update: impl FnOnce(&mut AppSettingsValues)) {
+        let current = runtime.settings();
+        let mut values = AppSettingsValues {
+            audio_forwarding: current.forwarding,
+            audio_muted: current.muted,
+            audio_volume: current.volume,
+            audio_output_device: current.output_device,
+            max_bitrate_kbps: current.max_bitrate_kbps,
+            ..Default::default()
+        };
+        update(&mut values);
+        runtime.apply_settings(&values).expect("apply settings");
+    }
+
     #[test]
     fn runtime_scales_by_volume_and_mutes_playback() {
         let sink = Arc::new(RecordingSink::default());
         let runtime = AudioRuntime::new(sink.clone());
-        runtime.set_forwarding(true);
-        runtime.set_volume(50);
+        apply(&runtime, |values| {
+            values.audio_forwarding = true;
+            values.audio_volume = 50;
+        });
         runtime.play(&[1.0, -1.0]);
         let after_half = sink.samples.lock().unwrap().clone();
         assert_eq!(after_half, vec![0.5, -0.5]);
 
-        runtime.set_muted(true);
+        apply(&runtime, |values| values.audio_muted = true);
         runtime.play(&[1.0, -1.0]);
         assert_eq!(
             sink.samples.lock().unwrap().as_slice(),
             &[0.5, -0.5, 0.0, 0.0]
         );
 
-        runtime.set_muted(false);
-        runtime.set_forwarding(false);
+        apply(&runtime, |values| {
+            values.audio_muted = false;
+            values.audio_forwarding = false;
+        });
         runtime.play(&[1.0, 1.0]);
         assert_eq!(sink.samples.lock().unwrap().len(), 4);
     }
@@ -689,7 +667,7 @@ mod tests {
             max_bitrate_kbps: 9_000,
             ..Default::default()
         };
-        runtime.apply_settings(&values);
+        runtime.apply_settings(&values).expect("apply settings");
         let settings = runtime.settings();
         assert_eq!(settings.output_device, "HDMI 0");
         assert!(settings.muted);
@@ -698,9 +676,15 @@ mod tests {
         assert_eq!(*sink.device.lock().unwrap(), "HDMI 0");
 
         *sink.device_error.lock().unwrap() = Some("missing device".into());
-        runtime.apply_settings(&AppSettingsValues::default());
-        // Runtime keeps desired settings; sink failure is logged not fatal.
-        assert_eq!(runtime.settings().output_device, "");
+        assert!(runtime
+            .apply_settings(&AppSettingsValues::default())
+            .is_err());
+        // Failed device selection keeps the previous runtime settings.
+        assert_eq!(runtime.settings().output_device, "HDMI 0");
+        // Retrying the same rejected device still fails instead of becoming a no-op.
+        assert!(runtime
+            .apply_settings(&AppSettingsValues::default())
+            .is_err());
     }
 
     #[test]
@@ -710,7 +694,7 @@ mod tests {
         let mut session = AudioSession::new();
         // Forwarding defaults off: valid/invalid payloads are dropped.
         assert!(!session.accept_frame(&[1, 2, 3], &runtime));
-        runtime.set_forwarding(true);
+        apply(&runtime, |values| values.audio_forwarding = true);
         assert!(!session.accept_frame(&[1, 2, 3], &runtime));
         assert!(!session.play_tick(&runtime));
         assert!(sink.samples.lock().unwrap().is_empty());

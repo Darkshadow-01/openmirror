@@ -49,9 +49,8 @@ async getCapabilities() : Promise<CapabilitiesPayload> {
 },
 /**
  * Read validated application settings from SQLite `app_settings`.
- * Corrupt or missing values fail safe to defaults with a warning log.
  */
-async getAppSettings() : Promise<Result<AppSettingsPayload, string>> {
+async getAppSettings() : Promise<Result<AppSettingsValues, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_app_settings") };
 } catch (e) {
@@ -299,7 +298,7 @@ async takeScreenshot(serial: string) : Promise<Result<number[], string>> {
 /** user-defined types **/
 
 export type AppInfo = { version: string; platform: string }
-export type AppSettingsPayload = { theme_preference: string; auto_connect_usb: boolean; default_scale_mode: string; auto_connect_lan: boolean; usb_fallback_to_lan: boolean; clipboard_sync: boolean; clipboard_paused: boolean; notification_mirroring: boolean; drag_drop_transfer: boolean; audio_forwarding: boolean; audio_muted: boolean; audio_volume: number; audio_output_device: string; max_bitrate_kbps: number }
+export type AppSettingsValues = { theme_preference: string; auto_connect_usb: boolean; default_scale_mode: string; auto_connect_lan: boolean; usb_fallback_to_lan: boolean; clipboard_sync: boolean; clipboard_paused: boolean; notification_mirroring: boolean; drag_drop_transfer: boolean; audio_forwarding: boolean; audio_muted: boolean; audio_volume: number; audio_output_device: string; max_bitrate_kbps: number }
 export type AudioOutputDevice = { name: string; is_default: boolean }
 export type CapabilitiesPayload = { lan: boolean; audio: boolean; clipboard_sync: boolean; notifications: boolean; file_transfer: boolean; ios_control: boolean; rotate: boolean }
 export type ClipboardRemotePayload = { text: string }

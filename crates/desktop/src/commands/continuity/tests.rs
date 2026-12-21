@@ -1,0 +1,1098 @@
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+
+use openmirror_core::crypto::keypair::KeyPair;
+use openmirror_core::discovery::pairing::PairingSession;
+use openmirror_core::discovery::{LanEndpoint, Platform};
+use openmirror_core::protocol::continuity::{
+    AbrFeedback, AudioFrame, CapabilityNegotiation, FileChunk, FileHashHeader, FileResume,
+    FileTransferHeader, HandoffAck, HandoffTransport, Heartbeat, NotificationMessage, QuickReply,
+    ABR_MAX_RTT_US, FRAME_TYPE_ABR_FEEDBACK, FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH,
+    FRAME_TYPE_FILE_RESUME, FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_HANDOFF_ACK,
+    FRAME_TYPE_HEARTBEAT, PROTOCOL_VERSION, STREAM_ID_FILE_TRANSFER,
+};
+use openmirror_core::protocol::control::{
+    clipboard_text_sha256_hex, parse_clipboard_event, ControlEvent,
+};
+use openmirror_core::protocol::frame::FrameType;
+use openmirror_core::transport::file_transfer::{file_sha256, FileTransferSender};
+use openmirror_core::transport::handoff::HandoffMachine;
+use openmirror_core::transport::quic::{
+    connect, IncomingFrame, QuicConfig, QuicServer, QuicTransport,
+};
+use openmirror_core::transport::Transport;
+use tokio::sync::mpsc;
+
+use super::lan_session::DISPLAY_NAME;
+use super::*;
+use crate::audio::AudioSink;
+
+fn handoff_machine_promoting() -> StdMutex<HandoffMachine> {
+    let mut machine = HandoffMachine::new(42);
+    machine.lan_established();
+    machine.usb_connected();
+    StdMutex::new(machine)
+}
+
+#[test]
+fn event_names_match_the_ui_contract() {
+    assert_eq!(EVENT_TRANSPORT_HANDOFF, "transport:handoff");
+    assert_eq!(EVENT_CLIPBOARD_REMOTE, "clipboard:remote");
+    assert_eq!(EVENT_NOTIFICATION_RECEIVED, "notification:received");
+    assert_eq!(EVENT_TRANSFER_UPDATE, "transfer:update");
+}
+
+#[test]
+fn handoff_payload_serializes_to_the_contract_shape() {
+    let payload = TransportHandoffPayload {
+        serial: "MOCKUSB1".into(),
+        transport: "lan".into(),
+        handoff: "lan_fallback".into(),
+        rtt_ms: None,
+    };
+    let json = serde_json::to_value(&payload).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "serial": "MOCKUSB1",
+            "transport": "lan",
+            "handoff": "lan_fallback"
+        })
+    );
+    let with_rtt = TransportHandoffPayload {
+        rtt_ms: Some(12),
+        ..payload
+    };
+    assert_eq!(
+        serde_json::to_value(with_rtt).unwrap()["rttMs"],
+        serde_json::json!(12)
+    );
+}
+
+#[test]
+fn notification_and_clipboard_payloads_match_the_contract_shape() {
+    let notification = NotificationReceivedPayload {
+        id: 7,
+        app_name: "Messages".into(),
+        title: "Ann".into(),
+        body: "hi".into(),
+        timestamp: 1_700_000_000_000,
+        supports_quick_reply: true,
+    };
+    assert_eq!(
+        serde_json::to_value(&notification).unwrap(),
+        serde_json::json!({
+            "id": 7,
+            "appName": "Messages",
+            "title": "Ann",
+            "body": "hi",
+            "timestamp": 1_700_000_000_000u64,
+            "supportsQuickReply": true
+        })
+    );
+    let clipboard = ClipboardRemotePayload {
+        text: "hello".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(&clipboard).unwrap(),
+        serde_json::json!({ "text": "hello" })
+    );
+}
+
+#[test]
+fn clipboard_sync_requires_a_matching_sha256() {
+    let text = "hello";
+    let digest = clipboard_text_sha256_hex(text);
+    assert!(validate_clipboard_sync(text, &digest).is_ok());
+    assert!(validate_clipboard_sync(text, &digest.to_uppercase()).is_ok());
+    assert!(validate_clipboard_sync("other", &digest).is_err());
+    assert!(validate_clipboard_sync(text, "not-hex").is_err());
+    assert!(validate_clipboard_sync("", &clipboard_text_sha256_hex("")).is_err());
+}
+
+#[test]
+fn dispatch_decodes_remote_clipboard_and_drops_malformed_frames() {
+    let continuity = ContinuityState::new();
+    let handoff = StdMutex::new(HandoffMachine::new(1));
+    let event = ControlEvent::Clipboard(openmirror_core::protocol::control::ClipboardEvent {
+        text: "clip".into(),
+    });
+    let payload = bincode::serialize(&event).unwrap();
+    let frame = IncomingFrame {
+        stream_id: STREAM_ID_CLIPBOARD,
+        frame_type: FrameType::ControlEvent as u32,
+        seq: 0,
+        payload: payload.clone(),
+    };
+    let dispatched = dispatch_incoming(frame, &handoff, "fp", &continuity).expect("clipboard");
+    assert_eq!(
+        dispatched,
+        LanEvent::Clipboard(ClipboardRemotePayload {
+            text: "clip".into()
+        })
+    );
+
+    // Wrong channel: dropped.
+    let wrong_channel = IncomingFrame {
+        stream_id: STREAM_ID_HANDSHAKE,
+        frame_type: FrameType::ControlEvent as u32,
+        seq: 0,
+        payload,
+    };
+    assert_eq!(
+        dispatch_incoming(wrong_channel, &handoff, "fp", &continuity),
+        None
+    );
+
+    // Truncated / garbage payload: fail closed.
+    let garbage = IncomingFrame {
+        stream_id: STREAM_ID_CLIPBOARD,
+        frame_type: FrameType::ControlEvent as u32,
+        seq: 0,
+        payload: vec![1, 2, 3],
+    };
+    assert_eq!(
+        dispatch_incoming(garbage, &handoff, "fp", &continuity),
+        None
+    );
+}
+
+#[test]
+fn echo_loop_guard_drops_the_desktops_own_clipboard_payload() {
+    let continuity = ContinuityState::new();
+    let handoff = StdMutex::new(HandoffMachine::new(1));
+    continuity.note_outgoing_clipboard("echo");
+    let event = ControlEvent::Clipboard(openmirror_core::protocol::control::ClipboardEvent {
+        text: "echo".into(),
+    });
+    let frame = IncomingFrame {
+        stream_id: STREAM_ID_CLIPBOARD,
+        frame_type: FrameType::ControlEvent as u32,
+        seq: 0,
+        payload: bincode::serialize(&event).unwrap(),
+    };
+    assert_eq!(dispatch_incoming(frame, &handoff, "fp", &continuity), None);
+}
+
+#[test]
+fn dispatch_decodes_notifications_and_drops_invalid_ones() {
+    let continuity = ContinuityState::new();
+    let handoff = StdMutex::new(HandoffMachine::new(1));
+    let notification = NotificationMessage {
+        id: 9,
+        app_name: "Messages".into(),
+        title: "T".into(),
+        body: "B".into(),
+        timestamp_ms: 123,
+        supports_quick_reply: true,
+        icon: None,
+    };
+    let frame = IncomingFrame {
+        stream_id: STREAM_ID_NOTIFICATIONS,
+        frame_type: FRAME_TYPE_NOTIFICATION,
+        seq: 0,
+        payload: notification.encode().unwrap(),
+    };
+    let event = dispatch_incoming(frame, &handoff, "fp", &continuity).expect("notification");
+    assert_eq!(
+        event,
+        LanEvent::Notification(NotificationReceivedPayload {
+            id: 9,
+            app_name: "Messages".into(),
+            title: "T".into(),
+            body: "B".into(),
+            timestamp: 123,
+            supports_quick_reply: true,
+        })
+    );
+
+    let malformed = IncomingFrame {
+        stream_id: STREAM_ID_NOTIFICATIONS,
+        frame_type: FRAME_TYPE_NOTIFICATION,
+        seq: 0,
+        payload: vec![0u8; 3],
+    };
+    assert_eq!(
+        dispatch_incoming(malformed, &handoff, "fp", &continuity),
+        None
+    );
+}
+
+#[test]
+fn handoff_ack_only_switches_transports_for_the_active_session() {
+    let continuity = ContinuityState::new();
+    let handoff = handoff_machine_promoting();
+    let ack = HandoffAck {
+        session_id: 42,
+        transport: HandoffTransport::Usb,
+        accepted: true,
+    };
+    let frame = IncomingFrame {
+        stream_id: STREAM_ID_HANDSHAKE,
+        frame_type: FRAME_TYPE_HANDOFF_ACK,
+        seq: 0,
+        payload: ack.encode().unwrap(),
+    };
+    let event = dispatch_incoming(frame, &handoff, "fp", &continuity).expect("handoff event");
+    assert_eq!(
+        event,
+        LanEvent::Handoff(TransportHandoffPayload {
+            serial: "fp".into(),
+            transport: "usb".into(),
+            handoff: "usb_active".into(),
+            rtt_ms: None,
+        })
+    );
+    assert_eq!(
+        handoff.lock().unwrap().state(),
+        openmirror_core::transport::handoff::HandoffState::UsbActive
+    );
+}
+
+#[test]
+fn stale_handoff_ack_is_rejected_and_keeps_state() {
+    let continuity = ContinuityState::new();
+    let handoff = handoff_machine_promoting();
+    let ack = HandoffAck {
+        session_id: 43,
+        transport: HandoffTransport::Usb,
+        accepted: true,
+    };
+    let frame = IncomingFrame {
+        stream_id: STREAM_ID_HANDSHAKE,
+        frame_type: FRAME_TYPE_HANDOFF_ACK,
+        seq: 0,
+        payload: ack.encode().unwrap(),
+    };
+    assert_eq!(dispatch_incoming(frame, &handoff, "fp", &continuity), None);
+    assert_eq!(
+        handoff.lock().unwrap().state(),
+        openmirror_core::transport::handoff::HandoffState::PromotingUsb
+    );
+}
+
+#[test]
+fn usb_events_preserve_session_and_rekey() {
+    let continuity = ContinuityState::new();
+    let up = continuity.usb_connected("MOCKUSB1");
+    assert_eq!(up.len(), 1);
+    assert_eq!(up[0].handoff, "usb_active");
+    assert_eq!(up[0].transport, "usb");
+    assert_eq!(up[0].serial, "MOCKUSB1");
+
+    let down = continuity.usb_lost("MOCKUSB1", false);
+    assert_eq!(down.len(), 1);
+    assert_eq!(down[0].handoff, "idle");
+    let session = continuity.handoff.lock().unwrap().session_id();
+    let epoch = continuity.handoff.lock().unwrap().key_epoch();
+    assert_eq!(epoch, 1);
+
+    let again = continuity.usb_connected("MOCKUSB1");
+    assert_eq!(again[0].handoff, "usb_active");
+    let machine = continuity.handoff.lock().unwrap();
+    assert_eq!(machine.session_id(), session);
+    assert_eq!(machine.key_epoch(), epoch + 1);
+}
+
+#[tokio::test]
+async fn no_lan_session_rejects_clipboard_and_notification_reply() {
+    let continuity = ContinuityState::new();
+    assert!(continuity.send_clipboard("hi".into()).await.is_err());
+    assert!(continuity
+        .send_notification_reply(1, "ok".into())
+        .await
+        .is_err());
+    assert!(continuity.confirm_sas().await.is_ok());
+}
+
+#[tokio::test]
+async fn send_file_rejects_missing_session_and_bad_id() {
+    let continuity = ContinuityState::new();
+    let digest = file_sha256(b"hi");
+    assert!(continuity
+        .send_file("ui-1".into(), "a.txt".into(), b"hi".to_vec(), digest)
+        .await
+        .is_err());
+    assert!(continuity
+        .send_file(String::new(), "a.txt".into(), b"hi".to_vec(), digest)
+        .await
+        .is_err());
+    assert!(continuity
+        .send_file("ui-1".into(), "../evil".into(), b"hi".to_vec(), digest)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn notification_reply_rejects_empty_text_before_any_transport() {
+    let continuity = ContinuityState::new();
+    assert!(continuity
+        .send_notification_reply(1, String::new())
+        .await
+        .is_err());
+}
+
+struct Device {
+    transport: QuicTransport,
+    sas: String,
+}
+
+async fn loopback() -> (QuicTransport, Device) {
+    let device_identity = KeyPair::generate();
+    let client_identity = KeyPair::generate();
+    let mut device_config = QuicConfig::new(device_identity.clone(), "phone");
+    device_config.expected_peer = Some(client_identity.public().0);
+    let server = QuicServer::bind("127.0.0.1:0".parse().unwrap(), device_config).unwrap();
+    let addr = server.local_addr().unwrap();
+    let mut client_config = QuicConfig::new(client_identity, "desktop");
+    client_config.expected_peer = Some(device_identity.public().0);
+    client_config.capabilities = DESKTOP_LAN_CAPABILITIES;
+    let accept = tokio::spawn(async move { server.accept().await });
+    let client = tokio::time::timeout(Duration::from_secs(5), connect(addr, client_config))
+        .await
+        .expect("connect timeout")
+        .expect("connect");
+    let device = tokio::time::timeout(Duration::from_secs(5), accept)
+        .await
+        .expect("accept timeout")
+        .expect("accept task")
+        .expect("device accept");
+    let sas = device.sas().to_string();
+    (
+        client,
+        Device {
+            transport: device,
+            sas,
+        },
+    )
+}
+
+async fn next_data_frame(transport: &mut QuicTransport) -> IncomingFrame {
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(5), transport.recv())
+            .await
+            .expect("recv timeout")
+            .expect("recv");
+        if frame.stream_id == STREAM_ID_HANDSHAKE && frame.frame_type == FRAME_TYPE_HEARTBEAT {
+            continue;
+        }
+        return frame;
+    }
+}
+
+fn pair_session(client: &QuicTransport) -> PairingSession {
+    let local = KeyPair::generate();
+    let peer =
+        openmirror_core::crypto::keypair::PublicKey::from_slice(&client.peer_identity()).unwrap();
+    PairingSession::begin(
+        LanEndpoint {
+            fingerprint_hex: "0011223344556677".into(),
+            label: "phone".into(),
+            platform: Platform::Android,
+            capabilities: DESKTOP_LAN_CAPABILITIES,
+            host: "127.0.0.1".into(),
+            port: 7200,
+        },
+        local.public(),
+        peer,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn loopback_clipboard_and_notifications_flow_through_the_runtime() {
+    let (client, mut device) = loopback().await;
+    assert_eq!(client.sas(), device.sas);
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, mut event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+
+    // Desktop -> device clipboard (encrypted, sealed on channel 4).
+    continuity
+        .send_clipboard("out".into())
+        .await
+        .expect("send clipboard");
+    let frame = next_data_frame(&mut device.transport).await;
+    assert_eq!(frame.stream_id, STREAM_ID_CLIPBOARD);
+    assert_eq!(parse_clipboard_event(&frame.payload).unwrap(), "out");
+
+    // Device -> desktop notification.
+    device
+        .transport
+        .send_notification(&NotificationMessage {
+            id: 77,
+            app_name: "Chat".into(),
+            title: "Hi".into(),
+            body: "there".into(),
+            timestamp_ms: 5,
+            supports_quick_reply: true,
+            icon: None,
+        })
+        .await
+        .expect("device send notification");
+    let event = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
+        .await
+        .expect("event timeout")
+        .expect("event");
+    match event {
+        LanEvent::Notification(payload) => {
+            assert_eq!(payload.id, 77);
+            assert_eq!(payload.app_name, "Chat");
+            assert!(payload.supports_quick_reply);
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    // Quick reply travels back on the notifications channel.
+    continuity
+        .send_notification_reply(77, "on my way".into())
+        .await
+        .expect("reply");
+    let frame = next_data_frame(&mut device.transport).await;
+    assert_eq!(frame.stream_id, STREAM_ID_NOTIFICATIONS);
+    let reply = QuickReply::decode(&frame.payload).unwrap();
+    assert_eq!(reply.notification_id, 77);
+    assert_eq!(reply.text, "on my way");
+
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn first_pairing_stays_locked_until_sas_is_confirmed() {
+    let device_identity = KeyPair::generate();
+    let client_identity = KeyPair::generate();
+    let mut device_config = QuicConfig::new(device_identity, "phone");
+    // The device already trusts the desktop; the desktop first-pairs.
+    device_config.expected_peer = Some(client_identity.public().0);
+    let server = QuicServer::bind("127.0.0.1:0".parse().unwrap(), device_config).unwrap();
+    let addr = server.local_addr().unwrap();
+    let mut client_config = QuicConfig::new(client_identity, "desktop");
+    client_config.capabilities = DESKTOP_LAN_CAPABILITIES;
+    let accept = tokio::spawn(async move { server.accept().await });
+    let client = connect(addr, client_config).await.expect("client connect");
+    let mut device = accept.await.unwrap().unwrap();
+    assert!(client.is_first_pairing());
+
+    // Unconfirmed: every data channel is locked (clipboard, quick reply, file).
+    let before = client.send_clipboard("blocked").await;
+    assert!(before.is_err());
+
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+    assert!(continuity.send_clipboard("blocked".into()).await.is_err());
+    assert!(continuity
+        .send_notification_reply(1, "blocked".into())
+        .await
+        .is_err());
+    let digest = file_sha256(b"blocked");
+    assert!(continuity
+        .send_file(
+            "ui-blocked".into(),
+            "a.txt".into(),
+            b"blocked".to_vec(),
+            digest
+        )
+        .await
+        .is_err());
+    continuity.confirm_sas().await.expect("confirm_sas unlocks");
+    continuity
+        .send_clipboard("unlocked".into())
+        .await
+        .expect("send");
+    let frame = next_data_frame(&mut device).await;
+    assert_eq!(parse_clipboard_event(&frame.payload).unwrap(), "unlocked");
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn negotiated_capabilities_are_the_desktop_intersection() {
+    // Never advertise channels the desktop runtime cannot handle.
+    assert_eq!(
+        DESKTOP_LAN_CAPABILITIES & !openmirror_core::protocol::continuity::KNOWN_CAPABILITIES,
+        0
+    );
+    let negotiation = CapabilityNegotiation {
+        protocol_version: PROTOCOL_VERSION,
+        capabilities: DESKTOP_LAN_CAPABILITIES,
+        display_name: DISPLAY_NAME.into(),
+    };
+    assert!(negotiation.validate().is_ok());
+    let (client, _device) = loopback().await;
+    assert_eq!(client.capabilities(), DESKTOP_LAN_CAPABILITIES);
+    // Video is not negotiated, so sending it fails closed.
+    let error = client
+        .send_video(&openmirror_core::transport::quic::QuicVideoFrame {
+            seq: 0,
+            timestamp_us: 0,
+            codec: 0,
+            is_keyframe: true,
+            width: 2,
+            height: 2,
+            data: vec![1, 2, 3, 4],
+        })
+        .await;
+    assert!(error.is_err());
+}
+
+#[derive(Default)]
+struct RecordingSink {
+    samples: StdMutex<Vec<f32>>,
+    device: StdMutex<String>,
+}
+
+impl AudioSink for RecordingSink {
+    fn play(&self, samples: &[f32]) {
+        self.samples
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend_from_slice(samples);
+    }
+
+    fn set_device(&self, device: &str) -> Result<(), String> {
+        *self.device.lock().unwrap_or_else(|e| e.into_inner()) = device.to_string();
+        Ok(())
+    }
+
+    fn list_devices(&self) -> Vec<crate::audio::AudioOutputDevice> {
+        vec![crate::audio::AudioOutputDevice {
+            name: "Loopback Output".into(),
+            is_default: true,
+        }]
+    }
+}
+
+fn opus_frame(seq: u64) -> AudioFrame {
+    AudioFrame {
+        seq,
+        timestamp_us: seq * 20_000,
+        sample_rate_hz: openmirror_core::protocol::continuity::AUDIO_OPUS_SAMPLE_RATE_HZ,
+        channels: 1,
+        opus: openmirror_core::audio::decoder::OPUS_MONO_20MS_FIXTURE.to_vec(),
+    }
+}
+
+#[tokio::test]
+async fn loopback_audio_plays_encrypted_opus_only_when_forwarding_is_enabled() {
+    let (client, device) = loopback().await;
+    let sink = Arc::new(RecordingSink::default());
+    let continuity = Arc::new(ContinuityState::with_audio_sink(sink.clone()));
+    let pairing = pair_session(&client);
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+
+    // Forwarding defaults off: valid encrypted frames decode but stay silent.
+    for seq in 0..3 {
+        device
+            .transport
+            .send_audio(&opus_frame(seq))
+            .await
+            .expect("send audio");
+    }
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(sink.samples.lock().unwrap().is_empty());
+
+    // Enabling live forwarding unlocks playback (60 ms jitter prefill + decode).
+    let values = openmirror_core::storage::settings::AppSettingsValues {
+        audio_forwarding: true,
+        ..Default::default()
+    };
+    continuity
+        .audio()
+        .apply_settings(&values)
+        .expect("apply settings");
+    for seq in 10..13 {
+        device
+            .transport
+            .send_audio(&opus_frame(seq))
+            .await
+            .expect("send audio");
+    }
+    let expected = 3 * openmirror_core::audio::PCM_SAMPLES_PER_FRAME * 2;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        if sink.samples.lock().unwrap().len() >= expected {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "decoded PCM never reached output"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    {
+        let samples = sink.samples.lock().unwrap();
+        assert_eq!(samples.len() % 2, 0);
+        assert!(samples.iter().any(|s| s.abs() > 0.001));
+    }
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn loopback_desktop_sends_chunked_verified_file_with_progress() {
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, mut event_rx) = mpsc::channel(64);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+
+    let data = b"hello openmirror file".to_vec();
+    let digest = file_sha256(&data);
+    continuity
+        .send_file(
+            "ui-transfer".into(),
+            "note.txt".into(),
+            data.clone(),
+            digest,
+        )
+        .await
+        .expect("send file");
+
+    let header_frame = next_data_frame(&mut device.transport).await;
+    assert_eq!(header_frame.stream_id, STREAM_ID_FILE_TRANSFER);
+    assert_eq!(header_frame.frame_type, FRAME_TYPE_FILE_TRANSFER_HEADER);
+    let header = FileTransferHeader::decode(&header_frame.payload).unwrap();
+    assert_eq!(header.file_name, "note.txt");
+    assert_eq!(header.total_size, data.len() as u64);
+    assert_eq!(header.sha256, digest);
+
+    let chunk_frame = next_data_frame(&mut device.transport).await;
+    assert_eq!(chunk_frame.frame_type, FRAME_TYPE_FILE_CHUNK);
+    let chunk = FileChunk::decode(&chunk_frame.payload).unwrap();
+    assert_eq!(chunk.offset, 0);
+    assert_eq!(chunk.data, data);
+
+    let hash_frame = next_data_frame(&mut device.transport).await;
+    assert_eq!(hash_frame.frame_type, FRAME_TYPE_FILE_HASH);
+    let hash = FileHashHeader::decode(&hash_frame.payload).unwrap();
+    assert_eq!(hash.offset, data.len() as u64);
+    assert_eq!(hash.sha256, digest);
+
+    let mut statuses = Vec::new();
+    while let Ok(event) = event_rx.try_recv() {
+        if let LanEvent::Transfer(payload) = event {
+            statuses.push((payload.status, payload.transferred));
+        }
+    }
+    assert!(statuses.contains(&("transferring".to_string(), 0)));
+    assert!(statuses.contains(&("transferring".to_string(), data.len() as u64)));
+    assert!(statuses.contains(&("completed".to_string(), data.len() as u64)));
+
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn loopback_heartbeat_reply_and_abr_feedback_respect_bitrate_ceiling() {
+    let (client, mut device) = loopback().await;
+    let sink = Arc::new(RecordingSink::default());
+    let continuity = Arc::new(ContinuityState::with_audio_sink(sink));
+    let values = openmirror_core::storage::settings::AppSettingsValues {
+        audio_forwarding: true,
+        audio_volume: 100,
+        max_bitrate_kbps: 4_000,
+        ..Default::default()
+    };
+    continuity
+        .audio()
+        .apply_settings(&values)
+        .expect("apply settings");
+    let pairing = pair_session(&client);
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+
+    // The runtime sends a heartbeat request; answering it closes the RTT leg.
+    let request = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let frame = device.transport.recv().await.expect("device recv");
+            if frame.stream_id == STREAM_ID_HANDSHAKE && frame.frame_type == FRAME_TYPE_HEARTBEAT {
+                let heartbeat = Heartbeat::decode(&frame.payload).expect("heartbeat");
+                if heartbeat.reply_to.is_none() {
+                    return heartbeat;
+                }
+            }
+        }
+    })
+    .await
+    .expect("heartbeat timeout");
+    device
+        .transport
+        .send_heartbeat_reply(request.seq)
+        .await
+        .expect("heartbeat reply");
+
+    // Five decoded/played 20 ms frames trigger one ABR feedback sample.
+    for seq in 0..5 {
+        device
+            .transport
+            .send_audio(&opus_frame(seq))
+            .await
+            .expect("send audio");
+    }
+    let feedback = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let frame = device.transport.recv().await.expect("device recv");
+            if frame.frame_type == FRAME_TYPE_ABR_FEEDBACK {
+                return AbrFeedback::decode(&frame.payload).expect("feedback decode");
+            }
+        }
+    })
+    .await
+    .expect("ABR feedback timeout");
+    assert_eq!(feedback.seq, 0);
+    assert!(
+        (openmirror_core::protocol::continuity::ABR_MIN_BITRATE_KBPS..=4_000)
+            .contains(&feedback.target_bitrate_kbps),
+        "target {} exceeded ceiling",
+        feedback.target_bitrate_kbps
+    );
+    assert!(feedback.rtt_us <= ABR_MAX_RTT_US);
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn loopback_cancelled_file_transfer_stops_between_chunks() {
+    let (client, _device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, _event_rx) = mpsc::channel(64);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+    continuity.cancel_transfer("ui-cancel");
+    let data = b"cancel me".to_vec();
+    let error = continuity
+        .send_file(
+            "ui-cancel".into(),
+            "cancel.txt".into(),
+            data.clone(),
+            file_sha256(&data),
+        )
+        .await
+        .expect_err("cancelled transfer must fail");
+    assert!(error.contains("cancelled"));
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn loopback_desktop_receives_verified_file_and_writes_final_path() {
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let dir = tempfile::tempdir().unwrap();
+    let continuity = Arc::new(ContinuityState::new());
+    continuity.set_transfer_dir(dir.path().to_path_buf());
+    let (event_tx, mut event_rx) = mpsc::channel(64);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+
+    let data = b"incoming bytes".to_vec();
+    let digest = file_sha256(&data);
+    let transfer_id = 9u64;
+    let sender = FileTransferSender::new(
+        transfer_id,
+        "incoming.txt",
+        data.clone(),
+        Some(4),
+        Some(digest),
+    )
+    .unwrap();
+    device
+        .transport
+        .send_file_header(&sender.header(0).unwrap())
+        .await
+        .unwrap();
+    let resume_frame = next_data_frame(&mut device.transport).await;
+    assert_eq!(resume_frame.stream_id, STREAM_ID_FILE_TRANSFER);
+    assert_eq!(resume_frame.frame_type, FRAME_TYPE_FILE_RESUME);
+    let resume = FileResume::decode(&resume_frame.payload).unwrap();
+    assert_eq!(resume.transfer_id, transfer_id);
+    assert_eq!(resume.next_offset, 0);
+
+    let mut offset = 0;
+    while let Some(chunk) = sender.chunk_at(offset) {
+        device.transport.send_file_chunk(&chunk).await.unwrap();
+        offset += chunk.data.len() as u64;
+    }
+    device
+        .transport
+        .send_file_hash(&sender.hash_at(offset).unwrap())
+        .await
+        .unwrap();
+
+    let completed = loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
+            .await
+            .expect("event timeout")
+            .expect("event");
+        if let LanEvent::Transfer(payload) = event {
+            if payload.status == "completed" {
+                break payload;
+            }
+        }
+    };
+    assert_eq!(completed.id, "recv-9");
+    assert_eq!(completed.name, "incoming.txt");
+    assert_eq!(completed.transferred, data.len() as u64);
+    let path = completed.path.expect("final path");
+    assert_eq!(std::fs::read(path).unwrap(), data);
+    assert!(!dir.path().join("incoming.txt.part").exists());
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn loopback_runtime_drops_duplicate_clipboard_and_echo_loops() {
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, mut event_rx) = mpsc::channel(16);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+
+    device.transport.send_clipboard("dup").await.unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
+        .await
+        .expect("event timeout")
+        .expect("event");
+    assert_eq!(
+        event,
+        LanEvent::Clipboard(ClipboardRemotePayload { text: "dup".into() })
+    );
+    // Duplicate remote clipboard payload: dropped before emitting again.
+    device.transport.send_clipboard("dup").await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), event_rx.recv())
+            .await
+            .is_err(),
+        "duplicate clipboard must not be emitted twice"
+    );
+
+    device.transport.send_clipboard("fresh").await.unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
+        .await
+        .expect("event timeout")
+        .expect("event");
+    assert_eq!(
+        event,
+        LanEvent::Clipboard(ClipboardRemotePayload {
+            text: "fresh".into()
+        })
+    );
+
+    // Desktop outgoing clipboard echoed back by the device: dropped.
+    continuity
+        .send_clipboard("out".into())
+        .await
+        .expect("send clipboard");
+    let frame = next_data_frame(&mut device.transport).await;
+    assert_eq!(parse_clipboard_event(&frame.payload).unwrap(), "out");
+
+    device.transport.send_clipboard("out").await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), event_rx.recv())
+            .await
+            .is_err(),
+        "echo of our own clipboard must not be emitted"
+    );
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn loopback_runtime_rejects_tampered_incoming_file_and_removes_partial() {
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let dir = tempfile::tempdir().unwrap();
+    let continuity = Arc::new(ContinuityState::new());
+    continuity.set_transfer_dir(dir.path().to_path_buf());
+    let (event_tx, mut event_rx) = mpsc::channel(64);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+
+    let original = b"original payload".to_vec();
+    let mut tampered = original.clone();
+    tampered[0] ^= 0xff;
+    let sender = FileTransferSender::new(
+        11,
+        "bad.txt",
+        original.clone(),
+        None,
+        Some(file_sha256(&original)),
+    )
+    .unwrap();
+
+    device
+        .transport
+        .send_file_header(&sender.header(0).unwrap())
+        .await
+        .unwrap();
+    let resume = next_data_frame(&mut device.transport).await;
+    assert_eq!(resume.frame_type, FRAME_TYPE_FILE_RESUME);
+    device
+        .transport
+        .send_file_chunk(&FileChunk {
+            transfer_id: 11,
+            offset: 0,
+            data: tampered,
+        })
+        .await
+        .unwrap();
+    // Sender's original prefix hash no longer matches the tampered bytes.
+    device
+        .transport
+        .send_file_hash(&sender.hash_at(original.len() as u64).unwrap())
+        .await
+        .unwrap();
+
+    let error = loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
+            .await
+            .expect("event timeout")
+            .expect("event");
+        if let LanEvent::Transfer(payload) = event {
+            if payload.status == "error" {
+                break payload;
+            }
+        }
+    };
+    assert_eq!(error.id, "recv-11");
+    assert!(error
+        .error
+        .unwrap_or_default()
+        .contains("file hash verification failed"));
+    assert!(!dir.path().join("bad.txt").exists());
+    assert!(!dir.path().join("bad.txt.part").exists());
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn loopback_runtime_rejects_oversized_incoming_file_payloads() {
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let dir = tempfile::tempdir().unwrap();
+    let continuity = Arc::new(ContinuityState::new());
+    continuity.set_transfer_dir(dir.path().to_path_buf());
+    let (event_tx, mut event_rx) = mpsc::channel(64);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+
+    let oversized = FileTransferHeader {
+        transfer_id: 21,
+        file_name: "huge.bin".into(),
+        total_size: openmirror_core::transport::file_transfer::FILE_TRANSFER_MAX_BYTES + 1,
+        chunk_size: openmirror_core::protocol::continuity::FILE_CHUNK_DEFAULT_BYTES as u32,
+        resume_offset: 0,
+        sha256: [0; 32],
+    };
+    device.transport.send_file_header(&oversized).await.unwrap();
+    let error = loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
+            .await
+            .expect("event timeout")
+            .expect("event");
+        if let LanEvent::Transfer(payload) = event {
+            if payload.status == "error" {
+                break payload;
+            }
+        }
+    };
+    assert_eq!(error.id, "recv-21");
+    assert!(error
+        .error
+        .unwrap_or_default()
+        .contains("maximum transfer size"));
+    assert!(!dir.path().join("huge.bin.part").exists());
+
+    // Chunk larger than the header's negotiated chunk_size is rejected.
+    let header = FileTransferHeader {
+        transfer_id: 22,
+        file_name: "over-chunk.bin".into(),
+        total_size: 4,
+        chunk_size: 4,
+        resume_offset: 0,
+        sha256: file_sha256(b"abcd"),
+    };
+    device.transport.send_file_header(&header).await.unwrap();
+    let _resume = next_data_frame(&mut device.transport).await;
+    device
+        .transport
+        .send_file_chunk(&FileChunk {
+            transfer_id: 22,
+            offset: 0,
+            data: vec![0; 10],
+        })
+        .await
+        .unwrap();
+    let error = loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
+            .await
+            .expect("event timeout")
+            .expect("event");
+        if let LanEvent::Transfer(payload) = event {
+            if payload.status == "error" {
+                break payload;
+            }
+        }
+    };
+    assert_eq!(error.id, "recv-22");
+    assert!(error
+        .error
+        .unwrap_or_default()
+        .contains("exceeds negotiated chunk_size"));
+    assert!(!dir.path().join("over-chunk.bin.part").exists());
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn loopback_unplug_during_mirror_falls_back_to_lan_then_reports_idle() {
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, mut event_rx) = mpsc::channel(16);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+
+    let up = continuity.usb_connected("MOCKUSB1");
+    assert_eq!(up.len(), 1);
+    assert_eq!(up[0].handoff, "usb_active");
+
+    // Unplug USB while mirroring: the live LAN leg takes over unchanged.
+    let down = continuity.usb_lost("MOCKUSB1", true);
+    assert_eq!(down.len(), 1);
+    assert_eq!(down[0].transport, "lan");
+    assert_eq!(down[0].handoff, "lan_fallback");
+    continuity
+        .send_clipboard("still here".into())
+        .await
+        .expect("LAN fallback stays live");
+    let frame = next_data_frame(&mut device.transport).await;
+    assert_eq!(parse_clipboard_event(&frame.payload).unwrap(), "still here");
+
+    // Then the LAN leg drops too: runtime emits handoff idle.
+    device.transport.disconnect();
+    let event = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
+        .await
+        .expect("event timeout")
+        .expect("event");
+    match event {
+        LanEvent::Handoff(payload) => {
+            assert_eq!(payload.handoff, "idle");
+            assert_eq!(payload.transport, "lan");
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+}

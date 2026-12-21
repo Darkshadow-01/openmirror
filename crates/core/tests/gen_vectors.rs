@@ -1,6 +1,9 @@
+#![recursion_limit = "256"]
+
 use std::path::Path;
 
 use base64::Engine;
+use openmirror_core::audio::abr::ABR_START_KBPS;
 use openmirror_core::crypto::aead::{encrypt, Ciphertext, Nonce, TAG_LEN};
 use openmirror_core::crypto::fingerprint::compute_combined_fingerprint;
 use openmirror_core::crypto::kdf::{derive_session_keys, EncryptionKey};
@@ -21,6 +24,7 @@ use openmirror_core::transport::common::{
     build_control_frame, build_session_info_frame, CONTROL_AAD, CONTROL_STREAM_ID,
     SESSION_INFO_FRAME_TYPE,
 };
+use openmirror_core::transport::file_transfer::FILE_TRANSFER_MAX_BYTES;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -250,6 +254,105 @@ fn canonical_phase2_vectors() -> Phase2Vectors {
         .encode()
         .expect("encode ABR feedback"),
     }
+}
+
+/// Canonical cross-language wire constants, emitted as data so the Android
+/// mirror is checked against values instead of Kotlin source text.
+fn canonical_wire_constants() -> serde_json::Value {
+    use openmirror_core::protocol::continuity::*;
+    use openmirror_core::protocol::control::CLIPBOARD_TEXT_MAX_BYTES;
+    use openmirror_core::protocol::frame::{SESSION_INFO_FRAME_TYPE, SESSION_INFO_MAX_BYTES};
+    use openmirror_core::transport::adb::INJECTOR_TOKEN_BYTES;
+
+    serde_json::json!({
+        "SESSION_INFO_FRAME_TYPE": SESSION_INFO_FRAME_TYPE,
+        "SESSION_INFO_MAX_BYTES": SESSION_INFO_MAX_BYTES,
+        "CLIPBOARD_TEXT_MAX_BYTES": CLIPBOARD_TEXT_MAX_BYTES,
+        "FRAME_TYPE_AUDIO": FRAME_TYPE_AUDIO,
+        "FRAME_TYPE_NOTIFICATION": FRAME_TYPE_NOTIFICATION,
+        "FRAME_TYPE_NOTIFICATION_REPLY": FRAME_TYPE_NOTIFICATION_REPLY,
+        "FRAME_TYPE_FILE_TRANSFER_HEADER": FRAME_TYPE_FILE_TRANSFER_HEADER,
+        "FRAME_TYPE_FILE_CHUNK": FRAME_TYPE_FILE_CHUNK,
+        "FRAME_TYPE_FILE_RESUME": FRAME_TYPE_FILE_RESUME,
+        "FRAME_TYPE_FILE_HASH": FRAME_TYPE_FILE_HASH,
+        "FRAME_TYPE_CAPABILITY_NEGOTIATION": FRAME_TYPE_CAPABILITY_NEGOTIATION,
+        "FRAME_TYPE_HEARTBEAT": FRAME_TYPE_HEARTBEAT,
+        "FRAME_TYPE_ABR_FEEDBACK": FRAME_TYPE_ABR_FEEDBACK,
+        "FRAME_TYPE_HANDOFF_ACK": FRAME_TYPE_HANDOFF_ACK,
+        "HANDOFF_ACK_VERSION": HANDOFF_ACK_VERSION,
+        "HANDOFF_ACK_BYTES": HANDOFF_ACK_BYTES,
+        "AUDIO_OPUS_SAMPLE_RATE_HZ": AUDIO_OPUS_SAMPLE_RATE_HZ,
+        "AUDIO_OPUS_FRAME_DURATION_MS": AUDIO_OPUS_FRAME_DURATION_MS,
+        "AUDIO_OPUS_MAX_BYTES": AUDIO_OPUS_MAX_BYTES,
+        "AUDIO_MAX_CHANNELS": AUDIO_MAX_CHANNELS,
+        "NOTIFICATION_APP_NAME_MAX_BYTES": NOTIFICATION_APP_NAME_MAX_BYTES,
+        "NOTIFICATION_TITLE_MAX_BYTES": NOTIFICATION_TITLE_MAX_BYTES,
+        "NOTIFICATION_BODY_MAX_BYTES": NOTIFICATION_BODY_MAX_BYTES,
+        "NOTIFICATION_ICON_MAX_BYTES": NOTIFICATION_ICON_MAX_BYTES,
+        "QUICK_REPLY_TEXT_MAX_BYTES": QUICK_REPLY_TEXT_MAX_BYTES,
+        "FILE_CHUNK_DEFAULT_BYTES": FILE_CHUNK_DEFAULT_BYTES,
+        "FILE_CHUNK_MAX_BYTES": FILE_CHUNK_MAX_BYTES,
+        "FILE_NAME_MAX_BYTES": FILE_NAME_MAX_BYTES,
+        "FILE_SHA256_LEN": FILE_SHA256_LEN,
+        "FILE_TRANSFER_MAX_BYTES": FILE_TRANSFER_MAX_BYTES,
+        "PROTOCOL_VERSION": PROTOCOL_VERSION,
+        "MIN_SUPPORTED_PROTOCOL_VERSION": MIN_SUPPORTED_PROTOCOL_VERSION,
+        "CAPABILITY_VIDEO": CAPABILITY_VIDEO,
+        "CAPABILITY_AUDIO": CAPABILITY_AUDIO,
+        "CAPABILITY_CONTROL": CAPABILITY_CONTROL,
+        "CAPABILITY_CLIPBOARD": CAPABILITY_CLIPBOARD,
+        "CAPABILITY_NOTIFICATIONS": CAPABILITY_NOTIFICATIONS,
+        "CAPABILITY_FILE_TRANSFER": CAPABILITY_FILE_TRANSFER,
+        "KNOWN_CAPABILITIES": KNOWN_CAPABILITIES,
+        "CAPABILITY_DISPLAY_NAME_MAX_BYTES": CAPABILITY_DISPLAY_NAME_MAX_BYTES,
+        "ABR_START_KBPS": ABR_START_KBPS,
+        "ABR_MIN_BITRATE_KBPS": ABR_MIN_BITRATE_KBPS,
+        "ABR_MAX_BITRATE_KBPS": ABR_MAX_BITRATE_KBPS,
+        "ABR_MAX_RTT_US": ABR_MAX_RTT_US,
+        "ABR_MAX_DECODE_P50_US": ABR_MAX_DECODE_P50_US,
+        "INJECTOR_TOKEN_BYTES": INJECTOR_TOKEN_BYTES,
+    })
+}
+
+fn wire_constants_paths() -> (std::path::PathBuf, std::path::PathBuf) {
+    let canonical = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("wire-constants.json");
+    let android = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap()
+        .join("android-server/server-apk/src/test/resources/wire-constants.json");
+    (canonical, android)
+}
+
+#[test]
+#[cfg(feature = "test-utils")]
+fn generate_wire_constants() {
+    let json = serde_json::to_string_pretty(&canonical_wire_constants()).unwrap() + "\n";
+    let (canonical, android) = wire_constants_paths();
+    std::fs::write(&canonical, &json).unwrap();
+    std::fs::write(&android, &json).unwrap();
+    eprintln!(
+        "Wrote wire constants to {} and {}",
+        canonical.display(),
+        android.display()
+    );
+}
+
+#[test]
+fn verify_wire_constants() {
+    let (canonical, _) = wire_constants_paths();
+    let stored: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&canonical).expect("read wire-constants.json"),
+    )
+    .expect("parse wire-constants.json");
+    assert_eq!(
+        stored,
+        canonical_wire_constants(),
+        "wire-constants.json is stale — regenerate with \
+         `cargo test -p openmirror-core --test gen_vectors --features test-utils generate_wire_constants`"
+    );
 }
 
 #[test]

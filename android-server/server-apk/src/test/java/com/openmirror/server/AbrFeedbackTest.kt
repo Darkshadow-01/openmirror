@@ -6,32 +6,33 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import tech.kwik.core.QuicConnection
 
 class AbrFeedbackTest {
+
+    private fun controller(maxKbps: Int = ABR_MAX_BITRATE_KBPS): AbrRateController =
+        AbrRateController(maxKbps = maxKbps)
 
     @Test
     fun validFeedbackRoundTripsAndClampsToConfiguredCeiling() {
         val feedback = AbrFeedback(
             seq = 7,
-            rttUs = ABR_RTT_HEALTHY_US,
-            decodeP50Us = ABR_DECODE_HEALTHY_US,
+            rttUs = 10_000,
+            decodeP50Us = 1_000,
             targetBitrateKbps = 20_000,
         )
         val encoded = encodeAbrFeedback(feedback)
         assertNotNull(encoded)
         assertEquals(feedback, decodeAbrFeedback(encoded!!))
 
-        val applied = mutableListOf<Int>()
-        val controller = AbrRateController(maxKbps = 12_000) { applied += it }
-        assertTrue(controller.applyFeedback(decodeAbrFeedback(encoded)!!))
-        assertEquals(12_000, controller.targetKbps)
-        assertEquals(listOf(12_000), applied)
+        val c = controller(12_000)
+        assertTrue(c.applyFeedback(decodeAbrFeedback(encoded)!!))
+        assertEquals(12_000, c.targetKbps)
 
         // Floor clamp and ceiling bounds stay within the wire range.
         val low = AbrFeedback(8, 0, 0, ABR_MIN_BITRATE_KBPS)
-        assertTrue(controller.applyFeedback(low))
-        assertEquals(ABR_MIN_BITRATE_KBPS, controller.targetKbps)
-        assertEquals(listOf(12_000, ABR_MIN_BITRATE_KBPS), applied)
+        assertTrue(c.applyFeedback(low))
+        assertEquals(ABR_MIN_BITRATE_KBPS, c.targetKbps)
     }
 
     @Test
@@ -44,14 +45,12 @@ class AbrFeedbackTest {
         assertNull(decodeAbrFeedback(bytes + byteArrayOf(0)))
         assertNull(decodeAbrFeedback(ByteArray(0)))
 
-        // Malformed/oversized payloads never reach the encoder.
-        val applied = mutableListOf<Int>()
-        val controller = AbrRateController { applied += it }
+        // Malformed/oversized payloads never change the target.
+        val c = controller()
         assertFalse(
-            controller.applyFeedback(valid.copy(decodeP50Us = ABR_MAX_DECODE_P50_US + 1))
+            c.applyFeedback(valid.copy(decodeP50Us = ABR_MAX_DECODE_P50_US + 1))
         )
-        assertTrue(applied.isEmpty())
-        assertEquals(ABR_START_KBPS, controller.targetKbps)
+        assertEquals(ABR_START_KBPS, c.targetKbps)
     }
 
     @Test
@@ -74,51 +73,86 @@ class AbrFeedbackTest {
         assertNull(decodeAbrFeedback(withTarget(bytes, ABR_MAX_BITRATE_KBPS + 1)))
         assertNull(decodeAbrFeedback(withTarget(bytes, ABR_MIN_BITRATE_KBPS - 1)))
 
-        val applied = mutableListOf<Int>()
-        val controller = AbrRateController { applied += it }
-        assertFalse(controller.applyFeedback(valid.copy(targetBitrateKbps = ABR_MAX_BITRATE_KBPS + 1)))
-        assertFalse(controller.applyFeedback(valid.copy(targetBitrateKbps = 0)))
-        assertFalse(controller.applyFeedback(valid.copy(rttUs = ABR_MAX_RTT_US + 1)))
-        assertTrue(applied.isEmpty())
-        assertEquals(ABR_START_KBPS, controller.targetKbps)
+        val c = controller()
+        assertFalse(c.applyFeedback(valid.copy(targetBitrateKbps = ABR_MAX_BITRATE_KBPS + 1)))
+        assertFalse(c.applyFeedback(valid.copy(targetBitrateKbps = 0)))
+        assertFalse(c.applyFeedback(valid.copy(rttUs = ABR_MAX_RTT_US + 1)))
+        assertEquals(ABR_START_KBPS, c.targetKbps)
     }
 
     @Test
-    fun feedbackAdaptsRateDownOnCongestionAndUpOnHealthyTelemetry() {
-        val applied = mutableListOf<Int>()
-        val controller = AbrRateController { applied += it }
+    fun feedbackFollowsDesktopTargetWithoutLocalAdaptation() {
+        val c = controller()
 
-        // Congestion telemetry reduces immediately even if the desktop target
-        // has not yet dropped.
+        // Congested telemetry alone never changes the rate; the desktop target
+        // is the only input to the tracked rate.
         val congested = AbrFeedback(
             seq = 0,
-            rttUs = ABR_RTT_CONGESTED_US + 1,
-            decodeP50Us = ABR_DECODE_CONGESTED_US + 1,
-            targetBitrateKbps = 16_000,
+            rttUs = 250_000,
+            decodeP50Us = 20_000,
+            targetBitrateKbps = ABR_START_KBPS,
         )
-        assertTrue(controller.applyFeedback(congested))
-        assertEquals(12_000, controller.targetKbps)
-        assertTrue(controller.targetKbps < ABR_START_KBPS)
+        assertTrue(c.applyFeedback(congested))
+        assertEquals(ABR_START_KBPS, c.targetKbps)
 
-        // A lower desktop target (e.g. queue pressure) applies immediately.
-        assertTrue(controller.applyFeedback(AbrFeedback(1, 10_000, 1_000, 6_000)))
-        assertEquals(6_000, controller.targetKbps)
+        // A lower desktop target applies immediately.
+        assertTrue(c.applyFeedback(AbrFeedback(1, 10_000, 1_000, 6_000)))
+        assertEquals(6_000, c.targetKbps)
 
-        // Healthy telemetry climbs back up toward the desktop target, one
-        // bounded step per feedback, never exceeding the target.
-        val healthy = AbrFeedback(
-            seq = 2,
-            rttUs = ABR_RTT_HEALTHY_US,
-            decodeP50Us = ABR_DECODE_HEALTHY_US,
-            targetBitrateKbps = 16_000,
-        )
-        assertTrue(controller.applyFeedback(healthy))
-        assertEquals(6_600, controller.targetKbps)
-        for (i in 3..20) {
-            assertTrue(controller.applyFeedback(healthy.copy(seq = i.toLong())))
-        }
-        assertEquals(16_000, controller.targetKbps)
-        assertTrue(controller.targetKbps > 6_000)
-        assertEquals(controller.targetKbps, applied.last())
+        // A higher desktop target applies immediately, with no local step/streak.
+        assertTrue(c.applyFeedback(AbrFeedback(2, 10_000, 1_000, 16_000)))
+        assertEquals(16_000, c.targetKbps)
+
+        // Replayed or duplicate seq is rejected and changes nothing.
+        assertFalse(c.applyFeedback(AbrFeedback(2, 10_000, 1_000, 4_000)))
+        assertFalse(c.applyFeedback(AbrFeedback(0, 10_000, 1_000, 4_000)))
+        assertEquals(16_000, c.targetKbps)
+
+        // Desktop target still clamps to the configured ceiling.
+        val clamped = controller(maxKbps = 12_000)
+        assertTrue(clamped.applyFeedback(AbrFeedback(0, 10_000, 1_000, 20_000)))
+        assertEquals(12_000, clamped.targetKbps)
+    }
+
+    @Test
+    fun resetClearsReplayGuardAndRestoresDefaultTarget() {
+        val c = controller()
+        assertTrue(c.applyFeedback(AbrFeedback(5, 10_000, 1_000, 6_000)))
+        assertEquals(6_000, c.targetKbps)
+        assertFalse(c.applyFeedback(AbrFeedback(0, 10_000, 1_000, 8_000)))
+
+        c.reset()
+        assertEquals(ABR_START_KBPS, c.targetKbps)
+        assertTrue(c.applyFeedback(AbrFeedback(0, 10_000, 1_000, 8_000)))
+        assertEquals(8_000, c.targetKbps)
+    }
+
+    @Test
+    fun sessionAuthorizationResetsAbrOnce() {
+        val server = QuicLanServer()
+        val connection = java.lang.reflect.Proxy.newProxyInstance(
+            QuicConnection::class.java.classLoader,
+            arrayOf(QuicConnection::class.java),
+        ) { _, _, _ -> null } as QuicConnection
+        val session = server.Session(connection)
+
+        assertTrue(server.abr.applyFeedback(AbrFeedback(5, 10_000, 1_000, 6_000)))
+        assertFalse(server.abr.applyFeedback(AbrFeedback(0, 10_000, 1_000, 8_000)))
+        assertEquals(6_000, server.abr.targetKbps)
+
+        // First authorization starts a fresh ABR session.
+        session.setAuthorized(true)
+        assertTrue(session.isAuthorized())
+        assertEquals(ABR_START_KBPS, server.abr.targetKbps)
+        assertTrue(server.abr.applyFeedback(AbrFeedback(0, 10_000, 1_000, 8_000)))
+        assertEquals(8_000, server.abr.targetKbps)
+
+        // Re-authorizing without dropping does not reset; false -> true does.
+        session.setAuthorized(true)
+        assertEquals(8_000, server.abr.targetKbps)
+        session.setAuthorized(false)
+        assertEquals(8_000, server.abr.targetKbps)
+        session.setAuthorized(true)
+        assertEquals(ABR_START_KBPS, server.abr.targetKbps)
     }
 }

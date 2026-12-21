@@ -24,9 +24,6 @@ class H264Encoder(
     val encoderSurface: Surface
         get() = checkNotNull(_encoderSurface) { "encoder not configured" }
 
-    val bitrateKbps: Int
-        get() = currentBitrateKbps
-
     fun start() {
         val format = MediaFormat.createVideoFormat("video/avc", width, height).apply {
             setInteger(MediaFormat.KEY_BIT_RATE, currentBitrateKbps * 1000)
@@ -120,26 +117,6 @@ class H264Encoder(
         }
         codec = null
         _encoderSurface = null
-    }
-
-    /**
-     * Live video bitrate control from validated LAN ABR feedback (#70).
-     * Clamped to the 1–25 Mbps wire range; applies immediately when running.
-     */
-    @Synchronized
-    fun updateBitrateKbps(kbps: Int): Int {
-        val clamped = kbps.coerceIn(ABR_MIN_BITRATE_KBPS, ABR_MAX_BITRATE_KBPS)
-        currentBitrateKbps = clamped
-        codec?.let { c ->
-            try {
-                val bundle = android.os.Bundle()
-                bundle.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, clamped * 1000)
-                c.setParameters(bundle)
-            } catch (e: Exception) {
-                Log.w(TAG, "bitrate update failed: ${e.javaClass.simpleName}: ${e.message}")
-            }
-        }
-        return clamped
     }
 
     fun requestKeyFrame() {

@@ -398,8 +398,14 @@ test.describe("Phase 2g real desktop backend system flows (#69)", () => {
     const pageErrors = await openRealBackend(page, url);
     await setContinuitySwitch(page, "Audio forwarding");
 
+    const devices = await bridgePost(url, "/invoke/list_audio_output_devices");
+    expect(Array.isArray(devices)).toBe(true);
+
     const hub = await openContinuityHub(page);
     await hub.getByRole("tab", { name: "LAN & Audio" }).click();
+    const device = hub.locator("#audio-output-device");
+    await expect(device).toBeVisible();
+    await expect(device).toBeEnabled();
     await expect(hub.locator("#audio-vol-slider")).toBeEnabled();
     await setRangeValue(page, "#audio-vol-slider", "55");
     await expect(hub.locator("#audio-vol-slider")).toHaveValue("55");
@@ -431,6 +437,16 @@ test.describe("Phase 2g real desktop backend system flows (#69)", () => {
     await expect(hubAfter.locator("#bitrate-slider")).toHaveValue("8");
     await hubAfter.getByRole("button", { name: "Unmute" }).click();
     await expect(hubAfter.locator("#audio-vol-slider")).toHaveValue("55");
+
+    // Unknown output devices are rejected fail-closed and leave SQLite unchanged.
+    await expect(
+      bridgePost(url, "/invoke/set_app_setting", {
+        key: "audio_output_device",
+        value: JSON.stringify("OpenMirror Test Output"),
+      }),
+    ).rejects.toThrow("/invoke/set_app_setting");
+    const afterReject = await bridgePost(url, "/invoke/get_app_settings");
+    expect(afterReject.audio_output_device).toBe("");
     expect(pageErrors).toEqual([]);
   });
 
