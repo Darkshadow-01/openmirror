@@ -374,3 +374,38 @@ async fn disconnect_is_reported() {
     client.disconnect();
     assert!(!client.is_connected());
 }
+
+#[tokio::test]
+async fn loopback_heartbeat_and_abr_feedback_travel_on_stream_zero() {
+    let (mut client, mut device, _, _) = pair(true).await;
+
+    let seq = client.send_heartbeat_seq().await.expect("send heartbeat");
+    let frame = next(&mut device).await;
+    assert_eq!(frame.stream_id, STREAM_ID_HANDSHAKE);
+    assert_eq!(frame.frame_type, FRAME_TYPE_HEARTBEAT);
+    let heartbeat = Heartbeat::decode(&frame.payload).expect("heartbeat decode");
+    assert_eq!(heartbeat.seq, seq);
+    assert_eq!(heartbeat.reply_to, None);
+
+    device
+        .send_heartbeat_reply(heartbeat.seq)
+        .await
+        .expect("heartbeat reply");
+    let reply_frame = next(&mut client).await;
+    assert_eq!(reply_frame.stream_id, STREAM_ID_HANDSHAKE);
+    assert_eq!(reply_frame.frame_type, FRAME_TYPE_HEARTBEAT);
+    let reply = Heartbeat::decode(&reply_frame.payload).expect("reply decode");
+    assert_eq!(reply.reply_to, Some(seq));
+
+    let feedback = AbrFeedback {
+        seq: 7,
+        rtt_us: 12_000,
+        decode_p50_us: 900,
+        target_bitrate_kbps: 8_000,
+    };
+    client.send_abr_feedback(&feedback).await.expect("send abr");
+    let abr_frame = next(&mut device).await;
+    assert_eq!(abr_frame.stream_id, STREAM_ID_HANDSHAKE);
+    assert_eq!(abr_frame.frame_type, FRAME_TYPE_ABR_FEEDBACK);
+    assert_eq!(AbrFeedback::decode(&abr_frame.payload).unwrap(), feedback);
+}

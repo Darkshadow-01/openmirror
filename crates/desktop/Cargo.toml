@@ -40,6 +40,8 @@ ffmpeg-next = { version = "8", optional = true }
 dirs = "5"
 wgpu = { version = "24", optional = true }
 bytemuck = { version = "1", features = ["derive"], optional = true }
+# Phase 3 (#70): desktop audio output (PipeWire/ALSA, WASAPI, CoreAudio).
+cpal = "0.15.3"
 
 [build-dependencies]
 tauri-build = { version = "2.0", features = [] }

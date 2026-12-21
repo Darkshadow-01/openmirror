@@ -491,6 +491,11 @@ async fn invoke_command(state: &BridgeState, cmd: &str, args: Value) -> Result<V
                 clipboard_paused: values.clipboard_paused,
                 notification_mirroring: values.notification_mirroring,
                 drag_drop_transfer: values.drag_drop_transfer,
+                audio_forwarding: values.audio_forwarding,
+                audio_muted: values.audio_muted,
+                audio_volume: values.audio_volume,
+                audio_output_device: values.audio_output_device,
+                max_bitrate_kbps: values.max_bitrate_kbps,
             };
             serde_json::to_value(payload).map_err(|e| e.to_string())
         }

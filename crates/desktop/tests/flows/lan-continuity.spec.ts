@@ -1,9 +1,29 @@
-// Phase 2d/2f (#66/#68): capability flags are truthful and continuity listeners
-// attach for every wired backend channel.
+// Phase 2d/2f/3 (#66/#68/#70): capability flags are truthful and continuity
+// listeners attach for every wired backend channel.
 import { test, expect } from "@playwright/test";
-import { openMirrorSession, openSettingsSheet } from "../support/tauri-mock";
+import {
+  openMirrorSession,
+  openSettingsSheet,
+  readPersistedSettings,
+  waitForSessionPage,
+} from "../support/tauri-mock";
 
-test.describe("LAN continuity capabilities (#66/#68)", () => {
+async function setRangeValue(
+  page: import("@playwright/test").Page,
+  selector: string,
+  value: string,
+) {
+  await page.locator(selector).evaluate((el, next) => {
+    const input = el as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )?.set;
+    setter?.call(input, next);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }, value);
+}
+test.describe("LAN continuity capabilities (#66/#68/#70)", () => {
   test("default capabilities attach all continuity listeners and unlock wired switches", async ({
     page,
   }) => {
@@ -42,10 +62,123 @@ test.describe("LAN continuity capabilities (#66/#68)", () => {
       "Clipboard sync",
       "Mirror phone notifications",
       "Drag-and-drop file transfer",
+      "Audio forwarding",
     ]) {
       await expect(sheet.getByRole("switch", { name })).toBeEnabled();
     }
-    await expect(sheet.getByRole("switch", { name: "Audio forwarding" })).toBeDisabled();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("audio capability off keeps audio controls honestly disabled", async ({ page }) => {
+    const pageErrors = await openMirrorSession(page, "fit", {
+      capabilities: { audio: false },
+    });
+    await openSettingsSheet(page);
+    const sheet = page.getByRole("dialog", { name: "Settings" });
+    await sheet.getByRole("tab", { name: "Continuity" }).click();
+    await expect(
+      sheet.getByRole("switch", { name: "Audio forwarding" }),
+    ).toBeDisabled();
+    await page.keyboard.press("Escape");
+
+    await page.locator('[data-key="continuity"]').click();
+    const drawer = page.getByRole("dialog", { name: "Continuity hub" });
+    await drawer.getByRole("tab", { name: "LAN & Audio" }).click();
+    await expect(drawer.locator("#audio-output-device")).toBeDisabled();
+    await expect(drawer.locator("#audio-vol-slider")).toBeDisabled();
+    await expect(drawer.getByRole("button", { name: "Off" })).toBeDisabled();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("audio forwarding, device, volume, mute and bitrate persist via settings", async ({
+    page,
+  }) => {
+    const pageErrors = await openMirrorSession(page, "fit");
+    await openSettingsSheet(page);
+    const sheet = page.getByRole("dialog", { name: "Settings" });
+    await sheet.getByRole("tab", { name: "Continuity" }).click();
+    const forwarding = sheet.getByRole("switch", { name: "Audio forwarding" });
+    await expect(forwarding).toBeEnabled();
+    await expect(forwarding).toHaveAttribute("aria-checked", "false");
+    await forwarding.click();
+    await expect(forwarding).toHaveAttribute("aria-checked", "true");
+    await page.keyboard.press("Escape");
+
+    await page.locator('[data-key="continuity"]').click();
+    const drawer = page.getByRole("dialog", { name: "Continuity hub" });
+    await drawer.getByRole("tab", { name: "LAN & Audio" }).click();
+
+    const device = drawer.locator("#audio-output-device");
+    await expect(device).toBeEnabled();
+    await expect
+      .poll(async () => device.locator("option").count())
+      .toBeGreaterThan(1);
+    // Device enumeration is only requested once the audio capability is on.
+    const listed = await page.evaluate(() =>
+      window.__TAURI_MOCK__.calls.some((c) => c.cmd === "list_audio_output_devices"),
+    );
+    expect(listed).toBe(true);
+    await device.selectOption("Mock Speakers");
+
+    await setRangeValue(page, "#audio-vol-slider", "55");
+    await expect(drawer.locator("#audio-vol-slider")).toHaveValue("55");
+    await setRangeValue(page, "#bitrate-slider", "8");
+    await expect(drawer.locator("#bitrate-slider")).toHaveValue("8");
+    await drawer.getByRole("button", { name: "55%" }).click();
+    await expect(drawer.getByRole("button", { name: "Unmute" })).toBeVisible();
+
+    const writes = await page.evaluate(() =>
+      window.__TAURI_MOCK__.calls
+        .filter((c) => c.cmd === "set_app_setting")
+        .map((c) => c.args),
+    );
+    expect(writes).toContainEqual({
+      key: "audio_forwarding",
+      value: JSON.stringify(true),
+    });
+    expect(writes).toContainEqual({
+      key: "audio_output_device",
+      value: JSON.stringify("Mock Speakers"),
+    });
+    expect(writes).toContainEqual({
+      key: "audio_volume",
+      value: JSON.stringify(55),
+    });
+    expect(writes).toContainEqual({
+      key: "max_bitrate_kbps",
+      value: JSON.stringify(8000),
+    });
+    expect(writes).toContainEqual({
+      key: "audio_muted",
+      value: JSON.stringify(true),
+    });
+
+    const stored = await readPersistedSettings(page);
+    expect(stored.audioForwarding).toBe(true);
+    expect(stored.audioMuted).toBe(true);
+    expect(stored.audioVolume).toBe(55);
+    expect(stored.audioOutputDevice).toBe("Mock Speakers");
+    expect(stored.maxBitrateKbps).toBe(8000);
+
+    // Fresh load hydrates the SQLite-backed audio values from get_app_settings.
+    await page.goto("/");
+    await waitForSessionPage(page);
+    await openSettingsSheet(page);
+    const reloadedSheet = page.getByRole("dialog", { name: "Settings" });
+    await reloadedSheet.getByRole("tab", { name: "Continuity" }).click();
+    await expect(
+      reloadedSheet.getByRole("switch", { name: "Audio forwarding" }),
+    ).toHaveAttribute("aria-checked", "true");
+    await page.keyboard.press("Escape");
+
+    await page.locator('[data-key="continuity"]').click();
+    const reloadedDrawer = page.getByRole("dialog", { name: "Continuity hub" });
+    await reloadedDrawer.getByRole("tab", { name: "LAN & Audio" }).click();
+    await expect(reloadedDrawer.locator("#audio-output-device")).toHaveValue(
+      "Mock Speakers",
+    );
+    await expect(reloadedDrawer.getByRole("button", { name: "Unmute" })).toBeVisible();
+    await expect(reloadedDrawer.locator("#bitrate-slider")).toHaveValue("8");
     expect(pageErrors).toEqual([]);
   });
 

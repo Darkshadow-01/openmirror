@@ -334,18 +334,14 @@ test.describe("U2 — dock chrome", () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test("wired capabilities unlock controls; audio stays honestly disabled", async ({
+  test("wired capabilities unlock controls; audio mute unlocks once forwarding is on", async ({
     page,
   }) => {
     const pageErrors = await openMirrorSession(page, "fit");
     await openSessionMenu(page);
-    await expect(page.locator('[data-key="audio-toggle"]')).toHaveAttribute(
-      "aria-disabled",
-      "true",
-    );
-    await expect(page.locator('[data-key="audio-toggle"]')).toHaveAccessibleName(
-      /not implemented yet/i,
-    );
+    const audioRow = page.locator('[data-key="audio-toggle"]');
+    await expect(audioRow).toHaveAttribute("aria-disabled", "true");
+    await expect(audioRow).toHaveAccessibleName(/enable audio forwarding in settings/i);
     // Clipboard backend is wired (#68) but opt-in, so the quick toggle points
     // at Settings instead of claiming the feature is missing.
     await expect(page.locator('[data-key="clipboard-toggle"]')).toHaveAttribute(
@@ -366,10 +362,19 @@ test.describe("U2 — dock chrome", () => {
       "Clipboard sync",
       "Mirror phone notifications",
       "Drag-and-drop file transfer",
+      "Audio forwarding",
     ]) {
       await expect(sheet.getByRole("switch", { name })).toBeEnabled();
     }
-    await expect(sheet.getByRole("switch", { name: "Audio forwarding" })).toBeDisabled();
+    await sheet.getByRole("switch", { name: "Auto-connect over Wi-Fi LAN" }).isEnabled();
+    await sheet.getByRole("switch", { name: "Audio forwarding" }).click();
+    await page.keyboard.press("Escape");
+
+    // Once forwarding is enabled, the quick mute toggle unlocks and persists.
+    await openSessionMenu(page);
+    await expect(audioRow).not.toHaveAttribute("aria-disabled", "true");
+    await audioRow.click();
+    await expect(audioRow).toHaveAccessibleName(/unmute device audio/i);
     expect(pageErrors).toEqual([]);
   });
 });
