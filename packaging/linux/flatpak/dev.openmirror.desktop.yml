@@ -33,7 +33,7 @@ modules:
       - install -Dm644 openmirror.svg /app/share/icons/hicolor/scalable/apps/dev.openmirror.desktop.svg
     sources:
       - type: file
-        path: ../../target/release/openmirror-desktop
+        path: ../../../target/release/openmirror-desktop
       - type: file
         path: ../openmirror.desktop
       - type: file

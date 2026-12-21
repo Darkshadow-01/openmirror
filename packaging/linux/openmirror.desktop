@@ -2,7 +2,7 @@
 Name=OpenMirror
 Comment=Open-source, E2E encrypted screen mirroring
 Exec=openmirror-desktop
-Icon=openmirror
+Icon=dev.openmirror.desktop
 Terminal=false
 Type=Application
 Categories=Utility;Network;

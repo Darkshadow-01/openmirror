@@ -1,0 +1,266 @@
+#!/usr/bin/env bash
+# Packaging gate: manifests, release scripts, version pins and checksum
+# tooling. Runs locally and in CI (packaging.yml). It never builds an
+# installer — target-OS builds live on their own runners; see
+# docs/PHASE_3_DESKTOP_PACKAGING.md for the reproduce steps.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+failures=0
+fail() { printf 'FAIL: %s\n' "$*" >&2; failures=$((failures + 1)); }
+ok() { printf 'ok: %s\n' "$*"; }
+
+need() {
+  command -v "$1" >/dev/null 2>&1 || {
+    echo "missing dependency: $1" >&2
+    exit 1
+  }
+}
+need python3
+python3 -c 'import yaml' 2>/dev/null || {
+  echo "missing PyYAML: pip install pyyaml (CI installs python3-yaml)" >&2
+  exit 1
+}
+
+version="$(python3 -c 'import tomllib;print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
+app_id="$(python3 -c 'import json;print(json.load(open("crates/desktop/tauri.conf.json"))["identifier"])')"
+tauri_version="$(python3 -c 'import json;print(json.load(open("crates/desktop/tauri.conf.json"))["version"])')"
+
+sha_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+sha_verify() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "$1" && sha256sum -c SHA256SUMS)
+  else
+    (cd "$1" && shasum -a 256 -c SHA256SUMS)
+  fi
+}
+
+# 1. Shell syntax: packaging scripts, release scripts, PKGBUILD + install hook.
+while IFS= read -r script; do
+  if bash -n "$script"; then
+    ok "bash -n $script"
+  else
+    fail "bash -n $script"
+  fi
+done <<'EOF'
+packaging/linux/build-deb.sh
+packaging/linux/build-appimage.sh
+packaging/macos/build-dmg.sh
+packaging/linux/arch/PKGBUILD
+packaging/linux/arch/openmirror.install
+scripts/generate-checksums.sh
+scripts/update-winget-manifest.sh
+EOF
+
+# 2. YAML parses: flatpak + winget manifests, workflows, composite action.
+yaml_files=(
+  packaging/linux/flatpak/dev.openmirror.desktop.yml
+  packaging/windows/dev.openmirror.OpenMirror.yaml
+  .github/actions/linux-deps/action.yml
+)
+while IFS= read -r workflow; do
+  yaml_files+=("$workflow")
+done < <(find .github/workflows -maxdepth 1 -name '*.yml' | sort)
+if python3 - "${yaml_files[@]}" <<'PY'
+import sys
+import yaml
+
+for path in sys.argv[1:]:
+    with open(path) as handle:
+        yaml.safe_load(handle)
+PY
+then
+  ok "YAML parses (${#yaml_files[@]} files)"
+else
+  fail "YAML parse"
+fi
+
+# 3. Flatpak manifest: id matches the app, every source path exists.
+if python3 - "$app_id" <<'PY'
+import os
+import sys
+import yaml
+
+manifest = "packaging/linux/flatpak/dev.openmirror.desktop.yml"
+data = yaml.safe_load(open(manifest))
+assert data["id"] == sys.argv[1], (
+    f"flatpak id {data['id']} != tauri identifier {sys.argv[1]}"
+)
+base = os.path.dirname(manifest)
+repo_root = os.path.normpath(os.path.join(base, "..", "..", ".."))
+for module in data["modules"]:
+    for source in module.get("sources", []):
+        if "path" not in source:
+            continue
+        path = os.path.normpath(os.path.join(base, source["path"]))
+        # The binary is produced by the documented build step before
+        # flatpak-builder runs; it must resolve to the repo-root target dir.
+        if path == os.path.normpath(
+            os.path.join(repo_root, "target/release/openmirror-desktop")
+        ):
+            continue
+        assert os.path.exists(path), (
+            f"flatpak source missing: {source['path']} -> {path}"
+        )
+PY
+then
+  ok "flatpak manifest"
+else
+  fail "flatpak manifest"
+fi
+
+# 4. udev rules stay seat-scoped: uaccess only, never world-writable.
+rules=packaging/linux/udev/51-openmirror-android.rules
+if grep -Eq '0666' "$rules"; then
+  fail "udev: world-writable 0666 rule"
+else
+  ok "udev: no 0666"
+fi
+unscoped="$(grep -E '^[^#]*SUBSYSTEM=="usb"' "$rules" | grep -v 'TAG+="uaccess"' || true)"
+if [[ -z "$unscoped" ]]; then
+  ok "udev: every usb rule has TAG+=uaccess"
+else
+  fail "udev: usb rule without uaccess: $unscoped"
+fi
+
+# 5. One version everywhere we pin it by hand.
+if [[ "$version" == "$tauri_version" ]]; then
+  ok "version: tauri.conf.json == workspace ($version)"
+else
+  fail "version: tauri.conf.json $tauri_version != workspace $version"
+fi
+winget_version="$(python3 -c 'import yaml;print(yaml.safe_load(open("packaging/windows/dev.openmirror.OpenMirror.yaml"))["PackageVersion"])')"
+if [[ "$version" == "$winget_version" ]]; then
+  ok "version: winget manifest == workspace ($version)"
+else
+  fail "version: winget $winget_version != workspace $version"
+fi
+for script in packaging/linux/build-deb.sh packaging/linux/build-appimage.sh; do
+  default_version="$(sed -n 's/^VERSION="${1:-\(.*\)}"$/\1/p' "$script")"
+  if [[ "$version" == "$default_version" ]]; then
+    ok "version: $script default == $version"
+  else
+    fail "version: $script default '$default_version' != $version"
+  fi
+done
+pkgver="$(sed -n 's/^pkgver=\(.*\)$/\1/p' packaging/linux/arch/PKGBUILD)"
+if [[ "$version" == "$pkgver" ]]; then
+  ok "version: PKGBUILD pkgver == $version"
+else
+  fail "version: PKGBUILD pkgver '$pkgver' != $version"
+fi
+
+# 6. winget manifest: real 64-hex SHA or an explicit PENDING placeholder.
+if python3 - "$version" <<'PY'
+import re
+import sys
+import yaml
+
+text = open("packaging/windows/dev.openmirror.OpenMirror.yaml").read()
+data = yaml.safe_load(text)
+assert data["PackageVersion"] == sys.argv[1], "PackageVersion drift"
+installer = data["Installers"][0]
+sha = installer["InstallerSha256"]
+assert isinstance(sha, str), f"InstallerSha256 must be a quoted string, got {type(sha).__name__}"
+assert re.fullmatch(r"[0-9a-f]{64}", sha), f"bad InstallerSha256: {sha}"
+if set(sha) == {"0"}:
+    assert "PENDING" in text, "placeholder SHA needs an explicit PENDING marker"
+assert f"/v{sys.argv[1]}/" in installer["InstallerUrl"], "InstallerUrl version drift"
+PY
+then
+  ok "winget manifest"
+else
+  fail "winget manifest"
+fi
+
+# 7. Desktop entry, icon name and udev rule are installed under the app id.
+desktop=packaging/linux/openmirror.desktop
+icon="$(sed -n 's/^Icon=//p' "$desktop")"
+if [[ "$icon" == "$app_id" ]]; then
+  ok "desktop entry: Icon=$icon"
+else
+  fail "desktop entry: Icon=$icon must equal $app_id"
+fi
+grep -qF "APP_ID=\"${app_id}\"" packaging/linux/build-deb.sh \
+  && ok "deb APP_ID=$app_id" \
+  || fail "deb APP_ID must be $app_id"
+grep -qF '${APP_ID}.desktop' packaging/linux/build-deb.sh \
+  && ok "deb installs \${APP_ID}.desktop" \
+  || fail "deb does not install \${APP_ID}.desktop"
+grep -qF '${APP_ID}.png' packaging/linux/build-deb.sh \
+  && ok "deb installs \${APP_ID}.png" \
+  || fail "deb does not install \${APP_ID}.png"
+grep -qF "${icon}.svg" packaging/linux/arch/PKGBUILD \
+  && ok "PKGBUILD installs ${icon}.svg" \
+  || fail "PKGBUILD does not install ${icon}.svg"
+grep -qF "${icon}.svg" packaging/linux/flatpak/dev.openmirror.desktop.yml \
+  && ok "flatpak installs ${icon}.svg" \
+  || fail "flatpak does not install ${icon}.svg"
+for packager in packaging/linux/build-deb.sh packaging/linux/arch/PKGBUILD; do
+  grep -q '51-openmirror-android.rules' "$packager" \
+    && ok "$packager bundles the udev rule" \
+    || fail "$packager does not bundle the udev rule"
+done
+
+# 8. Checksum script: generate, verify, and detect tampering.
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/artifacts"
+printf 'msi fixture' > "$tmp/artifacts/OpenMirror_0.0.0_x64_en-US.msi"
+printf 'deb fixture' > "$tmp/artifacts/openmirror_0.0.0_amd64.deb"
+if scripts/generate-checksums.sh "$tmp/artifacts" >/dev/null && sha_verify "$tmp/artifacts" >/dev/null; then
+  ok "checksums: generate + verify"
+else
+  fail "checksums: generate + verify"
+fi
+printf 'tampered' >> "$tmp/artifacts/openmirror_0.0.0_amd64.deb"
+if sha_verify "$tmp/artifacts" >/dev/null 2>&1; then
+  fail "checksums: tamper not detected"
+else
+  ok "checksums: tamper detected"
+fi
+
+# 9. winget SHA injection: placeholder replaced with the artifact's real digest.
+cp packaging/windows/dev.openmirror.OpenMirror.yaml "$tmp/winget.yaml"
+head -c 2048 /dev/urandom > "$tmp/OpenMirror_9.9.9_x64_en-US.msi"
+if scripts/update-winget-manifest.sh 9.9.9 "$tmp/OpenMirror_9.9.9_x64_en-US.msi" "$tmp/winget.yaml" >/dev/null; then
+  expected_sha="$(sha_file "$tmp/OpenMirror_9.9.9_x64_en-US.msi")"
+  actual_sha="$(python3 -c 'import sys,yaml;print(yaml.safe_load(open(sys.argv[1]))["Installers"][0]["InstallerSha256"])' "$tmp/winget.yaml")"
+  actual_version="$(python3 -c 'import sys,yaml;print(yaml.safe_load(open(sys.argv[1]))["PackageVersion"])' "$tmp/winget.yaml")"
+  if [[ "$actual_sha" == "$expected_sha" && "$actual_version" == 9.9.9 ]]; then
+    ok "winget injection: version + SHA replaced"
+  else
+    fail "winget injection: got $actual_version/$actual_sha, want 9.9.9/$expected_sha"
+  fi
+  grep -q 'PENDING' "$tmp/winget.yaml" \
+    && fail "winget injection: PENDING marker left behind" \
+    || ok "winget injection: PENDING marker cleared"
+else
+  fail "winget injection: script failed"
+fi
+
+# 10. PKGBUILD builds from makepkg's $srcdir, not the checkout.
+pkgbuild=packaging/linux/arch/PKGBUILD
+grep -q '^pkgver()' "$pkgbuild" \
+  && ok "PKGBUILD: pkgver() present for VCS source" \
+  || fail "PKGBUILD: missing pkgver()"
+grep -q '^source=("git+' "$pkgbuild" \
+  && ok "PKGBUILD: git source" \
+  || fail "PKGBUILD: missing git source"
+grep -q 'startdir' "$pkgbuild" \
+  && fail "PKGBUILD: builds outside \$srcdir (startdir)" \
+  || ok "PKGBUILD: builds in \$srcdir"
+
+if ((failures > 0)); then
+  printf '\n%d packaging check(s) failed\n' "$failures" >&2
+  exit 1
+fi
+printf '\nAll packaging checks passed.\n'

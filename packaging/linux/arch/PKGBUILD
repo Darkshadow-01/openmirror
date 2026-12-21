@@ -1,4 +1,6 @@
 # Maintainer: OpenMirror Contributors <dev@openmirror.dev>
+# Arch VCS package (openmirror-git): builds the current default branch.
+# Usage: cd packaging/linux/arch && makepkg -si
 pkgname=openmirror-git
 pkgver=0.2.0
 pkgrel=1
@@ -7,7 +9,7 @@ arch=('x86_64')
 url='https://github.com/Darkshadow-01/openmirror'
 license=('Apache-2.0')
 depends=('gtk3' 'webkit2gtk-4.1' 'libayatana-appindicator' 'dbus' 'libsecret' 'android-tools')
-makedepends=('cargo' 'nodejs' 'npm' 'clang' 'ffmpeg')
+makedepends=('git' 'cargo' 'nodejs' 'npm' 'clang' 'ffmpeg')
 optdepends=(
   'intel-media-driver: VAAPI hardware decode on Intel GPUs'
   'mesa: VAAPI hardware decode on AMD GPUs'
@@ -16,20 +18,31 @@ optdepends=(
   'kwallet: KDE Plasma keychain backend'
   'gnome-keyring: GNOME Secret Service keychain backend'
 )
+provides=('openmirror')
+conflicts=('openmirror')
+source=("git+${url}.git")
+sha256sums=('SKIP')
 install=openmirror.install
-source=()
-sha256sums=()
+
+pkgver() {
+  cd "${srcdir}/openmirror"
+  git describe --long --tags --abbrev=7 2>/dev/null |
+    sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g' ||
+    printf '%s.r0.g%s' "${pkgver}" "$(git rev-parse --short=7 HEAD)"
+}
 
 build() {
-  cd "${startdir}/../../.."
+  cd "${srcdir}/openmirror"
   (cd crates/desktop && npm ci && npm run build)
   cargo build --release --locked -p openmirror-desktop --features "gpu,ffmpeg"
 }
 
 package() {
-  cd "${startdir}/../../.."
+  cd "${srcdir}/openmirror"
   install -Dm755 "target/release/openmirror-desktop" "${pkgdir}/usr/bin/openmirror-desktop"
   install -Dm644 "packaging/linux/openmirror.desktop" "${pkgdir}/usr/share/applications/dev.openmirror.desktop.desktop"
   install -Dm644 "packaging/linux/icons/openmirror.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/dev.openmirror.desktop.svg"
+  # Seat-scoped udev rule (uaccess) — bundled so USB ADB needs no root.
   install -Dm644 "packaging/linux/udev/51-openmirror-android.rules" "${pkgdir}/usr/lib/udev/rules.d/51-openmirror-android.rules"
+  install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }

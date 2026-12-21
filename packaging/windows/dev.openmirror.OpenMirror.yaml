@@ -20,8 +20,10 @@ Installers:
   - Architecture: x64
     InstallerType: wix
     InstallerUrl: https://github.com/Darkshadow-01/openmirror/releases/download/v0.2.0/OpenMirror_0.2.0_x64_en-US.msi
-    # PLACEHOLDER — replace with real SHA-256 of the published release MSI before submitting to winget-pkgs.
-    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    # PENDING (not publishable): placeholder SHA — run
+    # scripts/update-winget-manifest.sh <version> <published-msi> after the
+    # tagged release, then submit to winget-pkgs.
+    InstallerSha256: "0000000000000000000000000000000000000000000000000000000000000000"
     Scope: user
     UpgradeBehavior: install
 ManifestType: singleton
