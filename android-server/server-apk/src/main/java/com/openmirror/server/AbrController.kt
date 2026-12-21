@@ -10,8 +10,8 @@ internal const val ABR_START_KBPS: Int = 16_000
 /**
  * Bounded 1–25 Mbps video target applied from validated `FRAME_TYPE_ABR_FEEDBACK`
  * frames. Out-of-range or replayed feedback fails closed without touching the
- * current rate. [apply] receives every accepted target so the encoder can call
- * `MediaCodec.setParameters(PARAMETER_KEY_VIDEO_BITRATE)`.
+ * current rate. [apply] receives every accepted target; it is a seam for a future
+ * LAN video encoder and is not wired to the shared USB encoder.
  */
 internal class AbrRateController(
     maxKbps: Int = ABR_MAX_BITRATE_KBPS,
@@ -19,10 +19,11 @@ internal class AbrRateController(
 ) {
     private val ceilingKbps: Int =
         maxKbps.coerceIn(ABR_MIN_BITRATE_KBPS, ABR_MAX_BITRATE_KBPS)
+    private val defaultKbps: Int = ABR_START_KBPS.coerceAtMost(ceilingKbps)
     private var lastSeq: Long = -1L
 
     @Volatile
-    var targetKbps: Int = ABR_START_KBPS.coerceAtMost(ceilingKbps)
+    var targetKbps: Int = defaultKbps
         private set
 
     @Synchronized
@@ -43,7 +44,7 @@ internal class AbrRateController(
     @Synchronized
     fun reset() {
         lastSeq = -1L
-        targetKbps = ABR_START_KBPS.coerceAtMost(ceilingKbps)
+        targetKbps = defaultKbps
         apply(targetKbps)
     }
 }

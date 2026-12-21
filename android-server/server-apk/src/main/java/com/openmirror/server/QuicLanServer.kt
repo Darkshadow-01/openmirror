@@ -65,21 +65,12 @@ internal class QuicLanServer(
     var onNotificationReply: ((QuickReply) -> Unit)? = null
     var onHandoffAck: ((HandoffAck) -> Unit)? = null
     var onError: ((Exception) -> Unit)? = null
-    // LAN ABR target seam for a future LAN video encoder. Deliberately not
-    // wired to the shared USB H264Encoder: LAN audio feedback must not throttle
-    // USB streaming.
+    // shortcut: LAN ABR target seam for a future LAN video encoder; not wired
+    // to the shared USB H264Encoder because LAN video streaming is pending and
+    // LAN audio feedback must not throttle USB streaming.
     var onBitrateTarget: ((Int) -> Unit)? = null
 
-    private val abr = AbrRateController { kbps -> onBitrateTarget?.invoke(kbps) }
-
-    /** Reset ABR session state when a session first becomes authorized. */
-    internal fun onSessionAuthorized() {
-        abr.reset()
-    }
-
-    internal fun applyAbrFeedback(feedback: AbrFeedback): Boolean = abr.applyFeedback(feedback)
-
-    internal fun abrTargetKbps(): Int = abr.targetKbps
+    internal val abr = AbrRateController { kbps -> onBitrateTarget?.invoke(kbps) }
 
     fun start(): Boolean {
         if (Build.VERSION.SDK_INT < 26) {
@@ -308,7 +299,7 @@ internal class QuicLanServer(
                     // malformed/out-of-range feedback.
                     if (!session.isAuthorized()) continue
                     val feedback = decodeAbrFeedback(payload) ?: continue
-                    applyAbrFeedback(feedback)
+                    abr.applyFeedback(feedback)
                 }
                 else -> Unit
             }
@@ -384,7 +375,7 @@ internal class QuicLanServer(
         }
     }
 
-    private inner class Session(private val connection: QuicConnection) {
+    internal inner class Session(private val connection: QuicConnection) {
         @Volatile private var s2dKey: ByteArray? = null
         @Volatile private var d2sKey: ByteArray? = null
         @Volatile private var peerPubKey: ByteArray? = null
@@ -417,7 +408,7 @@ internal class QuicLanServer(
         fun setAuthorized(value: Boolean) {
             val becameAuthorized = value && !authorized
             authorized = value
-            if (becameAuthorized) onSessionAuthorized()
+            if (becameAuthorized) abr.reset()
         }
 
         fun setCapabilities(mask: Int) {

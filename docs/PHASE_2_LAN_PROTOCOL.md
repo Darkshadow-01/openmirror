@@ -142,8 +142,8 @@ heartbeats (`FRAME_TYPE_HEARTBEAT`) to measure RTT and emits `FRAME_TYPE_ABR_FEE
 every 5 decoded/played 20 ms frames or when queue congestion is detected; the target is
 clamped to 1–25 Mbps and the persisted `max_bitrate_kbps` ceiling. Android
 `QuicLanServer` consumes `FRAME_TYPE_ABR_FEEDBACK`, validates it and tracks the
-desktop-computed, ceiling-clamped target per session (replay-guarded, reset on
-authorization); it is not applied to the shared USB H.264 encoder because LAN video
+desktop-computed, ceiling-clamped target and resets it on session authorization
+(replay-guarded); it is not applied to the shared USB H.264 encoder because LAN video
 streaming is pending. The desktop (`AudioSession`/Rust `AbrController`) owns the rate
 policy. Live on-device verification remains pending.
 Video/file-transfer desktop dispatch and the remaining UI flows remain pending (#68).

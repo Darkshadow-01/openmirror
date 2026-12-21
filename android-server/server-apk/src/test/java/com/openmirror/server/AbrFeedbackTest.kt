@@ -6,6 +6,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import tech.kwik.core.QuicConnection
 
 class AbrFeedbackTest {
 
@@ -143,21 +144,34 @@ class AbrFeedbackTest {
     }
 
     @Test
-    fun serverAuthorizationResetsAbrSessionAndNotifiesTarget() {
+    fun sessionAuthorizationResetsAbrOnce() {
         val server = QuicLanServer()
         val applied = mutableListOf<Int>()
         server.onBitrateTarget = { applied += it }
+        val connection = java.lang.reflect.Proxy.newProxyInstance(
+            QuicConnection::class.java.classLoader,
+            arrayOf(QuicConnection::class.java),
+        ) { _, _, _ -> null } as QuicConnection
+        val session = server.Session(connection)
 
-        assertTrue(server.applyAbrFeedback(AbrFeedback(5, 10_000, 1_000, 6_000)))
-        assertFalse(server.applyAbrFeedback(AbrFeedback(0, 10_000, 1_000, 8_000)))
-        assertEquals(6_000, server.abrTargetKbps())
+        assertTrue(server.abr.applyFeedback(AbrFeedback(5, 10_000, 1_000, 6_000)))
+        assertFalse(server.abr.applyFeedback(AbrFeedback(0, 10_000, 1_000, 8_000)))
+        assertEquals(6_000, server.abr.targetKbps)
 
-        // Session authorization starts a fresh ABR session.
-        server.onSessionAuthorized()
-        assertEquals(ABR_START_KBPS, server.abrTargetKbps())
+        // First authorization starts a fresh ABR session.
+        session.setAuthorized(true)
+        assertTrue(session.isAuthorized())
+        assertEquals(ABR_START_KBPS, server.abr.targetKbps)
         assertEquals(listOf(6_000, ABR_START_KBPS), applied)
-        assertTrue(server.applyAbrFeedback(AbrFeedback(0, 10_000, 1_000, 8_000)))
-        assertEquals(8_000, server.abrTargetKbps())
-        assertEquals(listOf(6_000, ABR_START_KBPS, 8_000), applied)
+        assertTrue(server.abr.applyFeedback(AbrFeedback(0, 10_000, 1_000, 8_000)))
+        assertEquals(8_000, server.abr.targetKbps)
+
+        // Re-authorizing without dropping does not reset; false -> true does.
+        session.setAuthorized(true)
+        assertEquals(8_000, server.abr.targetKbps)
+        session.setAuthorized(false)
+        assertEquals(8_000, server.abr.targetKbps)
+        session.setAuthorized(true)
+        assertEquals(ABR_START_KBPS, server.abr.targetKbps)
     }
 }

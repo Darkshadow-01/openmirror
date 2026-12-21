@@ -591,6 +591,8 @@ impl Transport for QuicTransport {
     }
 
     async fn send_bitrate_hint(&self, hint: BitrateHint) -> Result<(), TransportError> {
+        // shortcut: hint seq shares heartbeat_seq with real ABR feedback; this
+        // path is test-only until a production bitrate-hint caller exists.
         self.send_abr_feedback(&AbrFeedback {
             seq: self.heartbeat_seq.fetch_add(1, Ordering::Relaxed),
             rtt_us: 0,
