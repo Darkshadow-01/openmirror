@@ -1,21 +1,28 @@
 // RENDERING ARCHITECTURE
 // ----------------------
-// Frames are rendered INSIDE the WebView using <canvas> + putImageData().
-// GPU-accelerated NV12 → RGBA conversion via wgpu compute shader.
-// No JPEG encoding — raw RGBA sent to frontend.
+// Phase 4 (#71) reverses the old "no wgpu surface" prohibition documented
+// here. The intended primary path is a native wgpu surface:
+//   H.264 → FFmpeg decode → NV12 → wgpu GPU textures (Y + UV) → native surface
+//   composite (bezel + scale, aligned to the DOM frame rect / Wayland subsurface)
+//
+// The legacy `frame://` Canvas2D pull is kept as the default/fallback when no
+// native surface is created or presented (headless runs, unsupported window
+// compositors, or opt-in `OPENMIRROR_NATIVE_SURFACE=1` not set — the dedicated
+// child subsurface is still pending display verification):
+//   H.264 → ffmpeg decode → NV12 → wgpu compute shader → RGBA → frame: slot → <canvas>
+// Both paths emit `render:frame` {width,height,native_surface}; when native is
+// true the WebView keeps its accessible/input `<canvas>` layer and skips the
+// `frame://` fetch (no CPU readback, no event bytes, no base64).
 //
 // DO NOT add: "transparent: true" to tauri.conf.json
-// DO NOT add: wgpu::Surface::new() on the Tauri window
-//
-// The only rendering path is:
-//   H.264 → ffmpeg decode → NV12 → wgpu compute shader → RGBA → frame: slot → <canvas>
-// The webview PULLS the bytes over the `frame:` URI scheme (newest-wins slot);
-// the `render:frame` event carries only the {width,height} ping — no base64.
+// (the native surface is a separate layer/sub-surface; the WebView stays opaque
+//  except for the frame layer layered above it)
 
 #[cfg(feature = "ffmpeg")]
 mod decoder;
 mod frame_queue;
 pub mod gpu_convert;
+pub mod surface;
 
 // U3 bench seam (benches/latency.rs): surface the render-stage items that
 // are already `pub` inside this module — smallest possible exposure for an
@@ -28,6 +35,14 @@ use gpu_convert::GpuConvert;
 use std::sync::Arc;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter};
+
+/// Native-surface setup created on the UI thread before the renderer task
+/// spawns (see `surface::SurfaceTargetHandle`).
+pub struct NativeSurfaceInit {
+    pub target: Option<surface::SurfaceTargetHandle>,
+    pub window: Option<tauri::WebviewWindow>,
+    pub rect: Arc<std::sync::Mutex<Option<surface::SurfaceRect>>>,
+}
 
 const FRAME_QUEUE_CAPACITY: usize = 4;
 
@@ -91,14 +106,41 @@ pub struct Renderer {
     dropped_frames: std::sync::atomic::AtomicU64,
     frame_count: std::sync::atomic::AtomicU64,
     last_feed_ms: std::sync::atomic::AtomicU64,
+    /// Primary GPU surface; `None` means the `frame://` fallback is active.
+    native_surface: std::sync::Mutex<Option<surface::NativeSurface>>,
+    native_window: Option<tauri::WebviewWindow>,
+    surface_rect: Arc<std::sync::Mutex<Option<surface::SurfaceRect>>>,
 }
 
 impl Renderer {
     pub async fn new(
         app_handle: AppHandle,
         frame_slot: Arc<std::sync::Mutex<Option<FrameSlot>>>,
+        native: NativeSurfaceInit,
     ) -> Result<Arc<Self>, String> {
-        // ponytail: GPU converter init deferred to first frame — avoids blocking app startup
+        // Adapter/device creation is async; surface creation itself already ran
+        // on the UI thread (macOS Metal requirement). Failure is non-fatal:
+        // the renderer falls back to the frame:// Canvas2D pull.
+        let native_surface = match native.target {
+            Some(target) => match surface::NativeSurface::from_target(target).await {
+                Ok(s) => {
+                    let (w, h) = s.size();
+                    tracing::info!("[diag] native wgpu surface ready {w}x{h}");
+                    Some(s)
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "[diag] native wgpu surface unavailable: {e}; using frame:// fallback"
+                    );
+                    None
+                }
+            },
+            None => {
+                tracing::info!("[diag] no native surface target; using frame:// fallback");
+                None
+            }
+        };
+        // ponytail: GPU converter init deferred to first fallback/screenshot frame
         let renderer = Arc::new(Self {
             #[cfg(feature = "ffmpeg")]
             decoder: std::sync::Mutex::new(None),
@@ -109,9 +151,29 @@ impl Renderer {
             dropped_frames: std::sync::atomic::AtomicU64::new(0),
             frame_count: std::sync::atomic::AtomicU64::new(0),
             last_feed_ms: std::sync::atomic::AtomicU64::new(0),
+            native_surface: std::sync::Mutex::new(native_surface),
+            native_window: native.window,
+            surface_rect: native.rect,
         });
 
         Ok(renderer)
+    }
+
+    async fn ensure_gpu(&self) -> Result<(), String> {
+        let needs_init = {
+            let gpu = self.gpu_converter.lock().unwrap_or_else(|e| e.into_inner());
+            gpu.is_none()
+        };
+        if needs_init {
+            tracing::info!("[diag] initializing GPU converter");
+            let new_gpu = GpuConvert::new().await.map_err(|e| {
+                tracing::error!("[diag] GPU init failed: {e}");
+                e
+            })?;
+            let mut gpu = self.gpu_converter.lock().unwrap_or_else(|e| e.into_inner());
+            *gpu = Some(new_gpu);
+        }
+        Ok(())
     }
 
     pub fn feed_nal(&self, nal: &[u8], width: u32, height: u32, pts: u64) -> Result<(), String> {
@@ -217,48 +279,89 @@ impl Renderer {
 
         let start = Instant::now();
 
-        // Ensure GPU converter is initialized (lazy init) — drop lock before await
-        {
-            let needs_init = {
-                let gpu = self.gpu_converter.lock().unwrap_or_else(|e| e.into_inner());
-                gpu.is_none()
-            };
-            if needs_init {
-                tracing::info!("[diag] render_frame: initializing GPU converter");
-                let new_gpu = GpuConvert::new().await.map_err(|e| {
-                    tracing::error!("[diag] GPU init failed: {e}");
-                    e
-                })?;
-                let mut gpu = self.gpu_converter.lock().unwrap_or_else(|e| e.into_inner());
-                *gpu = Some(new_gpu);
+        // Primary path: composite NV12 directly into the native wgpu surface
+        // aligned to the DOM frame rect (Wayland: subsurface) or fitted with
+        // bezel. Any failure drops to the frame:// Canvas2D fallback below.
+        let presented_native = {
+            let mut guard = self
+                .native_surface
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(surface) = guard.as_mut() {
+                if let Some(window) = &self.native_window {
+                    if let Ok(size) = window.inner_size() {
+                        surface.resize(size.width, size.height);
+                    }
+                }
+                let aligned = {
+                    let rect = *self.surface_rect.lock().unwrap_or_else(|e| e.into_inner());
+                    rect.and_then(|css| {
+                        let scale = self
+                            .native_window
+                            .as_ref()
+                            .and_then(|w| w.scale_factor().ok())
+                            .unwrap_or(1.0);
+                        let (sw, sh) = surface.size();
+                        let r = surface::align_subsurface(
+                            sw, sh, css.x, css.y, css.width, css.height, scale,
+                        );
+                        (r.width > 0 && r.height > 0).then_some(r)
+                    })
+                };
+                match surface.present_nv12(
+                    &frame.nv12_data,
+                    frame.width,
+                    frame.height,
+                    surface::ScaleMode::Fit,
+                    aligned,
+                ) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        tracing::warn!(
+                            "[diag] native surface present failed: {e}; using frame:// fallback"
+                        );
+                        *guard = None;
+                        false
+                    }
+                }
+            } else {
+                false
             }
-        }
-
-        // GPU: NV12 → RGBA
-        let rgba = {
-            let gpu = self.gpu_converter.lock().unwrap_or_else(|e| e.into_inner());
-            let gpu = gpu.as_ref().ok_or("GPU converter not available")?;
-            gpu.convert(&frame.nv12_data, frame.width, frame.height)?
         };
 
-        let encode_us = start.elapsed().as_micros();
-        let rgba_len = rgba.len();
+        let (encode_us, rgba_len) = if presented_native {
+            (start.elapsed().as_micros(), 0)
+        } else {
+            self.ensure_gpu().await?;
 
-        // Track C: overwrite the newest-wins slot the WebView pulls over the
-        // `frame:` scheme (zero-copy move — no base64, no 8 MB JSON eval), then
-        // ping with dims only. Store BEFORE the ping so the fetch triggered by
-        // this ping always sees at least this frame.
-        *self.frame_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(FrameSlot {
-            width: frame.width,
-            height: frame.height,
-            rgba,
-        });
+            // GPU: NV12 → RGBA (fallback path only)
+            let rgba = {
+                let gpu = self.gpu_converter.lock().unwrap_or_else(|e| e.into_inner());
+                let gpu = gpu.as_ref().ok_or("GPU converter not available")?;
+                gpu.convert(&frame.nv12_data, frame.width, frame.height)?
+            };
+
+            let encode_us = start.elapsed().as_micros();
+            let rgba_len = rgba.len();
+
+            // Track C: overwrite the newest-wins slot the WebView pulls over the
+            // `frame:` scheme (zero-copy move — no base64, no 8 MB JSON eval),
+            // then ping with dims only. Store BEFORE the ping so the fetch
+            // triggered by this ping always sees at least this frame.
+            *self.frame_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(FrameSlot {
+                width: frame.width,
+                height: frame.height,
+                rgba,
+            });
+            (encode_us, rgba_len)
+        };
 
         let emit_result = self.app_handle.emit(
             "render:frame",
             serde_json::json!({
                 "width": frame.width,
                 "height": frame.height,
+                "native_surface": presented_native,
             }),
         );
         if let Err(e) = emit_result {
@@ -301,6 +404,7 @@ impl Renderer {
                 "height": frame.height,
                 "queue_depth": self.frame_queue.len(),
                 "dropped_frames": self.dropped_frames.load(std::sync::atomic::Ordering::Relaxed),
+                "native_surface": presented_native,
             }),
         );
 
@@ -317,6 +421,11 @@ impl Renderer {
     /// and `test_screenshot_dims_chain_nv12_to_png`.
     #[cfg(feature = "ffmpeg")]
     pub async fn screenshot(&self) -> Result<Vec<u8>, String> {
+        // Frame-size PNG capture is independent of presentation: it always
+        // starts from the retained decoded NV12 frame (F4.10 purity) and can
+        // initialize the GPU converter lazily when the native surface path
+        // skipped the fallback RGBA conversion.
+        self.ensure_gpu().await?;
         let frame = self.frame_queue.peek_latest().ok_or("no frame available")?;
 
         // GPU: NV12 → RGBA

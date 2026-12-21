@@ -188,7 +188,7 @@ class ControlReplayGateTest {
 
         val handshake = src.substring(
             src.indexOf("private fun performHandshake"),
-            src.indexOf("private fun hkdfSha256"),
+            src.indexOf("private fun readExact("),
         )
         assertTrue("handshake key install must reset the replay window", handshake.contains("resetReplayWindow()"))
 

@@ -1,6 +1,6 @@
 # Phase 3 — Desktop Expansion Matrix (Windows, Ubuntu, Arch Linux)
 
-Status: **Packaging manifests, release scripts, udev rules and CI gates implemented and validated on Linux; native binary/installer compilation and signing run on target OSes / CI runners (pending — see §5)**
+Status: **Packaging manifests, release scripts, udev rules and CI gates implemented and validated on Linux (frontend typecheck + Playwright also verified locally); native binary/installer compilation and signing run on target OSes / CI runners (pending — see §5)**
 
 ## 1. Platform Matrix
 
@@ -108,4 +108,8 @@ or macOS/Xcode). Reproduce on the target OS or the matching CI runner:
    ```
    Sign with a Developer ID Application certificate and notarize via `xcrun notarytool` before publishing checksums.
 6. **Gradle Android unit tests**: `cd android-server && ./gradlew :server-apk:testDebugUnitTest` (JDK 17 + Android SDK).
-7. **Frontend Playwright suite**: `cd crates/desktop && npm ci && npm run lint && npm run build && npx playwright install chromium && npx playwright test` (requires downloading Chromium).
+
+The frontend gates are not blocked on target OSes and were run locally on the
+merged tree: `cd crates/desktop && npm ci && npm run lint && npm run build &&
+npx playwright test --workers=1` → 91 passed. CI runs the same suite (with
+Chromium install) in `test.yml` → `frontend`.

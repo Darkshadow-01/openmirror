@@ -132,13 +132,13 @@ private fun strictUtf8(data: ByteArray, offset: Int, length: Int): String? = try
     null
 }
 
-private fun validateDisplayName(name: String): Boolean =
+internal fun validateDisplayName(name: String): Boolean =
     name.isNotEmpty() &&
         name.toByteArray(Charsets.UTF_8).size <= CAPABILITY_DISPLAY_NAME_MAX_BYTES &&
         name.isNotBlank() &&
         name.none { it.isISOControl() }
 
-private fun validateFileName(name: String): Boolean =
+internal fun validateFileName(name: String): Boolean =
     name.isNotEmpty() &&
         name.toByteArray(Charsets.UTF_8).size <= FILE_NAME_MAX_BYTES &&
         name != "." &&

@@ -31,41 +31,128 @@ fn drain_into(decoder: &mut VideoDecoder, out: &mut Vec<Video>) -> Result<(), St
     }
 }
 
-/// Try to find a platform-specific HW decoder, fall back to software H.264.
-fn find_best_decoder() -> Result<(Context, String), String> {
+/// Platform-specific HW decoder names. Kept as a pure function so selection is
+/// testable on hosts without the named hardware.
+pub(super) fn hw_candidates_for(os: &str) -> &'static [&'static str] {
+    match os {
+        "macos" => &["h264_videotoolbox"],
+        "windows" => &["h264_d3d11va", "h264_dxva2", "h264_cuvid"],
+        "linux" => &["h264_vaapi", "h264_vdpau", "h264_nvdec"],
+        _ => &[],
+    }
+}
+
+fn hw_device_type(name: &str) -> Option<ffmpeg_next::ffi::AVHWDeviceType> {
+    use ffmpeg_next::ffi::AVHWDeviceType::*;
+    match name {
+        "h264_vaapi" => Some(AV_HWDEVICE_TYPE_VAAPI),
+        "h264_vdpau" => Some(AV_HWDEVICE_TYPE_VDPAU),
+        "h264_nvdec" | "h264_cuvid" => Some(AV_HWDEVICE_TYPE_CUDA),
+        "h264_d3d11va" => Some(AV_HWDEVICE_TYPE_D3D11VA),
+        "h264_dxva2" => Some(AV_HWDEVICE_TYPE_DXVA2),
+        "h264_videotoolbox" => Some(AV_HWDEVICE_TYPE_VIDEOTOOLBOX),
+        _ => None,
+    }
+}
+
+/// Create the platform HW device and transfer it to the codec context, which
+/// owns the `AVBufferRef` from here on (freed by `avcodec_free_context`).
+#[allow(unsafe_code)]
+fn attach_hw_device(ctx: &mut Context, name: &str) -> Result<(), String> {
+    let device_type =
+        hw_device_type(name).ok_or_else(|| format!("no HW device type for {name}"))?;
+    let mut device: *mut ffmpeg_next::ffi::AVBufferRef = std::ptr::null_mut();
+    let rc = unsafe {
+        ffmpeg_next::ffi::av_hwdevice_ctx_create(
+            &mut device,
+            device_type,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc < 0 || device.is_null() {
+        return Err(format!("av_hwdevice_ctx_create({name}) failed: {rc}"));
+    }
+    unsafe {
+        (*ctx.as_mut_ptr()).hw_device_ctx = device;
+    }
+    Ok(())
+}
+
+fn make_video_decoder(name: Option<&str>) -> Result<VideoDecoder, String> {
+    let (ctx, label) = match name {
+        Some(name) => {
+            let codec = ffmpeg_next::codec::decoder::find_by_name(name)
+                .ok_or_else(|| format!("decoder {name} not found"))?;
+            let mut ctx = Context::new_with_codec(codec);
+            attach_hw_device(&mut ctx, name)?;
+            (ctx, name.to_string())
+        }
+        None => {
+            let codec = ffmpeg_next::codec::decoder::find(ffmpeg_next::codec::Id::H264)
+                .ok_or("H.264 decoder not found")?;
+            (Context::new_with_codec(codec), "sw".into())
+        }
+    };
+    let mut decoder = ctx
+        .decoder()
+        .video()
+        .map_err(|e| format!("decoder {label}: {e}"))?;
+    decoder.set_threading(ffmpeg_next::threading::Config {
+        kind: ffmpeg_next::threading::Type::Frame,
+        count: 1,
+    });
+    Ok(decoder)
+}
+
+fn find_best_decoder() -> Result<(VideoDecoder, String), String> {
     // Tests pin decoder behaviour with software-only vectors. HW candidates
     // may be *listed* on hosts that can't use them (h264_vaapi with no
     // device), which would make the suite host-dependent — skip them under
     // test so the software decoder below is always the one constructed.
     #[cfg(test)]
     let hw_candidates: &[&str] = &[];
-    // Platform-specific HW decoder names
     #[cfg(not(test))]
-    let hw_candidates: &[&str] = if cfg!(target_os = "macos") {
-        &["h264_videotoolbox"]
-    } else if cfg!(target_os = "windows") {
-        &["h264_d3d11va", "h264_dxva2", "h264_cuvid"]
-    } else if cfg!(target_os = "linux") {
-        &["h264_vaapi", "h264_vdpau", "h264_nvdec"]
-    } else {
-        &[]
-    };
+    let hw_candidates: &[&str] = hw_candidates_for(std::env::consts::OS);
 
     for name in hw_candidates {
-        if let Some(codec) = ffmpeg_next::codec::decoder::find_by_name(name) {
-            let ctx = Context::new_with_codec(codec);
-            // ponytail: HW decoder context needs hw_device_ctx setup which differs per platform.
-            // ffmpeg_next doesn't expose set_hw_device_ctx directly — actual HW accel
-            // requires platform-specific device setup (VAAPI display, VideoToolbox session, etc.).
-            // For now, try the HW decoder and let it fail if device isn't available.
-            return Ok((ctx, name.to_string()));
+        if ffmpeg_next::codec::decoder::find_by_name(name).is_none() {
+            continue;
+        }
+        match make_video_decoder(Some(name)) {
+            Ok(decoder) => return Ok((decoder, (*name).to_string())),
+            Err(e) => tracing::warn!("[diag] HW decoder {name} unavailable: {e}; trying next"),
         }
     }
 
-    let codec = ffmpeg_next::codec::decoder::find(ffmpeg_next::codec::Id::H264)
-        .ok_or("H.264 decoder not found")?;
-    let ctx = Context::new_with_codec(codec);
-    Ok((ctx, "sw".into()))
+    Ok((make_video_decoder(None)?, "sw".into()))
+}
+
+fn is_hw_pixel(format: Pixel) -> bool {
+    matches!(
+        format,
+        Pixel::VAAPI
+            | Pixel::VDPAU
+            | Pixel::CUDA
+            | Pixel::VIDEOTOOLBOX
+            | Pixel::DXVA2_VLD
+            | Pixel::D3D11
+            | Pixel::D3D11VA_VLD
+    )
+}
+
+/// Copy a HW decoder frame back to system memory (NV12 or another software
+/// format) before the existing NV12 packing/scaling path.
+#[allow(unsafe_code)]
+fn transfer_hw_frame(frame: &Video) -> Result<Video, String> {
+    let mut sw = Video::empty();
+    let rc =
+        unsafe { ffmpeg_next::ffi::av_hwframe_transfer_data(sw.as_mut_ptr(), frame.as_ptr(), 0) };
+    if rc < 0 {
+        return Err(format!("av_hwframe_transfer_data failed: {rc}"));
+    }
+    Ok(sw)
 }
 
 pub struct FfmpegDecoder {
@@ -77,17 +164,8 @@ impl FfmpegDecoder {
     pub fn new(_width: u32, _height: u32) -> Result<Self, String> {
         ffmpeg_next::init().map_err(|e| format!("ffmpeg init: {e}"))?;
 
-        let (ctx, hw_accel) = find_best_decoder()?;
+        let (decoder, hw_accel) = find_best_decoder()?;
         tracing::info!("[diag] decoder hw_accel={hw_accel}");
-
-        // ponytail: realtime decoding optimizations
-        let mut decoder = ctx.decoder().video().map_err(|e| format!("decoder: {e}"))?;
-
-        // Set thread count to 1 for lowest latency
-        decoder.set_threading(ffmpeg_next::threading::Config {
-            kind: ffmpeg_next::threading::Type::Frame,
-            count: 1,
-        });
 
         Ok(Self {
             decoder,
@@ -140,6 +218,12 @@ impl FfmpegDecoder {
         let width = frame.width();
         let height = frame.height();
         let is_keyframe = frame.is_key();
+        let format = frame.format();
+        let frame = if is_hw_pixel(format) {
+            transfer_hw_frame(&frame)?
+        } else {
+            frame
+        };
         let format = frame.format();
 
         tracing::debug!(

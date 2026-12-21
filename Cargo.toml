@@ -47,6 +47,16 @@ tauri-specta = { version = "=2.0.0-rc.21", features = ["derive", "typescript"] }
 specta-typescript = "=0.0.9"
 async-trait = "0.1"
 sha2 = "0.11"
+# Phase 2b LAN transport. ring-backed rustls keeps the existing crypto stack
+# (no aws-lc build) and quinn-proto's platform verifier is unused: peer
+# identity is authenticated by the app-layer X25519 TOFU/SAS handshake.
+quinn = { version = "0.11", default-features = false, features = [
+    "runtime-tokio",
+    "rustls-ring",
+    "log",
+] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring"] }
 
 [workspace.lints]
 rust.unsafe_code = "deny"

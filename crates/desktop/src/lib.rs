@@ -5,15 +5,15 @@ mod render;
 // U3 bench seam (benches/latency.rs): re-export the render-stage items that
 // are already `pub` inside `mod render`, so the bench can measure the real
 // functions without widening anything else.
-pub use render::{gpu_convert, DecodedFrame, FrameQueue};
+pub use render::{gpu_convert, surface, DecodedFrame, FrameQueue};
 
 use std::sync::{Arc, Mutex};
 
 use commands::*;
-use render::{FrameSlot, Renderer};
+use render::{FrameSlot, NativeSurfaceInit, Renderer};
 #[cfg(debug_assertions)]
 use specta_typescript::Typescript;
-use tauri::Manager;
+use tauri::{Listener, Manager};
 use tauri_specta::{collect_commands, Builder};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -80,6 +80,51 @@ pub fn run() {
             serve_frame(req.method(), &frame_slot_protocol)
         })
         .setup(move |app| {
+            // Native surface is opt-in until its presentation has been verified
+            // on a display: the shared Tauri toplevel also hosts the WebView,
+            // and a dedicated child subsurface is still pending. Default stays
+            // on the proven `frame://` Canvas2D path.
+            let surface_rect: Arc<Mutex<Option<render::surface::SurfaceRect>>> = Arc::default();
+            let rect_sink = surface_rect.clone();
+            app.listen("surface:rect", move |event| {
+                if let Ok(rect) =
+                    serde_json::from_str::<render::surface::SurfaceRect>(event.payload())
+                {
+                    if let Some(rect) = rect.sanitized() {
+                        *rect_sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(rect);
+                    }
+                }
+            });
+            let (native_target, native_window) = if native_surface_requested() {
+                match app.get_webview_window("main") {
+                    Some(window) => match window.inner_size() {
+                        Ok(size) => match render::surface::SurfaceTargetHandle::from_window(
+                            window.clone(),
+                            size.width,
+                            size.height,
+                        ) {
+                            Ok(target) => (Some(target), Some(window)),
+                            Err(e) => {
+                                tracing::warn!("[diag] native surface init failed: {e}");
+                                (None, None)
+                            }
+                        },
+                        Err(e) => {
+                            tracing::warn!("[diag] native surface inner_size failed: {e}");
+                            (None, None)
+                        }
+                    },
+                    None => (None, None),
+                }
+            } else {
+                (None, None)
+            };
+            let native_init = NativeSurfaceInit {
+                target: native_target,
+                window: native_window,
+                rect: surface_rect,
+            };
+
             // Initialize database before anything else
             let db_state = db_state_clone.clone();
             let handle = app.handle().clone();
@@ -96,7 +141,7 @@ pub fn run() {
                 }
 
                 // Start renderer loop after DB is ready
-                match Renderer::new(handle.clone(), frame_slot_setup.clone()).await {
+                match Renderer::new(handle.clone(), frame_slot_setup.clone(), native_init).await {
                     Ok(renderer) => {
                         handle.manage(renderer.clone());
                         loop {
@@ -115,6 +160,15 @@ pub fn run() {
         .invoke_handler(builder.invoke_handler())
         .run(tauri::generate_context!())
         .expect("error while running OpenMirror");
+}
+
+/// Native surface is opt-in for now (`OPENMIRROR_NATIVE_SURFACE=1`):
+/// `SurfaceTargetHandle` currently targets the shared Tauri toplevel, which
+/// would paint over the WebView until the dedicated child surface lands.
+fn native_surface_requested() -> bool {
+    std::env::var("OPENMIRROR_NATIVE_SURFACE")
+        .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
 }
 
 /// Pure body of the `frame:` URI-scheme handler (Track C — binary frame
