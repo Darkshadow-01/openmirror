@@ -32,12 +32,16 @@ Follow, in order:
 - Do not mix desktop, Android, iOS, and relay work in the same change unless the task explicitly requires it.
 - Before writing code, restate the acceptance criteria.
 - Before merge, run a review pass for bloat, security, and correctness.
+- When a feature status changes, update `CHANGELOG.md`, `docs/Build Progress.md`, and `docs/PHASE_2_LAN_PROTOCOL.md` together.
 
 ## Security rules
 - No plaintext transport mode.
 - No custom crypto.
 - No private keys in SQLite.
 - No telemetry without explicit opt-in.
+
+## Repository lineage
+- Local `master` is a snapshot lineage with no shared history with `origin/master` (whose full history stops at #56). Until the histories are reconciled, base PRs on `work/master` (pushed from local `master`), not `origin/master`.
 
 ## Skills
 
