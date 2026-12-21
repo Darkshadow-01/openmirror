@@ -46,7 +46,7 @@ opus-decoder = "0.1.1"
 tokio = { workspace = true, features = ["test-util"] }
 proptest = { workspace = true }
 tempfile = "3"
-walkdir = "2"
+walkdir = "3"
 
 # M10 latency bench (Mirror_View_Plan U3): zero-dependency Instant harness,
 # prints a markdown table. `--quick` = CI smoke mode.
