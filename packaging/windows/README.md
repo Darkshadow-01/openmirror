@@ -17,4 +17,17 @@ cargo build --release -p openmirror-desktop --features "gpu,ffmpeg"
 npm run tauri build -- --bundles msi
 ```
 
-> Replace the placeholder `InstallerSha256` in `dev.openmirror.OpenMirror.yaml` with the real SHA-256 checksum generated during the tagged release before submitting to `winget-pkgs`.
+## Publishing the winget Manifest
+The checked-in `dev.openmirror.OpenMirror.yaml` deliberately carries a
+`PENDING (not publishable)` placeholder `InstallerSha256`. After the tagged
+release publishes the MSI, inject the real version/URL/SHA-256 and commit the
+result for the `winget-pkgs` PR:
+
+```bash
+scripts/update-winget-manifest.sh 0.2.0 dist/OpenMirror_0.2.0_x64_en-US.msi
+git diff packaging/windows/dev.openmirror.OpenMirror.yaml   # review version + SHA
+```
+
+`scripts/check-packaging.sh` (CI: `packaging.yml`) validates the manifest and
+exercises the injection script on a temp copy, so a bad SHA format or stale
+placeholder fails the build.
