@@ -2,11 +2,11 @@ import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useContinuityStore } from "@/stores/continuityStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import type { MirroredNotification, TransportHandoffEvent } from "@/types/continuity";
-
-interface RemoteClipboardPayload {
-  text: string;
-}
+import type {
+  NotificationReceivedPayload,
+  RemoteClipboardPayload,
+  TransportHandoffEvent,
+} from "@/types/continuity";
 
 /** Subscribes to Phase 2 Tauri backend events only when the corresponding
  *  backend capability flag is enabled. No listeners are registered on the
@@ -50,11 +50,18 @@ export function useContinuityEvents(): void {
 
     if (notifications) {
       cleanups.push(
-        listen<Omit<MirroredNotification, "read">>("notification:received", (event) => {
+        listen<NotificationReceivedPayload>("notification:received", (event) => {
           const settings = useSettingsStore.getState();
           if (!settings.notificationMirroring) return;
           const payload = event.payload;
-          useContinuityStore.getState().addNotification(payload);
+          useContinuityStore.getState().addNotification({
+            id: String(payload.id),
+            appName: payload.appName,
+            title: payload.title,
+            body: payload.body,
+            timestamp: payload.timestamp,
+            supportsQuickReply: payload.supportsQuickReply,
+          });
           if (
             typeof Notification !== "undefined" &&
             Notification.permission === "granted"

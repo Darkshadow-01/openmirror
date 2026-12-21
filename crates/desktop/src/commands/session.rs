@@ -9,6 +9,7 @@ use openmirror_core::transport::adb;
 
 use crate::render::Renderer;
 
+use super::continuity::{ContinuityState, EVENT_TRANSPORT_HANDOFF};
 use super::{ControlSender, SessionState, ACTIVE_SERIALS};
 
 /// Stop an active mirroring session.
@@ -18,6 +19,8 @@ pub async fn stop_session(
     serial: String,
     state: State<'_, SessionState>,
     renderer: State<'_, Arc<Renderer>>,
+    continuity: State<'_, Arc<ContinuityState>>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
     if let Some(handle) = state.reader_task.lock().await.take() {
         handle.abort();
@@ -53,6 +56,11 @@ pub async fn stop_session(
         .unwrap_or_else(|e| e.into_inner())
         .remove(&serial);
 
+    continuity.stop_lan().await;
+    for payload in continuity.usb_lost(&serial, false) {
+        let _ = app.emit(EVENT_TRANSPORT_HANDOFF, payload);
+    }
+
     tracing::info!("[session] stopped for {serial}");
     Ok(())
 }
@@ -69,6 +77,7 @@ pub async fn start_raw_session(
     port: u16,
     state: State<'_, SessionState>,
     renderer: State<'_, Arc<Renderer>>,
+    continuity: State<'_, Arc<ContinuityState>>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     use std::time::Duration;
@@ -209,6 +218,9 @@ pub async fn start_raw_session(
                         .remove(&serial_clone);
                 });
                 *state.reader_task.lock().await = Some(reader_handle);
+                for payload in continuity.usb_connected(&serial) {
+                    let _ = app.emit(EVENT_TRANSPORT_HANDOFF, payload);
+                }
                 return Ok(());
             }
             Ok(Err(e)) => {
@@ -233,7 +245,12 @@ pub async fn start_raw_session(
 /// Mark the current session's SAS fingerprint as verified by the user.
 #[tauri::command]
 #[specta::specta]
-pub async fn verify_fingerprint(state: State<'_, SessionState>) -> Result<(), String> {
+pub async fn verify_fingerprint(
+    state: State<'_, SessionState>,
+    continuity: State<'_, Arc<ContinuityState>>,
+) -> Result<(), String> {
+    // Also confirms the SAS of a pending first LAN pairing and pins its key.
+    continuity.inner().confirm_sas().await?;
     *state.sas_verified.lock().await = true;
     tracing::info!("[session] SAS fingerprint verified by user");
     Ok(())
@@ -246,10 +263,11 @@ pub async fn reject_fingerprint(
     serial: String,
     state: State<'_, SessionState>,
     renderer: State<'_, Arc<Renderer>>,
+    continuity: State<'_, Arc<ContinuityState>>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     *state.sas_verified.lock().await = false;
     let _ = app.emit("session:rejected", &serial);
     tracing::warn!("[session] SAS fingerprint rejected by user for {serial}");
-    stop_session(serial, state, renderer).await
+    stop_session(serial, state, renderer, continuity, app).await
 }

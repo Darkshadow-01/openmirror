@@ -3047,6 +3047,7 @@ name = "openmirror-desktop"
 version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
+ "bincode",
  "bytemuck",
  "dirs 5.0.1",
  "ffmpeg-next",

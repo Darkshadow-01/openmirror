@@ -34,9 +34,10 @@ function installTauriBrowserShim(): void {
         case "get_app_info":
           return Promise.resolve({ version: "0.2.0", platform: "web" });
         case "get_capabilities":
-          // Preview matches the current USB-only backend: all planned features off.
+          // Preview matches the desktop backend: LAN/QUIC continuity is wired
+          // (#66); audio/clipboard/notification/file-transfer UI stays off.
           return Promise.resolve({
-            lan: false,
+            lan: true,
             audio: false,
             clipboard_sync: false,
             notifications: false,

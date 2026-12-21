@@ -3,6 +3,18 @@
 ## Objective
 End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 alignment.
 
+## Phase 2d — Desktop LAN continuity runtime & handoff state machine (#66, 2026-12-21)
+
+- **Handoff state machine:** new `crates/core/src/transport/handoff.rs` implements the PHASE_2 §2 transitions (`idle ↔ usb_active ↔ lan_fallback ↔ promoting_usb`) with session id fixed at construction, `key_epoch` bump + `rekey` flag whenever a new transport leg opens (fresh QUIC connection/ephemeral keys), failed USB promotion returning to `lan_fallback` (never dropping the mirror), and `apply_ack(&HandoffAck)` rejecting mismatched session ids and ignoring non-USB/outside-promotion acks. Loopback integration test `crates/core/tests/handoff.rs` drives a real QUIC handshake/ack across legs and pins plaintext/tampering/replay rejection at the framing boundary.
+- **Desktop runtime & commands:** `crates/desktop/src/commands/continuity.rs` owns one active `QuicTransport` in a single `select!` task and `ContinuityState`. `pair_lan_device` loads the desktop identity, uses saved endpoint pins as `expected_peer`, connects, computes the real `discovery_fingerprint(peer_key)`, checks `KeychainPeerPins`, and returns `{ fingerprint, label, sas, trusted }`; first pairing stays SAS-locked until `verify_fingerprint` confirms (`reject_fingerprint` stops the leg and pins nothing). `sync_clipboard` validates text + SHA-256 echo digest, `send_notification_reply` validates `QuickReply` (invalid/empty rejected). Incoming frames dispatch to `clipboard:remote`, `notification:received`, and `HandoffAck` (echo-loop-guarded, RAM-only, no SQLite secrets/content). `start_raw_session`/`stop_session` emit `transport:handoff` for USB start/stop and LAN establishment/loss.
+- **Capabilities:** `get_capabilities` now reports `lan: true`; `audio`, `clipboard_sync`, `notifications`, `file_transfer`, `ios_control`, `rotate` remain false (remaining UI/runtime #68).
+- **Bindings/tests/frontend:** regenerated `bindings.ts` (new commands + payload types); updated `ipc.ts`, `types/continuity.ts`, `useContinuityEvents.ts` (typed LAN payloads, listeners still capability-gated), Settings LAN enabled hint, Playwright capability gating spec (`lan-continuity.spec.ts`) and updated `u2-controls.spec.ts`. Rust unit/integration tests cover machine transitions/failures, payload JSON contract, sha256 mismatch, dispatch/echo guard/stale ack, and loopback QUIC sessions.
+- **Docs:** `docs/PHASE_2_LAN_PROTOCOL.md` status/§1.1/§2/§3/§3.3/§5 and `CHANGELOG.md` updated.
+- **Pending:** Android `kwik` video/control stream handlers, desktop audio/video/file-transfer runtime dispatch, remaining continuity UI flows (#68), and hardware cross-language verification.
+
+## Objective
+End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 alignment.
+
 ## Phase 2c — mDNS discovery, TOFU pairing & saved LAN endpoints (#65, 2026-12-21)
 
 - **Discovery contract:** new `crates/core/src/discovery` implements `_openmirror._tcp.local.` (port 7200) TXT `v`/`plat`/`fp`/`caps` with bounded, fail-closed parsing (≤16 records, key ≤32 B, value ≤256 B, version 1..=2, 16 lowercase-hex `fp`, known capability names only) and validated record emission. `browser` wraps `mdns-sd 0.11.5`, caps results at 32, and maps service records through the same validator; Android's `_openmirror._tcp.` alias is accepted.

@@ -1,16 +1,19 @@
 # Phase 2 — Wireless LAN (QUIC) & Continuity Wire Specification
 
 Status: **Phase 2a protocol layer, Phase 2b core QUIC transport, Phase 2c mDNS
-discovery/pairing/persistence, and Phase 2e Android LAN runtime implemented; desktop
-runtime/UI integration pending.** The append-only wire types, strict bounded codecs,
+discovery/pairing/persistence, Phase 2d desktop continuity runtime (#66), and Phase 2e
+Android LAN runtime implemented.** The append-only wire types, strict bounded codecs,
 Kotlin mirror, and cross-language golden vectors in §3.1 exist in the tree today.
 `crates/core/src/transport/quic` implements the desktop `quinn` peer (§3.3) against the
-same wire contract as the Android Phase 2e QUIC/mDNS server (§3.2), and
+same wire contract as the Android Phase 2e QUIC/mDNS server (§3.2),
 `crates/core/src/discovery` implements the mDNS contract, TOFU/SAS pairing, and saved
-LAN endpoints (§1.1) with desktop Tauri commands. Seamless USB ↔ LAN handoff runtime,
-video/control streaming over LAN on Android, and the remaining desktop continuity
-events are **not implemented yet** (desktop UI controls stay gated behind
-`get_capabilities`).
+LAN endpoints (§1.1) with desktop Tauri commands, and `crates/core/src/transport/handoff`
+plus `crates/desktop/src/commands/continuity.rs` wire the USB ↔ LAN handoff state
+machine and desktop LAN session runtime (`pair_lan_device`, `sync_clipboard`,
+`send_notification_reply`; `transport:handoff`, `clipboard:remote`,
+`notification:received`). `get_capabilities` turns on `lan` only. Video/control
+streaming over LAN on Android, desktop video/audio/file-transfer runtime dispatch, and
+the remaining continuity UI flows stay gated off (remaining UI work is #68).
 
 ## 1. mDNS Discovery (`_openmirror._tcp.local`)
 
@@ -54,7 +57,18 @@ transport/runtime composition is the handoff ticket (#66).
   Writes validate and fail closed; corrupt rows are skipped on list and error on get.
 - **Desktop commands:** `discover_lan_devices` (timeout clamped to 500..=10000 ms),
   `list_saved_lan_endpoints`, `save_lan_endpoint`, `delete_saved_lan_endpoint`.
-  `pair_lan_device` and the pairing-confirm event remain #66.
+- **Phase 2d desktop runtime (#66):** `commands::continuity` owns one active
+  `QuicTransport` in a single task (`select!` over incoming frames and Tauri commands)
+  and a `ContinuityState` holding the `HandoffMachine`, active pairing, and RAM-only
+  echo hashes. `pair_lan_device` loads the desktop identity (`IdentityStore`), resolves
+  an optional saved endpoint pin and passes it as `expected_peer`, connects, derives the
+  real discovery fingerprint (`discovery_fingerprint(peer_key)`), checks the keychain
+  pin (`KeychainPeerPins`), and returns `{ fingerprint, label, sas, trusted }`. A first
+  pairing stays locked (all data channels closed) until `verify_fingerprint` confirms
+  the SAS and pins the peer key; `reject_fingerprint` stops the LAN leg and pins
+  nothing. `sync_clipboard` validates text and confirms the supplied SHA-256 matches;
+  `send_notification_reply` validates a `QuickReply`. `get_capabilities` reports
+  `lan: true`; other continuity flags remain false until #68.
 - **Verification:** Rust tests cover TXT parse/encode bounds, endpoint validation,
   SQLite round trip/upsert/corruption, no-key-column schema, pairing trust rules
   (accept/reject/reconnect/mismatch), and a mocked-records → persistence → pairing
@@ -77,6 +91,23 @@ idle ──► usb_active ──(USB unplugged + LAN reachable)──► lan_fal
 - Preserves the active session ID and never drops the desktop mirror window.
 - When both transports exist, USB is preferred for lowest latency (≤ 15 ms P50 vs ≤ 55 ms LAN).
 - Re-keying uses fresh ephemeral X25519 secrets on transport transition; plaintext frames are rejected at the type boundary.
+- **Implementation (`crates/core/src/transport/handoff.rs`):** `HandoffState`
+  (`idle`, `usb_active`, `lan_fallback`, `promoting_usb`) and `HandoffMachine` encode
+  the transitions: `usb_connected` (`idle → usb_active` or `lan_fallback →
+  promoting_usb`), `usb_lost(lan_reachable)` (`usb_active`/`promoting_usb` →
+  `lan_fallback` when LAN is reachable else `idle`), `promoted(trusted)` (`promoting_usb`
+  → `usb_active` if trusted else `lan_fallback`, never dropping the mirror),
+  `lan_established` (`idle → lan_fallback`; standby no-op while USB is active),
+  `lan_lost` (`lan_fallback → idle`), and `apply_ack(&HandoffAck)` (session id must
+  match the active session; only a matching `Usb` ack while `promoting_usb` applies).
+  Each transition that opens a new leg increments `key_epoch` and sets `rekey: true`;
+  the session id fixed at construction never changes. A first pairing connects with no
+  `expected_peer` and stays SAS-locked until `verify_fingerprint` confirms it; trusted
+  reconnects pass the pinned key via `expected_peer`. Desktop commands emit
+  `transport:handoff` for USB start/stop and LAN establishment/loss; incoming
+  `HandoffAck` frames drive the same event. Clipboard/notification payloads are
+  volatile in RAM only (no SQLite writes) and clipboard echoes matching the
+  last-sent SHA-256 are dropped.
 
 ## 3. Dedicated QUIC Streams (Zero Head-of-Line Blocking)
 
@@ -94,8 +125,11 @@ Phase 2e Android runtime status: stream `0` handshake/control (capability
 negotiation, heartbeat, handoff ack), `2` audio, `4` clipboard, `5` notifications/reply,
 and `6` file transfer are wired in the Android agent. Stream `1` video stays on USB and
 stream `3` input-control injection over LAN is not wired yet (device-side injector is
-USB-session-bound). The Phase 2b desktop core peer opens one bidirectional stream per
-negotiated channel, but its runtime dispatch and UI commands are the handoff ticket.
+USB-session-bound). The Phase 2d desktop runtime (#66) negotiates clipboard +
+notification capabilities, processes incoming clipboard/notification/handoff-ack
+frames, and emits the `clipboard:remote`, `notification:received`, and
+`transport:handoff` events; video/audio/file-transfer dispatch and the matching UI
+flows remain pending (#68).
 
 ### 3.1 Phase 2a wire additions (protocol layer implemented)
 
@@ -259,15 +293,18 @@ USB. It follows the §3.2 contract; Phase 2a wire types and codecs are unchanged
   Known limit: a future dual-key/Noise-style handshake would add forward-secret
   app-layer keys; today that requires a protocol revision on both peers.
 
-**Still pending:** wiring discovery, pinned keys, and the QUIC client runtime together
-(the pieces exist in `transport::quic` and `discovery`; the handoff ticket composes
-them), USB ↔ LAN handoff runtime and state machine wiring, Android `kwik`
-video/control stream handlers, the remaining Tauri desktop commands/events
-(`pair_lan_device`, `transport:handoff`, `clipboard:remote`, …), runtime dispatch for
-audio/notification/file-transfer/heartbeat/ABR frames, and hardware cross-language
-verification. Desktop `get_capabilities` therefore keeps `lan`, `audio`,
-`clipboard_sync`, `notifications` and `file_transfer` false until the handoff ticket
-wires the runtime.
+**Desktop runtime (#66):** `crates/desktop/src/commands/continuity.rs` composes the
+QUIC client, discovery fingerprints, keychain pins, and the handoff state machine.
+Incoming frames are dispatched to `clipboard:remote` / `notification:received` (validated
+codecs, echo guard on clipboard) and stream-0 `HandoffAck` frames; outbound commands
+`pair_lan_device`, `sync_clipboard`, and `send_notification_reply` are registered and
+emitted in `bindings.ts`. `get_capabilities` sets only `lan: true`.
+
+**Still pending:** Android `kwik` video/control stream handlers, desktop runtime
+dispatch for audio/video/file-transfer/heartbeat/ABR frames, the remaining UI flows
+(`clipboard_sync`/`notifications`/`file_transfer`/`audio` flags stay false until #68,
+which gates the frontend listeners and controls), and hardware cross-language
+verification.
 
 ## 4. Continuity Safeguards
 
@@ -280,12 +317,12 @@ wires the runtime.
 
 | Event | Direction | Payload |
 |---|---|---|
-| `transport:handoff` | Rust → UI | `{ serial, transport: "usb" \| "lan", handoff, rttMs? }` |
-| `clipboard:remote` | Rust → UI | `{ text }` |
-| `notification:received` | Rust → UI | `{ id, appName, title, body, timestamp, supportsQuickReply }` |
-| `pair_lan_device` | UI → Rust | `{ host, port, label? }` |
-| `sync_clipboard` | UI → Rust | `{ text, sha256 }` |
-| `send_notification_reply` | UI → Rust | `{ id, text }` |
+| `transport:handoff` | Rust → UI | `{ serial, transport: "usb" \| "lan", handoff, rttMs? }` (implemented #66) |
+| `clipboard:remote` | Rust → UI | `{ text }` (implemented #66, emitted only when clipboard capability is active) |
+| `notification:received` | Rust → UI | `{ id, appName, title, body, timestamp, supportsQuickReply }` (implemented #66) |
+| `pair_lan_device` | UI → Rust | `{ host, port, label? }` → `{ fingerprint, label, sas, trusted }` (implemented #66) |
+| `sync_clipboard` | UI → Rust | `{ text, sha256 }` → `()` (implemented #66) |
+| `send_notification_reply` | UI → Rust | `{ id, text }` → `()` (implemented #66) |
 | `discover_lan_devices` | UI → Rust | `{ timeoutMs? }` → `[{ fingerprint, label, platform, capabilities, host, port }]` (implemented #65) |
 | `list_saved_lan_endpoints` | UI → Rust | `[]` → `[{ fingerprint, label, platform, capabilities, host, port }]` (implemented #65) |
 | `save_lan_endpoint` | UI → Rust | `{ fingerprint, label, platform, capabilities, host, port }` (implemented #65) |

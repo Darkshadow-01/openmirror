@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use commands::*;
 use render::{FrameSlot, NativeSurfaceInit, Renderer};
 #[cfg(debug_assertions)]
-use specta_typescript::Typescript;
+use specta_typescript::{BigIntExportBehavior, Typescript};
 use tauri::{Listener, Manager};
 use tauri_specta::{collect_commands, Builder};
 
@@ -25,29 +25,37 @@ pub fn run() {
         )
         .init();
 
-    let builder = Builder::<tauri::Wry>::new().commands(collect_commands![
-        list_devices,
-        forward_port,
-        establish_forward,
-        get_app_info,
-        get_capabilities,
-        get_app_settings,
-        set_app_setting,
-        discover_lan_devices,
-        list_saved_lan_endpoints,
-        save_lan_endpoint,
-        delete_saved_lan_endpoint,
-        start_raw_session,
-        stop_session,
-        verify_fingerprint,
-        reject_fingerprint,
-        send_touch,
-        send_key,
-        send_keycode,
-        send_scroll,
-        send_rotate,
-        take_screenshot,
-    ]);
+    let builder = Builder::<tauri::Wry>::new()
+        .commands(collect_commands![
+            list_devices,
+            forward_port,
+            establish_forward,
+            get_app_info,
+            get_capabilities,
+            get_app_settings,
+            set_app_setting,
+            discover_lan_devices,
+            list_saved_lan_endpoints,
+            save_lan_endpoint,
+            delete_saved_lan_endpoint,
+            pair_lan_device,
+            sync_clipboard,
+            send_notification_reply,
+            start_raw_session,
+            stop_session,
+            verify_fingerprint,
+            reject_fingerprint,
+            send_touch,
+            send_key,
+            send_keycode,
+            send_scroll,
+            send_rotate,
+            take_screenshot,
+        ])
+        .typ::<TransportHandoffPayload>()
+        .typ::<ClipboardRemotePayload>()
+        .typ::<NotificationReceivedPayload>()
+        .typ::<LanPairingPayload>();
 
     // H2/M1: `crates/desktop/src/bindings.ts` is the single tracked copy of
     // this artifact (inside the frontend tsconfig `include`, so `tsc`
@@ -59,7 +67,12 @@ pub fn run() {
     #[cfg(debug_assertions)]
     {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/bindings.ts");
-        if let Err(e) = builder.export(Typescript::default().header("// @ts-nocheck"), path) {
+        if let Err(e) = builder.export(
+            Typescript::default()
+                .bigint(BigIntExportBehavior::Number)
+                .header("// @ts-nocheck"),
+            path,
+        ) {
             tracing::warn!("specta export failed for {path}: {e}");
         }
     }
@@ -77,6 +90,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(SessionState::new())
+        .manage(Arc::new(ContinuityState::new()))
         .manage(db_state)
         // Scheme registration is Builder-level, NOT ACL'd — no capability entry
         // needed or wanted. The handler serves one in-memory slot only.
@@ -226,34 +240,42 @@ fn serve_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use specta_typescript::Typescript;
+    use specta_typescript::{BigIntExportBehavior, Typescript};
     use tauri_specta::{collect_commands, Builder};
 
     #[test]
     fn export_bindings() {
-        let builder = Builder::<tauri::Wry>::new().commands(collect_commands![
-            list_devices,
-            forward_port,
-            establish_forward,
-            get_app_info,
-            get_capabilities,
-            get_app_settings,
-            set_app_setting,
-            discover_lan_devices,
-            list_saved_lan_endpoints,
-            save_lan_endpoint,
-            delete_saved_lan_endpoint,
-            start_raw_session,
-            stop_session,
-            verify_fingerprint,
-            reject_fingerprint,
-            send_touch,
-            send_key,
-            send_keycode,
-            send_scroll,
-            send_rotate,
-            take_screenshot,
-        ]);
+        let builder = Builder::<tauri::Wry>::new()
+            .commands(collect_commands![
+                list_devices,
+                forward_port,
+                establish_forward,
+                get_app_info,
+                get_capabilities,
+                get_app_settings,
+                set_app_setting,
+                discover_lan_devices,
+                list_saved_lan_endpoints,
+                save_lan_endpoint,
+                delete_saved_lan_endpoint,
+                pair_lan_device,
+                sync_clipboard,
+                send_notification_reply,
+                start_raw_session,
+                stop_session,
+                verify_fingerprint,
+                reject_fingerprint,
+                send_touch,
+                send_key,
+                send_keycode,
+                send_scroll,
+                send_rotate,
+                take_screenshot,
+            ])
+            .typ::<TransportHandoffPayload>()
+            .typ::<ClipboardRemotePayload>()
+            .typ::<NotificationReceivedPayload>()
+            .typ::<LanPairingPayload>();
 
         // H2/M1: `crates/desktop/src/bindings.ts` is the single tracked copy
         // (inside the frontend tsconfig `include`, so `tsc` typechecks it and
@@ -263,7 +285,12 @@ mod tests {
         // `noUnusedLocals`.
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/bindings.ts");
         builder
-            .export(Typescript::default().header("// @ts-nocheck"), path)
+            .export(
+                Typescript::default()
+                    .bigint(BigIntExportBehavior::Number)
+                    .header("// @ts-nocheck"),
+                path,
+            )
             .unwrap();
     }
 }
