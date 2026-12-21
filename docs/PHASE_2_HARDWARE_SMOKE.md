@@ -1,0 +1,127 @@
+# Phase 2 Hardware Smoke Checklist
+
+Status: **all rows below are PENDING hardware runs.** They cannot be verified on
+the build host (no physical Android device, no second OS host, no live LAN across
+machines, no OS keychain/portal confirmation dialogs). This checklist is the
+written per-OS / per-device smoke plan required by Phase 2g (#69); check items
+off with the host/device/date/evidence noted in the PR or release runbook.
+
+## What is already automated (no hardware substitute claimed)
+
+| Area | Automated coverage | Hardware still required for |
+|---|---|---|
+| Loopback QUIC fake device | `crates/core/tests/quic_transport.rs`, `crates/core/tests/handoff.rs`, `crates/core/tests/fault_injection.rs` (UDP relay packet loss, abrupt close/unplug, hostile/oversized frames, bad file hash, resume ordering) | Real Wi-Fi loss, mDNS across hosts, Android `kwik` ↔ desktop `quinn` interoperability |
+| Desktop LAN runtime | `crates/desktop/src/commands/continuity.rs` unit tests (loopback QUIC clipboard/notification/quick-reply/file send+receive, duplicate clipboard/echo guard, tampered hash cleanup, oversized header/chunk rejection, first-pairing SAS lock, unplug fallback + idle event) | OS keychain pins, real pairing SAS UI, actual OS clipboard/notification permissions |
+| Frontend system flows | `crates/desktop/tests/flows/continuity-flows.spec.ts`, `lan-continuity.spec.ts`, and `real-backend.spec.ts` (real desktop backend via feature-gated `openmirror-test-bridge`: SQLite settings, loopback QUIC device events, clipboard, quick reply, drag-drop file, unplug failure) | Real Tauri window/WebView, native Notification permission, OS clipboard focus rules |
+| Android JVM | `android-server/server-apk/src/test/java/com/openmirror/server/` (`DesktopTrustTest`, `PermissionDeniedContractTest`, `FileTransferTest`, `HandoffTest`, `ClipboardEchoGuardTest`, …) | Android runtime permissions, MediaProjection consent, notification listener access, real capture/Opus/notification relay |
+
+Reproduce automated suites locally:
+
+```bash
+cargo fmt --check
+CARGO_BUILD_JOBS=2 cargo clippy --workspace --all-targets -- -D warnings
+CARGO_BUILD_JOBS=2 cargo test --workspace
+cd android-server && ./gradlew :server-apk:testDebugUnitTest
+cd crates/desktop && npm ci && npm run lint && npm run build
+cargo build -p openmirror-desktop --features test-bridge --bin openmirror-test-bridge
+cd crates/desktop && npx playwright test
+```
+
+(The real-backend Playwright spec skips automatically when the bridge binary is
+not built; the CI frontend job has no Rust/GTK toolchain.)
+
+## Preconditions for every hardware run
+
+- [ ] Desktop and Android are on the same LAN; router/AP does not isolate clients
+      (or record the exact AP/client-isolation limitation and test over a hotspot).
+- [ ] Build desktop from the ticket branch (`cargo build -p openmirror-desktop`)
+      and sideload the matching `server-apk` debug APK.
+- [ ] On Android 13+, notification permission state is recorded (granted/denied)
+      before testing the Trust notification and mirroring.
+- [ ] OS keychain/pin store is empty for first-pairing rows, then cleared between
+      device-reset rows (`lan-peer-<fp>` entries removed / app data cleared).
+
+## Per-OS host matrix
+
+Record host OS, version, display server (X11 / Wayland / macOS / Windows), and
+result (PASS / FAIL / BLOCKED + notes/screenshots/logs).
+
+### Linux — Wayland (KDE Plasma) and X11
+
+| # | Check | Steps | Expected | Status |
+|---|---|---|---|---|
+| L1 | Launch + real Tauri IPC | Start desktop; open Settings → Continuity | Real SQLite-backed switches hydrate; no console IPC errors | PENDING hardware |
+| L2 | mDNS discovery | Paired Android advertising on LAN; open Connect popover | Device appears with label/platform within browse timeout (record if VPN interface is picked) | PENDING hardware |
+| L3 | First pairing SAS + keychain | Pair fresh phone | 6-word SAS shown; data sends locked until Verify; key persisted in Secret Service/KWallet | PENDING hardware |
+| L4 | Reject / changed key | Reject SAS once; then reconnect same key; then change peer key | Reject pins nothing; reconnect is silent; changed key fails closed | PENDING hardware |
+| L5 | Clipboard both ways | Enable Clipboard sync, resume; copy on each side, repeat same text, pause/resume | Text crosses over encrypted QUIC; duplicates/echoes do not loop; pause blocks both directions; OS clipboard write permission behaviour recorded | PENDING hardware |
+| L6 | Notifications + quick reply | Enable notification access on Android + desktop alerts; post notification; reply | Mirrored entry appears RAM-only; OS toast appears if permitted; quick reply reaches Android app | PENDING hardware |
+| L7 | File transfer both ways | Drag-drop a multi-chunk (>256 KiB) file desktop→phone; send phone→desktop; cancel one mid-flight | Progress/completion events render; SHA-256 verified final file; `.part` removed on cancel/tamper; file bytes correct | PENDING hardware |
+| L8 | Unplug during mirror | Start LAN session (and USB if available); unplug USB while mirroring; then drop Wi-Fi | Fallback/unplug event reaches UI promptly (not 30 s idle timeout); resend fails honestly after LAN loss | PENDING hardware |
+| L9 | Lossy Wi-Fi | Throttle/lossy AP (or Wi-Fi distance) during clipboard/file | Transfer still completes/reports failure honestly; no duplicate clipboard loop | PENDING hardware |
+| L10 | Permission denied | Deny desktop Notification permission and clipboard read/write | UI reports blocked/error; RAM-only history retained; no crash | PENDING hardware |
+
+### macOS
+
+| # | Check | Steps | Expected | Status |
+|---|---|---|---|---|
+| M1 | Launch + local network permission | Start desktop, discover/pair | macOS local-network prompt handled; discovery and pairing succeed | PENDING hardware |
+| M2 | Keychain pins | First-pair Verify, relaunch, reconnect | Keychain pin persists; reconnect silent; reject pins nothing | PENDING hardware |
+| M3 | Clipboard + notifications | Same as L5/L6 | Clipboard crosses; OS notification permission prompt/toast and quick reply work | PENDING hardware |
+| M4 | File transfer | Same as L7 | Multi-chunk transfer complete, cancel cleanup, correct bytes | PENDING hardware |
+| M5 | Unplug / LAN drop | Same as L8 | Prompt fallback/idle event; sends fail honestly | PENDING hardware |
+
+### Windows
+
+| # | Check | Steps | Expected | Status |
+|---|---|---|---|---|
+| W1 | Launch + firewall prompt | Start desktop, pair over LAN | Firewall allowance handled; discovery/pairing/QUIC succeeds | PENDING hardware |
+| W2 | Credential Manager pins | First-pair Verify, relaunch, reconnect | Pin persists; silent reconnect; reject pins nothing | PENDING hardware |
+| W3 | Clipboard + notifications + quick reply | Same as L5/L6 | Clipboard crosses; Windows toast/quick reply (if supported) works or fails honestly | PENDING hardware |
+| W4 | File transfer | Same as L7 | Multi-chunk complete, cancel cleanup, correct bytes | PENDING hardware |
+| W5 | Unplug / LAN drop | Same as L8 | Prompt fallback/idle event; sends fail honestly | PENDING hardware |
+
+## Per-device matrix
+
+Run the host rows above with each available device; record Android version,
+OEM, and whether the device is stock/unrooted.
+
+### Android 13+ (stock, runtime notification permission)
+
+| # | Check | Steps | Expected | Status |
+|---|---|---|---|---|
+| A1 | Permission denial paths | Deny POST_NOTIFICATIONS; deny RECORD_AUDIO; deny MediaProjection consent | Notification/audio denial still allows screen mirroring; projection denial finishes without starting mirroring | PENDING hardware |
+| A2 | Trust notification / first pairing | First LAN pairing from phone; accept desktop key | Android Trust notification/confirmation matches desktop SAS; data locked until accepted | PENDING hardware |
+| A3 | Clipboard echo guard | Copy same text desktop↔phone repeatedly | No ping-pong loop; only one entry per distinct text | PENDING hardware |
+| A4 | Notification listener + quick reply | Grant notification access; send message; reply from desktop | Notification appears; quick reply delivered to messaging app | PENDING hardware |
+| A5 | File transfer receive/send | Send >256 KiB file both ways | Phone writes verified file; desktop receives verified file; cancel leaves no `.part` | PENDING hardware |
+| A6 | LAN audio (Phase 3 gate) | Observe audio state | Audio forwarding remains honestly disabled in this build | PENDING hardware |
+| A7 | Reconnect / unplug | Drop Wi-Fi, restore; unplug USB during mirror | Runtime reports loss/fallback promptly; no stalled ghost session | PENDING hardware |
+
+### Android 11–12 (pre-13 notification permission)
+
+| # | Check | Steps | Expected | Status |
+|---|---|---|---|---|
+| P1 | Permission flow | Start capture without POST_NOTIFICATIONS prompt | Screen mirroring starts; audio/projection denial paths as A1 | PENDING hardware |
+| P2 | Trust receiver | First LAN pairing | Trust notification/receiver path works on pre-33 | PENDING hardware |
+| P3 | Clipboard/notifications/files | Same as A3–A5 | Same expected results | PENDING hardware |
+
+### iOS
+
+| # | Check | Steps | Expected | Status |
+|---|---|---|---|---|
+| I1 | Scope honesty | Open desktop with iOS peer context | iOS remains Year-2 read-only skeleton; iOS LAN pairing/capture not claimed by this build | PENDING hardware (out of Phase 2 scope) |
+
+## Known hardware-only gaps to close after this run
+
+- Real cross-language QUIC handshake/ciphers (`quinn` desktop ↔ `kwik` Android),
+  including AAD framing and `0x10` handoff ack on real LAN.
+- Live mDNS across hosts/interfaces (build host browse selected a VPN interface).
+- OS keychain/pin store writes and deletion on each desktop OS.
+- OS-level clipboard/notification permission and focus behaviour in the real
+  WebView (the real-backend Playwright flow uses browser clipboard/Notification
+  stubs for those two APIs).
+- Android runtime permissions (POST_NOTIFICATIONS, RECORD_AUDIO, MediaProjection,
+  notification-listener access) and real Opus capture/playback.
+- Wi-Fi drop/unplug timing on physical hardware and large-file transfer on real
+  flash storage/network.

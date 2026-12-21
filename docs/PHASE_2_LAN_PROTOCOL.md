@@ -2,7 +2,9 @@
 
 Status: **Phase 2a protocol layer, Phase 2b core QUIC transport, Phase 2c mDNS
 discovery/pairing/persistence, Phase 2d desktop continuity runtime (#66), Phase 2e
-Android LAN runtime, and Phase 2f desktop continuity wiring (#68) implemented.** The append-only wire types, strict bounded codecs,
+Android LAN runtime, Phase 2f desktop continuity wiring (#68), and Phase 2g
+integration/fault-injection/system tests + hardware smoke checklist (#69)
+implemented.** The append-only wire types, strict bounded codecs,
 Kotlin mirror, and cross-language golden vectors in §3.1 exist in the tree today.
 `crates/core/src/transport/quic` implements the desktop `quinn` peer (§3.3) against the
 same wire contract as the Android Phase 2e QUIC/mDNS server (§3.2),
@@ -322,6 +324,19 @@ the OS clipboard only when browser permission allows (failure leaves the RAM ent
 intact), requests explicit `Notification` permission for desktop alerts, calls
 `send_notification_reply` for quick replies, and drives the TransferTray from
 `send_file`/`cancel_file_transfer`/`transfer:update`.
+
+**Phase 2g tests & hardware checklist (#69):** `crates/core/tests/fault_injection.rs`
+adds a loopback QUIC fake-device harness over a lossy UDP relay (packet loss),
+abrupt mid-mirror close/unplug, and hostile/oversized frame rejection.
+`QuicTransport::recv` now also watches `conn.closed()` so peer unplug surfaces
+immediately instead of waiting for the idle timeout. Desktop runtime loopback tests
+cover duplicate clipboard/echo loops, bad file hash cleanup, oversized header/chunk
+rejection, first-pairing channel lock for every data command, and USB unplug → LAN
+fallback → idle. Playwright `tests/flows/real-backend.spec.ts` drives the real
+backend (feature-gated `openmirror-test-bridge`: SQLite settings, loopback QUIC
+device events, clipboard, quick reply, drag-drop file, unplug) and skips when the
+bridge binary is not built. Hardware-only checks are enumerated per OS/device in
+`docs/PHASE_2_HARDWARE_SMOKE.md` and remain **pending hardware**.
 
 **Known limits:** the desktop sender streams buffered file bytes from offset 0 and
 emits its own `FileResume` for the peer but does not yet consume a peer resume offset

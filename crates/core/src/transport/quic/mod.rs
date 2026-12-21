@@ -279,10 +279,20 @@ impl QuicTransport {
     /// Receive the next decrypted frame (or plaintext stream-0 frame) from
     /// any stream.
     pub async fn recv(&mut self) -> Result<IncomingFrame, TransportError> {
-        self.inbound
-            .recv()
-            .await
-            .ok_or_else(|| TransportError::Connection("QUIC connection closed".into()))
+        if let Ok(frame) = self.inbound.try_recv() {
+            return Ok(frame);
+        }
+        // `inbound_tx` is stored on `self`, so the channel never closes on its
+        // own; watch the QUIC connection so a peer unplug fails `recv()` now
+        // instead of waiting for a frame or the idle timeout.
+        tokio::select! {
+            frame = self.inbound.recv() => {
+                frame.ok_or_else(|| TransportError::Connection("QUIC connection closed".into()))
+            }
+            _ = self.conn.closed() => {
+                Err(TransportError::Connection("QUIC connection closed".into()))
+            }
+        }
     }
 
     async fn ensure_channel(&self, channel: u32) -> Result<ChannelHandle, TransportError> {

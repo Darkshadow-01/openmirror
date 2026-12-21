@@ -13,8 +13,17 @@ import {
 const sha256 = (text: string) =>
   createHash("sha256").update(text, "utf8").digest("hex");
 
-async function stubBrowserApis(page: Page): Promise<void> {
-  await page.addInitScript(() => {
+interface BrowserApiOptions {
+  notificationPermission?: "granted" | "denied";
+  rejectClipboardRead?: boolean;
+  rejectClipboardWrite?: boolean;
+}
+
+async function stubBrowserApis(
+  page: Page,
+  opts: BrowserApiOptions = {},
+): Promise<void> {
+  await page.addInitScript((options: BrowserApiOptions) => {
     const env = {
       clipboard: "",
       permission: "default",
@@ -24,8 +33,16 @@ async function stubBrowserApis(page: Page): Promise<void> {
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: {
-        readText: async () => env.clipboard,
+        readText: async () => {
+          if (options.rejectClipboardRead) {
+            throw new Error("clipboard permission denied");
+          }
+          return env.clipboard;
+        },
         writeText: async (text: string) => {
+          if (options.rejectClipboardWrite) {
+            throw new Error("clipboard permission denied");
+          }
           env.clipboard = text;
         },
       },
@@ -33,9 +50,10 @@ async function stubBrowserApis(page: Page): Promise<void> {
     class MockNotification {
       static permission: NotificationPermission = "default";
       static async requestPermission(): Promise<NotificationPermission> {
-        MockNotification.permission = "granted";
-        env.permission = "granted";
-        return "granted";
+        const decision = options.notificationPermission ?? "granted";
+        MockNotification.permission = decision;
+        env.permission = decision;
+        return decision;
       }
       constructor(title: string, options?: { body?: string }) {
         env.notifications.push({ title, body: options?.body });
@@ -45,7 +63,7 @@ async function stubBrowserApis(page: Page): Promise<void> {
       configurable: true,
       value: MockNotification,
     });
-  });
+  }, opts);
 }
 
 async function setContinuitySwitch(page: Page, name: string, enabled = true) {
@@ -427,6 +445,80 @@ test.describe("Phase 2f continuity flows (#68)", () => {
     await expect(
       hubAfter.getByRole("button", { name: "Pause clipboard sync" }),
     ).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("browser permission denials leave RAM history intact and fail honestly", async ({
+    page,
+  }) => {
+    await stubBrowserApis(page, {
+      notificationPermission: "denied",
+      rejectClipboardRead: true,
+      rejectClipboardWrite: true,
+    });
+    const pageErrors = await openMirrorSession(page, "fit");
+    await setContinuitySwitch(page, "Clipboard sync");
+
+    const hubBefore = await openContinuityHub(page);
+    await hubBefore.getByRole("tab", { name: "Clipboard" }).click();
+    await hubBefore.getByRole("button", { name: "Resume clipboard sync" }).click();
+
+    // Clipboard read denied: no IPC is attempted and the user is told why.
+    await hubBefore.getByRole("button", { name: "Sync clipboard" }).click();
+    await expect(
+      page.getByText("Allow clipboard access to read clipboard text."),
+    ).toBeVisible();
+    expect(
+      await page.evaluate(
+        () =>
+          window.__TAURI_MOCK__.calls.filter((c) => c.cmd === "sync_clipboard")
+            .length,
+      ),
+    ).toBe(0);
+
+    // Clipboard write denied: remote payload stays in volatile RAM history.
+    await page.evaluate(() =>
+      window.__TAURI_MOCK__.emit("clipboard:remote", {
+        text: "from phone despite denied write",
+      }),
+    );
+    const entries = hubBefore.locator("ul > li");
+    await expect(entries).toHaveCount(1);
+    await expect(
+      hubBefore.getByText("from phone despite denied write"),
+    ).toBeVisible();
+    expect(
+      await page.evaluate(() => (window as any).__TEST_ENV__.clipboard),
+    ).toBe("");
+    const hubStored = await page.evaluate(() =>
+      JSON.stringify(window.__TAURI_MOCK__.settingsState),
+    );
+    expect(hubStored).not.toContain("from phone despite denied write");
+
+    // Notification permission denied: mirror entry still recorded in RAM,
+    // native notification not created, status reports Blocked.
+    await setContinuitySwitch(page, "Mirror phone notifications");
+    const hub = await openContinuityHub(page);
+    await hub.getByRole("tab", { name: "Alerts" }).click();
+    await expect(hub.getByText(/Desktop alerts:/)).toContainText("Not enabled");
+    await hub.getByRole("button", { name: "Enable" }).click();
+    await expect(hub.getByText(/Desktop alerts:/)).toContainText("Blocked");
+    await page.evaluate(() =>
+      window.__TAURI_MOCK__.emit("notification:received", {
+        id: 8,
+        appName: "Messages",
+        title: "Denied",
+        body: "still shown in hub",
+        timestamp: 1700000000000,
+        supportsQuickReply: false,
+      }),
+    );
+    await expect(hub.getByText("still shown in hub")).toBeVisible();
+    expect(
+      await page.evaluate(
+        () => (window as any).__TEST_ENV__.notifications.length,
+      ),
+    ).toBe(0);
     expect(pageErrors).toEqual([]);
   });
 });

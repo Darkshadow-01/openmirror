@@ -129,6 +129,42 @@ class FileTransferTest {
     }
 
     @Test
+    fun rejectsOversizedHeadersAndHonorsMaxBytesCap() {
+        val oversized = FileTransferHeader(
+            transferId = 6,
+            fileName = "huge.bin",
+            totalSize = FILE_TRANSFER_MAX_BYTES + 1,
+            chunkSize = 256,
+            resumeOffset = 0,
+            sha256 = ByteArray(32),
+        )
+        assertFalse(FileTransferReceiver(MemorySink()).start(oversized))
+
+        val capped = FileTransferReceiver(MemorySink(), maxBytes = 10)
+        val overCap = FileTransferHeader(
+            transferId = 7,
+            fileName = "eleven.bin",
+            totalSize = 11,
+            chunkSize = 256,
+            resumeOffset = 0,
+            sha256 = ByteArray(32),
+        )
+        assertFalse(capped.start(overCap))
+
+        val atCap = FileTransferHeader(
+            transferId = 7,
+            fileName = "ten.bin",
+            totalSize = 10,
+            chunkSize = 256,
+            resumeOffset = 0,
+            sha256 = sha256(ByteArray(10)),
+        )
+        assertTrue(capped.start(atCap))
+        // A second header on the same receiver is rejected.
+        assertFalse(capped.start(atCap))
+    }
+
+    @Test
     fun rejectsWrongIdOffsetAndOversizedChunk() {
         val sender = FileTransferSender(MemorySource(payload), 3, "a.bin", chunkSize = 256)
         val receiver = FileTransferReceiver(MemorySink())

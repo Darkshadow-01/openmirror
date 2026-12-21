@@ -15,6 +15,13 @@ workspace = true
 name = "openmirror-desktop"
 path = "src/main.rs"
 
+# Phase 2g (#69): HTTP bridge over the real desktop backend for Playwright
+# system flows. Test-only; not part of default builds.
+[[bin]]
+name = "openmirror-test-bridge"
+path = "src/bin/test-bridge.rs"
+required-features = ["test-bridge"]
+
 [dependencies]
 # `version` pins the path dep so cargo-deny's wildcard check passes (a bare
 # path dep is treated as `*`); it also keeps the pair honest if republished.
@@ -52,3 +59,4 @@ default = ["custom-protocol", "gpu"]
 custom-protocol = ["tauri/custom-protocol"]
 gpu = ["wgpu", "bytemuck"]
 ffmpeg = ["dep:ffmpeg-next"]
+test-bridge = []
