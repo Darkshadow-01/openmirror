@@ -39,8 +39,11 @@ internal class AbrRateController(
         return true
     }
 
+    /** Fresh session: clear replay state and restore the default target. */
     @Synchronized
     fun reset() {
         lastSeq = -1L
+        targetKbps = ABR_START_KBPS.coerceAtMost(ceilingKbps)
+        apply(targetKbps)
     }
 }

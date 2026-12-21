@@ -128,17 +128,36 @@ class AbrFeedbackTest {
     }
 
     @Test
-    fun resetClearsReplayGuardWithoutChangingTarget() {
+    fun resetClearsReplayGuardAndRestoresDefaultTarget() {
         val (controller, applied) = recordingController()
         assertTrue(controller.applyFeedback(AbrFeedback(5, 10_000, 1_000, 6_000)))
         assertEquals(6_000, controller.targetKbps)
         assertFalse(controller.applyFeedback(AbrFeedback(0, 10_000, 1_000, 8_000)))
 
         controller.reset()
-        assertEquals(6_000, controller.targetKbps)
-        assertEquals(listOf(6_000), applied)
+        assertEquals(ABR_START_KBPS, controller.targetKbps)
+        assertEquals(listOf(6_000, ABR_START_KBPS), applied)
         assertTrue(controller.applyFeedback(AbrFeedback(0, 10_000, 1_000, 8_000)))
         assertEquals(8_000, controller.targetKbps)
-        assertEquals(listOf(6_000, 8_000), applied)
+        assertEquals(listOf(6_000, ABR_START_KBPS, 8_000), applied)
+    }
+
+    @Test
+    fun serverAuthorizationResetsAbrSessionAndNotifiesTarget() {
+        val server = QuicLanServer()
+        val applied = mutableListOf<Int>()
+        server.onBitrateTarget = { applied += it }
+
+        assertTrue(server.applyAbrFeedback(AbrFeedback(5, 10_000, 1_000, 6_000)))
+        assertFalse(server.applyAbrFeedback(AbrFeedback(0, 10_000, 1_000, 8_000)))
+        assertEquals(6_000, server.abrTargetKbps())
+
+        // Session authorization starts a fresh ABR session.
+        server.onSessionAuthorized()
+        assertEquals(ABR_START_KBPS, server.abrTargetKbps())
+        assertEquals(listOf(6_000, ABR_START_KBPS), applied)
+        assertTrue(server.applyAbrFeedback(AbrFeedback(0, 10_000, 1_000, 8_000)))
+        assertEquals(8_000, server.abrTargetKbps())
+        assertEquals(listOf(6_000, ABR_START_KBPS, 8_000), applied)
     }
 }

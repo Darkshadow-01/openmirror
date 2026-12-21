@@ -65,9 +65,21 @@ internal class QuicLanServer(
     var onNotificationReply: ((QuickReply) -> Unit)? = null
     var onHandoffAck: ((HandoffAck) -> Unit)? = null
     var onError: ((Exception) -> Unit)? = null
+    // LAN ABR target seam for a future LAN video encoder. Deliberately not
+    // wired to the shared USB H264Encoder: LAN audio feedback must not throttle
+    // USB streaming.
     var onBitrateTarget: ((Int) -> Unit)? = null
 
     private val abr = AbrRateController { kbps -> onBitrateTarget?.invoke(kbps) }
+
+    /** Reset ABR session state when a session first becomes authorized. */
+    internal fun onSessionAuthorized() {
+        abr.reset()
+    }
+
+    internal fun applyAbrFeedback(feedback: AbrFeedback): Boolean = abr.applyFeedback(feedback)
+
+    internal fun abrTargetKbps(): Int = abr.targetKbps
 
     fun start(): Boolean {
         if (Build.VERSION.SDK_INT < 26) {
@@ -122,13 +134,7 @@ internal class QuicLanServer(
     fun isTrusted(): Boolean = activeSession?.isAuthorized() == true
 
     /** Pin the current LAN peer after explicit SAS confirmation. */
-    fun trustCurrentDesktop(): Boolean {
-        val session = activeSession ?: return false
-        val wasAuthorized = session.isAuthorized()
-        val trusted = session.trustCurrentDesktop()
-        if (trusted && !wasAuthorized) abr.reset()
-        return trusted
-    }
+    fun trustCurrentDesktop(): Boolean = activeSession?.trustCurrentDesktop() ?: false
 
     fun sendAudio(frame: AudioFrame): Boolean {
         val payload = encodeAudioFrame(frame) ?: return false
@@ -253,7 +259,6 @@ internal class QuicLanServer(
 
         val authorized = trust != null && trust.isTrusted(peerPub)
         session.setAuthorized(authorized)
-        if (authorized) abr.reset()
         onConnected?.invoke(sas, authorized)
         Log.i(TAG, "LAN handshake complete, trusted=$authorized")
 
@@ -303,7 +308,7 @@ internal class QuicLanServer(
                     // malformed/out-of-range feedback.
                     if (!session.isAuthorized()) continue
                     val feedback = decodeAbrFeedback(payload) ?: continue
-                    abr.applyFeedback(feedback)
+                    applyAbrFeedback(feedback)
                 }
                 else -> Unit
             }
@@ -410,7 +415,9 @@ internal class QuicLanServer(
 
         @Synchronized
         fun setAuthorized(value: Boolean) {
+            val becameAuthorized = value && !authorized
             authorized = value
+            if (becameAuthorized) onSessionAuthorized()
         }
 
         fun setCapabilities(mask: Int) {

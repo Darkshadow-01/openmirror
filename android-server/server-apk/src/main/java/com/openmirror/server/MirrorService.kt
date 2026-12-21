@@ -172,7 +172,9 @@ class MirrorService : Service() {
                 }
             }
             lanServer.onCapabilities = { mask -> Log.i(TAG, "LAN capabilities negotiated: 0x${mask.toString(16)}") }
-            lanServer.onBitrateTarget = { kbps -> enc.updateBitrateKbps(kbps) }
+            // LAN ABR targets are tracked by QuicLanServer but not applied to
+            // the shared USB H264Encoder: LAN video streaming is pending, and
+            // LAN audio feedback must not throttle USB video.
             lanServer.onNotificationReply = { reply ->
                 NotificationRelay.replyTo(reply.notificationId, reply.text)
             }
