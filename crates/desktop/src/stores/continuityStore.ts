@@ -49,8 +49,6 @@ export function parseLanAddress(raw: string): { host: string; port: number } | n
 interface ContinuityStore {
   // Volatile in-memory state only (SQLite/keychain backend arrives in Phase 2)
   savedEndpoints: LanEndpoint[];
-  audioVolume: number;
-  maxBitrateMbps: number;
 
   handoffState: HandoffState;
   lastRttMs: number | null;
@@ -62,10 +60,6 @@ interface ContinuityStore {
   addEndpoint: (rawAddress: string, label?: string) => { ok: true; endpoint: LanEndpoint } | { ok: false; error: string };
   removeEndpoint: (id: string) => void;
   setHandoff: (event: TransportHandoffEvent) => void;
-
-  // Actions — Audio / Bitrate
-  setAudioVolume: (volume: number) => void;
-  setMaxBitrateMbps: (mbps: number) => void;
 
   // Actions — Notifications
   addNotification: (n: Omit<MirroredNotification, "read">) => void;
@@ -80,8 +74,6 @@ interface ContinuityStore {
 
 export const useContinuityStore = create<ContinuityStore>()((set, get) => ({
   savedEndpoints: [],
-  audioVolume: 80,
-  maxBitrateMbps: 16,
 
   handoffState: "idle",
   lastRttMs: null,
@@ -122,12 +114,6 @@ export const useContinuityStore = create<ContinuityStore>()((set, get) => ({
       handoffState: event.handoff,
       lastRttMs: event.rttMs ?? null,
     }),
-
-  setAudioVolume: (volume) =>
-    set({ audioVolume: Math.max(0, Math.min(100, Math.round(volume))) }),
-
-  setMaxBitrateMbps: (mbps) =>
-    set({ maxBitrateMbps: Math.max(1, Math.min(25, Math.round(mbps))) }),
 
   addNotification: (n) =>
     set((state) => ({

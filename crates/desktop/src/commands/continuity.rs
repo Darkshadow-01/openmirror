@@ -8,7 +8,7 @@
 // every data channel locked until `verify_fingerprint` confirms it. Clipboard
 // text and notifications stay in RAM only — nothing here touches SQLite.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,9 +25,10 @@ use openmirror_core::discovery::{discovery_fingerprint, LanEndpoint, Platform};
 use openmirror_core::error::TransportError;
 use openmirror_core::protocol::continuity::{
     validate_file_name, FileHashHeader, FileTransferHeader, HandoffAck, HandoffTransport,
-    NotificationMessage, QuickReply, CAPABILITY_CLIPBOARD, CAPABILITY_FILE_TRANSFER,
-    CAPABILITY_NOTIFICATIONS, FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH,
-    FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_NOTIFICATION,
+    Heartbeat, NotificationMessage, QuickReply, ABR_MAX_RTT_US, CAPABILITY_AUDIO,
+    CAPABILITY_CLIPBOARD, CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, FRAME_TYPE_AUDIO,
+    FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_TRANSFER_HEADER,
+    FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_HEARTBEAT, FRAME_TYPE_NOTIFICATION, STREAM_ID_AUDIO,
     STREAM_ID_CLIPBOARD, STREAM_ID_FILE_TRANSFER, STREAM_ID_HANDSHAKE, STREAM_ID_NOTIFICATIONS,
 };
 use openmirror_core::protocol::control::{
@@ -44,6 +45,9 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::time::{Instant, MissedTickBehavior};
+
+use crate::audio::{AudioRuntime, AudioSession, AudioSink, CpalSink};
 
 use super::DatabaseState;
 
@@ -53,15 +57,18 @@ pub const EVENT_NOTIFICATION_RECEIVED: &str = "notification:received";
 pub const EVENT_TRANSFER_UPDATE: &str = "transfer:update";
 
 /// Channels the desktop LAN peer actually implements today (negotiated
-/// intersection). Video/audio/input stay off until their desktop runtime lands.
+/// intersection). Video/input stay off until their desktop runtime lands.
 const DESKTOP_LAN_CAPABILITIES: u32 =
-    CAPABILITY_CLIPBOARD | CAPABILITY_NOTIFICATIONS | CAPABILITY_FILE_TRANSFER;
+    CAPABILITY_CLIPBOARD | CAPABILITY_NOTIFICATIONS | CAPABILITY_FILE_TRANSFER | CAPABILITY_AUDIO;
 
 const DISPLAY_NAME: &str = "OpenMirror Desktop";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 const COMMAND_QUEUE: usize = 16;
 const EVENT_QUEUE: usize = 64;
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
+const PLAYBACK_TICK: Duration = Duration::from_millis(20);
+const PENDING_HEARTBEATS: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TransportHandoffPayload {
@@ -162,6 +169,7 @@ pub struct ContinuityState {
     cancelled_transfers: StdMutex<HashSet<String>>,
     incoming_files: StdMutex<HashMap<u64, FileTransferReceiver>>,
     transfer_dir: StdMutex<Option<PathBuf>>,
+    audio: Arc<AudioRuntime>,
 }
 
 fn fresh_session_id() -> u64 {
@@ -181,6 +189,11 @@ fn transport_name(transport: HandoffTransport) -> &'static str {
 
 impl ContinuityState {
     pub fn new() -> Self {
+        Self::with_audio_sink(Arc::new(CpalSink::new()))
+    }
+
+    /// Construct with an injected audio sink (hardware-free tests/loopback).
+    pub fn with_audio_sink(sink: Arc<dyn AudioSink>) -> Self {
         Self {
             inner: Mutex::new(None),
             handoff: StdMutex::new(HandoffMachine::new(fresh_session_id())),
@@ -190,7 +203,12 @@ impl ContinuityState {
             cancelled_transfers: StdMutex::new(HashSet::new()),
             incoming_files: StdMutex::new(HashMap::new()),
             transfer_dir: StdMutex::new(None),
+            audio: Arc::new(AudioRuntime::new(sink)),
         }
+    }
+
+    pub fn audio(&self) -> &Arc<AudioRuntime> {
+        &self.audio
     }
 
     /// Override the incoming file directory (tests); defaults to
@@ -831,9 +849,24 @@ async fn handle_incoming_file_frame(
 enum Step {
     Frame(Result<IncomingFrame, TransportError>),
     Command(Option<LanCommand>),
+    Heartbeat,
+    Playback,
+}
+
+async fn send_audio_feedback(
+    transport: &QuicTransport,
+    audio: &mut AudioSession,
+    runtime: &AudioRuntime,
+    rtt_us: u32,
+) {
+    let feedback = audio.feedback(runtime, rtt_us);
+    if let Err(error) = transport.send_abr_feedback(&feedback).await {
+        tracing::debug!(%error, "[lan] ABR feedback send failed");
+    }
 }
 
 /// Owns the LAN transport for one session: reads frames, answers commands,
+/// plays encrypted Opus audio on a 20 ms cadence, runs heartbeat/ABR feedback,
 /// and emits `transport:handoff` `idle` when the leg drops.
 async fn run_lan_session(
     mut transport: QuicTransport,
@@ -842,18 +875,55 @@ async fn run_lan_session(
     event_tx: mpsc::Sender<LanEvent>,
     continuity: Arc<ContinuityState>,
 ) {
+    let mut audio = AudioSession::new();
+    let mut heartbeat_tick = tokio::time::interval(HEARTBEAT_INTERVAL);
+    heartbeat_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut playback_tick = tokio::time::interval(PLAYBACK_TICK);
+    playback_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut pending_heartbeats: VecDeque<(u64, Instant)> = VecDeque::new();
+    let mut last_rtt_us: u32 = 0;
+
     loop {
         let step = tokio::select! {
             frame = transport.recv() => Step::Frame(frame),
             command = cmd_rx.recv() => Step::Command(command),
+            _ = heartbeat_tick.tick() => Step::Heartbeat,
+            _ = playback_tick.tick() => Step::Playback,
         };
         match step {
             Step::Frame(Ok(frame)) => {
-                if frame.stream_id == STREAM_ID_FILE_TRANSFER {
+                if frame.stream_id == STREAM_ID_HANDSHAKE
+                    && frame.frame_type == FRAME_TYPE_HEARTBEAT
+                {
+                    if let Ok(heartbeat) = Heartbeat::decode(&frame.payload) {
+                        if let Some(reply_to) = heartbeat.reply_to {
+                            if let Some(index) = pending_heartbeats
+                                .iter()
+                                .position(|(seq, _)| *seq == reply_to)
+                            {
+                                if let Some((_, sent_at)) = pending_heartbeats.remove(index) {
+                                    last_rtt_us =
+                                        sent_at.elapsed().as_micros().min(ABR_MAX_RTT_US as u128)
+                                            as u32;
+                                }
+                            }
+                        } else if let Err(error) =
+                            transport.send_heartbeat_reply(heartbeat.seq).await
+                        {
+                            tracing::debug!(%error, "[lan] heartbeat reply failed");
+                        }
+                    }
+                } else if frame.stream_id == STREAM_ID_AUDIO && frame.frame_type == FRAME_TYPE_AUDIO
+                {
+                    audio.accept_frame(&frame.payload, &continuity.audio);
+                    if audio.wants_feedback() {
+                        send_audio_feedback(&transport, &mut audio, &continuity.audio, last_rtt_us)
+                            .await;
+                    }
+                } else if frame.stream_id == STREAM_ID_FILE_TRANSFER {
                     handle_incoming_file_frame(&mut transport, frame, &continuity, &event_tx).await;
                     continue;
-                }
-                if let Some(event) =
+                } else if let Some(event) =
                     dispatch_incoming(frame, &continuity.handoff, &fingerprint, &continuity)
                 {
                     if event_tx.send(event).await.is_err() {
@@ -910,6 +980,21 @@ async fn run_lan_session(
                 let _ = reply.send(result);
             }
             Step::Command(Some(LanCommand::Stop)) | Step::Command(None) => break,
+            Step::Heartbeat => match transport.send_heartbeat_seq().await {
+                Ok(seq) => {
+                    pending_heartbeats.push_back((seq, Instant::now()));
+                    while pending_heartbeats.len() > PENDING_HEARTBEATS {
+                        pending_heartbeats.pop_front();
+                    }
+                }
+                Err(error) => tracing::debug!(%error, "[lan] heartbeat send skipped"),
+            },
+            Step::Playback => {
+                if audio.play_tick(&continuity.audio) && audio.wants_feedback() {
+                    send_audio_feedback(&transport, &mut audio, &continuity.audio, last_rtt_us)
+                        .await;
+                }
+            }
         }
     }
 
@@ -1040,6 +1125,15 @@ pub async fn pair_lan_device(
         transport.confirm_sas().await.map_err(|e| e.to_string())?;
     }
 
+    let app_settings = {
+        let guard = db_state.db.lock().await;
+        guard
+            .as_ref()
+            .and_then(|db| db.get_app_settings().ok())
+            .unwrap_or_default()
+    };
+    continuity.audio().apply_settings(&app_settings);
+
     let continuity_arc = continuity.inner().clone();
     continuity_arc.stop_lan().await;
     let (event_tx, event_rx) = mpsc::channel(EVENT_QUEUE);
@@ -1137,9 +1231,10 @@ mod tests {
     use super::*;
     use openmirror_core::crypto::keypair::KeyPair;
     use openmirror_core::protocol::continuity::{
-        CapabilityNegotiation, FileChunk, FileHashHeader, FileResume, FileTransferHeader,
-        FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_RESUME,
-        FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_HANDOFF_ACK, PROTOCOL_VERSION,
+        AbrFeedback, AudioFrame, CapabilityNegotiation, FileChunk, FileHashHeader, FileResume,
+        FileTransferHeader, FRAME_TYPE_ABR_FEEDBACK, FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH,
+        FRAME_TYPE_FILE_RESUME, FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_HANDOFF_ACK,
+        PROTOCOL_VERSION,
     };
     use openmirror_core::protocol::control::ControlEvent;
     use openmirror_core::transport::file_transfer::file_sha256;
@@ -1485,6 +1580,19 @@ mod tests {
         )
     }
 
+    async fn next_data_frame(transport: &mut QuicTransport) -> IncomingFrame {
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(5), transport.recv())
+                .await
+                .expect("recv timeout")
+                .expect("recv");
+            if frame.stream_id == STREAM_ID_HANDSHAKE && frame.frame_type == FRAME_TYPE_HEARTBEAT {
+                continue;
+            }
+            return frame;
+        }
+    }
+
     fn pair_session(client: &QuicTransport) -> PairingSession {
         let local = KeyPair::generate();
         let peer = openmirror_core::crypto::keypair::PublicKey::from_slice(&client.peer_identity())
@@ -1520,10 +1628,7 @@ mod tests {
             .send_clipboard("out".into())
             .await
             .expect("send clipboard");
-        let frame = tokio::time::timeout(Duration::from_secs(5), device.transport.recv())
-            .await
-            .expect("device recv timeout")
-            .expect("device recv");
+        let frame = next_data_frame(&mut device.transport).await;
         assert_eq!(frame.stream_id, STREAM_ID_CLIPBOARD);
         assert_eq!(parse_clipboard_event(&frame.payload).unwrap(), "out");
 
@@ -1559,10 +1664,7 @@ mod tests {
             .send_notification_reply(77, "on my way".into())
             .await
             .expect("reply");
-        let frame = tokio::time::timeout(Duration::from_secs(5), device.transport.recv())
-            .await
-            .expect("device recv timeout")
-            .expect("device recv");
+        let frame = next_data_frame(&mut device.transport).await;
         assert_eq!(frame.stream_id, STREAM_ID_NOTIFICATIONS);
         let reply = QuickReply::decode(&frame.payload).unwrap();
         assert_eq!(reply.notification_id, 77);
@@ -1603,10 +1705,7 @@ mod tests {
             .send_clipboard("unlocked".into())
             .await
             .expect("send");
-        let frame = tokio::time::timeout(Duration::from_secs(5), device.recv())
-            .await
-            .expect("recv timeout")
-            .expect("recv");
+        let frame = next_data_frame(&mut device).await;
         assert_eq!(parse_clipboard_event(&frame.payload).unwrap(), "unlocked");
         continuity.stop_lan().await;
     }
@@ -1641,6 +1740,94 @@ mod tests {
         assert!(error.is_err());
     }
 
+    #[derive(Default)]
+    struct RecordingSink {
+        samples: StdMutex<Vec<f32>>,
+        device: StdMutex<String>,
+    }
+
+    impl AudioSink for RecordingSink {
+        fn play(&self, samples: &[f32]) {
+            self.samples
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend_from_slice(samples);
+        }
+
+        fn set_device(&self, device: &str) -> Result<(), String> {
+            *self.device.lock().unwrap_or_else(|e| e.into_inner()) = device.to_string();
+            Ok(())
+        }
+
+        fn list_devices(&self) -> Vec<crate::audio::AudioOutputDevice> {
+            vec![crate::audio::AudioOutputDevice {
+                name: "Loopback Output".into(),
+                is_default: true,
+            }]
+        }
+    }
+
+    fn opus_frame(seq: u64) -> AudioFrame {
+        AudioFrame {
+            seq,
+            timestamp_us: seq * 20_000,
+            sample_rate_hz: openmirror_core::protocol::continuity::AUDIO_OPUS_SAMPLE_RATE_HZ,
+            channels: 1,
+            opus: openmirror_core::audio::decoder::OPUS_MONO_20MS_FIXTURE.to_vec(),
+        }
+    }
+
+    #[tokio::test]
+    async fn loopback_audio_plays_encrypted_opus_only_when_forwarding_is_enabled() {
+        let (client, device) = loopback().await;
+        let sink = Arc::new(RecordingSink::default());
+        let continuity = Arc::new(ContinuityState::with_audio_sink(sink.clone()));
+        let pairing = pair_session(&client);
+        let (event_tx, _event_rx) = mpsc::channel(4);
+        continuity
+            .install_lan(client, pairing, true, "fp".into(), event_tx)
+            .await;
+
+        // Forwarding defaults off: valid encrypted frames decode but stay silent.
+        for seq in 0..3 {
+            device
+                .transport
+                .send_audio(&opus_frame(seq))
+                .await
+                .expect("send audio");
+        }
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(sink.samples.lock().unwrap().is_empty());
+
+        // Enabling live forwarding unlocks playback (60 ms jitter prefill + decode).
+        continuity.audio().set_forwarding(true);
+        for seq in 10..13 {
+            device
+                .transport
+                .send_audio(&opus_frame(seq))
+                .await
+                .expect("send audio");
+        }
+        let expected = 3 * openmirror_core::audio::PCM_SAMPLES_PER_FRAME * 2;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            if sink.samples.lock().unwrap().len() >= expected {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "decoded PCM never reached output"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        {
+            let samples = sink.samples.lock().unwrap();
+            assert_eq!(samples.len() % 2, 0);
+            assert!(samples.iter().any(|s| s.abs() > 0.001));
+        }
+        continuity.stop_lan().await;
+    }
+
     #[tokio::test]
     async fn loopback_desktop_sends_chunked_verified_file_with_progress() {
         let (client, mut device) = loopback().await;
@@ -1663,10 +1850,7 @@ mod tests {
             .await
             .expect("send file");
 
-        let header_frame = tokio::time::timeout(Duration::from_secs(5), device.transport.recv())
-            .await
-            .expect("header timeout")
-            .expect("header");
+        let header_frame = next_data_frame(&mut device.transport).await;
         assert_eq!(header_frame.stream_id, STREAM_ID_FILE_TRANSFER);
         assert_eq!(header_frame.frame_type, FRAME_TYPE_FILE_TRANSFER_HEADER);
         let header = FileTransferHeader::decode(&header_frame.payload).unwrap();
@@ -1674,19 +1858,13 @@ mod tests {
         assert_eq!(header.total_size, data.len() as u64);
         assert_eq!(header.sha256, digest);
 
-        let chunk_frame = tokio::time::timeout(Duration::from_secs(5), device.transport.recv())
-            .await
-            .expect("chunk timeout")
-            .expect("chunk");
+        let chunk_frame = next_data_frame(&mut device.transport).await;
         assert_eq!(chunk_frame.frame_type, FRAME_TYPE_FILE_CHUNK);
         let chunk = FileChunk::decode(&chunk_frame.payload).unwrap();
         assert_eq!(chunk.offset, 0);
         assert_eq!(chunk.data, data);
 
-        let hash_frame = tokio::time::timeout(Duration::from_secs(5), device.transport.recv())
-            .await
-            .expect("hash timeout")
-            .expect("hash");
+        let hash_frame = next_data_frame(&mut device.transport).await;
         assert_eq!(hash_frame.frame_type, FRAME_TYPE_FILE_HASH);
         let hash = FileHashHeader::decode(&hash_frame.payload).unwrap();
         assert_eq!(hash.offset, data.len() as u64);
@@ -1702,6 +1880,71 @@ mod tests {
         assert!(statuses.contains(&("transferring".to_string(), data.len() as u64)));
         assert!(statuses.contains(&("completed".to_string(), data.len() as u64)));
 
+        continuity.stop_lan().await;
+    }
+
+    #[tokio::test]
+    async fn loopback_heartbeat_reply_and_abr_feedback_respect_bitrate_ceiling() {
+        let (client, mut device) = loopback().await;
+        let sink = Arc::new(RecordingSink::default());
+        let continuity = Arc::new(ContinuityState::with_audio_sink(sink));
+        continuity.audio().set_forwarding(true);
+        continuity.audio().set_volume(100);
+        continuity.audio().set_max_bitrate_kbps(4_000);
+        let pairing = pair_session(&client);
+        let (event_tx, _event_rx) = mpsc::channel(4);
+        continuity
+            .install_lan(client, pairing, true, "fp".into(), event_tx)
+            .await;
+
+        // The runtime sends a heartbeat request; answering it closes the RTT leg.
+        let request = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let frame = device.transport.recv().await.expect("device recv");
+                if frame.stream_id == STREAM_ID_HANDSHAKE
+                    && frame.frame_type == FRAME_TYPE_HEARTBEAT
+                {
+                    let heartbeat = Heartbeat::decode(&frame.payload).expect("heartbeat");
+                    if heartbeat.reply_to.is_none() {
+                        return heartbeat;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("heartbeat timeout");
+        device
+            .transport
+            .send_heartbeat_reply(request.seq)
+            .await
+            .expect("heartbeat reply");
+
+        // Five decoded/played 20 ms frames trigger one ABR feedback sample.
+        for seq in 0..5 {
+            device
+                .transport
+                .send_audio(&opus_frame(seq))
+                .await
+                .expect("send audio");
+        }
+        let feedback = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let frame = device.transport.recv().await.expect("device recv");
+                if frame.frame_type == FRAME_TYPE_ABR_FEEDBACK {
+                    return AbrFeedback::decode(&frame.payload).expect("feedback decode");
+                }
+            }
+        })
+        .await
+        .expect("ABR feedback timeout");
+        assert_eq!(feedback.seq, 0);
+        assert!(
+            (openmirror_core::protocol::continuity::ABR_MIN_BITRATE_KBPS..=4_000)
+                .contains(&feedback.target_bitrate_kbps),
+            "target {} exceeded ceiling",
+            feedback.target_bitrate_kbps
+        );
+        assert!(feedback.rtt_us <= ABR_MAX_RTT_US);
         continuity.stop_lan().await;
     }
 
@@ -1757,10 +2000,7 @@ mod tests {
             .send_file_header(&sender.header(0).unwrap())
             .await
             .unwrap();
-        let resume_frame = tokio::time::timeout(Duration::from_secs(5), device.transport.recv())
-            .await
-            .expect("resume timeout")
-            .expect("resume");
+        let resume_frame = next_data_frame(&mut device.transport).await;
         assert_eq!(resume_frame.stream_id, STREAM_ID_FILE_TRANSFER);
         assert_eq!(resume_frame.frame_type, FRAME_TYPE_FILE_RESUME);
         let resume = FileResume::decode(&resume_frame.payload).unwrap();

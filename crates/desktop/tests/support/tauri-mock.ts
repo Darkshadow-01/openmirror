@@ -37,7 +37,7 @@ export interface MockSeed {
    *  resolve/reject the call deterministically via `pendingFileTransfers`. */
   holdFileTransfer?: boolean;
   /** Override backend capability flags (default matches the real desktop
-   *  backend: LAN, clipboard, notifications and file transfer wired). */
+   *  backend: LAN, audio, clipboard, notifications and file transfer wired). */
   capabilities?: Partial<{
     lan: boolean;
     audio: boolean;
@@ -206,6 +206,11 @@ export async function installTauriMock(
       clipboard_paused: JSON.stringify(true),
       notification_mirroring: JSON.stringify(false),
       drag_drop_transfer: JSON.stringify(false),
+      audio_forwarding: JSON.stringify(false),
+      audio_muted: JSON.stringify(false),
+      audio_volume: JSON.stringify(80),
+      audio_output_device: JSON.stringify(""),
+      max_bitrate_kbps: JSON.stringify(16000),
       ...(persisted ?? {}),
     };
     mock.settingsState = settingsState;
@@ -252,7 +257,7 @@ export async function installTauriMock(
           case "get_capabilities":
             return Promise.resolve({
               lan: true,
-              audio: false,
+              audio: true,
               clipboard_sync: true,
               notifications: true,
               file_transfer: true,
@@ -274,7 +279,16 @@ export async function installTauriMock(
                 settingsState.notification_mirroring,
               ),
               drag_drop_transfer: JSON.parse(settingsState.drag_drop_transfer),
+              audio_forwarding: JSON.parse(settingsState.audio_forwarding),
+              audio_muted: JSON.parse(settingsState.audio_muted),
+              audio_volume: JSON.parse(settingsState.audio_volume),
+              audio_output_device: JSON.parse(settingsState.audio_output_device),
+              max_bitrate_kbps: JSON.parse(settingsState.max_bitrate_kbps),
             });
+          case "list_audio_output_devices":
+            return Promise.resolve([
+              { name: "Mock Speakers", is_default: true },
+            ]);
           case "send_file":
             if (s.holdFileTransfer) {
               return new Promise((resolve, reject) => {
@@ -525,6 +539,11 @@ export async function readPersistedSettings(page: Page): Promise<{
   theme: string;
   autoConnectUsb: boolean;
   defaultScaleMode: ScaleMode;
+  audioForwarding: boolean;
+  audioMuted: boolean;
+  audioVolume: number;
+  audioOutputDevice: string;
+  maxBitrateKbps: number;
 }> {
   return page.evaluate(() => {
     const raw = window.__TAURI_MOCK__.settingsState;
@@ -532,6 +551,11 @@ export async function readPersistedSettings(page: Page): Promise<{
       theme: JSON.parse(raw.theme_preference),
       autoConnectUsb: JSON.parse(raw.auto_connect_usb),
       defaultScaleMode: JSON.parse(raw.default_scale_mode),
+      audioForwarding: JSON.parse(raw.audio_forwarding),
+      audioMuted: JSON.parse(raw.audio_muted),
+      audioVolume: JSON.parse(raw.audio_volume),
+      audioOutputDevice: JSON.parse(raw.audio_output_device),
+      maxBitrateKbps: JSON.parse(raw.max_bitrate_kbps),
     };
   });
 }

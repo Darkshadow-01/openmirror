@@ -1,3 +1,4 @@
+mod audio;
 mod commands;
 mod controls;
 mod render;
@@ -9,6 +10,7 @@ pub use render::{gpu_convert, surface, DecodedFrame, FrameQueue};
 
 use std::sync::{Arc, Mutex};
 
+use audio::AudioOutputDevice;
 use commands::*;
 use render::{FrameSlot, NativeSurfaceInit, Renderer};
 #[cfg(debug_assertions)]
@@ -34,6 +36,7 @@ pub fn run() {
             get_capabilities,
             get_app_settings,
             set_app_setting,
+            list_audio_output_devices,
             discover_lan_devices,
             list_saved_lan_endpoints,
             save_lan_endpoint,
@@ -58,7 +61,8 @@ pub fn run() {
         .typ::<ClipboardRemotePayload>()
         .typ::<NotificationReceivedPayload>()
         .typ::<TransferUpdatePayload>()
-        .typ::<LanPairingPayload>();
+        .typ::<LanPairingPayload>()
+        .typ::<AudioOutputDevice>();
 
     // H2/M1: `crates/desktop/src/bindings.ts` is the single tracked copy of
     // this artifact (inside the frontend tsconfig `include`, so `tsc`
@@ -257,6 +261,7 @@ mod tests {
                 get_capabilities,
                 get_app_settings,
                 set_app_setting,
+                list_audio_output_devices,
                 discover_lan_devices,
                 list_saved_lan_endpoints,
                 save_lan_endpoint,
@@ -281,7 +286,8 @@ mod tests {
             .typ::<ClipboardRemotePayload>()
             .typ::<NotificationReceivedPayload>()
             .typ::<TransferUpdatePayload>()
-            .typ::<LanPairingPayload>();
+            .typ::<LanPairingPayload>()
+            .typ::<AudioOutputDevice>();
 
         // H2/M1: `crates/desktop/src/bindings.ts` is the single tracked copy
         // (inside the frontend tsconfig `include`, so `tsc` typechecks it and

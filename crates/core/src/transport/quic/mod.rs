@@ -490,11 +490,33 @@ impl QuicTransport {
     }
 
     pub async fn send_heartbeat(&self) -> Result<(), TransportError> {
+        self.send_heartbeat_seq().await.map(|_| ())
+    }
+
+    /// Send a heartbeat and return its sequence so the caller can match the
+    /// peer's `Heartbeat.reply_to` and measure RTT for ABR feedback.
+    pub async fn send_heartbeat_seq(&self) -> Result<u64, TransportError> {
         let sequence = self.heartbeat_seq.fetch_add(1, Ordering::Relaxed);
         let heartbeat = Heartbeat {
             seq: sequence,
             timestamp_us: now_us(),
             reply_to: None,
+        };
+        self.send_plain(
+            FRAME_TYPE_HEARTBEAT,
+            &heartbeat.encode().map_err(TransportError::Protocol)?,
+        )
+        .await?;
+        Ok(sequence)
+    }
+
+    /// Answer a peer heartbeat request (`reply_to = Some(peer_seq)`).
+    pub async fn send_heartbeat_reply(&self, reply_to: u64) -> Result<(), TransportError> {
+        let sequence = self.heartbeat_seq.fetch_add(1, Ordering::Relaxed);
+        let heartbeat = Heartbeat {
+            seq: sequence,
+            timestamp_us: now_us(),
+            reply_to: Some(reply_to),
         };
         self.send_plain(
             FRAME_TYPE_HEARTBEAT,

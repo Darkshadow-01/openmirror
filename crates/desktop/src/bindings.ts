@@ -71,6 +71,17 @@ async setAppSetting(key: string, value: string) : Promise<Result<null, string>> 
 }
 },
 /**
+ * List available desktop audio output devices (default marked).
+ */
+async listAudioOutputDevices() : Promise<Result<AudioOutputDevice[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_audio_output_devices") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Browse `_openmirror._tcp.local.` for a bounded window and return validated
  * LAN endpoints. Timeout is clamped to 500..=10000 ms (default 3000).
  */
@@ -288,16 +299,17 @@ async takeScreenshot(serial: string) : Promise<Result<number[], string>> {
 /** user-defined types **/
 
 export type AppInfo = { version: string; platform: string }
-export type AppSettingsPayload = { theme_preference: string; auto_connect_usb: boolean; default_scale_mode: string; auto_connect_lan: boolean; usb_fallback_to_lan: boolean; clipboard_sync: boolean; clipboard_paused: boolean; notification_mirroring: boolean; drag_drop_transfer: boolean }
+export type AppSettingsPayload = { theme_preference: string; auto_connect_usb: boolean; default_scale_mode: string; auto_connect_lan: boolean; usb_fallback_to_lan: boolean; clipboard_sync: boolean; clipboard_paused: boolean; notification_mirroring: boolean; drag_drop_transfer: boolean; audio_forwarding: boolean; audio_muted: boolean; audio_volume: number; audio_output_device: string; max_bitrate_kbps: number }
+export type AudioOutputDevice = { name: string; is_default: boolean }
 export type CapabilitiesPayload = { lan: boolean; audio: boolean; clipboard_sync: boolean; notifications: boolean; file_transfer: boolean; ios_control: boolean; rotate: boolean }
 export type ClipboardRemotePayload = { text: string }
 export type DeviceInfo = { serial: string; state: string }
 export type LanEndpointPayload = { fingerprint: string; label: string; platform: string; capabilities: number; host: string; port: number }
-export type LanPairingPayload = { fingerprint: string; label: string;
+export type LanPairingPayload = { fingerprint: string; label: string; 
 /**
  * 6-word SAS for first pairing; identical to `QuicTransport::sas`.
  */
-sas: string;
+sas: string; 
 /**
  * True when the peer key was already pinned (silent reconnect).
  */
@@ -309,12 +321,12 @@ export type NotificationReceivedPayload = { id: number; appName: string; title: 
  * (not the DPR-scaled backing store); `frame_w`/`frame_h` are the device frame.
  */
 export type TouchInput = { action: string; x: number; y: number; pointer_id: number; width: number; height: number; frame_w: number; frame_h: number }
-export type TransferUpdatePayload = { id: string; name: string; size: number; transferred: number;
+export type TransferUpdatePayload = { id: string; name: string; size: number; transferred: number; 
 /**
  * `"transferring"`, `"completed"`, `"error"` or `"cancelled"`.
  */
 status: string; error: string | null; path: string | null }
-export type TransportHandoffPayload = { serial: string;
+export type TransportHandoffPayload = { serial: string; 
 /**
  * Current (or last) carrier: `"usb"` or `"lan"`.
  */

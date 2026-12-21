@@ -66,6 +66,9 @@ interface SettingsStore extends AppSettings {
   setDefaultCodec: (codec: AppSettings["defaultCodec"]) => void;
   setAudioForwarding: (enabled: boolean) => void;
   setAudioMuted: (muted: boolean) => void;
+  setAudioVolume: (volume: number) => void;
+  setAudioOutputDevice: (device: string) => void;
+  setMaxBitrateKbps: (kbps: number) => void;
   setClipboardSync: (enabled: boolean) => void;
   setClipboardPaused: (paused: boolean) => void;
   setNotificationMirroring: (enabled: boolean) => void;
@@ -82,11 +85,16 @@ type PersistedSettingKey =
   | "clipboard_sync"
   | "clipboard_paused"
   | "notification_mirroring"
-  | "drag_drop_transfer";
+  | "drag_drop_transfer"
+  | "audio_forwarding"
+  | "audio_muted"
+  | "audio_volume"
+  | "audio_output_device"
+  | "max_bitrate_kbps";
 
 function persistSqlSetting(
   key: PersistedSettingKey,
-  value: string | boolean,
+  value: string | boolean | number,
   rollback: () => void,
 ): void {
   void invoke("set_app_setting", {
@@ -108,9 +116,11 @@ export const useSettingsStore = create<SettingsStore>()((set, get) => ({
   requireSasVerification: true,
   defaultScaleMode: "fit",
   defaultCodec: "h264",
-  maxBitrateKbps: 20000,
+  maxBitrateKbps: 16000,
   audioForwarding: false,
   audioMuted: false,
+  audioVolume: 80,
+  audioOutputDevice: "",
   clipboardSync: false,
   clipboardPaused: true,
   notificationMirroring: false,
@@ -167,6 +177,19 @@ export const useSettingsStore = create<SettingsStore>()((set, get) => ({
             : false,
         dragDropTransfer:
           typeof s.drag_drop_transfer === "boolean" ? s.drag_drop_transfer : false,
+        audioForwarding:
+          typeof s.audio_forwarding === "boolean" ? s.audio_forwarding : false,
+        audioMuted: typeof s.audio_muted === "boolean" ? s.audio_muted : false,
+        audioVolume:
+          typeof s.audio_volume === "number"
+            ? Math.max(0, Math.min(100, Math.round(s.audio_volume)))
+            : 80,
+        audioOutputDevice:
+          typeof s.audio_output_device === "string" ? s.audio_output_device : "",
+        maxBitrateKbps:
+          typeof s.max_bitrate_kbps === "number"
+            ? Math.max(1000, Math.min(25000, Math.round(s.max_bitrate_kbps)))
+            : 16000,
         requireSasVerification: true,
         capabilities: nextCapabilities,
         hydrated: true,
@@ -224,11 +247,44 @@ export const useSettingsStore = create<SettingsStore>()((set, get) => ({
   setDefaultCodec: () => set({ defaultCodec: "h264" }),
   setAudioForwarding: (enabled) => {
     if (!get().capabilities.audio) return;
+    const prev = get().audioForwarding;
     set({ audioForwarding: enabled });
+    persistSqlSetting("audio_forwarding", enabled, () =>
+      set({ audioForwarding: prev }),
+    );
   },
   setAudioMuted: (muted) => {
     if (!get().capabilities.audio) return;
+    const prev = get().audioMuted;
     set({ audioMuted: muted });
+    persistSqlSetting("audio_muted", muted, () =>
+      set({ audioMuted: prev }),
+    );
+  },
+  setAudioVolume: (volume) => {
+    if (!get().capabilities.audio) return;
+    const prev = get().audioVolume;
+    const next = Math.max(0, Math.min(100, Math.round(volume)));
+    set({ audioVolume: next });
+    persistSqlSetting("audio_volume", next, () =>
+      set({ audioVolume: prev }),
+    );
+  },
+  setAudioOutputDevice: (device) => {
+    if (!get().capabilities.audio) return;
+    const prev = get().audioOutputDevice;
+    set({ audioOutputDevice: device });
+    persistSqlSetting("audio_output_device", device, () =>
+      set({ audioOutputDevice: prev }),
+    );
+  },
+  setMaxBitrateKbps: (kbps) => {
+    const prev = get().maxBitrateKbps;
+    const next = Math.max(1000, Math.min(25000, Math.round(kbps)));
+    set({ maxBitrateKbps: next });
+    persistSqlSetting("max_bitrate_kbps", next, () =>
+      set({ maxBitrateKbps: prev }),
+    );
   },
   setClipboardSync: (enabled) => {
     if (!get().capabilities.clipboardSync) return;

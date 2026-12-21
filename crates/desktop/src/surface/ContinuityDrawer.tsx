@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import {
   Bell,
   Clipboard,
@@ -18,6 +18,7 @@ import { toast } from "sonner";
 import { invoke } from "@/lib/ipc";
 import { sha256TextHex, useContinuityStore } from "@/stores/continuityStore";
 import { useSettingsStore } from "@/stores/settingsStore";
+import type { AudioOutputDevice } from "@/types/continuity";
 import { usePopoverAnchor, usePopoverDismiss } from "./usePopover";
 import { CONTINUITY_DRAWER_ID } from "./overlayIds";
 
@@ -44,6 +45,7 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
   const [notifPerm, setNotifPerm] = useState<NotificationPermission | "unsupported">(
     typeof Notification !== "undefined" ? Notification.permission : "unsupported",
   );
+  const [audioDevices, setAudioDevices] = useState<AudioOutputDevice[]>([]);
 
   const popRef = useRef<HTMLDivElement>(null);
   const left = usePopoverAnchor("continuity", 360);
@@ -52,22 +54,38 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
   const settings = useSettingsStore();
   const {
     savedEndpoints,
-    audioVolume,
-    maxBitrateMbps,
     handoffState,
     lastRttMs,
     notifications,
     clipboardEntries,
     addEndpoint,
     removeEndpoint,
-    setAudioVolume,
-    setMaxBitrateMbps,
     markNotificationRead,
     dismissNotification,
     clearNotifications,
     recordClipboard,
     clearClipboard,
   } = useContinuityStore();
+  const audioAvailable = settings.capabilities.audio;
+
+  useEffect(() => {
+    if (!audioAvailable) {
+      setAudioDevices([]);
+      return;
+    }
+    let cancelled = false;
+    invoke("list_audio_output_devices")
+      .then((devices) => {
+        if (!cancelled) setAudioDevices(devices);
+      })
+      .catch((err) => {
+        console.warn("list_audio_output_devices failed:", err);
+        if (!cancelled) setAudioDevices([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [audioAvailable]);
 
   const handleRequestNotifications = async () => {
     if (typeof Notification === "undefined") {
@@ -426,7 +444,7 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
         <Tabs.Content value="lan" className="space-y-3 focus:outline-none">
           {!settings.capabilities.lan && (
             <p className="rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] px-3 py-2 text-[11px] text-[rgb(var(--color-text-secondary))]">
-              LAN continuity is not available in this build; Opus audio arrives in Phase 3.
+              LAN continuity and Opus audio are not available in this build.
             </p>
           )}
           <div className="rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] px-3 py-2 text-xs">
@@ -459,15 +477,15 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
               </label>
               <button
                 type="button"
-                disabled={!settings.capabilities.audio}
+                disabled={!audioAvailable}
                 onClick={() => settings.setAudioMuted(!settings.audioMuted)}
                 className="rounded-md px-2 py-0.5 text-[11px] text-[rgb(var(--color-text-secondary))] hover:bg-[rgb(var(--color-bg-tertiary))] hover:text-[rgb(var(--color-text))] disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {!settings.capabilities.audio
+                {!audioAvailable
                   ? "Off"
                   : settings.audioMuted
                     ? "Unmute"
-                    : `${audioVolume}%`}
+                    : `${settings.audioVolume}%`}
               </button>
             </div>
             <input
@@ -475,14 +493,46 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
               type="range"
               min={0}
               max={100}
-              disabled={!settings.capabilities.audio}
-              value={settings.audioMuted ? 0 : audioVolume}
+              disabled={!audioAvailable}
+              value={settings.audioMuted ? 0 : settings.audioVolume}
               onChange={(e) => {
                 if (settings.audioMuted) settings.setAudioMuted(false);
-                setAudioVolume(Number(e.target.value));
+                settings.setAudioVolume(Number(e.target.value));
               }}
               className="w-full accent-[rgb(var(--color-brand))] disabled:cursor-not-allowed disabled:opacity-50"
             />
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <label
+                htmlFor="audio-output-device"
+                className="text-xs font-medium text-[rgb(var(--color-text))]"
+              >
+                Output device
+              </label>
+              <select
+                id="audio-output-device"
+                disabled={!audioAvailable}
+                value={settings.audioOutputDevice}
+                onChange={(e) => settings.setAudioOutputDevice(e.target.value)}
+                className="input max-w-[190px] px-2 py-1 text-[11px] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <option value="">System default</option>
+                {settings.audioOutputDevice &&
+                  !audioDevices.some((d) => d.name === settings.audioOutputDevice) && (
+                    <option value={settings.audioOutputDevice}>
+                      {settings.audioOutputDevice} (unavailable)
+                    </option>
+                  )}
+                {audioDevices
+                  .filter((d) => d.name !== "")
+                  .map((d) => (
+                    <option key={d.name} value={d.name}>
+                      {d.name}
+                      {d.is_default ? " (default)" : ""}
+                    </option>
+                  ))}
+              </select>
+            </div>
 
             <div className="flex items-center justify-between gap-2 pt-1">
               <label
@@ -492,7 +542,7 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
                 LAN bitrate ceiling{!settings.capabilities.lan ? " (Phase 3)" : ""}
               </label>
               <span className="text-[11px] text-[rgb(var(--color-text-secondary))] tabular-nums">
-                {maxBitrateMbps} Mbps
+                {Math.round(settings.maxBitrateKbps / 1000)} Mbps
               </span>
             </div>
             <input
@@ -501,8 +551,10 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
               min={1}
               max={25}
               disabled={!settings.capabilities.lan}
-              value={maxBitrateMbps}
-              onChange={(e) => setMaxBitrateMbps(Number(e.target.value))}
+              value={Math.round(settings.maxBitrateKbps / 1000)}
+              onChange={(e) =>
+                settings.setMaxBitrateKbps(Number(e.target.value) * 1000)
+              }
               className="w-full accent-[rgb(var(--color-brand))] disabled:cursor-not-allowed disabled:opacity-50"
             />
           </div>

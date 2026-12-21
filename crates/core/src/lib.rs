@@ -1,3 +1,4 @@
+pub mod audio;
 pub mod crypto;
 pub mod discovery;
 pub mod error;

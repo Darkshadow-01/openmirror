@@ -11,6 +11,8 @@ export interface AppSettings {
   maxBitrateKbps: number;
   audioForwarding: boolean;
   audioMuted: boolean;
+  audioVolume: number;
+  audioOutputDevice: string;
   clipboardSync: boolean;
   clipboardPaused: boolean;
   notificationMirroring: boolean;
