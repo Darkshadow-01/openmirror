@@ -2,8 +2,10 @@
 // IPC. Each test spawns the feature-gated `openmirror-test-bridge` binary
 // (cargo build -p openmirror-desktop --features test-bridge --bin
 // openmirror-test-bridge), which owns the real ContinuityState, SQLite
-// settings DB, and a loopback QUIC fake device. Skipped when the binary is not
-// built (CI frontend job has no Rust/GTK toolchain).
+// settings DB, and a loopback QUIC fake device. Local runs skip when the binary
+// is not built; the dedicated CI `real-backend` job sets
+// OPENMIRROR_REQUIRE_REAL_BACKEND=1 so a missing bridge fails instead of
+// silently skipping every flow.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -21,6 +23,19 @@ const BRIDGE_BIN =
   fileURLToPath(
     new URL("../../../../target/debug/openmirror-test-bridge", import.meta.url),
   );
+const REQUIRE_BRIDGE = process.env.OPENMIRROR_REQUIRE_REAL_BACKEND === "1";
+
+async function setRangeValue(page: Page, selector: string, value: string) {
+  await page.locator(selector).evaluate((el, next) => {
+    const input = el as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )?.set;
+    setter?.call(input, next);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }, value);
+}
 
 interface Bridge {
   url: string;
@@ -141,8 +156,14 @@ test.describe("Phase 2g real desktop backend system flows (#69)", () => {
   let bridge: Bridge | undefined;
 
   test.beforeEach(async () => {
+    const missing = !existsSync(BRIDGE_BIN);
+    if (missing && REQUIRE_BRIDGE) {
+      throw new Error(
+        `OPENMIRROR_REQUIRE_REAL_BACKEND=1 but ${BRIDGE_BIN} is missing; build with: cargo build -p openmirror-desktop --features test-bridge --bin openmirror-test-bridge`,
+      );
+    }
     test.skip(
-      !existsSync(BRIDGE_BIN),
+      missing,
       `missing ${BRIDGE_BIN}; build with: cargo build -p openmirror-desktop --features test-bridge --bin openmirror-test-bridge`,
     );
     bridge = await startBridge();
@@ -327,6 +348,117 @@ test.describe("Phase 2g real desktop backend system flows (#69)", () => {
     await expect(page.getByText("LAN session is not running")).toBeVisible({
       timeout: 5000,
     });
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("clipboard permission denial surfaces honestly and keeps RAM-only remote history", async ({
+    page,
+  }) => {
+    const url = bridge!.url;
+    const pageErrors = await openRealBackend(page, url, {
+      browser: { rejectClipboardRead: true, rejectClipboardWrite: true },
+      waitSession: true,
+    });
+    await setContinuitySwitch(page, "Clipboard sync");
+
+    const hub = await openContinuityHub(page);
+    await hub.getByRole("tab", { name: "Clipboard" }).click();
+    await hub.getByRole("button", { name: "Resume clipboard sync" }).click();
+
+    // Local -> phone is blocked by browser clipboard read denial; no IPC sync.
+    await page.evaluate(() => {
+      (window as any).__TEST_ENV__.clipboard = "blocked local";
+    });
+    await hub.getByRole("button", { name: "Sync clipboard" }).click();
+    await expect(
+      page.getByText("Allow clipboard access to read clipboard text."),
+    ).toBeVisible({ timeout: 5000 });
+    const received = await bridgeGet(url, "/device/received");
+    expect(received.value.clipboard).toEqual([]);
+
+    // Phone -> desktop still records the volatile entry even when the OS
+    // clipboard write is denied; the failure is surfaced, not hidden.
+    await bridgePost(url, "/device/clipboard", { text: "remote while denied" });
+    await expect(hub.getByText("remote while denied")).toBeVisible();
+    await expect(
+      hub.getByRole("button", { name: /^Copy/ }).first(),
+    ).toBeVisible();
+    await hub.getByRole("button", { name: /^Copy/ }).first().click();
+    await expect(page.getByText("Could not write to clipboard")).toBeVisible({
+      timeout: 5000,
+    });
+    await expect(hub.locator("ul > li")).toHaveCount(1);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("audio forwarding, volume, mute and bitrate persist in real SQLite across reload", async ({
+    page,
+  }) => {
+    const url = bridge!.url;
+    const pageErrors = await openRealBackend(page, url);
+    await setContinuitySwitch(page, "Audio forwarding");
+
+    const hub = await openContinuityHub(page);
+    await hub.getByRole("tab", { name: "LAN & Audio" }).click();
+    await expect(hub.locator("#audio-vol-slider")).toBeEnabled();
+    await setRangeValue(page, "#audio-vol-slider", "55");
+    await expect(hub.locator("#audio-vol-slider")).toHaveValue("55");
+    await setRangeValue(page, "#bitrate-slider", "8");
+    await expect(hub.locator("#bitrate-slider")).toHaveValue("8");
+    await hub.getByRole("button", { name: "55%" }).click();
+    await expect(hub.getByRole("button", { name: "Unmute" })).toBeVisible();
+
+    await expect
+      .poll(async () => bridgePost(url, "/invoke/get_app_settings"))
+      .toMatchObject({
+        audio_forwarding: true,
+        audio_muted: true,
+        audio_volume: 55,
+        max_bitrate_kbps: 8000,
+      });
+
+    await page.reload();
+    await waitForRealBackendReady(page);
+    const sheet = await openSettingsContinuity(page);
+    await expect(
+      sheet.getByRole("switch", { name: "Audio forwarding" }),
+    ).toHaveAttribute("data-state", "checked");
+    await sheet.getByRole("button", { name: "Close settings" }).click();
+
+    const hubAfter = await openContinuityHub(page);
+    await hubAfter.getByRole("tab", { name: "LAN & Audio" }).click();
+    await expect(hubAfter.getByRole("button", { name: "Unmute" })).toBeVisible();
+    await expect(hubAfter.locator("#bitrate-slider")).toHaveValue("8");
+    await hubAfter.getByRole("button", { name: "Unmute" }).click();
+    await expect(hubAfter.locator("#audio-vol-slider")).toHaveValue("55");
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("multi-chunk drag-drop file transfer streams and verifies over loopback QUIC", async ({
+    page,
+  }) => {
+    const url = bridge!.url;
+    const pageErrors = await openRealBackend(page, url, { waitSession: true });
+    await setContinuitySwitch(page, "Drag-and-drop file transfer");
+
+    const contents = "openmirror-multichunk-".repeat(13_000);
+    expect(Buffer.byteLength(contents)).toBeGreaterThan(256 * 1024);
+    await dropFile(page, "large.txt", contents);
+    const tray = page.getByRole("complementary", { name: "File transfers" });
+    await expect(tray.getByText("Sent · SHA-256 verified")).toBeVisible({
+      timeout: 20000,
+    });
+    await expect
+      .poll(async () => (await bridgeGet(url, "/device/received")).value.files)
+      .toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            fileName: "large.txt",
+            size: Buffer.byteLength(contents),
+            dataBase64: Buffer.from(contents, "utf8").toString("base64"),
+          }),
+        ]),
+      );
     expect(pageErrors).toEqual([]);
   });
 });

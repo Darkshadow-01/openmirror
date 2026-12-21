@@ -475,6 +475,13 @@ async fn invoke_command(state: &BridgeState, cmd: &str, args: Value) -> Result<V
         "get_capabilities" => {
             serde_json::to_value(CapabilitiesPayload::current()).map_err(|e| e.to_string())
         }
+        "list_audio_output_devices" => {
+            let audio = state.continuity.audio().clone();
+            let devices = tokio::task::spawn_blocking(move || audio.list_devices())
+                .await
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(devices).map_err(|e| e.to_string())
+        }
         "get_app_settings" => {
             let guard = state.db.db.lock().await;
             let db = guard

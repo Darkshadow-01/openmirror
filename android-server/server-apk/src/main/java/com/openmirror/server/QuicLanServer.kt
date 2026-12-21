@@ -65,6 +65,12 @@ internal class QuicLanServer(
     var onNotificationReply: ((QuickReply) -> Unit)? = null
     var onHandoffAck: ((HandoffAck) -> Unit)? = null
     var onError: ((Exception) -> Unit)? = null
+    var onBitrateTarget: ((Int) -> Unit)? = null
+
+    private val abr = AbrRateController { kbps -> onBitrateTarget?.invoke(kbps) }
+
+    /** Latest bounded video target (kbps) applied from LAN ABR feedback. */
+    fun targetBitrateKbps(): Int = abr.targetKbps
 
     fun start(): Boolean {
         if (Build.VERSION.SDK_INT < 26) {
@@ -286,6 +292,14 @@ internal class QuicLanServer(
                 LAN_FRAME_TYPE_HANDOFF_ACK -> {
                     val ack = decodeHandoffAck(payload) ?: continue
                     onHandoffAck?.invoke(ack)
+                }
+                FRAME_TYPE_ABR_FEEDBACK -> {
+                    // Stream-0 frames are plaintext inside QUIC TLS: never apply
+                    // ABR from an unauthenticated session, and fail closed on
+                    // malformed/out-of-range feedback.
+                    if (!session.isAuthorized()) continue
+                    val feedback = decodeAbrFeedback(payload) ?: continue
+                    abr.applyFeedback(feedback)
                 }
                 else -> Unit
             }

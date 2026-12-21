@@ -20,8 +20,7 @@ PipeWire/ALSA/WASAPI/CoreAudio (`crates/desktop/src/audio.rs`), stream-0 heartbe
 with RTT measurement, and `AbrFeedback` emission respecting the persisted 1–25 Mbps
 ceiling. `get_capabilities` turns on `lan`, `audio`, `clipboard_sync`, `notifications`
 and `file_transfer`; `ios_control` and `rotate` stay off, and video/control streaming
-over LAN on Android, Android consumption of `AbrFeedback`, and hardware
-cross-language verification remain pending.
+over LAN on Android and hardware cross-language verification remain pending.
 
 ## 1. mDNS Discovery (`_openmirror._tcp.local`)
 
@@ -345,7 +344,9 @@ rejection, first-pairing channel lock for every data command, and USB unplug →
 fallback → idle. Playwright `tests/flows/real-backend.spec.ts` drives the real
 backend (feature-gated `openmirror-test-bridge`: SQLite settings, loopback QUIC
 device events, clipboard, quick reply, drag-drop file, unplug) and skips when the
-bridge binary is not built. Hardware-only checks are enumerated per OS/device in
+bridge binary is not built locally; `.github/workflows/test.yml` `real-backend` builds
+the bridge and sets `OPENMIRROR_REQUIRE_REAL_BACKEND=1` so CI fails if the bridge is
+missing. Hardware-only checks are enumerated per OS/device in
 `docs/PHASE_2_HARDWARE_SMOKE.md` and remain **pending hardware**.
 
 **Phase 3 desktop audio runtime (#70):**
@@ -373,9 +374,9 @@ bridge binary is not built. Hardware-only checks are enumerated per OS/device in
   bitrate ceiling; the session-menu quick-mute unlocks once forwarding is on. The
   web-preview shim keeps `audio: false` because it has no native output.
 
-**Still pending:** Android `kwik` video/control stream handlers, Android consumption of
-`FRAME_TYPE_ABR_FEEDBACK`, desktop runtime dispatch for video, hardware cross-language
-verification (including cpal output on Windows/macOS and on-device Android audio), and
+**Still pending:** Android `kwik` video/control stream handlers, desktop runtime
+dispatch for video, hardware cross-language verification (including cpal output on
+Windows/macOS and on-device Android audio and live ABR), and
 the known file-transfer limits (outgoing sender starts at offset 0; emits its own
 `FileResume` for the peer but does not yet consume a peer resume offset; base64 crosses
 IPC; incoming path collision/resume across reconnects is not persisted).
