@@ -93,6 +93,7 @@ jobs:
           node-version: 20
           cache: npm
           cache-dependency-path: crates/desktop/package-lock.json
+      # tauri::generate_context! panics at compile time without crates/desktop/dist
       - name: Install frontend dependencies and build dist/
         working-directory: crates/desktop
         run: npm ci && npm run build
