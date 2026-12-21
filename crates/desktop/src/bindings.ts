@@ -116,6 +116,43 @@ async deleteSavedLanEndpoint(fingerprint: string) : Promise<Result<boolean, stri
 }
 },
 /**
+ * Pair and connect to a LAN device over encrypted QUIC (PHASE_2 §1/§5).
+ * Returns the 6-word SAS; a first pairing stays locked until
+ * `verify_fingerprint` confirms it.
+ */
+async pairLanDevice(host: string, port: number, label: string | null) : Promise<Result<LanPairingPayload, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("pair_lan_device", { host, port, label }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Send UTF-8 clipboard text to the paired device over the encrypted LAN
+ * clipboard channel. The caller supplies the SHA-256 echo-loop digest.
+ */
+async syncClipboard(text: string, sha256: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_clipboard", { text, sha256 }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Send a quick reply for a mirrored notification over the encrypted LAN
+ * notifications channel.
+ */
+async sendNotificationReply(id: number, text: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("send_notification_reply", { id, text }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Encrypted video session with E2E encryption and control support.
  * Reads H.264 frames from the ADB-forwarded port via the encrypted transport.
  * Probes the connection first — the ADB TCP forward can succeed even when the
@@ -229,14 +266,30 @@ async takeScreenshot(serial: string) : Promise<Result<number[], string>> {
 export type AppInfo = { version: string; platform: string }
 export type AppSettingsPayload = { theme_preference: string; auto_connect_usb: boolean; default_scale_mode: string }
 export type CapabilitiesPayload = { lan: boolean; audio: boolean; clipboard_sync: boolean; notifications: boolean; file_transfer: boolean; ios_control: boolean; rotate: boolean }
+export type ClipboardRemotePayload = { text: string }
 export type DeviceInfo = { serial: string; state: string }
 export type LanEndpointPayload = { fingerprint: string; label: string; platform: string; capabilities: number; host: string; port: number }
+export type LanPairingPayload = { fingerprint: string; label: string; 
+/**
+ * 6-word SAS for first pairing; identical to `QuicTransport::sas`.
+ */
+sas: string; 
+/**
+ * True when the peer key was already pinned (silent reconnect).
+ */
+trusted: boolean }
+export type NotificationReceivedPayload = { id: number; appName: string; title: string; body: string; timestamp: number; supportsQuickReply: boolean }
 /**
  * Touch input payload for `send_touch`.
  * `x`/`y` are canvas-relative CSS px; `width`/`height` are the canvas CSS size
  * (not the DPR-scaled backing store); `frame_w`/`frame_h` are the device frame.
  */
 export type TouchInput = { action: string; x: number; y: number; pointer_id: number; width: number; height: number; frame_w: number; frame_h: number }
+export type TransportHandoffPayload = { serial: string; 
+/**
+ * Current (or last) carrier: `"usb"` or `"lan"`.
+ */
+transport: string; handoff: string; rttMs?: number | null }
 
 /** tauri-specta globals **/
 

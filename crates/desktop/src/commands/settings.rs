@@ -28,11 +28,15 @@ pub struct CapabilitiesPayload {
 }
 
 impl CapabilitiesPayload {
-    // Phase 2b core QUIC transport exists in `openmirror-core`, but the LAN
-    // commands/events are #66. Keep every flag false until the UI path ships.
+    // Phase 2d (#66): LAN discovery, pairing (`pair_lan_device`), the QUIC
+    // client runtime and the `transport:handoff` event are wired end-to-end,
+    // so `lan` is truthfully on. Clipboard/notification/audio/file-transfer
+    // *UI* flows stay off until #68 lands (their commands exist, but the
+    // flags gate the listeners and controls). iOS control is read-only Year 1;
+    // rotate is still a no-op on device.
     pub const fn current() -> Self {
         Self {
-            lan: false,
+            lan: true,
             audio: false,
             clipboard_sync: false,
             notifications: false,
@@ -90,9 +94,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn current_capabilities_are_all_false_on_usb_core() {
+    fn only_lan_is_enabled_until_continuity_ui_lands() {
         let caps = get_capabilities();
-        assert!(!caps.lan);
+        assert!(caps.lan);
         assert!(!caps.audio);
         assert!(!caps.clipboard_sync);
         assert!(!caps.notifications);

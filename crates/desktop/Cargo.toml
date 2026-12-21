@@ -39,6 +39,7 @@ tauri-build = { version = "2.0", features = [] }
 
 [dev-dependencies]
 tempfile = "3"
+bincode = { workspace = true }
 
 # M10 latency bench (Mirror_View_Plan U3): zero-dependency Instant harness,
 # prints a markdown table. `--quick` = CI smoke mode.

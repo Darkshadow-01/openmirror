@@ -334,7 +334,7 @@ test.describe("U2 — dock chrome", () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test("USB-only capabilities: audio, clipboard, and Continuity controls are honestly disabled", async ({
+  test("only enabled capabilities unlock controls; audio/clipboard stay honestly disabled", async ({
     page,
   }) => {
     const pageErrors = await openMirrorSession(page, "fit");
@@ -349,10 +349,18 @@ test.describe("U2 — dock chrome", () => {
     await openSettingsSheet(page);
     const sheet = page.getByRole("dialog", { name: "Settings" });
     await sheet.getByRole("tab", { name: "Continuity" }).click();
+    // #66: LAN/QUIC is wired, so the LAN toggles are usable.
     for (const name of [
       "Auto-connect over Wi-Fi LAN",
+      "Seamless USB ↔ LAN fallback",
+    ]) {
+      await expect(sheet.getByRole("switch", { name })).toBeEnabled();
+    }
+    for (const name of [
       "Audio forwarding",
       "Clipboard sync",
+      "Mirror phone notifications",
+      "Drag-and-drop file transfer",
     ]) {
       await expect(sheet.getByRole("switch", { name })).toBeDisabled();
     }

@@ -123,6 +123,12 @@ pub fn parse_clipboard_event(bytes: &[u8]) -> Result<String, ProtocolError> {
     Ok(text.to_string())
 }
 
+/// Lowercase hex SHA-256 of the UTF-8 clipboard text, for the §4 echo-loop
+/// guard (volatile in memory only; never persisted).
+pub fn clipboard_text_sha256_hex(text: &str) -> String {
+    hex::encode(ring::digest::digest(&ring::digest::SHA256, text.as_bytes()).as_ref())
+}
+
 /// Allocation-free preflight of a bincode ControlEvent. Returns consumed bytes.
 /// Used before `bincode::deserialize` so hostile length prefixes cannot make
 /// serde allocate an oversized String/Vec first.
@@ -236,5 +242,13 @@ mod tests {
         let bytes = bincode::serialize(&event).unwrap();
         assert_eq!(&bytes[..4], &5u32.to_le_bytes());
         assert_eq!(bincode::deserialize::<ControlEvent>(&bytes).unwrap(), event);
+    }
+
+    #[test]
+    fn clipboard_echo_hash_matches_known_sha256() {
+        assert_eq!(
+            clipboard_text_sha256_hex("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 }

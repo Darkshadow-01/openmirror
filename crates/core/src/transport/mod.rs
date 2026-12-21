@@ -1,6 +1,7 @@
 pub mod adb;
 pub mod common;
 pub mod encrypted_stream;
+pub mod handoff;
 pub mod key_state;
 pub mod quic;
 

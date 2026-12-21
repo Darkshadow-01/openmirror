@@ -68,6 +68,9 @@ type ArgsMap = {
   send_scroll: { serial: string; hscroll: number; vscroll: number };
   send_rotate: { serial: string; rotation: number };
   take_screenshot: { serial: string };
+  pair_lan_device: { host: string; port: number; label?: string | null };
+  sync_clipboard: { text: string; sha256: string };
+  send_notification_reply: { id: number; text: string };
 };
 
 /** Invoke a registered command with throwing (raw-invoke) semantics.

@@ -8,12 +8,14 @@ use tokio::sync::Mutex;
 use openmirror_core::protocol::control::ControlEvent;
 use openmirror_core::storage::Database;
 
+pub mod continuity;
 pub mod device;
 pub mod input;
 pub mod lan;
 pub mod session;
 pub mod settings;
 
+pub use continuity::*;
 pub use device::*;
 pub use input::*;
 pub use lan::*;

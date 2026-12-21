@@ -38,6 +38,7 @@ pub trait PeerPinStore {
 
 /// One pairing attempt: the endpoint discovered over mDNS plus the peer's
 /// X25519 key from the handshake.
+#[derive(Clone)]
 pub struct PairingSession {
     endpoint: LanEndpoint,
     peer_public: PublicKey,

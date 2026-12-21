@@ -33,6 +33,17 @@ export interface MockSeed {
   /** Seed settings.autoConnectUsb (default: true). false = no first-sighting
    *  auto-connect — the device card waits for a manual click (HF 2). */
   autoConnectUsb?: boolean;
+  /** Override backend capability flags (default matches the real desktop
+   *  backend: LAN on, continuity UI still off). */
+  capabilities?: Partial<{
+    lan: boolean;
+    audio: boolean;
+    clipboard_sync: boolean;
+    notifications: boolean;
+    file_transfer: boolean;
+    ios_control: boolean;
+    rotate: boolean;
+  }>;
 }
 
 /** Portrait frame tests feed: in native mode the frame is 540×960 CSS px. */
@@ -224,13 +235,14 @@ export async function installTauriMock(
               );
           case "get_capabilities":
             return Promise.resolve({
-              lan: false,
+              lan: true,
               audio: false,
               clipboard_sync: false,
               notifications: false,
               file_transfer: false,
               ios_control: false,
               rotate: false,
+              ...(s.capabilities ?? {}),
             });
           case "get_app_settings":
             markSettingsReady();

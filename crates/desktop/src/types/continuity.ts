@@ -39,7 +39,31 @@ export interface TransportHandoffEvent {
   serial: string;
   transport: TransportKind;
   handoff: HandoffState;
-  rttMs?: number;
+  rttMs?: number | null;
+}
+
+/** `clipboard:remote` event payload (RAM-only, echo-guarded). */
+export interface RemoteClipboardPayload {
+  text: string;
+}
+
+/** `notification:received` event payload (RAM-only, never persisted). */
+export interface NotificationReceivedPayload {
+  id: number;
+  appName: string;
+  title: string;
+  body: string;
+  timestamp: number;
+  supportsQuickReply: boolean;
+}
+
+/** Result of `pair_lan_device`; a first pairing returns `trusted: false` and
+ *  the 6-word SAS to confirm via `verify_fingerprint`. */
+export interface LanPairingResult {
+  fingerprint: string;
+  label: string;
+  sas: string;
+  trusted: boolean;
 }
 
 export interface AudioConfig {
