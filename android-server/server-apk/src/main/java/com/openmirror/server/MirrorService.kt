@@ -12,6 +12,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
@@ -104,7 +105,12 @@ class MirrorService : Service() {
 
         val enc = H264Encoder(width, height)
         val trustStore = DesktopTrust(DesktopTrust.PrefsTrustStore(this))
-        val sock = SocketServer(port = 7100, trust = trustStore)
+        // Ticket #87: audio capture is honest only when both the API and the
+        // RECORD_AUDIO grant exist; anything else reports CAPABILITY_AUDIO off.
+        val audioAvailable = Build.VERSION.SDK_INT >= 29 &&
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        val sock = SocketServer(port = 7100, trust = trustStore, audioAvailable = audioAvailable)
         val cap = ScreenCapture(application as Application, mediaProjection, enc, width, height, densityDpi) {
             // Projection ended externally (system UI) — tear the pipeline down with it.
             stopSelf()
@@ -191,20 +197,31 @@ class MirrorService : Service() {
                     ),
                 )
                 if (mdns.start()) advertiser = mdns
-                if (Build.VERSION.SDK_INT >= 29) {
-                    val streamer = AudioStreamer(mediaProjection) { seq, timestampUs, opus ->
-                        lanServer.sendAudio(
-                            AudioFrame(
-                                seq = seq,
-                                timestampUs = timestampUs,
-                                sampleRateHz = AUDIO_OPUS_SAMPLE_RATE_HZ,
-                                channels = 1,
-                                opus = opus,
-                            )
-                        )
-                    }
-                    if (streamer.start()) audio = streamer
-                }
+            }
+        }
+
+        // Ticket #87: one Opus capture feeds both transports (USB parity, LAN
+        // unchanged). Started even when LAN is unavailable; an init failure
+        // flips the USB capability report off instead of streaming silence.
+        if (audioAvailable) {
+            val streamer = AudioStreamer(
+                mediaProjection,
+                onUnavailable = { sock.reportAudioUnavailable() },
+            ) { seq, timestampUs, opus ->
+                val frame = AudioFrame(
+                    seq = seq,
+                    timestampUs = timestampUs,
+                    sampleRateHz = AUDIO_OPUS_SAMPLE_RATE_HZ,
+                    channels = 1,
+                    opus = opus,
+                )
+                lan?.sendAudio(frame)
+                sock.sendAudio(frame)
+            }
+            if (streamer.start()) {
+                audio = streamer
+            } else {
+                sock.reportAudioUnavailable()
             }
         }
 

@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class AudioStreamer(
     private val projection: MediaProjection,
+    private val onUnavailable: (() -> Unit)? = null,
     private val onOpusFrame: (seq: Long, timestampUs: Long, opus: ByteArray) -> Unit,
 ) {
     private val running = AtomicBoolean(false)
@@ -128,7 +129,11 @@ class AudioStreamer(
         } catch (e: Throwable) {
             Log.w(TAG, "audio capture stopped: ${e.javaClass.simpleName}: ${e.message}")
         } finally {
-            running.set(false)
+            // True only when capture died on its own (not stop()): report the
+            // device honestly unavailable so the desktop doesn't wait silently.
+            if (running.getAndSet(false)) {
+                onUnavailable?.invoke()
+            }
             try {
                 record?.stop()
             } catch (_: Throwable) {

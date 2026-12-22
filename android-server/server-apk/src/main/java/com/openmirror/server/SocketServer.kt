@@ -673,6 +673,102 @@ class SocketServer(
     }
 
     /**
+     * Ticket #87: one Opus frame on the encrypted USB stream, sealed with the
+     * same s2d key as video but on its own stream id/AAD/nonce space.
+     */
+    fun sendAudio(frame: AudioFrame): Boolean {
+        if (clientSocket == null) return false
+        val payload = encodeAudioFrame(frame) ?: return false
+        val encrypted = encryptSealedPayload(payload, frame.seq, STREAM_ID_AUDIO, AUDIO_AAD)
+            ?: return false
+        val wire = buildAudioWireFrame(frame.seq, frame.timestampUs, encrypted)
+        if (!writeQueue.offer(wire)) {
+            Log.w(TAG, "sendAudio: write queue full, dropping audio seq=${frame.seq}")
+            return false
+        }
+        return true
+    }
+
+    /** Honest audio-availability report; a later update disables desktop audio. */
+    fun reportAudioUnavailable() {
+        if (!audioAvailable) return
+        audioAvailable = false
+        if (clientSocket != null && sessionKey != null) sendCapabilities()
+    }
+
+    /**
+     * Ticket #87: send the device's capability advertisement (including the
+     * honest CAPABILITY_AUDIO bit) on the handshake stream. Called after each
+     * handshake and again if audio capture turns out to be unavailable.
+     */
+    @Synchronized
+    private fun sendCapabilities() {
+        val mask = androidCapabilities(Build.VERSION.SDK_INT).let {
+            if (audioAvailable) it else it and CAPABILITY_AUDIO.inv()
+        }
+        val caps = CapabilityNegotiation(PROTOCOL_VERSION, mask, "Android")
+        val payload = encodeCapabilityNegotiation(caps) ?: return
+        val seq = capabilitySeq
+        val encrypted = encryptSealedPayload(payload, seq, STREAM_ID_HANDSHAKE, CAPABILITIES_AAD)
+            ?: return
+        capabilitySeq = seq + 1
+        val wire = buildCapabilityWireFrame(seq, encrypted)
+        if (!writeQueue.offer(wire)) {
+            Log.w(TAG, "sendCapabilities: write queue full, capability report dropped")
+        }
+    }
+
+    /** bincode USB audio frame: FrameType::AudioFrame index 3, payload Audio index 2. */
+    internal fun buildAudioWireFrame(
+        seq: Long, ts: Long, encryptedData: ByteArray
+    ): ByteArray = buildSealedPayloadWireFrame(
+        FRAME_TYPE_BINCODE_AUDIO, FRAME_PAYLOAD_AUDIO_VARIANT, seq, ts, STREAM_ID_AUDIO, encryptedData
+    )
+
+    /** bincode capability report: FrameType index 10, payload Capabilities index 3. */
+    internal fun buildCapabilityWireFrame(seq: Long, encryptedData: ByteArray): ByteArray =
+        buildSealedPayloadWireFrame(
+            FRAME_TYPE_BINCODE_CAPABILITIES, FRAME_PAYLOAD_CAPABILITIES_VARIANT,
+            seq, 0, STREAM_ID_HANDSHAKE, encryptedData
+        )
+
+    /**
+     * bincode `Frame` + 4B LE length prefix for the sealed single-ciphertext
+     * payloads (Audio/Capabilities). Layout matches Rust
+     * `FramePayload::{Audio,Capabilities}(Ciphertext)`.
+     */
+    private fun buildSealedPayloadWireFrame(
+        frameType: Int,
+        payloadVariant: Int,
+        seq: Long,
+        ts: Long,
+        streamId: Int,
+        encryptedData: ByteArray,
+    ): ByteArray {
+        val ciphertext = encryptedData.copyOfRange(0, encryptedData.size - 16)
+        val tag = encryptedData.copyOfRange(encryptedData.size - 16, encryptedData.size)
+
+        val payload = ByteBuffer.allocate(4 + 8 + ciphertext.size + 16).order(ByteOrder.LITTLE_ENDIAN)
+        payload.putInt(payloadVariant)
+        payload.putLong(ciphertext.size.toLong())
+        payload.put(ciphertext)
+        payload.put(tag)
+
+        val frameBuf = ByteBuffer.allocate(24 + payload.capacity()).order(ByteOrder.LITTLE_ENDIAN)
+        frameBuf.putInt(frameType)
+        frameBuf.putLong(seq)
+        frameBuf.putLong(ts)
+        frameBuf.putInt(streamId)
+        frameBuf.put(payload.array())
+
+        val bincodeData = frameBuf.array()
+        val wireBuf = ByteBuffer.allocate(4 + bincodeData.size).order(ByteOrder.LITTLE_ENDIAN)
+        wireBuf.putInt(bincodeData.size)
+        wireBuf.put(bincodeData)
+        return wireBuf.array()
+    }
+
+    /**
      * Build the complete wire frame for one video frame — G0 wire repair,
      * byte-identical to Rust `bincode::serialize(Frame)` + 4B LE length prefix:
      *
@@ -735,21 +831,33 @@ class SocketServer(
         return buf.array()
     }
 
-    private fun encryptIfNeeded(nalData: ByteArray, seq: Long): ByteArray? {
+    private fun encryptIfNeeded(nalData: ByteArray, seq: Long): ByteArray? =
+        encryptSealedPayload(nalData, seq, STREAM_ID_VIDEO, AAD)
+
+    /**
+     * Seal one device→desktop payload under the current s2d key and epoch.
+     * Video, audio and capability reports differ only in stream id + AAD.
+     */
+    private fun encryptSealedPayload(
+        plaintext: ByteArray,
+        seq: Long,
+        streamId: Int,
+        aad: ByteArray,
+    ): ByteArray? {
         val key = sessionKey ?: return null
         if (Build.VERSION.SDK_INT < 28) return null
 
         return try {
-            val nonce = buildWireNonce(epoch, seq, 1)
+            val nonce = buildWireNonce(epoch, seq, streamId)
 
             val cipher = Cipher.getInstance("ChaCha20-Poly1305")
             val keySpec = SecretKeySpec(key, "ChaCha20-Poly1305")
             val ivSpec = IvParameterSpec(nonce)
             cipher.init(Cipher.ENCRYPT_MODE, keySpec, ivSpec)
-            cipher.updateAAD(AAD)
-            cipher.doFinal(nalData)
+            cipher.updateAAD(aad)
+            cipher.doFinal(plaintext)
         } catch (e: Exception) {
-            Log.e(TAG, "Encrypt failed, dropping frame: ${e.message}")
+            Log.e(TAG, "Encrypt failed, dropping payload: ${e.message}")
             null
         }
     }
@@ -814,6 +922,12 @@ class SocketServer(
         private const val TAG = "OpenMirrorSocket"
         private val AAD = "openmirror-video".toByteArray()
         private val CONTROL_AAD = "openmirror-control".toByteArray()
+        // Ticket #87: USB audio/capability sealed payload AADs (Rust AUDIO_AAD /
+        // CAPABILITIES_AAD) and stream ids.
+        private val AUDIO_AAD = "openmirror-audio".toByteArray()
+        private val CAPABILITIES_AAD = "openmirror-caps".toByteArray()
+        private const val STREAM_ID_HANDSHAKE: Int = 0
+        private const val STREAM_ID_AUDIO: Int = 2
 
         // G1: envelope frame type carrying the desktop display name; Rust's
         // SESSION_INFO_FRAME_TYPE. Peers that predate it ignore unknown types.
@@ -826,5 +940,13 @@ class SocketServer(
         private const val FRAME_PAYLOAD_VIDEO_VARIANT: Int = 0
         private const val STREAM_ID_VIDEO: Int = 1
         private const val CODEC_H264: Byte = 0
+
+        // Ticket #87 bincode declaration indices: FrameType::AudioFrame = 3,
+        // FrameType::CapabilityNegotiation = 10; FramePayload::Audio = 2,
+        // FramePayload::Capabilities = 3.
+        private const val FRAME_TYPE_BINCODE_AUDIO: Int = 3
+        private const val FRAME_TYPE_BINCODE_CAPABILITIES: Int = 10
+        private const val FRAME_PAYLOAD_AUDIO_VARIANT: Int = 2
+        private const val FRAME_PAYLOAD_CAPABILITIES_VARIANT: Int = 3
     }
 }
