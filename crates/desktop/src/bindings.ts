@@ -14,6 +14,19 @@ async listDevices() : Promise<Result<DeviceInfo[], string>> {
 }
 },
 /**
+ * Android 11+ wireless ADB bootstrap: pair with the phone's pairing code,
+ * connect over TCP, and return the `adb` serial to feed to `forward_port`.
+ * Nothing is persisted here; the pairing code is never logged.
+ */
+async pairWirelessDevice(host: string, pairingPort: number, pairingCode: string, connectPort: number) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("pair_wireless_device", { host, pairingPort, pairingCode, connectPort }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Deploy the APK, forward the ADB port, and launch the mirror service.
  */
 async forwardPort(serial: string, port: number) : Promise<Result<null, string>> {
