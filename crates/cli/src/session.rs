@@ -22,7 +22,7 @@ use openmirror_core::transport::encrypted_stream::{connect_and_split, ControlWri
 use openmirror_core::transport::quic::{connect as quic_connect, QuicConfig, QuicTransport};
 use openmirror_core::transport::Transport;
 use tokio::io::BufReader;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Notify};
 
 use crate::cli::{InputCommand, TransportKind};
 use crate::error::AppError;
@@ -149,7 +149,7 @@ enum SessionTransport {
         writer: Arc<ControlWriter>,
     },
     Wifi {
-        transport: QuicTransport,
+        transport: Box<QuicTransport>,
         pairing: PairingSession,
     },
 }
@@ -262,7 +262,14 @@ impl SessionTransport {
                         AppError::runtime("connect_failed", format!("invalid LAN peer: {e}"))
                     })?;
                 let sas = pairing.sas().to_string();
-                Ok((Self::Wifi { transport, pairing }, sas, trusted))
+                Ok((
+                    Self::Wifi {
+                        transport: Box::new(transport),
+                        pairing,
+                    },
+                    sas,
+                    trusted,
+                ))
             }
         }
     }
@@ -278,7 +285,9 @@ impl SessionTransport {
         for event in events {
             match self {
                 Self::Usb { writer, .. } => writer.send_control(event).await,
-                Self::Wifi { transport, .. } => Transport::send_control(transport, event).await,
+                Self::Wifi { transport, .. } => {
+                    Transport::send_control(transport.as_ref(), event).await
+                }
             }
             .map_err(|e| AppError::runtime("send_failed", format!("failed to send input: {e}")))?;
         }
@@ -307,7 +316,7 @@ impl SessionTransport {
 
     fn disconnect(&mut self) {
         if let Self::Wifi { transport, .. } = self {
-            Transport::disconnect(transport);
+            Transport::disconnect(transport.as_mut());
         }
     }
 }
@@ -326,6 +335,7 @@ async fn load_identity() -> Result<KeyPair, AppError> {
 struct SessionRequest {
     command: RpcCommand,
     reply: oneshot::Sender<RpcResponse>,
+    written: Arc<Notify>,
 }
 
 enum Wake {
@@ -346,10 +356,17 @@ async fn run_session_loop(
             alive = transport.next_frame() => Wake::Frame(alive),
         };
         match wake {
-            Wake::Command(Some(SessionRequest { command, reply })) => {
+            Wake::Command(Some(SessionRequest {
+                command,
+                reply,
+                written,
+            })) => {
                 let (response, stop) = handle_command(meta, transport, command).await;
                 let _ = reply.send(response);
                 if stop {
+                    // Let the client's response flush before the socket and
+                    // state file are removed on shutdown.
+                    written.notified().await;
                     break;
                 }
             }
@@ -454,10 +471,12 @@ async fn serve_connection(
     }
 
     let (reply_tx, reply_rx) = oneshot::channel();
+    let written = Arc::new(Notify::new());
     if commands
         .send(SessionRequest {
             command: request.command,
             reply: reply_tx,
+            written: written.clone(),
         })
         .await
         .is_err()
@@ -474,6 +493,7 @@ async fn serve_connection(
         Err(_) => RpcResponse::error("not_connected", "session closed before replying"),
     };
     let _ = write_line(&mut write_half, &response).await;
+    written.notify_one();
 }
 
 async fn accept_loop(
@@ -797,6 +817,83 @@ mod tests {
                 sas_verified: true,
             }
         );
+    }
+
+    #[test]
+    fn lan_sas_comes_from_core_pairing_session() {
+        use openmirror_core::discovery::pairing::PairingStatus;
+        use openmirror_core::error::DiscoveryError;
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+
+        #[derive(Default)]
+        struct MemPins(RefCell<HashMap<String, PublicKey>>);
+        impl PeerPinStore for MemPins {
+            fn pinned_key(&self, fp: &str) -> Result<Option<PublicKey>, DiscoveryError> {
+                Ok(self.0.borrow().get(fp).copied())
+            }
+            fn pin_key(&self, fp: &str, key: &PublicKey) -> Result<(), DiscoveryError> {
+                self.0.borrow_mut().insert(fp.to_string(), *key);
+                Ok(())
+            }
+            fn unpin(&self, fp: &str) -> Result<(), DiscoveryError> {
+                self.0.borrow_mut().remove(fp);
+                Ok(())
+            }
+        }
+
+        let local = KeyPair::generate();
+        let peer = KeyPair::generate();
+        let endpoint = LanEndpoint {
+            fingerprint_hex: discovery_fingerprint(&peer.public()),
+            label: DISPLAY_NAME.into(),
+            platform: Platform::Android,
+            capabilities: 0,
+            host: "127.0.0.1".into(),
+            port: 7200,
+        };
+        let pairing = PairingSession::begin(endpoint, local.public(), peer.public()).unwrap();
+        let meta = SessionMeta {
+            target: "127.0.0.1".into(),
+            transport: TransportKind::Wifi,
+            port: 7200,
+            sas: pairing.sas().to_string(),
+            sas_verified: false,
+        };
+        meta.check_sas(pairing.sas()).unwrap();
+        let pins = MemPins::default();
+        assert_eq!(
+            pairing.confirm(&pins, true).unwrap(),
+            PairingStatus::Trusted
+        );
+        assert_eq!(
+            pairing.confirm(&pins, true).unwrap(),
+            PairingStatus::AlreadyTrusted
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ipc_rejects_wrong_session_token() {
+        let (client, server) = tokio::net::UnixStream::pair().unwrap();
+        let (commands, _command_rx) = mpsc::channel(1);
+        let task = tokio::spawn(serve_connection(server, "expected".into(), commands));
+
+        let (read_half, mut write_half) = tokio::io::split(client);
+        let mut reader = BufReader::new(read_half);
+        write_line(
+            &mut write_half,
+            &RpcRequest {
+                token: "wrong".into(),
+                command: RpcCommand::Status,
+            },
+        )
+        .await
+        .unwrap();
+        let response: RpcResponse = read_line(&mut reader, 4096).await.unwrap();
+        assert!(!response.ok);
+        assert_eq!(response.error_code.as_deref(), Some("unauthorized"));
+        task.await.unwrap();
     }
 
     #[test]

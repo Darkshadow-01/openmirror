@@ -17,13 +17,16 @@ ChaCha20-Poly1305 E2E, H.264 mirroring, touch/key/keycode/scroll/rotate/screensh
 SAS verify/reject, and the local SQLite `app_settings` schema, plus the Phase 2a
 append-only wire protocol types/codecs/golden vectors (no transport/runtime yet).
 Features described in the source-of-truth documents beyond that core (iOS,
-WiFi/QUIC, audio/clipboard runtime, CLI, privacy/trust extras, onboarding/tray
-extras) are deferred and not present in the current build.
+WiFi/QUIC, audio/clipboard runtime, privacy/trust extras, onboarding/tray
+extras) are deferred and not present in the current build. A headless
+`openmirror` CLI v0 is included for encrypted connect/disconnect/status,
+input tap/key/scroll, and screenshot; see [CLI.md](CLI.md).
 
 ## Working documents
 
 | Document | Purpose |
 |----------|---------|
+| [CLI.md](CLI.md) | Headless `openmirror` CLI v0: commands, SAS trust flow, JSON shapes, exit codes, completions |
 | [Build Progress.md](Build%20Progress.md) | Running log of completed work, technical debt, current blockers |
 | [PHASE_2_HARDWARE_SMOKE.md](PHASE_2_HARDWARE_SMOKE.md) | Phase 2 per-OS / per-device hardware smoke checklist (all rows pending hardware) |
 | [Mirror_View_Plan.md](Mirror_View_Plan.md) | iPhone Mirroring-style device-frame presentation plan, phases D1–D8 — executed and pending release (see `CHANGELOG.md` → `## Unreleased`; the plan's "not approved for execution" header is retained as historical) |
