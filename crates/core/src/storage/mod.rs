@@ -1,4 +1,5 @@
 pub mod lan_endpoints;
+pub mod paired_devices;
 pub mod settings;
 
 use crate::error::StorageError;
@@ -24,8 +25,12 @@ impl Database {
 
     fn init_schema(&self) -> Result<(), StorageError> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let init_sql = include_str!("../../migrations/001_init.sql");
-        conn.execute_batch(init_sql)?;
+        for migration in [
+            include_str!("../../migrations/001_init.sql"),
+            include_str!("../../migrations/002_paired_devices.sql"),
+        ] {
+            conn.execute_batch(migration)?;
+        }
         Ok(())
     }
 }

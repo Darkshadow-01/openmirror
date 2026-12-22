@@ -10,7 +10,7 @@ use openmirror_core::transport::adb;
 use crate::render::Renderer;
 
 use super::continuity::{ContinuityState, EVENT_TRANSPORT_HANDOFF};
-use super::{ControlSender, SessionState, ACTIVE_SERIALS};
+use super::{ControlSender, DatabaseState, SessionState, ACTIVE_SERIALS};
 
 /// Stop an active mirroring session.
 #[tauri::command]
@@ -20,8 +20,17 @@ pub async fn stop_session(
     state: State<'_, SessionState>,
     renderer: State<'_, Arc<Renderer>>,
     continuity: State<'_, Arc<ContinuityState>>,
+    db_state: State<'_, Arc<DatabaseState>>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
+    {
+        let guard = db_state.db.lock().await;
+        if let Some(db) = guard.as_ref() {
+            if let Err(e) = db.close_all_open_sessions("user_stop") {
+                tracing::warn!("[db] failed to close session history: {e}");
+            }
+        }
+    }
     if let Some(handle) = state.reader_task.lock().await.take() {
         handle.abort();
         let _ = handle.await;
@@ -78,6 +87,7 @@ pub async fn start_raw_session(
     state: State<'_, SessionState>,
     renderer: State<'_, Arc<Renderer>>,
     continuity: State<'_, Arc<ContinuityState>>,
+    db_state: State<'_, Arc<DatabaseState>>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     use std::time::Duration;
@@ -218,6 +228,14 @@ pub async fn start_raw_session(
                         .remove(&serial_clone);
                 });
                 *state.reader_task.lock().await = Some(reader_handle);
+                {
+                    let guard = db_state.db.lock().await;
+                    if let Some(db) = guard.as_ref() {
+                        if let Err(e) = db.record_session_start(&serial, "usb") {
+                            tracing::warn!("[db] failed to record session history: {e}");
+                        }
+                    }
+                }
                 for payload in continuity.usb_connected(&serial) {
                     let _ = app.emit(EVENT_TRANSPORT_HANDOFF, payload);
                 }
@@ -248,9 +266,21 @@ pub async fn start_raw_session(
 pub async fn verify_fingerprint(
     state: State<'_, SessionState>,
     continuity: State<'_, Arc<ContinuityState>>,
+    db_state: State<'_, Arc<DatabaseState>>,
 ) -> Result<(), String> {
     // Also confirms the SAS of a pending first LAN pairing and pins its key.
-    continuity.inner().confirm_sas().await?;
+    if let Some(endpoint) = continuity.inner().confirm_sas().await? {
+        let guard = db_state.db.lock().await;
+        if let Some(db) = guard.as_ref() {
+            if let Err(e) = db.upsert_paired_device(
+                &endpoint.fingerprint_hex,
+                &endpoint.label,
+                endpoint.platform.as_str(),
+            ) {
+                tracing::warn!("[db] failed to register paired device: {e}");
+            }
+        }
+    }
     *state.sas_verified.lock().await = true;
     tracing::info!("[session] SAS fingerprint verified by user");
     Ok(())
@@ -264,10 +294,11 @@ pub async fn reject_fingerprint(
     state: State<'_, SessionState>,
     renderer: State<'_, Arc<Renderer>>,
     continuity: State<'_, Arc<ContinuityState>>,
+    db_state: State<'_, Arc<DatabaseState>>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     *state.sas_verified.lock().await = false;
     let _ = app.emit("session:rejected", &serial);
     tracing::warn!("[session] SAS fingerprint rejected by user for {serial}");
-    stop_session(serial, state, renderer, continuity, app).await
+    stop_session(serial, state, renderer, continuity, db_state, app).await
 }
