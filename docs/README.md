@@ -12,13 +12,25 @@ Source of truth for the OpenMirror project, read in this order (per `AGENTS.md`)
 
 ## Current scope
 
-The current tree implements the Android-over-USB core: ADB USB deploy, X25519 +
-ChaCha20-Poly1305 E2E, H.264 mirroring, touch/key/keycode/scroll/rotate/screenshot,
-SAS verify/reject, and the local SQLite `app_settings` schema, plus the Phase 2a
-append-only wire protocol types/codecs/golden vectors (no transport/runtime yet).
-Features described in the source-of-truth documents beyond that core (iOS,
-WiFi/QUIC, audio/clipboard runtime, CLI, privacy/trust extras, onboarding/tray
-extras) are deferred and not present in the current build.
+The current tree ships the Android-over-USB mirroring core plus the Phase 2 LAN
+continuity stack and Phase 3 desktop audio:
+
+- **USB core:** ADB deploy, X25519 + ChaCha20-Poly1305 E2E, H.264 mirroring,
+  touch/key/keycode/scroll/screenshot, SAS verify/reject, the single-surface desktop
+  UI, and the local SQLite `app_settings` schema.
+- **LAN continuity:** desktop `quinn` peer and Android `kwik` server, mDNS discovery,
+  TOFU pairing with OS-keychain pins, the USB↔LAN handoff state machine, desktop→phone
+  clipboard send, notification mirroring with quick reply, and resumable SHA-256 file
+  transfer.
+- **Audio:** Opus 48 kHz desktop playback with jitter buffer/PLC, output-device,
+  volume and mute controls, and closed-loop ABR feedback.
+
+`get_capabilities` reports `lan`, `audio`, `clipboard_sync`, `notifications`, and
+`file_transfer` true; `ios_control` and `rotate` false. Mirroring still runs over USB.
+Pending/deferred: video and input control over LAN, automatic USB↔LAN switchover,
+hardware smoke verification, the iOS read-only companion (Swift modules only, no Xcode
+project), the CLI, and the Year-2 relay. Features described in the source-of-truth
+documents beyond this scope are plans, not shipped behavior.
 
 ## Working documents
 
@@ -26,8 +38,13 @@ extras) are deferred and not present in the current build.
 |----------|---------|
 | [Build Progress.md](Build%20Progress.md) | Running log of completed work, technical debt, current blockers |
 | [PHASE_2_HARDWARE_SMOKE.md](PHASE_2_HARDWARE_SMOKE.md) | Phase 2 per-OS / per-device hardware smoke checklist (all rows pending hardware) |
+| [PHASE_2_LAN_PROTOCOL.md](PHASE_2_LAN_PROTOCOL.md) | Phase 2 LAN wire specification: mDNS/QUIC contract, handoff, codecs, and per-phase status |
+| [PHASE_3_DESKTOP_PACKAGING.md](PHASE_3_DESKTOP_PACKAGING.md) | Phase 3 desktop packaging matrix, release scripts, and target-OS verification steps |
+| [PHASE_4_MACOS_IOS.md](PHASE_4_MACOS_IOS.md) | Phase 4 macOS/iOS companion design (Swift modules; Xcode signing and device builds run on macOS) |
 | [Mirror_View_Plan.md](Mirror_View_Plan.md) | iPhone Mirroring-style device-frame presentation plan, phases D1–D8 — executed and pending release (see `CHANGELOG.md` → `## Unreleased`; the plan's "not approved for execution" header is retained as historical) |
+| [Cross_Platform_Blueprint.md](Cross_Platform_Blueprint.md) | Approved cross-platform architecture and rollout blueprint (reference experience, stack, phasing) |
 | [compatibility.md](compatibility.md) | Device compatibility matrix, platform requirements, the M10 latency table (host measurements vs Phase 10 stage-budget targets), and the OBS / streaming capture story (window-capture setup, F4.10 purity scope) |
+| [Privacy_Policy.md](Privacy_Policy.md) | Canonical privacy policy text, pinned to the in-app copy by a parity test |
 | [Agent_Framework.md](Agent_Framework.md) | Agent system: shared 12-section prompt structure, mandatory Reality Check block, handoff matrix, skills map, provenance |
 | [Competitive_Research.md](Competitive_Research.md) | Wave 3 C4 competitive research: scrcpy user evidence, pricing/packaging, GDPR/EU, desktop distribution channels, iOS options — cited + confidence-labeled, feeds C1 and C2 |
 
