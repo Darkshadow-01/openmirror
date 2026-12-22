@@ -1,0 +1,199 @@
+# OpenMirror security model
+
+Status: describes the **current tree** (Android-over-USB core plus the Phase 2
+LAN runtime). iOS and the WAN relay are not implemented; every statement about
+them is marked **Planned**. Terminology matches the protocol specification
+([PHASE_2_LAN_PROTOCOL.md](PHASE_2_LAN_PROTOCOL.md)) and TRD §2.7: **TOFU**,
+**SAS**, **first pairing**, **trusted reconnect**, **discovery fingerprint**,
+**capability negotiation**, and the device **loopback helper token**.
+
+## 1. Adversary-to-mitigation summary
+
+| Trust boundary | Assumed adversary capability | Mitigation in current code | Status |
+|---|---|---|---|
+| **Host / ADB (USB)** | Another local process without ADB access, or a fake device process on the forwarded port. A host with authorized USB debugging can run shell as the device's shell UID and is outside this boundary. | ADB forward binds `127.0.0.1:7100` to device port `7100` (`crates/core/src/transport/adb.rs`, `android-server/.../SocketServer.kt`). The session still performs the X25519 handshake; loopback exposure does not grant control. | Implemented |
+| **USB session** | Process able to connect to the forwarded loopback port, or a fake device on that port. | X25519 ECDH → HKDF-SHA256 directional keys → ChaCha20-Poly1305 AEAD; 6-word SAS shown on both sides; desktop refuses to send input until the user confirms SAS (`commands/input.rs::require_sas_verified`); Android refuses to inject until the desktop key matches its TOFU pin (`SocketServer.kt::controlAuthorized`, `DesktopTrust.kt`). No plaintext mode exists. | Implemented |
+| **LAN discovery (mDNS)** | Anyone on the same LAN can send spoofed `_openmirror._tcp.local` records or observe device presence. | TXT parsing is bounded and validated (`crates/core/src/discovery`); the `fp` TXT record is treated as a discovery hint only and never authenticates. | Implemented |
+| **LAN session** | On-path LAN attacker can complete the QUIC/TLS handshake (the self-signed certificate is not validated — `AcceptAnyCertificate` in `transport/quic/mod.rs`) and relay traffic. | TLS protects the wire; peer identity is the app-layer X25519 handshake with the same USB HKDF, SAS, and ChaCha20-Poly1305. First pairing keeps all data channels locked until the desktop confirms SAS (`confirm_sas`); a key mismatch against a pin fails closed (`verify_peer_identity`, `PeerKeyMismatch`); per-(epoch, stream) monotonic sequence guard rejects duplicates/out-of-order (`protocol/replay_guard.rs`). | Implemented; Android video/control over LAN still pending (see protocol spec status) |
+| **Pairing / SAS** | Active MITM presenting its own key, or a user who skips the SAS comparison. | SAS = first 6 bytes of `SHA-256(sorted(local_pub ‖ peer_pub))` mapped to 6 words (48 bits, `crypto/fingerprint.rs`, `crypto/sas.rs`). Android writes its desktop pin only after an explicit on-device notification action gated by the signature permission `com.openmirror.server.permission.TRUST`; the desktop refuses to overwrite a mismatched pin (`PeerKeyMismatch`), while Android replaces its single pin only on an explicit on-device trust action. | Implemented (SAS, TOFU pins); QR pairing with single-use secret and user-facing revocation are **Planned** (PRD F3.8, F3.10) |
+| **Desktop identity / key storage** | Disk thief or another OS user reading stored keys; same-user malware; missing keychain backend. | 32-byte X25519 private key stored in the OS keychain via `keyring` 3 (`crypto/keystore.rs`, service `openmirror`, account `desktop-identity`), never in SQLite. `Cargo.toml` enables only native stores (no mock fallback); a test asserts the native store is used. If the store is unavailable, session connect fails instead of generating a throwaway identity. Rust key types zero on drop (`zeroize`). | Implemented; Linux caveat in §4 |
+| **Android identity / trust storage** | Another app on the device, or offline access to app storage. | App-private `MODE_PRIVATE` SharedPreferences with `allowBackup="false"`: desktop TOFU pin (`DesktopTrust.kt`) and discovery seed (`DeviceIdentity.kt`). Discovery seed is explicitly not a key. | Implemented, with limitations in §4 |
+| **Loopback helper (injector)** | Another app on the device connecting to loopback, or racing the app's helper connection. | Shell-UID helper binds `127.0.0.1:7101` only; requires a fresh 32-byte (256-bit) random token per deploy generated with `OsRng`, compared in constant time (`MessageDigest.isEqual`) with a 2 s auth timeout (`InjectorMain.kt`, `InjectorProtocol.kt`). The app forwards only already-decrypted, TOFU-authorized control commands (`InjectorBridge.kt`); the desktop redacts the token from launch output (`adb.rs::launch_app_process`). Stale helpers are killed before deploy and on session stop. | Implemented |
+| **Files and paths** | Malicious peer choosing file names or content; path traversal; truncated/tampered transfer. | File names are validated on both sides (`protocol/continuity.rs::validate_file_name`, `FileTransfer.kt`): ≤255 bytes, no `/`, `\`, or control characters, not `.`/`..`. Desktop receives into a configured directory or `<downloads>/OpenMirror`, writes `<name>.part`, verifies whole-file SHA-256, and only then renames; a mismatch deletes the `.part` (`transport/file_transfer.rs`, `commands/continuity/transfers.rs`). Android writes app-private `filesDir/incoming`. Single transfer cap 16 GiB, chunk cap 256 KiB. | Implemented |
+| **WAN relay** | Relay operator, network attacker, or account attacker. | No relay code exists in this tree. Planned design: relay forwards ciphertext only, so E2E encryption is unaffected; users authenticate with email/password (Argon2id/bcrypt), receive an Ed25519-signed JWT (24 h TTL), and the relay rate-limits 10 connection attempts/min per IP (TRD §2.7). | **Planned** (Year 2) |
+| **Local data at rest** | Offline access to the desktop filesystem. | `app.db` stores only `app_settings` and `lan_endpoints` metadata (no keys, secrets, or tokens; `migrations/001_init.sql`). SQLCipher at-rest encryption is **Planned**, not implemented. Screenshots are saved by the user's browser download flow; no session history or recordings are persisted. | Implemented (plaintext SQLite); SQLCipher **Planned** |
+
+## 2. Session encryption (USB and LAN)
+
+- **Handshake:** both peers send raw 32-byte X25519 public keys. Desktop USB
+  and LAN peers load their private identity from the OS keychain; Android
+  generates an ephemeral key per handshake (§3)
+  (`crates/core/src/transport/encrypted_stream.rs`,
+  `crates/core/src/transport/quic/handshake.rs`).
+- **Key derivation:** `HKDF-SHA256`, salt `openmirror-v1`, info
+  `openmirror-v1-d2s-enc` (desktop→device) and `openmirror-v1-s2d-enc`
+  (device→desktop); epoch `N > 0` appends `-e{N}` (`crypto/kdf.rs`).
+- **AEAD:** ChaCha20-Poly1305 (`ring`). Nonces are 12 bytes built from
+  epoch/sequence/stream; AAD is `openmirror-video` or `openmirror-control`.
+  There is no plaintext mode and no option to disable encryption.
+- **Replay protection:** a monotonic per-`(epoch, stream)` sequence guard runs
+  before AEAD decryption; duplicates and out-of-order frames are rejected.
+- **Rekey:** the desktop initiates a new epoch at `10_000_000` frames. Rekey
+  derives new keys from the same ECDH secret, so it bounds nonce reuse but does
+  not provide post-compromise security.
+- **QUIC note:** the LAN transport runs inside QUIC TLS with ALPN
+  `openmirror/2`, but the TLS certificate is self-signed and accepted without
+  validation. The X25519/SAS layer is the actual peer authentication. This is
+  deliberate (matching the Android `kwik` runtime) and is why SAS confirmation
+  matters on first pairing.
+
+## 3. Pairing, SAS, and trust
+
+- **First pairing (LAN):** data channels stay closed until the desktop user
+  confirms SAS (`verify_fingerprint` → `confirm_sas`); rejecting pins nothing.
+- **Trusted reconnect (LAN):** the desktop pins the peer key in the OS keychain
+  (`lan-peer-<fingerprint>`) and passes it as `expected_peer`. A matching key
+  skips the prompt; a different key is a hard error and never overwrites the
+  pin. The Android side pins the desktop key and only enables control dispatch
+  when the presented key matches.
+- **USB:** the desktop requires local SAS confirmation each session
+  (`sas_verified` is in-memory and reset on connect). Android auto-authorizes a
+  previously pinned desktop key for control, but still shows the SAS
+  notification when the peer is untrusted.
+- **Android device-key limitation:** Android generates a fresh X25519 keypair
+  per handshake (`SocketServer.kt`, `QuicLanServer.kt`) and does not persist a
+  device identity key; the mDNS discovery `fp` is a random-seed placeholder, not
+  a key. Consequently the desktop's pin/reconnect path is implemented and
+  tested, but against today's Android server every LAN connection presents a
+  new key and is treated as a first pairing (SAS required). A persistent device
+  identity key (Android Keystore) is planned in PHASE_2 §3.2.
+- **Revocation:** the primitives exist (`unpin` in `pairing.rs`,
+  `DesktopTrust.forget` in Kotlin) but no desktop command or device UI exposes
+  them yet; user-facing trust revocation is **Planned** (PRD F3.10).
+- **QR pairing:** **Planned** (PRD F3.8); no QR code or single-use pairing
+  secret exists in the tree.
+
+## 4. Key and identity storage per OS
+
+| Platform | Store | Entry | At-rest protection | Caveat |
+|---|---|---|---|---|
+| macOS | Keychain (`keyring` `apple-native`) | service `openmirror`, account `desktop-identity` | OS-encrypted login keychain; access controlled by keychain ACL (unsigned/ad-hoc builds may prompt) | Malware running as the same logged-in user can use the unlocked keychain |
+| Windows | Credential Manager (`windows-native`) | same | DPAPI per-user encryption | Malware running as the same user can read the credential |
+| Linux | Secret Service (`sync-secret-service`; GNOME Keyring or KWallet) | same | Login keyring encrypted at rest with the login password | See caveat below |
+| Android | App-private SharedPreferences (`MODE_PRIVATE`, `allowBackup=false`) | `openmirror_trusted` / `trusted_desktop_pubkey`, `openmirror_identity` / `discovery_seed` | App sandbox only; not hardware-backed Keystore | Root or full app-data access can read/alter pins; device has no persistent identity private key (ephemeral per handshake) |
+| iOS | None | — | — | **Planned**; iOS is read-only/not buildable in this tree |
+
+### Linux key-storage caveat
+
+On Linux the desktop identity and LAN peer pins live in the user's Secret
+Service login keyring. The login keyring is normally unlocked automatically at
+login, and while it is unlocked **any process running as the same user can
+reach the `openmirror` entries over D-Bus** — OpenMirror adds no per-app
+isolation and no hardware binding (TPM/Secure Enclave). Disk theft is covered by
+the keyring's at-rest encryption; same-user malware is not.
+
+If no Secret Service provider is available (headless session, SSH-only session,
+or a desktop without GNOME Keyring/KWallet), the keyring call fails and the
+connection is refused with `OS keychain unavailable; cannot load desktop
+identity` (or the keychain error from `KeychainPeerPins`). OpenMirror fails
+closed rather than silently regenerating the TOFU identity. On Linux, the
+`keyring` crate is built with `crypto-rust`; that encrypts the D-Bus session with
+the Secret Service daemon, not the stored item against same-user processes.
+
+The desktop private key is base64-encoded inside the keychain item. SQLite
+(`app.db`) never stores private keys or tokens.
+
+## 5. Loopback helper token boundary
+
+On stock Android, `INJECT_EVENTS` is signature-level, so the sideloaded app
+cannot inject input itself. The desktop launches a shell-UID helper over ADB:
+
+```text
+app_process / com.openmirror.server.InjectorMain 7101 <64-hex-char-token>
+```
+
+- The token is 32 random bytes from `OsRng`, generated fresh per
+  `deploy_and_launch` (`crates/core/src/transport/adb.rs`).
+- `InjectorMain` binds `127.0.0.1:7101` only, reads the 32-byte token with a 2 s
+  timeout, compares it in constant time, and closes the socket on mismatch. It
+  stays listening across app reconnects; stale helpers are killed on the next
+  deploy and when the session stops.
+- The app receives the same port/token through `PermissionActivity` extras and
+  connects via `InjectorBridge`; only already-decrypted control commands that
+  passed the E2E handshake, TOFU pin check, and replay/AEAD gate are forwarded.
+  No video, session keys, or SAS material cross this socket.
+- The token is redacted from desktop launch diagnostics; Android logs do not
+  contain the token or control payloads.
+
+Residual risks: the token is visible to anything with ADB shell access or root
+on the device (which already exceeds this boundary). `PermissionActivity` is an
+exported launcher activity, so another app can start it with bogus
+`injector_port`/`injector_token` extras; that can break the app's own helper
+authentication (denial of service) but cannot disclose the real token or start a
+shell-UID helper.
+
+## 6. File paths and names
+
+| Side | Location | Notes |
+|---|---|---|
+| Desktop incoming | configured transfer directory, else `<downloads>/OpenMirror`; test/bridge mode uses `OPENMIRROR_BRIDGE_TRANSFER_DIR` or a temp dir | `<name>.part` while receiving; renamed to `<name>` only after SHA-256 matches |
+| Android incoming | app-private `filesDir/incoming` | Validated name only |
+| Desktop SQLite | OS local app-data dir: `.../openmirror/app.db` | `app_settings`, `lan_endpoints` only |
+| Screenshots | User's browser download location | Frontend download of `screenshot-<serial>-<ts>.png`; backend does not write it |
+| LAN discovery persistence | `lan_endpoints` table | `fingerprint_hex`, label, platform, capabilities, host, port, last_seen_at — no keys, secrets, or tokens |
+
+File-name validation rejects empty names, names longer than 255 bytes, `.`,
+`..`, and any control character, `/`, or `\`. Because the validated name is a
+single path component, `dir.join(name)` cannot escape the target directory.
+Whole-file SHA-256 is verified against the sender's header; a mismatch deletes
+the partial file. The 16 GiB cap limits disk-exhaustion impact from one
+transfer, though a peer can still send repeated transfers up to the cap.
+
+## 7. Planned relay assumptions
+
+No relay server, relay crate, or WAN transport exists in this tree. The
+following are design assumptions to revisit when relay work starts:
+
+- The relay is untrusted for confidentiality: it forwards OpenMirror ciphertext
+  and never holds session keys or plaintext. End-to-end encryption is unchanged
+  by relay use.
+- The relay is trusted for availability and account authentication: it can
+  drop, delay, or observe connection metadata (IP addresses, timing, sizes,
+  account email). Sequence-number replay protection still rejects replayed
+  frames.
+- Planned account authentication: email + password hashed with
+  Argon2id/bcrypt, Ed25519-signed JWT with 24 h TTL, verified before relay
+  registration; rate limit 10 connection attempts/min per IP (TRD §2.7).
+- The relay is optional and self-hostable (AGPL-3.0 per `NOTICE`); USB and LAN
+  mirroring must never depend on it.
+
+## 8. Out of scope and residual risk
+
+- A compromised host or a compromised device (malware, root, or a user with
+  authorized ADB shell) is outside the boundary: it can read screen content,
+  use the OS keychain, or inject input directly.
+- A user who confirms a mismatched SAS defeats MITM protection. The SAS is
+  48 bits, intended for visual comparison, not long-term key verification.
+- Android currently has no persistent device identity key, so LAN reconnects
+  cannot be silent and Android-side pins are not hardware-backed.
+- LAN has no rate limiting before or during pairing; any LAN host can attempt
+  handshakes or spoof mDNS records (availability and privacy risk).
+- Android key material is not explicitly zeroized (JVM GC); Rust key types zero
+  on drop.
+- `app.db` is not encrypted at rest (SQLCipher planned). It holds only settings
+  and LAN endpoint metadata.
+- iOS mirroring/control is not implemented in this tree.
+
+## 9. Where these claims are checked
+
+- Crypto primitives and replay/SAS behavior:
+  `crates/core/tests/security_tests.rs`, `crates/core/src/crypto/*` tests.
+- Keychain native-store guard: `crates/core/src/crypto/keystore.rs`.
+- USB handshake and LAN TOFU/SAS: `crates/core/tests/quic_transport.rs`,
+  `crates/core/tests/lan_discovery.rs`,
+  `crates/desktop/src/commands/continuity/tests.rs`.
+- Helper token and protocol: `android-server/.../InjectorProtocolTest.kt`,
+  `DesktopTrustTest.kt`, `crates/core/tests/android_wire_contract.rs`.
+- File transfer validation and digest handling:
+  `crates/core/src/transport/file_transfer.rs` tests,
+  `android-server/.../FileTransferTest.kt`.
