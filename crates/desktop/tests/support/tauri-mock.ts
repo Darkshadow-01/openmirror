@@ -54,6 +54,22 @@ export interface MockSeed {
     ios_control: boolean;
     rotate: boolean;
   }>;
+  /** Seed the persistent paired-device registry (#91). */
+  pairedDevices?: Array<{
+    fingerprint: string;
+    nickname: string;
+    platform: "android" | "ios";
+    lastSeenAt?: number;
+  }>;
+  /** Seed local session history (#91). */
+  sessionHistory?: Array<{
+    id?: number;
+    deviceId: string;
+    transport: "usb" | "lan";
+    startedAt: number;
+    endedAt?: number;
+    disconnectReason?: string;
+  }>;
 }
 
 /** Portrait frame tests feed: in native mode the frame is 540×960 CSS px. */
@@ -220,6 +236,25 @@ export async function installTauriMock(
       ...(persisted ?? {}),
     };
     mock.settingsState = settingsState;
+    // Paired-device registry + session history (#91): in-memory SQLite-like
+    // state seeded per test, mutated by the new commands.
+    const pairedDevices: any[] = (s.pairedDevices ?? []).map((device) => ({
+      fingerprint: device.fingerprint,
+      nickname: device.nickname,
+      platform: device.platform,
+      last_seen_at: device.lastSeenAt ?? Date.now(),
+      preferred_resolution: "auto",
+      preferred_bitrate_kbps: 0,
+      preferred_codec: "h264",
+    }));
+    const sessionHistory: any[] = (s.sessionHistory ?? []).map((entry, index) => ({
+      id: entry.id ?? index + 1,
+      device_id: entry.deviceId,
+      transport: entry.transport,
+      started_at: entry.startedAt,
+      ended_at: entry.endedAt ?? null,
+      disconnect_reason: entry.disconnectReason ?? null,
+    }));
     const persistSettings = () => {
       try {
         sessionStorage.setItem(SETTINGS_KEY, JSON.stringify(settingsState));
@@ -277,6 +312,40 @@ export async function installTauriMock(
             return Promise.resolve([
               { name: "Mock Speakers", is_default: true },
             ]);
+          case "list_paired_devices":
+            return Promise.resolve(pairedDevices.slice());
+          case "rename_paired_device": {
+            const device = pairedDevices.find(
+              (d) => d.fingerprint === args.fingerprint,
+            );
+            if (!device) return Promise.reject(new Error("mock: device not found"));
+            const nickname = String(args.nickname ?? "").trim();
+            if (!nickname) return Promise.reject(new Error("mock: empty nickname"));
+            device.nickname = nickname;
+            return Promise.resolve({ ...device });
+          }
+          case "set_paired_device_prefs": {
+            const device = pairedDevices.find(
+              (d) => d.fingerprint === args.fingerprint,
+            );
+            if (!device) return Promise.reject(new Error("mock: device not found"));
+            device.preferred_resolution = args.resolution;
+            device.preferred_bitrate_kbps = args.bitrateKbps;
+            device.preferred_codec = args.codec;
+            return Promise.resolve({ ...device });
+          }
+          case "forget_paired_device": {
+            const index = pairedDevices.findIndex(
+              (d) => d.fingerprint === args.fingerprint,
+            );
+            if (index < 0) return Promise.resolve(false);
+            pairedDevices.splice(index, 1);
+            return Promise.resolve(true);
+          }
+          case "list_session_history":
+            return Promise.resolve(
+              sessionHistory.slice(0, Number(args.limit ?? 50)),
+            );
           case "send_file":
             if (s.holdFileTransfer) {
               return new Promise((resolve, reject) => {

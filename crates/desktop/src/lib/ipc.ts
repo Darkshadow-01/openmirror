@@ -69,6 +69,15 @@ type ArgsMap = {
   send_rotate: { serial: string; rotation: number };
   take_screenshot: { serial: string };
   pair_lan_device: { host: string; port: number; label?: string | null };
+  rename_paired_device: { fingerprint: string; nickname: string };
+  set_paired_device_prefs: {
+    fingerprint: string;
+    resolution: string;
+    bitrateKbps: number;
+    codec: string;
+  };
+  forget_paired_device: { fingerprint: string };
+  list_session_history: { limit?: number | null };
   sync_clipboard: { text: string; sha256: string };
   send_notification_reply: { id: number; text: string };
   send_file: {

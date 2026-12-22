@@ -115,6 +115,14 @@ async function openSettingsContinuity(page: Page) {
   return sheet;
 }
 
+async function openSettingsDevices(page: Page) {
+  await page.locator('[data-key="settings"]').click();
+  const sheet = page.getByRole("dialog", { name: "Settings" });
+  await sheet.waitFor();
+  await sheet.getByRole("tab", { name: "Devices" }).click();
+  return sheet;
+}
+
 async function setContinuitySwitch(page: Page, name: string) {
   const sheet = await openSettingsContinuity(page);
   const sw = sheet.getByRole("switch", { name });
@@ -172,6 +180,36 @@ test.describe("Phase 2g real desktop backend system flows (#69)", () => {
   test.afterEach(() => {
     bridge?.stop();
     bridge = undefined;
+  });
+
+  test("real SQLite paired-device registry persists rename and history across reload", async ({
+    page,
+  }) => {
+    const url = bridge!.url;
+    const pageErrors = await openRealBackend(page, url);
+    const sheet = await openSettingsDevices(page);
+    const fp = "0011223344556677";
+    const row = sheet.locator(`[data-testid="paired-device-${fp}"]`);
+    await expect(row.getByText("Fake Phone")).toBeVisible();
+    await expect(sheet.getByText(/LAN ·/)).toBeVisible();
+
+    await sheet.getByRole("button", { name: "Rename Fake Phone" }).click();
+    const dialog = page.getByRole("dialog", { name: "Rename device" });
+    await dialog.getByLabel("Nickname").fill("Studio Phone");
+    await dialog.getByRole("button", { name: "Save nickname" }).click();
+    await expect(dialog).toBeHidden();
+    await expect
+      .poll(async () => bridgePost(url, "/invoke/list_paired_devices"))
+      .toMatchObject([{ fingerprint: fp, nickname: "Studio Phone", platform: "android" }]);
+
+    // Reload: the rename comes from real SQLite, not page state.
+    await page.reload();
+    await waitForRealBackendReady(page);
+    const sheetAfter = await openSettingsDevices(page);
+    await expect(
+      sheetAfter.locator(`[data-testid="paired-device-${fp}"]`).getByText("Studio Phone"),
+    ).toBeVisible();
+    expect(pageErrors).toEqual([]);
   });
 
   test("real SQLite settings persist across reload through the desktop IPC contract", async ({
