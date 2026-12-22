@@ -57,21 +57,9 @@ pub const FILE_CHUNK_MAX_BYTES: usize = 262_144;
 pub const FILE_NAME_MAX_BYTES: usize = 255;
 pub const FILE_SHA256_LEN: usize = 32;
 
-// Capability/version negotiation.
-pub const PROTOCOL_VERSION: u16 = 2;
-pub const MIN_SUPPORTED_PROTOCOL_VERSION: u16 = 1;
-pub const CAPABILITY_VIDEO: u32 = 1 << 0;
-pub const CAPABILITY_AUDIO: u32 = 1 << 1;
-pub const CAPABILITY_CONTROL: u32 = 1 << 2;
-pub const CAPABILITY_CLIPBOARD: u32 = 1 << 3;
-pub const CAPABILITY_NOTIFICATIONS: u32 = 1 << 4;
-pub const CAPABILITY_FILE_TRANSFER: u32 = 1 << 5;
-pub const KNOWN_CAPABILITIES: u32 = CAPABILITY_VIDEO
-    | CAPABILITY_AUDIO
-    | CAPABILITY_CONTROL
-    | CAPABILITY_CLIPBOARD
-    | CAPABILITY_NOTIFICATIONS
-    | CAPABILITY_FILE_TRANSFER;
+// Capability/version negotiation. Capability IDs and version bounds come from
+// the generated registry (`protocol/v0/capabilities.json`).
+pub use super::capabilities_generated::*;
 pub const CAPABILITY_DISPLAY_NAME_MAX_BYTES: usize = 64;
 
 // Heartbeat/ABR (adaptive 1–25 Mbps).

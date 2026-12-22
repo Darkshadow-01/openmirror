@@ -55,6 +55,25 @@ pub async fn establish_forward(serial: String, port: u16) -> Result<(), String> 
         .map_err(|e| e.to_string())
 }
 
+/// Android 11+ wireless ADB bootstrap: pair with the phone's pairing code,
+/// connect over TCP, and return the `adb` serial to feed to `forward_port`.
+/// Nothing is persisted here; the pairing code is never logged.
+#[tauri::command]
+#[specta::specta]
+pub async fn pair_wireless_device(
+    host: String,
+    pairing_port: u16,
+    pairing_code: String,
+    connect_port: u16,
+) -> Result<String, String> {
+    tracing::info!(
+        "[wireless] pair {host} (pairing port {pairing_port}, connect port {connect_port})"
+    );
+    adb::wireless_bootstrap(&host, pairing_port, &pairing_code, connect_port)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Deploy the APK, forward the ADB port, and launch the mirror service.
 #[tauri::command]
 #[specta::specta]

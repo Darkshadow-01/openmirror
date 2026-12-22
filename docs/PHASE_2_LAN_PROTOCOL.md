@@ -1,5 +1,9 @@
 # Phase 2 — Wireless LAN (QUIC) & Continuity Wire Specification
 
+> The normative wire contract is published in [PROTOCOL_V0.md](PROTOCOL_V0.md)
+> (capabilities generated from `protocol/v0/capabilities.json`); this document
+> tracks Phase 2 implementation status and pending work.
+
 Status: **Phase 2a protocol layer, Phase 2b core QUIC transport, Phase 2c mDNS
 discovery/pairing/persistence, Phase 2d desktop continuity runtime (#66), Phase 2e
 Android LAN runtime, Phase 2f desktop clipboard/notifications/file-transfer wiring
@@ -316,13 +320,27 @@ Incoming frames are dispatched to `clipboard:remote` / `notification:received` /
 `transfer:update` (validated codecs, echo guard on clipboard), stream-0 `HandoffAck`
 frames, and stream-2 audio frames. Outbound commands `pair_lan_device`, `sync_clipboard`,
 `send_notification_reply`, `send_file` (base64 file + caller SHA-256 validated before
-transport; progress emitted per chunk), `cancel_file_transfer`, and
-`list_audio_output_devices` are registered and emitted in `bindings.ts`. Incoming
-stream-6 headers start a `FileTransferReceiver` in `~/Downloads/OpenMirror` (test
-override in `cfg(test)` only), reply with `FileResume`, write to a `.part` file, verify
-whole-file SHA-256 and rename only on match, and emit `transfer:update`
+queueing; progress emitted per chunk), `cancel_file_transfer`,
+`pause_file_transfer`, `resume_file_transfer`, and `list_audio_output_devices` are
+registered and emitted in `bindings.ts`. Incoming stream-6 headers start a
+`FileTransferReceiver` in `~/Downloads/OpenMirror` (test override in `cfg(test)` only),
+reply with `FileResume`, write to a `.part` file, verify whole-file SHA-256 and rename
+only on match, and emit `transfer:update`
 (`{ id, name, size, transferred, status, error, path }`, incoming ids `recv-<id>`).
 Chunks are paced by `TransferRate` (default 16 Mbps, clamped 1..=25 Mbps).
+
+**Resumable/queued transfers (#86):** `send_file` validates the name, base64 and
+caller SHA-256, then queues the file in RAM and returns; queued files start
+automatically when a LAN leg is ready (offline queue) or after the current transfer
+finishes. Each outgoing transfer sends its header, waits for the peer's `FileResume`
+(fail closed on mismatched ids/out-of-range offsets), and streams from the
+acknowledged offset; the sender keeps the transfer offset on pause (`paused` event) or
+LAN drop and requeues it with that offset, so a reconnect resumes through the same
+`FileResume` handshake. Cancelled transfers drop their queued bytes and emit
+`cancelled`; pause/resume/cancel are exposed to the UI tray. Incoming receivers keep
+their `.part` file and receiver state across LAN reconnects: a resent header for the
+same transfer id/file/size/digest replays `FileResume` at the on-disk offset, while a
+reused id for a different file aborts and deletes the partial (fail closed).
 
 **Phase 2f settings & UI (#68):** SQLite `app_settings` persists the allowlisted
 booleans `auto_connect_lan`, `usb_fallback_to_lan`, `clipboard_sync`,
@@ -379,9 +397,8 @@ missing. Hardware-only checks are enumerated per OS/device in
 **Still pending:** Android `kwik` video/control stream handlers, desktop runtime
 dispatch for video, hardware cross-language verification (including cpal output on
 Windows/macOS and on-device Android audio and live ABR), and
-the known file-transfer limits (outgoing sender starts at offset 0; emits its own
-`FileResume` for the peer but does not yet consume a peer resume offset; base64 crosses
-IPC; incoming path collision/resume across reconnects is not persisted).
+the known file-transfer limit that base64 still crosses IPC (files are held in RAM
+while queued or in flight; nothing is persisted across app restarts).
 
 ## 4. Continuity Safeguards
 
@@ -400,9 +417,11 @@ IPC; incoming path collision/resume across reconnects is not persisted).
 | `pair_lan_device` | UI → Rust | `{ host, port, label? }` → `{ fingerprint, label, sas, trusted }` (implemented #66) |
 | `sync_clipboard` | UI → Rust | `{ text, sha256 }` → `()` (implemented #66) |
 | `send_notification_reply` | UI → Rust | `{ id, text }` → `()` (implemented #66) |
-| `transfer:update` | Rust → UI | `{ id, name, size, transferred, status: "transferring" \| "completed" \| "error" \| "cancelled", error, path }` (implemented #68) |
-| `send_file` | UI → Rust | `{ transferId, fileName, dataBase64, sha256 }` → `()` (implemented #68) |
+| `transfer:update` | Rust → UI | `{ id, name, size, transferred, status: "queued" \| "transferring" \| "paused" \| "completed" \| "error" \| "cancelled", error, path }` (implemented #68/#86) |
+| `send_file` | UI → Rust | `{ transferId, fileName, dataBase64, sha256 }` → `()` (validates + queues; implemented #68/#86) |
 | `cancel_file_transfer` | UI → Rust | `{ transferId }` → `()` (implemented #68) |
+| `pause_file_transfer` | UI → Rust | `{ transferId }` → `()` (implemented #86) |
+| `resume_file_transfer` | UI → Rust | `{ transferId }` → `()` (implemented #86) |
 | `discover_lan_devices` | UI → Rust | `{ timeoutMs? }` → `[{ fingerprint, label, platform, capabilities, host, port }]` (implemented #65) |
 | `list_saved_lan_endpoints` | UI → Rust | `[]` → `[{ fingerprint, label, platform, capabilities, host, port }]` (implemented #65) |
 | `save_lan_endpoint` | UI → Rust | `{ fingerprint, label, platform, capabilities, host, port }` (implemented #65) |
