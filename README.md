@@ -98,6 +98,15 @@ cd android-server && ./gradlew :server-apk:assembleDebug
 2. Ensure port 7100 is not blocked by firewall
 3. Reconnect the USB cable and retry
 
+## Security
+
+Every session is end-to-end encrypted with X25519 + ChaCha20-Poly1305; there is
+no plaintext mode. The adversary-to-mitigation model — covering USB and LAN
+sessions, per-OS key storage (including the Linux Secret Service caveat),
+pairing/SAS, the loopback helper token, file paths, and planned relay
+assumptions — is in [docs/security-model.md](docs/security-model.md). Report
+vulnerabilities per [SECURITY.md](SECURITY.md).
+
 ## Architecture
 
 | Path | Purpose |
