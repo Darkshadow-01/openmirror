@@ -14,7 +14,7 @@ on:
       - "crates/desktop/tauri.conf.json"
       - "Cargo.toml"
   pull_request:
-    branches: [master, main]
+    branches: [master, main, "integration/**"]
     paths:
       - "packaging/**"
       - "scripts/**"

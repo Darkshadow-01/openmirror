@@ -55,7 +55,7 @@ from `git describe` (static `pkgver=0.2.0` is the fallback), builds in makepkg's
 | `cargo fmt --check` | `build.yml` → `check` | Linux |
 | `cargo clippy --workspace --all-targets -- -D warnings` | `build.yml` → `check` | Frontend built first for Tauri codegen |
 | `cargo test --workspace` | `build.yml` → `test` | ubuntu / windows / macos |
-| Desktop FFmpeg feature tests | `build.yml` → `desktop-ffmpeg` | Ubuntu + ffmpeg dev libs |
+| Desktop FFmpeg feature tests | `build.yml` → `desktop-ffmpeg` | Ubuntu + ffmpeg dev libs; compiles and runs `--features ffmpeg` tests (hardware decode stays device-pending, no compile-only leg) |
 | `cargo audit` | `build.yml` → `audit` | Advisory ignores synced with `deny.toml` |
 | Native keyring round-trip | `build.yml` → `keyring-native` | Secret Service under `dbus-run-session` |
 | Integration tests (`cargo test --test '*'`) | `test.yml` → `integration` | Linux |
@@ -63,7 +63,7 @@ from `git describe` (static `pkgver=0.2.0` is the fallback), builds in makepkg's
 | Frontend typecheck (`npm run lint` = `tsc --noEmit`) + Playwright | `test.yml` → `frontend` | Chromium |
 | Cross-language vectors | `test.yml` → `vectors` | Rust regenerates/verifies golden vectors + `android_wire_contract` + `crypto_tests`; `git diff --exit-code` on `crypto-vectors.json` |
 | Latency bench (`cargo bench -p openmirror-core --bench latency -- --quick`) | `test.yml` → `bench` | Desktop bench remains local-only (see `docs/compatibility.md`) |
-| Android Gradle unit tests (`:server-apk:testDebugUnitTest`) | `android.yml` → `unit-tests` | JDK 17, path-filtered |
+| Android debug APK compile (`:server-apk:assembleDebug`) + JVM unit tests (`:server-apk:testDebugUnitTest`) | `android.yml` → `unit-tests` | JDK 17, Android SDK, path-filtered |
 | Packaging manifests + release scripts + version pins + udev rule | `packaging.yml` → `manifests` | `scripts/check-packaging.sh` (also `scripts/check.sh packaging`) |
 | Checksum generation / tamper detection | `packaging.yml` → `checksums` | `scripts/generate-checksums.sh` over fixture artifacts |
 | Draft release checksums | `release.yml` → `checksums` | After all platform bundles upload on a `v*` tag |
@@ -107,7 +107,7 @@ or macOS/Xcode). Reproduce on the target OS or the matching CI runner:
    packaging/macos/build-dmg.sh aarch64-apple-darwin
    ```
    Sign with a Developer ID Application certificate and notarize via `xcrun notarytool` before publishing checksums.
-6. **Gradle Android unit tests**: `cd android-server && ./gradlew :server-apk:testDebugUnitTest` (JDK 17 + Android SDK).
+6. **Gradle Android debug APK + unit tests**: `cd android-server && ./gradlew :server-apk:assembleDebug :server-apk:testDebugUnitTest` (JDK 17 + Android SDK).
 
 The frontend gates are not blocked on target OSes and were run locally on the
 merged tree: `cd crates/desktop && npm ci && npm run lint && npm run build &&

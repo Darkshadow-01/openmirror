@@ -8,18 +8,31 @@ Open-source, end-to-end encrypted screen mirroring and control for Android over 
 
 ## Status
 
-Current tree is the Android-over-USB core. The Android agent also carries the
-Phase 2e LAN server (QUIC/mDNS/audio/notifications/clipboard/file transfer) pending
-a desktop QUIC peer; no desktop WiFi/QUIC transport exists yet. Other planned
-features in `docs/` (iOS, CLI, relay) are deferred.
+The current tree ships the Android-over-USB mirroring core plus the Phase 2 LAN
+continuity stack and Phase 3 desktop audio. Mirroring itself is still USB-only:
+the LAN session carries clipboard, notifications, file transfer, and audio.
+Video/input over LAN, automatic USB↔LAN switchover, and the iOS companion, CLI,
+and relay server remain pending or deferred.
+
+Shipped today:
 
 - USB deploy and launch of the Android server APK over ADB
 - Encrypted video streaming (X25519 + ChaCha20-Poly1305)
 - SAS fingerprint verification and rejection in the desktop UI
 - Touch, key, keycode, scroll, and screenshot controls (device-side rotate is not implemented yet)
 - Local desktop database (`app.db`) initialized with `app_settings` schema, exposed via validated `get_app_settings` / `set_app_setting` IPC commands
-- Backend capability flags (`get_capabilities`) gating unimplemented Phase 2–6 UI controls honestly
+- Backend capability flags (`get_capabilities`) gating unimplemented features honestly (`ios_control` and `rotate` stay off)
 - Device-frame mirror view (true aspect, rounded bezel, theme backdrop)
+- LAN transport: desktop QUIC peer, Android LAN server, mDNS discovery, TOFU pairing with OS-keychain pins, and the USB↔LAN handoff state machine
+- Continuity: desktop→phone clipboard send, notification mirroring with quick reply, and resumable SHA-256 file transfer
+- Audio: Opus 48 kHz desktop playback with jitter buffer, volume/mute, output-device selection, and closed-loop ABR feedback (48 kHz-only output; no resampling)
+
+Pending / deferred:
+
+- Video and input control over LAN (the Android LAN server ships; desktop mirroring still runs over USB)
+- Automatic USB↔LAN switchover (the handoff machine is wired; LAN sessions are user-paired)
+- Hardware smoke verification across the OS/device matrix (`docs/PHASE_2_HARDWARE_SMOKE.md`, all rows pending)
+- iOS read-only companion (Swift modules only, no Xcode project yet), CLI, and the Year-2 relay server
 
 ## Mirror view
 
@@ -47,13 +60,16 @@ Run `./scripts/check.sh` for local checks mirroring CI (see [CONTRIBUTING.md](./
 
 ### Pre-built Binaries
 
-Download the latest release from [GitHub Releases](https://github.com/openmirror/openmirror/releases).
+No tagged release has been published yet. The release workflow builds unsigned
+installers on a `v*` tag and attaches them to a draft GitHub release:
 
 | Platform | Package |
 |----------|---------|
 | macOS | `.dmg` |
-| Windows | `.msi` |
-| Linux | `.AppImage`, `.deb`, `.rpm` |
+| Windows | `.msi` / `.nsis` |
+| Linux | `.AppImage`, `.deb` |
+
+Until then, build from source.
 
 ### Build from Source
 
@@ -97,6 +113,15 @@ cd android-server && ./gradlew :server-apk:assembleDebug
 1. Check that the OpenMirror server is running on the device
 2. Ensure port 7100 is not blocked by firewall
 3. Reconnect the USB cable and retry
+
+## Security
+
+Every session is end-to-end encrypted with X25519 + ChaCha20-Poly1305; there is
+no plaintext mode. The adversary-to-mitigation model — covering USB and LAN
+sessions, per-OS key storage (including the Linux Secret Service caveat),
+pairing/SAS, the loopback helper token, file paths, and planned relay
+assumptions — is in [docs/security-model.md](docs/security-model.md). Report
+vulnerabilities per [SECURITY.md](SECURITY.md).
 
 ## Architecture
 
