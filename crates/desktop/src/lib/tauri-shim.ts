@@ -71,6 +71,8 @@ function installTauriBrowserShim(): void {
         case "send_notification_reply":
         case "send_file":
         case "cancel_file_transfer":
+        case "pause_file_transfer":
+        case "resume_file_transfer":
           return Promise.reject(
             new Error("Continuity transfers require the OpenMirror desktop app and a paired LAN device."),
           );

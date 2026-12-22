@@ -78,6 +78,8 @@ type ArgsMap = {
     sha256: string;
   };
   cancel_file_transfer: { transferId: string };
+  pause_file_transfer: { transferId: string };
+  resume_file_transfer: { transferId: string };
 };
 
 /** Invoke a registered command with throwing (raw-invoke) semantics.

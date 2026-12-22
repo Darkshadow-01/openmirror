@@ -11,8 +11,9 @@ use openmirror_core::discovery::pairing::{
 use openmirror_core::discovery::{discovery_fingerprint, LanEndpoint, Platform};
 use openmirror_core::error::TransportError;
 use openmirror_core::protocol::continuity::{
-    validate_file_name, Heartbeat, QuickReply, ABR_MAX_RTT_US, FRAME_TYPE_AUDIO,
-    FRAME_TYPE_HEARTBEAT, STREAM_ID_AUDIO, STREAM_ID_FILE_TRANSFER, STREAM_ID_HANDSHAKE,
+    validate_file_name, FileResume, Heartbeat, QuickReply, ABR_MAX_RTT_US, FRAME_TYPE_AUDIO,
+    FRAME_TYPE_FILE_RESUME, FRAME_TYPE_HEARTBEAT, STREAM_ID_AUDIO, STREAM_ID_FILE_TRANSFER,
+    STREAM_ID_HANDSHAKE,
 };
 use openmirror_core::protocol::control::validate_clipboard_text;
 use openmirror_core::transport::quic::{connect, IncomingFrame, QuicConfig, QuicTransport};
@@ -22,7 +23,10 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::audio::{AudioRuntime, AudioSession};
 
-use super::transfers::{handle_incoming_file_frame, send_file_frames, OutgoingFile};
+use super::transfers::{
+    emit_transfer, handle_incoming_file_frame, transfer_update, ActiveSend, PendingFile,
+    SendOutcome,
+};
 use super::{
     dispatch_incoming, ContinuityState, DatabaseState, LanEvent, LanPairingPayload,
     DESKTOP_LAN_CAPABILITIES, EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED,
@@ -37,6 +41,7 @@ const EVENT_QUEUE: usize = 64;
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 const PLAYBACK_TICK: Duration = Duration::from_millis(20);
 const PENDING_HEARTBEATS: usize = 8;
+const SEND_TICK: Duration = Duration::from_millis(5);
 
 enum LanCommand {
     ConfirmSas(oneshot::Sender<Result<(), String>>),
@@ -49,14 +54,8 @@ enum LanCommand {
         text: String,
         reply: oneshot::Sender<Result<(), String>>,
     },
-    SendFile {
-        ui_id: String,
-        transfer_id: u64,
-        file_name: String,
-        data: Vec<u8>,
-        sha256: [u8; 32],
-        reply: oneshot::Sender<Result<(), String>>,
-    },
+    /// Wake the loop to pick up newly queued/resumed outgoing files.
+    Pump,
     Stop,
 }
 
@@ -91,7 +90,12 @@ impl ContinuityState {
             .await
             .map_err(|_| "LAN session is not running".to_string())?;
         drop(guard);
-        rx.await.map_err(|_| "LAN session closed".to_string())?
+        let result = rx.await.map_err(|_| "LAN session closed".to_string())?;
+        if result.is_ok() {
+            self.set_unlocked(true);
+            self.pump_lan().await;
+        }
+        result
     }
 
     /// Install the single active LAN leg: spawns its runtime task and stores
@@ -104,6 +108,7 @@ impl ContinuityState {
         fingerprint: String,
         event_tx: mpsc::Sender<LanEvent>,
     ) {
+        self.set_unlocked(trusted);
         let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_QUEUE);
         let task = tokio::spawn(run_lan_session(
             transport,
@@ -122,6 +127,7 @@ impl ContinuityState {
 
     /// Stop the LAN leg (reject SAS, or replace on a new pairing).
     pub async fn stop_lan(&self) {
+        self.set_unlocked(false);
         let Some(handle) = self.inner.lock().await.take() else {
             return;
         };
@@ -158,25 +164,24 @@ impl ContinuityState {
             return Err("invalid transfer id".into());
         }
         let transfer_id = self.next_transfer_id.fetch_add(1, Ordering::Relaxed);
+        self.queue_transfer(PendingFile {
+            ui_id,
+            transfer_id,
+            file_name,
+            data,
+            sha256,
+            offset: 0,
+        })?;
+        self.pump_lan().await;
+        Ok(())
+    }
+
+    /// Wake the active LAN loop so queued or resumed transfers start promptly.
+    pub(super) async fn pump_lan(&self) {
         let guard = self.inner.lock().await;
-        let handle = guard
-            .as_ref()
-            .ok_or_else(|| "no active LAN session".to_string())?;
-        let (tx, rx) = oneshot::channel();
-        handle
-            .cmd_tx
-            .send(LanCommand::SendFile {
-                ui_id,
-                transfer_id,
-                file_name,
-                data,
-                sha256,
-                reply: tx,
-            })
-            .await
-            .map_err(|_| "LAN session is not running".to_string())?;
-        drop(guard);
-        rx.await.map_err(|_| "LAN session closed".to_string())?
+        if let Some(handle) = guard.as_ref() {
+            let _ = handle.cmd_tx.try_send(LanCommand::Pump);
+        }
     }
 
     pub async fn send_notification_reply(&self, id: u64, text: String) -> Result<(), String> {
@@ -228,6 +233,7 @@ enum Step {
     Command(Option<LanCommand>),
     Heartbeat,
     Playback,
+    Send,
 }
 
 async fn send_audio_feedback(
@@ -257,15 +263,45 @@ async fn run_lan_session(
     heartbeat_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut playback_tick = tokio::time::interval(PLAYBACK_TICK);
     playback_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut send_tick = tokio::time::interval(SEND_TICK);
+    send_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut pending_heartbeats: VecDeque<(u64, Instant)> = VecDeque::new();
     let mut last_rtt_us: u32 = 0;
+    let mut active: Option<ActiveSend> = None;
 
     loop {
+        if active.is_none() && continuity.is_unlocked() {
+            if let Some(pending) = continuity.take_next_pending() {
+                let ui_id = pending.ui_id.clone();
+                let file_name = pending.file_name.clone();
+                let size = pending.data.len() as u64;
+                let offset = pending.offset;
+                match ActiveSend::start(&transport, pending, &event_tx).await {
+                    Ok(send) => active = Some(send),
+                    Err(error) => {
+                        emit_transfer(
+                            &event_tx,
+                            transfer_update(
+                                &ui_id,
+                                &file_name,
+                                size,
+                                offset,
+                                "error",
+                                Some(error),
+                                None,
+                            ),
+                        )
+                        .await;
+                    }
+                }
+            }
+        }
         let step = tokio::select! {
             frame = transport.recv() => Step::Frame(frame),
             command = cmd_rx.recv() => Step::Command(command),
             _ = heartbeat_tick.tick() => Step::Heartbeat,
             _ = playback_tick.tick() => Step::Playback,
+            _ = send_tick.tick(), if active.is_some() => Step::Send,
         };
         match step {
             Step::Frame(Ok(frame)) => {
@@ -297,6 +333,29 @@ async fn run_lan_session(
                         send_audio_feedback(&transport, &mut audio, &continuity.audio, last_rtt_us)
                             .await;
                     }
+                } else if frame.stream_id == STREAM_ID_FILE_TRANSFER
+                    && frame.frame_type == FRAME_TYPE_FILE_RESUME
+                {
+                    if let (Some(send), Ok(resume)) =
+                        (active.as_mut(), FileResume::decode(&frame.payload))
+                    {
+                        if send.on_resume(&resume) {
+                            emit_transfer(
+                                &event_tx,
+                                transfer_update(
+                                    send.ui_id(),
+                                    send.file_name(),
+                                    send.total_size(),
+                                    send.offset(),
+                                    "transferring",
+                                    None,
+                                    None,
+                                ),
+                            )
+                            .await;
+                        }
+                    }
+                    continue;
                 } else if frame.stream_id == STREAM_ID_FILE_TRANSFER {
                     handle_incoming_file_frame(&mut transport, frame, &continuity, &event_tx).await;
                     continue;
@@ -333,29 +392,7 @@ async fn run_lan_session(
                     .map_err(|e| e.to_string());
                 let _ = reply.send(result);
             }
-            Step::Command(Some(LanCommand::SendFile {
-                ui_id,
-                transfer_id,
-                file_name,
-                data,
-                sha256,
-                reply,
-            })) => {
-                let result = send_file_frames(
-                    &transport,
-                    OutgoingFile {
-                        ui_id,
-                        transfer_id,
-                        file_name,
-                        data,
-                        sha256,
-                    },
-                    &continuity,
-                    &event_tx,
-                )
-                .await;
-                let _ = reply.send(result);
-            }
+            Step::Command(Some(LanCommand::Pump)) => {}
             Step::Command(Some(LanCommand::Stop)) | Step::Command(None) => break,
             Step::Heartbeat => match transport.send_heartbeat_seq().await {
                 Ok(seq) => {
@@ -372,9 +409,25 @@ async fn run_lan_session(
                         .await;
                 }
             }
+            Step::Send => {
+                if let Some(send) = active.as_mut() {
+                    match send.tick(&transport, &continuity, &event_tx).await {
+                        SendOutcome::Continue => {}
+                        SendOutcome::Done | SendOutcome::Failed => active = None,
+                        SendOutcome::Requeue => {
+                            if let Some(send) = active.take() {
+                                continuity.requeue_transfer(send.into_pending());
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
+    if let Some(send) = active.take() {
+        continuity.requeue_transfer(send.into_pending());
+    }
     let lost = {
         let mut machine = continuity.handoff.lock().unwrap_or_else(|e| e.into_inner());
         machine.lan_lost()

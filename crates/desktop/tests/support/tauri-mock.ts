@@ -290,6 +290,8 @@ export async function installTauriMock(
             }
             return Promise.resolve(null);
           case "cancel_file_transfer":
+          case "pause_file_transfer":
+          case "resume_file_transfer":
             return Promise.resolve(null);
           case "sync_clipboard":
           case "send_notification_reply":
