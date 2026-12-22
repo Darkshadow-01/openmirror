@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { invoke } from "../lib/ipc";
 import { DeviceCard } from "@/components/DeviceCard";
 import { useDeviceStore } from "@/stores/deviceStore";
 import { useSessionStore } from "@/stores/sessionStore";
@@ -70,6 +71,37 @@ export function ConnectPopover({
     if (connectError) onConnect(connectError.serial);
   };
 
+  const [wHost, setWHost] = useState("");
+  const [wPairPort, setWPairPort] = useState("");
+  const [wCode, setWCode] = useState("");
+  const [wConnectPort, setWConnectPort] = useState("");
+  const [wBusy, setWBusy] = useState(false);
+  const [wError, setWError] = useState<string | null>(null);
+
+  const pairWireless = async () => {
+    const pairingPort = Number(wPairPort);
+    const connectPort = Number(wConnectPort);
+    if (!Number.isInteger(pairingPort) || !Number.isInteger(connectPort)) {
+      setWError("Enter the pairing port and connect port shown on the phone.");
+      return;
+    }
+    setWBusy(true);
+    setWError(null);
+    try {
+      const serial = await invoke("pair_wireless_device", {
+        host: wHost.trim(),
+        pairingPort,
+        pairingCode: wCode.trim(),
+        connectPort,
+      });
+      onConnect(serial);
+    } catch (e) {
+      setWError(String(e));
+    } finally {
+      setWBusy(false);
+    }
+  };
+
   return (
     <div
       ref={popRef}
@@ -102,7 +134,7 @@ export function ConnectPopover({
         <div className="px-3 py-5 text-center">
           <p className="text-sm font-medium">Plug in a device</p>
           <p className="mt-1.5 text-xs leading-relaxed text-[rgb(var(--color-text-secondary))]">
-            Connect an Android device with USB debugging enabled. Wi-Fi LAN discovery and pairing arrive in Phase 2. On Fedora Kinoite, run the native desktop build for ADB access.
+            Connect an Android device with USB debugging enabled, or pair over Wi-Fi below (Android 11+). On Fedora Kinoite, run the native desktop build for ADB access.
           </p>
           {adbError && (
             <p className="mt-2 text-xs text-[rgb(var(--color-text-secondary))]">
@@ -144,6 +176,79 @@ export function ConnectPopover({
           )}
         </>
       )}
+
+      <section>
+        <details className="mt-1">
+          <summary className="cursor-pointer list-none px-1.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[rgb(var(--color-text-secondary))]">
+            Wireless debugging (Android 11+)
+          </summary>
+          <form
+            className="space-y-2 px-1.5 pb-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void pairWireless();
+            }}
+          >
+            <p className="text-[11px] leading-relaxed text-[rgb(var(--color-text-secondary))]">
+              On the phone: Settings → Developer options → Wireless debugging.
+              Same Wi-Fi as this desktop; keep the pairing dialog open while
+              pairing.
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                aria-label="Phone IP address"
+                placeholder="IP address (192.168.1.50)"
+                value={wHost}
+                onChange={(e) => setWHost(e.target.value)}
+                className="input col-span-2 text-xs"
+                autoComplete="off"
+              />
+              <input
+                aria-label="Pairing port"
+                placeholder="Pairing port"
+                inputMode="numeric"
+                value={wPairPort}
+                onChange={(e) => setWPairPort(e.target.value)}
+                className="input text-xs"
+                autoComplete="off"
+              />
+              <input
+                aria-label="Pairing code"
+                placeholder="6-digit code"
+                inputMode="numeric"
+                value={wCode}
+                onChange={(e) => setWCode(e.target.value)}
+                className="input text-xs"
+                autoComplete="off"
+              />
+              <input
+                aria-label="Connect port"
+                placeholder="Connect port"
+                inputMode="numeric"
+                value={wConnectPort}
+                onChange={(e) => setWConnectPort(e.target.value)}
+                className="input text-xs"
+                autoComplete="off"
+              />
+              <button
+                type="submit"
+                disabled={wBusy}
+                className="btn-primary text-xs px-3 py-1.5 disabled:opacity-60"
+              >
+                {wBusy ? "Pairing…" : "Pair & connect"}
+              </button>
+            </div>
+            {wError && (
+              <p
+                role="alert"
+                className="rounded-lg border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-[11px] text-red-700 dark:text-red-300"
+              >
+                {wError}
+              </p>
+            )}
+          </form>
+        </details>
+      </section>
 
       {savedEndpoints.length > 0 && (
         <section>

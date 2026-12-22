@@ -243,6 +243,10 @@ export async function installTauriMock(
       invoke(cmd: string, args: any = {}) {
         mock.calls.push({ cmd, args });
         switch (cmd) {
+          case "pair_wireless_device":
+            return failPortForward
+              ? Promise.reject(new Error("mock: pair_wireless_device failed"))
+              : Promise.resolve(`${args.host}:${args.connectPort}`);
           case "forward_port":
             return failPortForward
               ? Promise.reject(new Error("mock: forward_port failed"))

@@ -33,6 +33,7 @@ pub fn run() {
     let builder = Builder::<tauri::Wry>::new()
         .commands(collect_commands![
             list_devices,
+            pair_wireless_device,
             forward_port,
             establish_forward,
             get_app_info,

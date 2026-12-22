@@ -74,6 +74,7 @@ function installTauriBrowserShim(): void {
           return Promise.reject(
             new Error("Continuity transfers require the OpenMirror desktop app and a paired LAN device."),
           );
+        case "pair_wireless_device":
         case "forward_port":
         case "establish_forward":
         case "start_raw_session":
