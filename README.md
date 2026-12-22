@@ -106,6 +106,8 @@ cd android-server && ./gradlew :server-apk:assembleDebug
 | `crates/desktop` | Tauri desktop app (video render + input injection) |
 | `android-server/` | Kotlin server APK (capture + encode + stream) |
 
+Wire contract: [`docs/PROTOCOL_V0.md`](docs/PROTOCOL_V0.md) · documentation index: [`docs/README.md`](docs/README.md)
+
 ## License
 
 Full texts: [`LICENSE`](LICENSE) (Apache-2.0) and [`LICENSE-AGPL`](LICENSE-AGPL) (AGPL-3.0); scope summary in [`NOTICE`](NOTICE).

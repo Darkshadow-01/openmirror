@@ -1,5 +1,9 @@
 # Phase 2 — Wireless LAN (QUIC) & Continuity Wire Specification
 
+> The normative wire contract is published in [PROTOCOL_V0.md](PROTOCOL_V0.md)
+> (capabilities generated from `protocol/v0/capabilities.json`); this document
+> tracks Phase 2 implementation status and pending work.
+
 Status: **Phase 2a protocol layer, Phase 2b core QUIC transport, Phase 2c mDNS
 discovery/pairing/persistence, Phase 2d desktop continuity runtime (#66), Phase 2e
 Android LAN runtime, Phase 2f desktop clipboard/notifications/file-transfer wiring

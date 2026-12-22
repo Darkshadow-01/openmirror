@@ -24,6 +24,7 @@ extras) are deferred and not present in the current build.
 
 | Document | Purpose |
 |----------|---------|
+| [PROTOCOL_V0.md](PROTOCOL_V0.md) | Wire protocol v0 contract (USB + LAN): framing, AEAD, frame types, streams, capability registry, bounds; machine-readable capabilities in `protocol/v0/capabilities.json` |
 | [Build Progress.md](Build%20Progress.md) | Running log of completed work, technical debt, current blockers |
 | [PHASE_2_HARDWARE_SMOKE.md](PHASE_2_HARDWARE_SMOKE.md) | Phase 2 per-OS / per-device hardware smoke checklist (all rows pending hardware) |
 | [Mirror_View_Plan.md](Mirror_View_Plan.md) | iPhone Mirroring-style device-frame presentation plan, phases D1–D8 — executed and pending release (see `CHANGELOG.md` → `## Unreleased`; the plan's "not approved for execution" header is retained as historical) |
