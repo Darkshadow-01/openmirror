@@ -3,6 +3,14 @@
 ## Objective
 End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 alignment.
 
+## Persistent paired-device registry, nicknames & trust revocation (#91, 2026-12-22)
+
+- **Core storage (`crates/core/src/storage/paired_devices.rs`, `migrations/002_paired_devices.sql`):** `paired_devices` (fingerprint, nickname, platform, created_at, last_seen_at, preferred resolution/bitrate/codec) and `session_history` (device_id, transport, started_at, ended_at, disconnect_reason). Metadata only — no private/session keys, clipboard text, or tokens; schema column test asserts this. Writes validate fingerprints, nicknames (trimmed, ≤64 B, no control chars), platforms, resolution/bitrate/codec allowlists, and transports; `list` skips corrupt rows with a warning while `get` errors; session start auto-closes stale open rows (`replaced`).
+- **Desktop commands (`commands/devices.rs`):** `list_paired_devices`, `rename_paired_device`, `set_paired_device_prefs`, `forget_paired_device`, `list_session_history`. `forget_paired_device` removes the OS-keychain trust pin first and keeps the row if unpin fails, so the UI never reports a device untrusted while its pin remains. `pair_lan_device` records session history and upserts trusted reconnects (`last_seen_at`); first pairing registers only after `verify_fingerprint` confirms SAS; USB `start_raw_session`/`stop_session` record and close history.
+- **UI:** Settings → **Devices** tab (`PairedDevicesPanel.tsx`) lists paired devices with nickname, platform, last-seen, and non-default prefs, lets the user rename via dialog, forget via confirmation dialog explaining pin revocation and retained history, and shows recent local session history.
+- **Tests:** 8 core storage tests (reopen persistence, rename/prefs/validation, forget-keeps-history, session open/close/replace/limit, corrupt rows skip/error, legacy DB upgrade retaining settings, no secret columns); desktop command tests with an in-memory `PeerPinStore` proving revoke removes the pin and forces SAS next time and unpin failure keeps the row; Playwright `paired-devices.spec.ts` (list, rename, forget cancel/confirm, history retained) and real-backend SQLite rename persistence across reload.
+- **Pending:** per-device connection preferences are stored and exposed via `set_paired_device_prefs` but not yet editable in the UI or applied to encoder sessions; live keychain `unpin` hardware verification remains on the smoke checklist.
+
 ## Phase 3 — Desktop audio playback, jitter buffer & closed-loop ABR (#70, 2026-12-21)
 
 - **Core audio (`crates/core/src/audio`):** pure `AudioDecoder` (Opus 48 kHz mono/stereo, decode-time telemetry), `JitterBuffer` (20 ms frames, reorder/PLC/drop late+duplicate/overflow), `AbrController`/`DecodeStats` (RTT + decode P50 + queue depth → 1–25 Mbps target, ceiling clamp), and `AudioSession`/`AudioRuntime` seams covered by unit tests without audio hardware.

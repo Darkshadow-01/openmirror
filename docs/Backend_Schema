@@ -2,7 +2,39 @@
 
 Part 5 of the OpenMirror documentation: local SQLite tables for the desktop app, relay server PostgreSQL tables (planned — not yet implemented, Year 2), relationship diagrams, auth flows, and schema tech stack.
 
-> **Current scope (2026-12-18):** the current tree only creates the `app_settings` table (`crates/core/migrations/001_init.sql`). Pre-cleanup legacy tables are dropped on init and only `app_settings` is retained. The other local and relay tables below are planned/deferred and are not part of the current schema.
+> **Current scope (2026-12-22):** the current tree creates `app_settings` (`crates/core/migrations/001_init.sql`), plus `lan_endpoints`, `paired_devices` and `session_history` (`002_paired_devices.sql` / #65, #91). Pre-cleanup legacy tables (`devices`, `mirror_sessions`, etc.) are dropped on init. The legacy `devices`/`mirror_sessions` and relay tables below remain planned/deferred and are not the shipped schema.
+
+### Shipped local tables (2026-12-22)
+
+```sql
+-- 002_paired_devices.sql (#91): metadata only. Peer public keys live in the OS
+-- keychain (discovery::pairing KeychainPeerPins); no private keys, session
+-- keys, or clipboard content are ever stored in SQLite.
+CREATE TABLE IF NOT EXISTS paired_devices (
+    fingerprint_hex         TEXT PRIMARY KEY,   -- 16 lowercase hex discovery fingerprint
+    nickname                TEXT NOT NULL,      -- user-editable, trimmed, <=64 bytes
+    platform                TEXT NOT NULL,      -- 'android' | 'ios'
+    created_at              INTEGER NOT NULL,   -- Unix ms
+    last_seen_at            INTEGER NOT NULL,   -- Unix ms, refreshed on reconnect/SAS confirm
+    preferred_resolution    TEXT NOT NULL DEFAULT 'auto', -- 'auto'|'1080p'|'720p'|'480p'
+    preferred_bitrate_kbps  INTEGER NOT NULL DEFAULT 0,   -- 0=auto or 1000..25000
+    preferred_codec         TEXT NOT NULL DEFAULT 'h264'  -- 'h264'|'h265'
+);
+
+CREATE TABLE IF NOT EXISTS session_history (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id           TEXT NOT NULL,          -- LAN fingerprint or USB serial
+    transport           TEXT NOT NULL,          -- 'usb' | 'lan'
+    started_at          INTEGER NOT NULL,       -- Unix ms
+    ended_at            INTEGER,                -- NULL while open
+    disconnect_reason   TEXT                    -- 'user_stop' | 'replaced' | ...
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_history_device
+    ON session_history(device_id, started_at DESC);
+```
+
+`lan_endpoints` (#65) stores discovery metadata only (`fingerprint_hex`, `label`, `platform`, `capabilities`, `host`, `port`, `last_seen_at`). Forgetting a paired device deletes its `paired_devices` row and removes its OS-keychain pin first (`forget_paired_device`); `session_history` is retained locally. Written rows are validated fail-closed; corrupt rows are skipped on list and error on direct get.
 
 ## 5.1 Core Tables (Local SQLite — Desktop App)
 
@@ -22,7 +54,7 @@ CREATE TABLE users (
 );
 ```
 
-### Devices Table
+### Devices Table (planned — legacy shape; shipped metadata lives in `paired_devices`)
 
 ```sql
 CREATE TABLE devices (
@@ -50,7 +82,7 @@ CREATE INDEX idx_devices_platform ON devices(platform);
 CREATE INDEX idx_devices_last_seen ON devices(last_seen_at DESC);
 ```
 
-### Mirror Sessions Table
+### Mirror Sessions Table (planned — shipped local history lives in `session_history`)
 
 ```sql
 CREATE TABLE mirror_sessions (

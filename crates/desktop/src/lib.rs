@@ -276,6 +276,11 @@ mod tests {
                 list_saved_lan_endpoints,
                 save_lan_endpoint,
                 delete_saved_lan_endpoint,
+                list_paired_devices,
+                rename_paired_device,
+                set_paired_device_prefs,
+                forget_paired_device,
+                list_session_history,
                 pair_lan_device,
                 sync_clipboard,
                 send_notification_reply,
@@ -297,7 +302,9 @@ mod tests {
             .typ::<NotificationReceivedPayload>()
             .typ::<TransferUpdatePayload>()
             .typ::<LanPairingPayload>()
-            .typ::<AudioOutputDevice>();
+            .typ::<AudioOutputDevice>()
+            .typ::<PairedDevicePayload>()
+            .typ::<SessionHistoryPayload>();
 
         // H2/M1: `crates/desktop/src/bindings.ts` is the single tracked copy
         // (inside the frontend tsconfig `include`, so `tsc` typechecks it and

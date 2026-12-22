@@ -125,6 +125,49 @@ async deleteSavedLanEndpoint(fingerprint: string) : Promise<Result<boolean, stri
     else return { status: "error", error: e  as any };
 }
 },
+async listPairedDevices() : Promise<Result<PairedDevicePayload[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_paired_devices") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async renamePairedDevice(fingerprint: string, nickname: string) : Promise<Result<PairedDevicePayload, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("rename_paired_device", { fingerprint, nickname }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async setPairedDevicePrefs(fingerprint: string, resolution: string, bitrateKbps: number, codec: string) : Promise<Result<PairedDevicePayload, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_paired_device_prefs", { fingerprint, resolution, bitrateKbps, codec }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Forget a paired device and revoke its OS-keychain trust pin.
+ */
+async forgetPairedDevice(fingerprint: string) : Promise<Result<boolean, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("forget_paired_device", { fingerprint }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listSessionHistory(limit: number | null) : Promise<Result<SessionHistoryPayload[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_session_history", { limit }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Pair and connect to a LAN device over encrypted QUIC (PHASE_2 §1/§5).
  * Returns the 6-word SAS; a first pairing stays locked until
@@ -314,6 +357,8 @@ sas: string;
  */
 trusted: boolean }
 export type NotificationReceivedPayload = { id: number; appName: string; title: string; body: string; timestamp: number; supportsQuickReply: boolean }
+export type PairedDevicePayload = { fingerprint: string; nickname: string; platform: string; last_seen_at: number; preferred_resolution: string; preferred_bitrate_kbps: number; preferred_codec: string }
+export type SessionHistoryPayload = { id: number; device_id: string; transport: string; started_at: number; ended_at: number | null; disconnect_reason: string | null }
 /**
  * Touch input payload for `send_touch`.
  * `x`/`y` are canvas-relative CSS px; `width`/`height` are the canvas CSS size

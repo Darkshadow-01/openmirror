@@ -146,7 +146,8 @@ pub async fn forget_paired_device(
         .map_err(|e| format!("revoke task failed: {e}"))?
         .map_err(|e| format!("failed to remove trust pin: {e}"))?;
     with_db(&db_state, |db| {
-        db.delete_paired_device(&fingerprint).map_err(|e| e.to_string())
+        db.delete_paired_device(&fingerprint)
+            .map_err(|e| e.to_string())
     })
     .await
 }
@@ -188,12 +189,7 @@ mod tests {
             &self,
             fingerprint_hex: &str,
         ) -> Result<Option<PublicKey>, openmirror_core::error::DiscoveryError> {
-            Ok(self
-                .pins
-                .lock()
-                .unwrap()
-                .get(fingerprint_hex)
-                .copied())
+            Ok(self.pins.lock().unwrap().get(fingerprint_hex).copied())
         }
 
         fn pin_key(

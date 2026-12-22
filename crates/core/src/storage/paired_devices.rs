@@ -115,11 +115,7 @@ impl RawRow {
         let nickname = validate_nickname(&self.nickname)?;
         let bitrate = u32::try_from(self.preferred_bitrate_kbps)
             .map_err(|_| StorageError::InvalidData("bitrate out of range".into()))?;
-        validate_prefs(
-            &self.preferred_resolution,
-            bitrate,
-            &self.preferred_codec,
-        )?;
+        validate_prefs(&self.preferred_resolution, bitrate, &self.preferred_codec)?;
         Ok(PairedDevice {
             fingerprint_hex: self.fingerprint_hex,
             nickname,
@@ -322,11 +318,7 @@ impl Database {
     }
 
     /// Close every open session-history row for a device.
-    pub fn close_open_session(
-        &self,
-        device_id: &str,
-        reason: &str,
-    ) -> Result<usize, StorageError> {
+    pub fn close_open_session(&self, device_id: &str, reason: &str) -> Result<usize, StorageError> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let closed = conn.execute(
             "UPDATE session_history SET ended_at = ?2, disconnect_reason = ?3 \
@@ -386,7 +378,9 @@ mod tests {
         let path = dir.path().join("paired.db");
         let created = {
             let db = Database::new(&path).unwrap();
-            let device = db.upsert_paired_device(FP, "  Pixel 8  ", "android").unwrap();
+            let device = db
+                .upsert_paired_device(FP, "  Pixel 8  ", "android")
+                .unwrap();
             assert_eq!(device.nickname, "Pixel 8");
             assert_eq!(device.platform, "android");
             assert_eq!(device.preferred_resolution, "auto");
@@ -394,7 +388,8 @@ mod tests {
             assert_eq!(device.preferred_codec, "h264");
             assert!(device.created_at > 0);
             assert_eq!(device.created_at, device.last_seen_at);
-            db.set_paired_device_prefs(FP, "720p", 8_000, "h265").unwrap();
+            db.set_paired_device_prefs(FP, "720p", 8_000, "h265")
+                .unwrap();
             device
         };
         // Restart: a new Database over the same file sees the device.
@@ -418,7 +413,9 @@ mod tests {
         let db = Database::new(dir.path().join("paired.db")).unwrap();
         db.upsert_paired_device(FP, "My Phone", "android").unwrap();
         db.rename_paired_device(FP, "Work Phone").unwrap();
-        let touched = db.upsert_paired_device(FP, "Discovery Label", "android").unwrap();
+        let touched = db
+            .upsert_paired_device(FP, "Discovery Label", "android")
+            .unwrap();
         assert_eq!(touched.nickname, "Work Phone");
         assert_eq!(db.list_paired_devices().unwrap().len(), 1);
     }
@@ -456,7 +453,9 @@ mod tests {
         assert_eq!(stored.nickname, "Living Room");
         assert_eq!(stored.preferred_resolution, "auto");
 
-        assert!(db.upsert_paired_device("not-hex", "Phone", "android").is_err());
+        assert!(db
+            .upsert_paired_device("not-hex", "Phone", "android")
+            .is_err());
         assert!(db.upsert_paired_device(FP, "Phone", "windows").is_err());
     }
 
@@ -527,7 +526,8 @@ mod tests {
     fn corrupt_rows_are_skipped_on_list_and_error_on_get() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::new(dir.path().join("corrupt.db")).unwrap();
-        db.upsert_paired_device(FP, "Good Phone", "android").unwrap();
+        db.upsert_paired_device(FP, "Good Phone", "android")
+            .unwrap();
         {
             let conn = db.conn.lock().unwrap();
             // Invalid platform + invalid prefs + wrong SQLite type in bitrate.
@@ -566,12 +566,8 @@ mod tests {
 
         // Reading a corrupt row directly is an error, not silently dropped.
         assert!(db.get_paired_device(FP2).is_err());
-        assert!(db
-            .get_paired_device("1122334455667788")
-            .is_err());
-        assert!(db
-            .get_paired_device("2233445566778899")
-            .is_err());
+        assert!(db.get_paired_device("1122334455667788").is_err());
+        assert!(db.get_paired_device("2233445566778899").is_err());
 
         let id = db.record_session_start(FP, "lan").unwrap();
         let history = db.list_session_history(10).unwrap();

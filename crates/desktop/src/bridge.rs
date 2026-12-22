@@ -578,9 +578,9 @@ async fn invoke_command(state: &BridgeState, cmd: &str, args: Value) -> Result<V
             let fingerprint = field("fingerprint")?.to_string();
             let fp = fingerprint.clone();
             tokio::task::spawn_blocking(move || KeychainPeerPins::new().unpin(&fp))
-            .await
-            .map_err(|e| format!("revoke task failed: {e}"))?
-            .map_err(|e| format!("failed to remove trust pin: {e}"))?;
+                .await
+                .map_err(|e| format!("revoke task failed: {e}"))?
+                .map_err(|e| format!("failed to remove trust pin: {e}"))?;
             let guard = state.db.db.lock().await;
             let db = guard
                 .as_ref()
@@ -591,10 +591,7 @@ async fn invoke_command(state: &BridgeState, cmd: &str, args: Value) -> Result<V
             Ok(json!(deleted))
         }
         "list_session_history" => {
-            let limit = args
-                .get("limit")
-                .and_then(Value::as_u64)
-                .unwrap_or(50) as usize;
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
             let guard = state.db.db.lock().await;
             let db = guard
                 .as_ref()
