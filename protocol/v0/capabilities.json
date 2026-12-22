@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "protocol_version": 2,
+  "min_supported_protocol_version": 1,
+  "capabilities": [
+    { "name": "video", "const": "CAPABILITY_VIDEO", "bit": 0, "mask": 1, "txt": "video" },
+    { "name": "audio", "const": "CAPABILITY_AUDIO", "bit": 1, "mask": 2, "txt": "audio" },
+    { "name": "control", "const": "CAPABILITY_CONTROL", "bit": 2, "mask": 4, "txt": "control" },
+    { "name": "clipboard", "const": "CAPABILITY_CLIPBOARD", "bit": 3, "mask": 8, "txt": "clip" },
+    { "name": "notifications", "const": "CAPABILITY_NOTIFICATIONS", "bit": 4, "mask": 16, "txt": "notif" },
+    { "name": "file_transfer", "const": "CAPABILITY_FILE_TRANSFER", "bit": 5, "mask": 32, "txt": "file" }
+  ],
+  "known_capabilities_mask": 63
+}
