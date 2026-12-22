@@ -42,6 +42,22 @@ pub(super) fn hw_candidates_for(os: &str) -> &'static [&'static str] {
     }
 }
 
+/// HW decode gate from `OPENMIRROR_HW_DECODE`: `off`/`0`/`false`/`no` forces
+/// the software decoder; unset or anything else tries the platform HW decoder
+/// first and falls back to software per candidate (and per frame).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HwDecode {
+    Auto,
+    Off,
+}
+
+pub(super) fn hw_decode_mode(raw: Option<&str>) -> HwDecode {
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("off" | "0" | "false" | "no") => HwDecode::Off,
+        _ => HwDecode::Auto,
+    }
+}
+
 fn hw_device_type(name: &str) -> Option<ffmpeg_next::ffi::AVHWDeviceType> {
     use ffmpeg_next::ffi::AVHWDeviceType::*;
     match name {
@@ -106,15 +122,21 @@ fn make_video_decoder(name: Option<&str>) -> Result<VideoDecoder, String> {
     Ok(decoder)
 }
 
-fn find_best_decoder() -> Result<(VideoDecoder, String), String> {
+fn find_best_decoder(mode: HwDecode) -> Result<(VideoDecoder, String), String> {
     // Tests pin decoder behaviour with software-only vectors. HW candidates
     // may be *listed* on hosts that can't use them (h264_vaapi with no
     // device), which would make the suite host-dependent — skip them under
     // test so the software decoder below is always the one constructed.
     #[cfg(test)]
-    let hw_candidates: &[&str] = &[];
+    let hw_candidates: &[&str] = {
+        let _ = mode;
+        &[]
+    };
     #[cfg(not(test))]
-    let hw_candidates: &[&str] = hw_candidates_for(std::env::consts::OS);
+    let hw_candidates: &[&str] = match mode {
+        HwDecode::Off => &[],
+        HwDecode::Auto => hw_candidates_for(std::env::consts::OS),
+    };
 
     for name in hw_candidates {
         if ffmpeg_next::codec::decoder::find_by_name(name).is_none() {
@@ -157,23 +179,49 @@ fn transfer_hw_frame(frame: &Video) -> Result<Video, String> {
 
 pub struct FfmpegDecoder {
     decoder: VideoDecoder,
-    _hw_accel: String,
+    hw_accel: String,
 }
 
 impl FfmpegDecoder {
     pub fn new(_width: u32, _height: u32) -> Result<Self, String> {
+        Self::new_with(hw_decode_mode(
+            std::env::var("OPENMIRROR_HW_DECODE").ok().as_deref(),
+        ))
+    }
+
+    fn new_with(mode: HwDecode) -> Result<Self, String> {
         ffmpeg_next::init().map_err(|e| format!("ffmpeg init: {e}"))?;
 
-        let (decoder, hw_accel) = find_best_decoder()?;
+        let (decoder, hw_accel) = find_best_decoder(mode)?;
         tracing::info!("[diag] decoder hw_accel={hw_accel}");
 
         Ok(Self {
             decoder,
-            _hw_accel: hw_accel,
+            hw_accel,
         })
     }
 
+    /// Decoder actually in use: `sw` or the platform HW decoder name.
+    #[cfg(test)]
+    fn hw_accel(&self) -> &str {
+        &self.hw_accel
+    }
+
+    /// Rebuild as a software decoder after a HW frame transfer failure so a
+    /// broken/unsupported HW configuration never kills the session.
+    fn switch_to_software(&mut self) -> Result<(), String> {
+        self.decoder = make_video_decoder(None)?;
+        self.hw_accel = "sw".into();
+        Ok(())
+    }
+
     /// Decode one NAL into an NV12 frame.
+    ///
+    /// If a HW decoder is active and fails (unsupported profile/driver), switch
+    /// to the software decoder and retry once — a HW problem must never kill
+    /// the session. Falls back to `Ok(None)` when the fresh software decoder
+    /// cannot decode the current packet (mid-GOP: no reference frames yet); it
+    /// recovers at the next keyframe.
     ///
     /// Returns `Ok(None)` when the decoder buffers the input and has no frame
     /// ready yet (`AVERROR(EAGAIN)`) — normal when a mid-stream connect's
@@ -182,6 +230,26 @@ impl FfmpegDecoder {
     /// the reader task ever spawned. `send_packet` EAGAIN (undrained output)
     /// drains and reports the same `Ok(None)` instead of erroring.
     pub fn decode(&mut self, nal: &[u8], pts: u64) -> Result<Option<DecodedFrame>, String> {
+        let hw_active = self.hw_accel != "sw";
+        match self.decode_inner(nal, pts) {
+            Err(e) if hw_active => {
+                tracing::warn!("[diag] HW decoder failed: {e}; switching decoder to software");
+                self.switch_to_software()?;
+                match self.decode_inner(nal, pts) {
+                    Ok(frame) => Ok(frame),
+                    Err(e) => {
+                        tracing::warn!(
+                            "[diag] software decode after HW fallback failed: {e}; waiting for keyframe"
+                        );
+                        Ok(None)
+                    }
+                }
+            }
+            other => other,
+        }
+    }
+
+    fn decode_inner(&mut self, nal: &[u8], pts: u64) -> Result<Option<DecodedFrame>, String> {
         tracing::debug!("[diag] decoder: nal_len={} pts={}", nal.len(), pts);
         let packet = Packet::copy(nal);
         let mut frames = Vec::new();
@@ -220,7 +288,19 @@ impl FfmpegDecoder {
         let is_keyframe = frame.is_key();
         let format = frame.format();
         let frame = if is_hw_pixel(format) {
-            transfer_hw_frame(&frame)?
+            match transfer_hw_frame(&frame) {
+                Ok(frame) => frame,
+                Err(e) => {
+                    // Unsupported driver or failed hwframe transfer: never kill
+                    // the session — switch to software and drop this frame; the
+                    // fresh software decoder recovers at the next keyframe.
+                    tracing::warn!(
+                        "[diag] HW frame transfer failed: {e}; switching decoder to software"
+                    );
+                    self.switch_to_software()?;
+                    return Ok(None);
+                }
+            }
         } else {
             frame
         };
@@ -301,6 +381,43 @@ mod tests {
         0xeb, 0xae, 0xba, 0xeb, 0xae, 0xba, 0xeb, 0xae, 0xba, 0xeb, 0xae, 0xba, 0xeb, 0xae, 0xba,
         0xeb, 0xae, 0xba, 0xeb, 0xae, 0xba, 0x92, 0xba, 0xeb, 0xae, 0xba, 0xeb, 0xc0,
     ];
+
+    #[test]
+    fn test_hw_decode_mode_env_gate() {
+        assert_eq!(hw_decode_mode(None), HwDecode::Auto);
+        assert_eq!(hw_decode_mode(Some("")), HwDecode::Auto);
+        assert_eq!(hw_decode_mode(Some("auto")), HwDecode::Auto);
+        assert_eq!(hw_decode_mode(Some("1")), HwDecode::Auto);
+        assert_eq!(hw_decode_mode(Some("on")), HwDecode::Auto);
+        for off in ["off", "OFF", "0", "false", "No", " off "] {
+            assert_eq!(hw_decode_mode(Some(off)), HwDecode::Off, "{off:?}");
+        }
+    }
+
+    #[test]
+    fn test_hw_disabled_builds_software_decoder() {
+        let mut dec = FfmpegDecoder::new_with(HwDecode::Off).unwrap();
+        assert_eq!(dec.hw_accel(), "sw");
+        let mut packet = SPS.to_vec();
+        packet.extend_from_slice(PPS_IDR);
+        let frame = dec
+            .decode(&packet, 1)
+            .unwrap()
+            .expect("software IDR must decode");
+        assert_eq!((frame.width, frame.height), (128, 128));
+    }
+
+    #[test]
+    fn test_switch_to_software_keeps_decoding() {
+        // Whatever `new_with` picked, the runtime fallback used when a HW
+        // frame transfer fails must leave a working software decoder.
+        let mut dec = FfmpegDecoder::new_with(HwDecode::Auto).unwrap();
+        dec.switch_to_software().unwrap();
+        assert_eq!(dec.hw_accel(), "sw");
+        let mut packet = SPS.to_vec();
+        packet.extend_from_slice(PPS_IDR);
+        assert!(dec.decode(&packet, 2).unwrap().is_some());
+    }
 
     #[test]
     fn test_buffered_nal_returns_ok_none() {

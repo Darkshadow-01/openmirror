@@ -10,6 +10,7 @@
 // compositors, or opt-in `OPENMIRROR_NATIVE_SURFACE=1` not set — the dedicated
 // child subsurface is still pending display verification):
 //   H.264 → ffmpeg decode → NV12 → wgpu compute shader → RGBA → frame: slot → <canvas>
+// (CPU NV12→RGBA takes over if wgpu has no usable adapter)
 // Both paths emit `render:frame` {width,height,native_surface}; when native is
 // true the WebView keeps its accessible/input `<canvas>` layer and skips the
 // `frame://` fetch (no CPU readback, no event bytes, no base64).
@@ -99,6 +100,9 @@ pub struct Renderer {
     #[cfg(feature = "ffmpeg")]
     decoder: std::sync::Mutex<Option<FfmpegDecoder>>,
     gpu_converter: std::sync::Mutex<Option<GpuConvert>>,
+    /// Set when wgpu cannot produce a converter; the CPU NV12→RGBA fallback
+    /// takes over and we stop retrying adapter creation every frame.
+    gpu_disabled: std::sync::atomic::AtomicBool,
     frame_queue: Arc<FrameQueue>,
     /// Shared with the `frame:` scheme handler (lib.rs) — one slot, one consumer.
     frame_slot: Arc<std::sync::Mutex<Option<FrameSlot>>>,
@@ -145,6 +149,7 @@ impl Renderer {
             #[cfg(feature = "ffmpeg")]
             decoder: std::sync::Mutex::new(None),
             gpu_converter: std::sync::Mutex::new(None),
+            gpu_disabled: std::sync::atomic::AtomicBool::new(false),
             frame_queue: Arc::new(FrameQueue::new(FRAME_QUEUE_CAPACITY)),
             frame_slot,
             app_handle,
@@ -160,20 +165,50 @@ impl Renderer {
     }
 
     async fn ensure_gpu(&self) -> Result<(), String> {
+        if self
+            .gpu_disabled
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err("GPU converter unavailable; CPU fallback active".into());
+        }
         let needs_init = {
             let gpu = self.gpu_converter.lock().unwrap_or_else(|e| e.into_inner());
             gpu.is_none()
         };
         if needs_init {
             tracing::info!("[diag] initializing GPU converter");
-            let new_gpu = GpuConvert::new().await.map_err(|e| {
-                tracing::error!("[diag] GPU init failed: {e}");
-                e
-            })?;
+            let new_gpu = match GpuConvert::new().await {
+                Ok(gpu) => gpu,
+                Err(e) => {
+                    // One-shot: without this, a GPU-less host retried adapter
+                    // creation every frame and never painted anything.
+                    self.gpu_disabled
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    tracing::warn!(
+                        "[diag] GPU converter unavailable: {e}; using CPU NV12→RGBA fallback"
+                    );
+                    return Err(e);
+                }
+            };
             let mut gpu = self.gpu_converter.lock().unwrap_or_else(|e| e.into_inner());
             *gpu = Some(new_gpu);
         }
         Ok(())
+    }
+
+    /// NV12 → RGBA for the `frame://` pull and screenshots: GPU compute first,
+    /// CPU conversion when no usable adapter exists (transparent fallback).
+    async fn convert_rgba(&self, frame: &DecodedFrame) -> Result<Vec<u8>, String> {
+        if self.ensure_gpu().await.is_ok() {
+            let gpu = self.gpu_converter.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(gpu) = gpu.as_ref() {
+                match gpu.convert(&frame.nv12_data, frame.width, frame.height) {
+                    Ok(rgba) => return Ok(rgba),
+                    Err(e) => tracing::warn!("[diag] GPU convert failed: {e}; CPU fallback"),
+                }
+            }
+        }
+        gpu_convert::cpu_convert(&frame.nv12_data, frame.width, frame.height)
     }
 
     pub fn feed_nal(&self, nal: &[u8], width: u32, height: u32, pts: u64) -> Result<(), String> {
@@ -332,14 +367,9 @@ impl Renderer {
         let (encode_us, rgba_len) = if presented_native {
             (start.elapsed().as_micros(), 0)
         } else {
-            self.ensure_gpu().await?;
-
-            // GPU: NV12 → RGBA (fallback path only)
-            let rgba = {
-                let gpu = self.gpu_converter.lock().unwrap_or_else(|e| e.into_inner());
-                let gpu = gpu.as_ref().ok_or("GPU converter not available")?;
-                gpu.convert(&frame.nv12_data, frame.width, frame.height)?
-            };
+            // GPU: NV12 → RGBA, or CPU conversion when no adapter is usable
+            // (fallback path only)
+            let rgba = self.convert_rgba(&frame).await?;
 
             let encode_us = start.elapsed().as_micros();
             let rgba_len = rgba.len();
@@ -425,13 +455,10 @@ impl Renderer {
         // starts from the retained decoded NV12 frame (F4.10 purity) and can
         // initialize the GPU converter lazily when the native surface path
         // skipped the fallback RGBA conversion.
-        self.ensure_gpu().await?;
         let frame = self.frame_queue.peek_latest().ok_or("no frame available")?;
 
-        // GPU: NV12 → RGBA
-        let gpu = self.gpu_converter.lock().unwrap_or_else(|e| e.into_inner());
-        let gpu = gpu.as_ref().ok_or("GPU converter not available")?;
-        let rgba = gpu.convert(&frame.nv12_data, frame.width, frame.height)?;
+        // GPU: NV12 → RGBA (CPU fallback when no adapter is usable)
+        let rgba = self.convert_rgba(&frame).await?;
 
         encode_rgba_png(&rgba, frame.width, frame.height)
     }
