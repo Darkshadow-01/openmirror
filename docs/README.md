@@ -36,6 +36,7 @@ documents beyond this scope are plans, not shipped behavior.
 
 | Document | Purpose |
 |----------|---------|
+| [PROTOCOL_V0.md](PROTOCOL_V0.md) | Wire protocol v0 contract (USB + LAN): framing, AEAD, frame types, streams, capability registry, bounds; machine-readable capabilities in `protocol/v0/capabilities.json` |
 | [Build Progress.md](Build%20Progress.md) | Running log of completed work, technical debt, current blockers |
 | [security-model.md](security-model.md) | Threat model / security model: adversary-to-mitigation table per trust boundary, per-OS key storage, Linux caveat, helper token, files, planned relay |
 | [PHASE_2_HARDWARE_SMOKE.md](PHASE_2_HARDWARE_SMOKE.md) | Phase 2 per-OS / per-device hardware smoke checklist (all rows pending hardware) |

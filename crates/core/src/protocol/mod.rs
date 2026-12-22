@@ -1,3 +1,4 @@
+mod capabilities_generated;
 pub mod continuity;
 pub mod control;
 pub mod frame;
