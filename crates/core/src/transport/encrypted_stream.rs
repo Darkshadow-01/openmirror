@@ -540,4 +540,67 @@ mod tests {
         }
         server.await.unwrap();
     }
+
+    /// Ticket #87: desktop→device ABR feedback over USB uses the control
+    /// envelope (0x0F), control AAD/key and stream-2 replay space.
+    #[tokio::test]
+    async fn usb_abr_feedback_is_sealed_on_control_envelope() {
+        use crate::protocol::continuity::{AbrFeedback, FRAME_TYPE_ABR_FEEDBACK};
+        use crate::transport::common::CONTROL_AAD;
+        use tokio::io::AsyncReadExt;
+
+        let d2s = EncryptionKey::from_bytes([3u8; 32]);
+        let s2d = EncryptionKey::from_bytes([4u8; 32]);
+        let key_state = Arc::new(Mutex::new(
+            KeyState::from_derived(SharedSecret([7u8; 32]), d2s.clone(), s2d).unwrap(),
+        ));
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut len_buf = [0u8; 4];
+            sock.read_exact(&mut len_buf).await.unwrap();
+            let len = u32::from_le_bytes(len_buf) as usize;
+            let mut frame = vec![0u8; len];
+            sock.read_exact(&mut frame).await.unwrap();
+            frame
+        });
+
+        let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (_read, write) = stream.into_split();
+        let writer = ControlWriter {
+            write_half: Arc::new(Mutex::new(write)),
+            key_state,
+            seq: AtomicU64::new(1),
+        };
+        let expected = AbrFeedback {
+            seq: 0,
+            rtt_us: 0,
+            decode_p50_us: 1_000,
+            target_bitrate_kbps: 6_000,
+        };
+        writer.send_abr_feedback(&expected).await.unwrap();
+        let frame = server.await.unwrap();
+
+        assert_eq!(
+            u32::from_le_bytes(frame[0..4].try_into().unwrap()),
+            FRAME_TYPE_ABR_FEEDBACK
+        );
+        assert_eq!(u32::from_le_bytes(frame[4..8].try_into().unwrap()), 0);
+        let seq = u64::from_le_bytes(frame[8..16].try_into().unwrap());
+        assert_eq!(seq, 1);
+        assert_eq!(u32::from_le_bytes(frame[16..20].try_into().unwrap()), 2);
+        let ct_len = u32::from_le_bytes(frame[20..24].try_into().unwrap()) as usize;
+        assert_eq!(frame.len(), 24 + ct_len + 16);
+        let ct = aead::Ciphertext {
+            data: frame[24..24 + ct_len].to_vec(),
+            tag: frame[24 + ct_len..].try_into().unwrap(),
+        };
+        let nonce = Nonce::from_seq_and_stream(seq, 2);
+        let plaintext = aead::decrypt(&d2s, &nonce, CONTROL_AAD, &ct).unwrap();
+        assert_eq!(AbrFeedback::decode(&plaintext).unwrap(), expected);
+    }
 }

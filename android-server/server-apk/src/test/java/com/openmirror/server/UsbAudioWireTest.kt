@@ -88,7 +88,12 @@ class UsbAudioWireTest {
 
         val opened = open(s2d, ct + tag, 7, 2, "openmirror-audio")
         assertArrayEquals(plaintext, opened)
-        assertEquals(frame, decodeAudioFrame(opened))
+        val decoded = decodeAudioFrame(opened)!!
+        assertEquals(frame.seq, decoded.seq)
+        assertEquals(frame.timestampUs, decoded.timestampUs)
+        assertEquals(frame.sampleRateHz, decoded.sampleRateHz)
+        assertEquals(frame.channels, decoded.channels)
+        assertArrayEquals(frame.opus, decoded.opus)
     }
 
     @Test

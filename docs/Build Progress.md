@@ -3,6 +3,13 @@
 ## Objective
 End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 alignment.
 
+## USB audio forwarding parity (#87, 2026-12-22)
+
+- **Wire/core:** append-only bincode `FramePayload::Audio`/`Capabilities` with `FrameType::AudioFrame`/`CapabilityNegotiation` indices, AADs `openmirror-audio`/`openmirror-caps`, replay-guarded decrypt helpers, `VideoReader::read_incoming()` (video/audio/capabilities) while `read_frame()` keeps legacy video-only behavior; `ControlWriter::send_abr_feedback` on the `0x0F` control envelope.
+- **Desktop:** USB session reader runs the shared `AudioSession` (Opus 48 kHz decode, 20 ms jitter/PLC, ABR) on a 20 ms tick; audio forwarding/volume/mute/output-device settings apply identically to LAN. Device capability reports drive `session:capabilities`; unavailable audio is honestly disabled in the session menu. Usage/ABR ceiling unchanged; no LAN path changes.
+- **Android:** `AudioStreamer` (API 29+ `RECORD_AUDIO`) feeds both `SocketServer.sendAudio` (s2d/AEAD, audio stream/AAD) and LAN; `MirrorService` reports audio availability honestly and flips it off on init failure; `SocketServer` sends the sealed capability report after handshake, validates `FRAME_TYPE_ABR_FEEDBACK` inside the TOFU trust gate and tracks it in `AbrRateController` (no USB encoder actuator yet, same documented shortcut as LAN). Known limit: hardware on-device playback/capture verification remains pending; ABR targets are tracked but not applied to the shared H.264 encoder.
+- **Tests/docs:** Rust encrypted USB reader test (capabilities → audio decrypt/Opus decode → video), decrypt/replay and ABR envelope unit tests, source contract pins, Android JVM `UsbAudioWireTest`; `PHASE_2_LAN_PROTOCOL.md`, `PHASE_2_HARDWARE_SMOKE.md`, `CHANGELOG.md` updated.
+
 ## Phase 3 — Desktop audio playback, jitter buffer & closed-loop ABR (#70, 2026-12-21)
 
 - **Core audio (`crates/core/src/audio`):** pure `AudioDecoder` (Opus 48 kHz mono/stereo, decode-time telemetry), `JitterBuffer` (20 ms frames, reorder/PLC/drop late+duplicate/overflow), `AbrController`/`DecodeStats` (RTT + decode P50 + queue depth → 1–25 Mbps target, ceiling clamp), and `AudioSession`/`AudioRuntime` seams covered by unit tests without audio hardware.

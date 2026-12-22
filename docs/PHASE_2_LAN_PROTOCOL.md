@@ -376,6 +376,24 @@ missing. Hardware-only checks are enumerated per OS/device in
   bitrate ceiling; the session-menu quick-mute unlocks once forwarding is on. The
   web-preview shim mirrors the desktop capability payload (no native audio playback).
 
+**USB audio parity (#87):** the same Opus 48 kHz capture/decoder/jitter/PLC/ABR/
+volume/mute/device stack now runs over the USB encrypted stream. Device→desktop
+audio is an append-only bincode `FramePayload::Audio(Ciphertext)` (declaration index
+2) with `FrameType::AudioFrame` (index 3), stream id `2`, the s2d key/epoch, and AAD
+`openmirror-audio`; the device also sends `FramePayload::Capabilities` (index 3,
+`FrameType::CapabilityNegotiation` index 10, stream id `0`, AAD `openmirror-caps`)
+carrying its honest `CAPABILITY_AUDIO` bit (API 29+ and `RECORD_AUDIO`, flipped off
+if capture initialization fails). `VideoReader::read_incoming()` yields
+video/audio/capabilities; the desktop USB session reader selects between incoming
+frames and a 20 ms playback tick, feeding `AudioSession` and emitting
+`FRAME_TYPE_ABR_FEEDBACK` (`0x0F`) on the USB control envelope (stream id `2`,
+control key/AAD). Android validates/tracks ABR feedback only from a trusted desktop
+inside the control replay gate; USB has no encoder actuator yet (documented shortcut,
+same as LAN — the shared H.264 encoder is deliberately untouched). The desktop emits
+`session:capabilities` and disables the session-menu audio row with an explicit
+reason when the device reports audio unavailable. Existing LAN audio frames and
+settings are unchanged; no plaintext transport or custom crypto was added.
+
 **Still pending:** Android `kwik` video/control stream handlers, desktop runtime
 dispatch for video, hardware cross-language verification (including cpal output on
 Windows/macOS and on-device Android audio and live ABR), and
