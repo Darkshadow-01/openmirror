@@ -56,6 +56,12 @@ type CmdReturn<N extends CommandName> =
 // Hand-kept arg-object shapes (see §M1 note above). Only commands that take
 // args appear here; the rest resolve to `[]` (no args allowed).
 type ArgsMap = {
+  pair_wireless_device: {
+    host: string;
+    pairingPort: number;
+    pairingCode: string;
+    connectPort: number;
+  };
   forward_port: { serial: string; port: number };
   establish_forward: { serial: string; port: number };
   set_app_setting: { key: string; value: string };
