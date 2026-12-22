@@ -5,8 +5,11 @@
 use crate::crypto::aead::{decrypt, encrypt, Ciphertext, Nonce};
 use crate::crypto::kdf::EncryptionKey;
 use crate::error::{CryptoError, ProtocolError, TransportError};
+use crate::protocol::continuity::{
+    AbrFeedback, FRAME_TYPE_ABR_FEEDBACK, STREAM_ID_AUDIO, STREAM_ID_HANDSHAKE,
+};
 use crate::protocol::control::ControlEvent;
-use crate::protocol::frame::{FramePayload, SESSION_INFO_MAX_BYTES};
+use crate::protocol::frame::{Frame, FramePayload, FrameType, SESSION_INFO_MAX_BYTES};
 use crate::protocol::replay_guard::ReplayGuard;
 use crate::transport::key_state::KeyState;
 use crate::transport::VideoFrameData;
@@ -18,6 +21,10 @@ pub const VIDEO_STREAM_ID: u32 = 1;
 pub const PUBKEY_LEN: usize = 32;
 pub const CONTROL_AAD: &[u8] = b"openmirror-control";
 pub(crate) const VIDEO_AAD: &[u8] = b"openmirror-video";
+/// USB device→desktop Opus audio AAD (ticket #87).
+pub const AUDIO_AAD: &[u8] = b"openmirror-audio";
+/// USB device→desktop capability-report AAD (ticket #87).
+pub const CAPABILITIES_AAD: &[u8] = b"openmirror-caps";
 
 /// G1: envelope frame type carrying the desktop display name (plaintext is the
 /// name itself, encrypted under the control key). Re-exported from the
@@ -152,6 +159,45 @@ pub fn build_session_info_frame(ciphertext: &Ciphertext, seq: u64, epoch: u32) -
     )
 }
 
+/// Build the binary wire frame for one desktop→device ABR feedback sample
+/// (ticket #87 USB audio parity). Same control-key envelope and replay space
+/// as control/session-info; the device validates and tracks the target.
+pub fn build_abr_feedback_frame(ciphertext: &Ciphertext, seq: u64, epoch: u32) -> Vec<u8> {
+    build_encrypted_frame(
+        FRAME_TYPE_ABR_FEEDBACK,
+        ciphertext,
+        seq,
+        epoch,
+        CONTROL_STREAM_ID,
+    )
+}
+
+/// Encrypt and write one ABR feedback sample on the USB control envelope.
+pub async fn send_abr_feedback_frame(
+    writer: &mut (impl AsyncWriteExt + Unpin),
+    feedback: &AbrFeedback,
+    key_state: &Mutex<KeyState>,
+    seq: u64,
+) -> Result<(), TransportError> {
+    let plaintext = feedback
+        .encode()
+        .map_err(|e| TransportError::Protocol(ProtocolError::InvalidFrame(e.to_string())))?;
+    let (nonce, tx_key, epoch) = {
+        let ks = key_state.lock().await;
+        (
+            ks.tx_nonce(seq, CONTROL_STREAM_ID),
+            ks.tx_keys.current.clone(),
+            ks.epoch,
+        )
+    };
+    let ciphertext =
+        encrypt(&tx_key, &nonce, CONTROL_AAD, &plaintext).map_err(TransportError::Crypto)?;
+    let buf = build_abr_feedback_frame(&ciphertext, seq, epoch);
+    writer.write_all(&buf).await.map_err(TransportError::Io)?;
+    writer.flush().await.map_err(TransportError::Io)?;
+    Ok(())
+}
+
 /// Shared desktop→device envelope:
 /// [4B total_len][4B frame_type][4B epoch][8B seq][4B stream_id]
 /// [4B ciphertext_len][ciphertext][16B tag].
@@ -218,6 +264,83 @@ pub fn decrypt_video_frame(
         video.is_keyframe,
         decrypted,
     ))
+}
+
+/// Decrypt one USB device→desktop Opus audio frame (ticket #87). Returns the
+/// sealed `AudioFrame::encode()` plaintext; the caller validates/decodes it.
+pub fn decrypt_audio_frame(
+    frame: &Frame,
+    rx_key: &EncryptionKey,
+    epoch: u32,
+    replay_guard: &mut ReplayGuard,
+) -> Result<Vec<u8>, TransportError> {
+    if frame.frame_type != FrameType::AudioFrame {
+        return Err(TransportError::Connection("expected audio frame".into()));
+    }
+    decrypt_sealed(frame, rx_key, epoch, replay_guard, STREAM_ID_AUDIO, AUDIO_AAD)
+}
+
+/// Decrypt one USB device→desktop capability report (ticket #87). Returns the
+/// sealed `CapabilityNegotiation::encode()` plaintext.
+pub fn decrypt_capabilities_frame(
+    frame: &Frame,
+    rx_key: &EncryptionKey,
+    epoch: u32,
+    replay_guard: &mut ReplayGuard,
+) -> Result<Vec<u8>, TransportError> {
+    if frame.frame_type != FrameType::CapabilityNegotiation {
+        return Err(TransportError::Connection(
+            "expected capability negotiation frame".into(),
+        ));
+    }
+    decrypt_sealed(
+        frame,
+        rx_key,
+        epoch,
+        replay_guard,
+        STREAM_ID_HANDSHAKE,
+        CAPABILITIES_AAD,
+    )
+}
+
+/// Replay-check then open one sealed `Audio`/`Capabilities` payload.
+fn decrypt_sealed(
+    frame: &Frame,
+    rx_key: &EncryptionKey,
+    epoch: u32,
+    replay_guard: &mut ReplayGuard,
+    stream_id: u32,
+    aad: &[u8],
+) -> Result<Vec<u8>, TransportError> {
+    if frame.stream_id != stream_id {
+        return Err(TransportError::Connection(format!(
+            "unexpected stream {} (want {stream_id})",
+            frame.stream_id
+        )));
+    }
+    if !replay_guard.check(frame.seq, stream_id, epoch) {
+        let last = replay_guard.last_seq(stream_id, epoch);
+        return Err(TransportError::Crypto(CryptoError::ReplayDetected(
+            format!(
+                "seq {} <= last {last} on stream {stream_id} epoch {epoch}",
+                frame.seq
+            ),
+        )));
+    }
+    let ciphertext = match &frame.payload {
+        FramePayload::Audio(c) | FramePayload::Capabilities(c) => c,
+        _ => {
+            return Err(TransportError::Connection(
+                "expected sealed audio/capabilities payload".into(),
+            ))
+        }
+    };
+    let nonce = if epoch == 0 {
+        Nonce::from_seq_and_stream(frame.seq, stream_id)
+    } else {
+        Nonce::from_epoch_seq_stream(epoch, frame.seq, stream_id)
+    };
+    decrypt(rx_key, &nonce, aad, ciphertext).map_err(TransportError::Crypto)
 }
 
 #[cfg(test)]
@@ -352,6 +475,105 @@ mod tests {
         assert!(
             state.lock().await.rekeying,
             "threshold crossing must arm the rekey flag (F4③)"
+        );
+    }
+
+    fn sealed(
+        frame_type: FrameType,
+        seq: u64,
+        stream_id: u32,
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> Frame {
+        use crate::crypto::kdf::EncryptionKey;
+        let key = EncryptionKey::from_bytes([5u8; 32]);
+        let nonce = Nonce::from_seq_and_stream(seq, stream_id);
+        let ciphertext = encrypt(&key, &nonce, aad, plaintext).unwrap();
+        let payload = match frame_type {
+            FrameType::AudioFrame => FramePayload::Audio(ciphertext),
+            _ => FramePayload::Capabilities(ciphertext),
+        };
+        Frame {
+            frame_type,
+            seq,
+            timestamp_us: 0,
+            stream_id,
+            payload,
+        }
+    }
+
+    #[test]
+    fn usb_audio_and_capabilities_decrypt_under_their_stream_aad() {
+        use crate::crypto::kdf::EncryptionKey;
+        use crate::protocol::continuity::{
+            AudioFrame, CapabilityNegotiation, CAPABILITY_AUDIO, PROTOCOL_VERSION,
+        };
+
+        let key = EncryptionKey::from_bytes([5u8; 32]);
+        let audio = AudioFrame {
+            seq: 9,
+            timestamp_us: 180_000,
+            sample_rate_hz: crate::protocol::continuity::AUDIO_OPUS_SAMPLE_RATE_HZ,
+            channels: 1,
+            opus: vec![0x4F, 0x70, 0x75, 0x73],
+        };
+        let audio_plain = audio.encode().unwrap();
+        let audio_frame = sealed(
+            FrameType::AudioFrame,
+            9,
+            STREAM_ID_AUDIO,
+            AUDIO_AAD,
+            &audio_plain,
+        );
+        let mut guard = ReplayGuard::new();
+        let got = decrypt_audio_frame(&audio_frame, &key, 0, &mut guard).unwrap();
+        assert_eq!(AudioFrame::decode(&got).unwrap(), audio);
+        // Same frame replayed is rejected before decryption.
+        assert!(matches!(
+            decrypt_audio_frame(&audio_frame, &key, 0, &mut guard),
+            Err(TransportError::Crypto(CryptoError::ReplayDetected(_)))
+        ));
+
+        let caps = CapabilityNegotiation {
+            protocol_version: PROTOCOL_VERSION,
+            capabilities: CAPABILITY_AUDIO,
+            display_name: "Android".into(),
+        };
+        let caps_plain = caps.encode().unwrap();
+        let caps_frame = sealed(
+            FrameType::CapabilityNegotiation,
+            0,
+            STREAM_ID_HANDSHAKE,
+            CAPABILITIES_AAD,
+            &caps_plain,
+        );
+        let mut guard = ReplayGuard::new();
+        let got = decrypt_capabilities_frame(&caps_frame, &key, 0, &mut guard).unwrap();
+        assert_eq!(CapabilityNegotiation::decode(&got).unwrap(), caps);
+    }
+
+    #[test]
+    fn abr_feedback_frame_uses_control_envelope_type_0x0f() {
+        let ct = Ciphertext {
+            data: vec![0xAB; 12],
+            tag: [0x44; 16],
+        };
+        let buf = build_abr_feedback_frame(&ct, 3, 0);
+        let total = u32::from_le_bytes(buf[0..4].try_into().unwrap());
+        assert_eq!(buf.len(), 4 + total as usize);
+        assert_eq!(
+            u32::from_le_bytes(buf[4..8].try_into().unwrap()),
+            FRAME_TYPE_ABR_FEEDBACK
+        );
+        assert_eq!(u64::from_le_bytes(buf[12..20].try_into().unwrap()), 3);
+        assert_eq!(
+            u32::from_le_bytes(buf[20..24].try_into().unwrap()),
+            CONTROL_STREAM_ID
+        );
+        assert_eq!(
+            u32::from_le_bytes(buf[24..28].try_into().unwrap()),
+            12,
+            "ciphertext_len is tag-exclusive"
         );
     }
 }

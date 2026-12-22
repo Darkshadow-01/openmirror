@@ -129,6 +129,19 @@ fn preflight_frame_bincode(bytes: &[u8]) -> Result<(), ProtocolError> {
             let consumed = preflight_control_event(&bytes[off..])?;
             off += consumed;
         }
+        // Ticket #87 USB audio (AudioFrame, declaration index 3) and the
+        // honest capability report (CapabilityNegotiation, index 10). Both
+        // carry one sealed `Ciphertext`: u64 data length + data + 16B tag.
+        (3, 2) | (10, 3) => {
+            let data_len = read_u64(bytes, &mut off)?;
+            let available = bytes.len() - off;
+            if data_len > MAX_FRAME_SIZE as u64 || data_len > available as u64 {
+                return Err(ProtocolError::InvalidFrame(
+                    "ciphertext data length out of bounds".into(),
+                ));
+            }
+            skip(bytes, &mut off, data_len as usize + 16)?;
+        }
         _ => {
             return Err(ProtocolError::InvalidFrame(
                 "unknown frame type or payload variant".into(),
@@ -209,6 +222,50 @@ mod tests {
         let mut d = FrameDecoder::new();
         d.feed(data);
         d.try_decode().unwrap().unwrap()
+    }
+
+    fn audio_frame(seq: u64) -> Frame {
+        Frame {
+            frame_type: FrameType::AudioFrame,
+            seq,
+            timestamp_us: seq * 20_000,
+            stream_id: 2,
+            payload: FramePayload::Audio(Ciphertext {
+                data: vec![0x4F, 0x70, 0x75, 0x73],
+                tag: [0x11; 16],
+            }),
+        }
+    }
+
+    fn capabilities_frame() -> Frame {
+        Frame {
+            frame_type: FrameType::CapabilityNegotiation,
+            seq: 0,
+            timestamp_us: 0,
+            stream_id: 0,
+            payload: FramePayload::Capabilities(Ciphertext {
+                data: vec![0xCA, 0xC5, 0x01],
+                tag: [0x22; 16],
+            }),
+        }
+    }
+
+    #[test]
+    fn test_round_trip_audio_and_capabilities() {
+        for frame in [audio_frame(7), capabilities_frame()] {
+            let encoded = encode_frame(&frame);
+            assert_eq!(decode(&encoded), frame);
+        }
+    }
+
+    #[test]
+    fn test_preflight_rejects_oversized_audio_ciphertext() {
+        // [4B len][4B frame_type][8B seq][8B ts][4B stream][4B variant][8B len]
+        let mut encoded = encode_frame(&audio_frame(7));
+        encoded[32..40].copy_from_slice(&u64::MAX.to_le_bytes());
+        let mut d = FrameDecoder::new();
+        d.feed(&encoded);
+        assert!(d.try_decode().is_err());
     }
 
     #[test]

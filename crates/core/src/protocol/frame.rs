@@ -102,4 +102,9 @@ pub struct Frame {
 pub enum FramePayload {
     Video(VideoFrame),
     Control(ControlEvent),
+    /// USB device→desktop sealed `AudioFrame::encode()` bytes (ticket #87).
+    Audio(Ciphertext),
+    /// USB device→desktop sealed `CapabilityNegotiation::encode()` bytes
+    /// (ticket #87): the honest audio-capture availability report.
+    Capabilities(Ciphertext),
 }

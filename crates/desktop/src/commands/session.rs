@@ -1,16 +1,54 @@
 // Session management commands: USB encrypted mirroring sessions.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use tauri::Emitter;
 use tauri::State;
 
+use openmirror_core::protocol::continuity::{CapabilityNegotiation, CAPABILITY_AUDIO};
 use openmirror_core::transport::adb;
+use openmirror_core::transport::encrypted_stream::{ControlWriter, UsbIncoming};
 
+use crate::audio::{AudioRuntime, AudioSession};
 use crate::render::Renderer;
 
 use super::continuity::{ContinuityState, EVENT_TRANSPORT_HANDOFF};
 use super::{ControlSender, SessionState, ACTIVE_SERIALS};
+
+/// 20 ms Opus playback cadence, same as the LAN session.
+const USB_PLAYBACK_TICK: Duration = Duration::from_millis(20);
+
+/// Honest per-session audio availability from the device's capability report
+/// (ticket #87). `audio=false` means "this Android version/device cannot
+/// capture playback", so the UI disables audio instead of showing silence.
+#[derive(Clone, serde::Serialize)]
+struct SessionCapabilitiesPayload {
+    serial: String,
+    audio: bool,
+}
+
+fn emit_session_capabilities(app: &tauri::AppHandle, serial: &str, caps: &CapabilityNegotiation) {
+    let payload = SessionCapabilitiesPayload {
+        serial: serial.to_string(),
+        audio: caps.capabilities & CAPABILITY_AUDIO != 0,
+    };
+    let _ = app.emit("session:capabilities", payload);
+}
+
+/// Send one audio-derived ABR sample over the USB control envelope. USB has no
+/// heartbeat, so RTT is reported as 0 (healthy); decode/queue still drive the
+/// target and the device clamps it to its 1–25 Mbps ceiling.
+async fn send_usb_audio_feedback(
+    writer: &ControlWriter,
+    audio: &mut AudioSession,
+    runtime: &AudioRuntime,
+) {
+    let feedback = audio.feedback(runtime, 0);
+    if let Err(error) = writer.send_abr_feedback(&feedback).await {
+        tracing::debug!(%error, "[audio] USB ABR feedback send failed");
+    }
+}
 
 /// Stop an active mirroring session.
 #[tauri::command]
@@ -80,7 +118,6 @@ pub async fn start_raw_session(
     continuity: State<'_, Arc<ContinuityState>>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    use std::time::Duration;
     use tokio::time::timeout;
 
     tracing::info!("[diag] start_raw_session called, port={port}");
@@ -146,7 +183,23 @@ pub async fn start_raw_session(
         let _ = app.emit("session:fingerprint", &sas);
 
         tracing::info!("[diag] attempt {attempt}: waiting for first frame (5s timeout)");
-        match timeout(Duration::from_secs(5), reader.read_frame()).await {
+        // Audio and the capability report may precede the first video frame;
+        // keep them, but only a real video frame completes the probe.
+        let probe = timeout(Duration::from_secs(5), async {
+            loop {
+                match reader.read_incoming().await? {
+                    UsbIncoming::Video(video) => return Ok(video),
+                    UsbIncoming::Capabilities(caps) => {
+                        emit_session_capabilities(&app, &serial, &caps);
+                    }
+                    UsbIncoming::Audio(_) => {
+                        tracing::debug!("[audio] USB audio arrived before the first video frame");
+                    }
+                }
+            }
+        })
+        .await;
+        match probe {
             Ok(Ok((seq, ts, width, height, _is_keyframe, data))) => {
                 tracing::info!(
                     "[diag] attempt {attempt}: first frame received, seq={} ts={}",
@@ -184,14 +237,32 @@ pub async fn start_raw_session(
                 }
 
                 let serial_clone = serial.clone();
+                let caps_serial = serial.clone();
                 let app_handle = app.clone();
+                let app_caps = app.clone();
+                let continuity_audio = continuity.inner().clone();
                 let reader_handle = tokio::spawn(async move {
-                    let _keep_writer = _keep_writer_alive;
+                    let writer = _keep_writer_alive;
+                    let runtime = continuity_audio.audio();
+                    let mut audio = AudioSession::new();
+                    let mut playback = tokio::time::interval(USB_PLAYBACK_TICK);
+                    playback.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                     tracing::info!("[diag] reader task started");
                     let mut frame_count: u64 = 0;
                     loop {
-                        match reader.read_frame().await {
-                            Ok((seq, ts, width, height, _is_keyframe, data)) => {
+                        let incoming = tokio::select! {
+                            incoming = reader.read_incoming() => Some(incoming),
+                            _ = playback.tick() => None,
+                        };
+                        match incoming {
+                            Some(Ok(UsbIncoming::Video((
+                                seq,
+                                ts,
+                                width,
+                                height,
+                                _is_keyframe,
+                                data,
+                            )))) => {
                                 frame_count += 1;
                                 if frame_count <= 5 || frame_count.is_multiple_of(60) {
                                     tracing::info!(
@@ -204,9 +275,22 @@ pub async fn start_raw_session(
                                     tracing::error!("[diag] feed_nal error: {e}");
                                 }
                             }
-                            Err(e) => {
+                            Some(Ok(UsbIncoming::Audio(payload))) => {
+                                if audio.accept_frame(&payload, runtime) && audio.wants_feedback() {
+                                    send_usb_audio_feedback(&writer, &mut audio, runtime).await;
+                                }
+                            }
+                            Some(Ok(UsbIncoming::Capabilities(caps))) => {
+                                emit_session_capabilities(&app_caps, &caps_serial, &caps);
+                            }
+                            Some(Err(e)) => {
                                 tracing::error!("[diag] raw video read error: {e}");
                                 break;
+                            }
+                            None => {
+                                if audio.play_tick(runtime) && audio.wants_feedback() {
+                                    send_usb_audio_feedback(&writer, &mut audio, runtime).await;
+                                }
                             }
                         }
                     }

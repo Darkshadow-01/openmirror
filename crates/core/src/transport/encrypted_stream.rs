@@ -9,13 +9,24 @@ use crate::crypto::fingerprint::{compute_combined_fingerprint, fingerprint_to_sa
 use crate::crypto::kdf::derive_session_keys;
 use crate::crypto::kex::compute_shared_secret;
 use crate::error::{ProtocolError, TransportError};
+use crate::protocol::continuity::{AbrFeedback, CapabilityNegotiation};
 use crate::protocol::control::ControlEvent;
 use crate::protocol::frame_codec::FrameDecoder;
 use crate::transport::common::{
-    decrypt_video_frame, send_control_frame, send_session_info, PUBKEY_LEN,
+    decrypt_audio_frame, decrypt_capabilities_frame, decrypt_video_frame, send_abr_feedback_frame,
+    send_control_frame, send_session_info, PUBKEY_LEN,
 };
 use crate::transport::key_state::KeyState;
 use crate::transport::VideoFrameData;
+
+/// One decoded device→desktop USB frame (ticket #87).
+pub enum UsbIncoming {
+    Video(VideoFrameData),
+    /// Plaintext `AudioFrame::encode()` bytes from the encrypted channel.
+    Audio(Vec<u8>),
+    /// The device's honest capability advertisement (audio availability).
+    Capabilities(CapabilityNegotiation),
+}
 
 /// Video frame reader — reads encrypted H.264 frames from the Android device.
 pub struct VideoReader {
@@ -28,6 +39,17 @@ pub struct VideoReader {
 impl VideoReader {
     pub async fn read_frame(&mut self) -> Result<VideoFrameData, TransportError> {
         loop {
+            if let UsbIncoming::Video(video) = self.read_incoming().await? {
+                return Ok(video);
+            }
+        }
+    }
+
+    /// Next decoded device→desktop frame: video, Opus audio, or the capability
+    /// report. Video keeps the legacy `read_frame` behavior; the session
+    /// runtime uses this to play audio and surface honest capabilities.
+    pub async fn read_incoming(&mut self) -> Result<UsbIncoming, TransportError> {
+        loop {
             if let Some(frame) = self
                 .frame_decoder
                 .try_decode()
@@ -37,7 +59,30 @@ impl VideoReader {
                     let ks = self.key_state.lock().await;
                     (ks.epoch, ks.rx_keys.current.clone())
                 };
-                return decrypt_video_frame(&frame, &rx_key, epoch, &mut self.replay_guard);
+                return match frame.frame_type {
+                    crate::protocol::frame::FrameType::VideoFrame => {
+                        decrypt_video_frame(&frame, &rx_key, epoch, &mut self.replay_guard)
+                            .map(UsbIncoming::Video)
+                    }
+                    crate::protocol::frame::FrameType::AudioFrame => {
+                        decrypt_audio_frame(&frame, &rx_key, epoch, &mut self.replay_guard)
+                            .map(UsbIncoming::Audio)
+                    }
+                    crate::protocol::frame::FrameType::CapabilityNegotiation => {
+                        let plaintext =
+                            decrypt_capabilities_frame(&frame, &rx_key, epoch, &mut self.replay_guard)?;
+                        CapabilityNegotiation::decode(&plaintext)
+                            .map(UsbIncoming::Capabilities)
+                            .map_err(|e| {
+                                TransportError::Protocol(ProtocolError::InvalidFrame(e.to_string()))
+                            })
+                    }
+                    other => {
+                        return Err(TransportError::Protocol(ProtocolError::InvalidFrame(
+                            format!("unexpected device frame type: {other:?}"),
+                        )))
+                    }
+                };
             }
 
             let mut chunk = [0u8; 8192];
@@ -91,6 +136,14 @@ impl ControlWriter {
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
         let mut writer = self.write_half.lock().await;
         send_session_info(&mut *writer, &self.key_state, seq).await
+    }
+
+    /// Ticket #87: one audio-derived ABR sample on the USB control envelope
+    /// (frame type 0x0F), same seq/replay space as control frames.
+    pub async fn send_abr_feedback(&self, feedback: &AbrFeedback) -> Result<(), TransportError> {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        let mut writer = self.write_half.lock().await;
+        send_abr_feedback_frame(&mut *writer, feedback, &self.key_state, seq).await
     }
 
     async fn do_rekey(&self) -> Result<(), TransportError> {
@@ -337,6 +390,154 @@ mod tests {
         assert_eq!((w, h), (1080, 2400));
         assert!(is_key);
         assert_eq!(plaintext, b"fake-h264");
+        server.await.unwrap();
+    }
+
+    /// Ticket #87: the USB socket carries the capability report and encrypted
+    /// Opus frames before/alongside video. One reader must decode all three in
+    /// order, and the audio plaintext must decode through the shared Opus
+    /// pipeline (capture → decode parity with LAN).
+    #[tokio::test]
+    async fn usb_audio_and_capabilities_frames_decode_before_video() {
+        use crate::audio::decoder::{AudioDecoder, OPUS_MONO_20MS_FIXTURE};
+        use crate::protocol::continuity::{
+            AudioFrame, CapabilityNegotiation, AUDIO_OPUS_SAMPLE_RATE_HZ, CAPABILITY_AUDIO,
+            PROTOCOL_VERSION, STREAM_ID_AUDIO, STREAM_ID_HANDSHAKE,
+        };
+        use crate::transport::common::{AUDIO_AAD, CAPABILITIES_AAD};
+
+        let s2d = EncryptionKey::from_bytes([9u8; 32]);
+        let key_state = Arc::new(Mutex::new(
+            KeyState::from_derived(
+                SharedSecret([7u8; 32]),
+                EncryptionKey::from_bytes([8u8; 32]),
+                s2d.clone(),
+            )
+            .unwrap(),
+        ));
+
+        fn wire(frame: &Frame) -> Vec<u8> {
+            let payload = bincode::serialize(frame).unwrap();
+            let mut buf = Vec::with_capacity(4 + payload.len());
+            buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            buf.extend_from_slice(&payload);
+            buf
+        }
+
+        let caps = CapabilityNegotiation {
+            protocol_version: PROTOCOL_VERSION,
+            capabilities: CAPABILITY_AUDIO,
+            display_name: "Android".into(),
+        };
+        let caps_wire = wire(&Frame {
+            frame_type: FrameType::CapabilityNegotiation,
+            seq: 0,
+            timestamp_us: 0,
+            stream_id: STREAM_ID_HANDSHAKE,
+            payload: FramePayload::Capabilities(
+                aead::encrypt(
+                    &s2d,
+                    &Nonce::from_seq_and_stream(0, STREAM_ID_HANDSHAKE),
+                    CAPABILITIES_AAD,
+                    &caps.encode().unwrap(),
+                )
+                .unwrap(),
+            ),
+        });
+
+        let audio = AudioFrame {
+            seq: 3,
+            timestamp_us: 60_000,
+            sample_rate_hz: AUDIO_OPUS_SAMPLE_RATE_HZ,
+            channels: 1,
+            opus: OPUS_MONO_20MS_FIXTURE.to_vec(),
+        };
+        let audio_wire = wire(&Frame {
+            frame_type: FrameType::AudioFrame,
+            seq: 3,
+            timestamp_us: 60_000,
+            stream_id: STREAM_ID_AUDIO,
+            payload: FramePayload::Audio(
+                aead::encrypt(
+                    &s2d,
+                    &Nonce::from_seq_and_stream(3, STREAM_ID_AUDIO),
+                    AUDIO_AAD,
+                    &audio.encode().unwrap(),
+                )
+                .unwrap(),
+            ),
+        });
+
+        let video_wire = wire(&Frame {
+            frame_type: FrameType::VideoFrame,
+            seq: 1,
+            timestamp_us: 42,
+            stream_id: VIDEO_STREAM_ID,
+            payload: FramePayload::Video(VideoFrame {
+                seq: 1,
+                timestamp_us: 42,
+                codec: 0,
+                is_keyframe: true,
+                width: 1080,
+                height: 2400,
+                data: aead::encrypt(
+                    &s2d,
+                    &Nonce::from_seq_and_stream(1, VIDEO_STREAM_ID),
+                    VIDEO_AAD,
+                    b"fake-h264",
+                )
+                .unwrap(),
+            }),
+        });
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            sock.write_all(&caps_wire).await.unwrap();
+            sock.write_all(&audio_wire).await.unwrap();
+            sock.write_all(&video_wire).await.unwrap();
+        });
+
+        let (read_half, _write_half) = tokio::net::TcpStream::connect(addr)
+            .await
+            .unwrap()
+            .into_split();
+        let mut reader = VideoReader {
+            read_half,
+            frame_decoder: FrameDecoder::new(),
+            key_state,
+            replay_guard: crate::protocol::replay_guard::ReplayGuard::new(),
+        };
+
+        match reader.read_incoming().await.unwrap() {
+            UsbIncoming::Capabilities(got) => {
+                assert_eq!(got, caps);
+                assert_ne!(got.capabilities & CAPABILITY_AUDIO, 0);
+            }
+            _ => panic!("expected capability report first"),
+        }
+        let plaintext = match reader.read_incoming().await.unwrap() {
+            UsbIncoming::Audio(plaintext) => plaintext,
+            _ => panic!("expected audio second"),
+        };
+        let decoded = AudioFrame::decode(&plaintext).expect("decode audio frame");
+        assert_eq!(decoded, audio);
+        let pcm = AudioDecoder::new(1)
+            .unwrap()
+            .decode(&decoded)
+            .expect("opus decode");
+        assert!(pcm.samples.iter().any(|s| s.abs() > 0.001));
+
+        match reader.read_incoming().await.unwrap() {
+            UsbIncoming::Video((seq, ts, w, h, is_key, data)) => {
+                assert_eq!((seq, ts, w, h, is_key), (1, 42, 1080, 2400, true));
+                assert_eq!(data, b"fake-h264");
+            }
+            _ => panic!("expected video third"),
+        }
         server.await.unwrap();
     }
 }

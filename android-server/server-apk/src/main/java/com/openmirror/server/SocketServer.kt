@@ -155,6 +155,7 @@ internal fun buildWireNonce(epoch: Int, seq: Long, streamId: Int): ByteArray {
 class SocketServer(
     private val port: Int = 7100,
     private val trust: DesktopTrust? = null,
+    audioAvailable: Boolean = false,
 ) {
 
     private var serverSocket: ServerSocket? = null
@@ -171,6 +172,10 @@ class SocketServer(
     @Volatile private var prevControlKey: ByteArray? = null
     @Volatile private var lastControlSeq: Long = -1
     @Volatile private var lastControlEpoch: Int = -1
+    // Ticket #87: USB audio parity — capability honesty and ABR tracking.
+    @Volatile private var audioAvailable: Boolean = audioAvailable
+    @Volatile private var capabilitySeq: Long = 0
+    internal val abr = AbrRateController()
     // P1: device-side authorization state for the current connection.
     @Volatile private var currentPeerPubKey: ByteArray? = null
     @Volatile private var controlAuthorized: Boolean = false
@@ -216,6 +221,8 @@ class SocketServer(
                     sharedSecret = null
                     epoch = 0
                     resetReplayWindow()
+                    capabilitySeq = 0
+                    abr.reset()
                     currentPeerPubKey = null
                     controlAuthorized = false
                     pendingSessionName = null
@@ -242,6 +249,10 @@ class SocketServer(
                         Log.w(TAG, "Desktop not trusted — control dispatch DISABLED until on-device confirmation")
                     }
 
+                    // Ticket #87: advertise honest audio availability before the
+                    // first video frame so the desktop can disable audio instead
+                    // of showing a silent stream.
+                    sendCapabilities()
                     onConnected?.invoke(sas, authorized)
                     handleClientInput(socket)
                     Log.i(TAG, "Client handler exiting")
@@ -309,6 +320,7 @@ class SocketServer(
             when (frameType) {
                 0x03 -> handleControlFrame(frameData)
                 FRAME_TYPE_SESSION_INFO -> handleSessionInfoFrame(frameData)
+                FRAME_TYPE_ABR_FEEDBACK -> handleAbrFeedbackFrame(frameData)
                 // else: unknown frame type, ignore (old peers never send 0x05)
             }
         }
@@ -404,6 +416,38 @@ class SocketServer(
             }
         } catch (e: Exception) {
             Log.e(TAG, "Session-info decrypt/parse failed: ${e.message}")
+        }
+    }
+
+    /**
+     * Ticket #87: USB audio-derived ABR feedback (frame_type 0x0F), same
+     * control envelope/seq space as control. Untrusted peers never move the
+     * rate; malformed or out-of-range feedback fails closed.
+     *
+     * shortcut: accepted target is tracked without an actuator (shared USB
+     * H264Encoder has no bitrate setter, same limit as LAN); add a USB-only
+     * encoder adapter when one exists.
+     */
+    private fun handleAbrFeedbackFrame(frameData: ByteArray) {
+        try {
+            val wire = parseControlWire(frameData, FRAME_TYPE_ABR_FEEDBACK) ?: run {
+                Log.w(TAG, "Malformed ABR feedback frame dropped")
+                return
+            }
+            if (!controlAuthorized) {
+                Log.w(TAG, "ABR feedback refused: desktop not authorized")
+                return
+            }
+            val plaintext = decryptGated(wire, "abr-feedback") ?: return
+            val feedback = decodeAbrFeedback(plaintext) ?: run {
+                Log.w(TAG, "Malformed ABR feedback payload dropped")
+                return
+            }
+            if (abr.applyFeedback(feedback)) {
+                Log.d(TAG, "ABR target updated: ${abr.targetKbps} kbps")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "ABR feedback decrypt/parse failed: ${e.message}")
         }
     }
 
