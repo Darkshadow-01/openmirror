@@ -3,6 +3,12 @@
 ## Objective
 End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 alignment.
 
+## CI — Android Gradle + desktop FFmpeg gates (#79, 2026-12-22)
+
+- **Android gate (`android.yml`):** `unit-tests` now compiles the debug APK (`:server-apk:assembleDebug`) and runs the JVM unit tests (`:server-apk:testDebugUnitTest`) on JDK 17; `android-server/gradlew` and `build-apk.sh` regain their executable bit (tracked as 100644, so `./gradlew` previously failed in CI). Verified locally: both tasks `BUILD SUCCESSFUL` on JDK 17 + Android SDK (compileSdk 34).
+- **Desktop FFmpeg gate (`build.yml` → `desktop-ffmpeg`):** compiles and runs `cargo test -p openmirror-desktop --features ffmpeg` on Ubuntu with distro ffmpeg dev libs plus GTK/WebKit; no compile-only leg — hardware decode stays runtime/device-pending and is documented as such in `docs/compatibility.md`.
+- **Triggers/docs/scripts:** PR triggers on `integration/**` added alongside master/main so integration-branch PRs actually run the gates; `scripts/check.sh android` and `CONTRIBUTING.md` now run/describe both Gradle tasks; `docs/PHASE_3_DESKTOP_PACKAGING.md` CI matrix updated; existing golden-vector/source-contract jobs in `test.yml` untouched.
+
 ## Phase 3 — Desktop audio playback, jitter buffer & closed-loop ABR (#70, 2026-12-21)
 
 - **Core audio (`crates/core/src/audio`):** pure `AudioDecoder` (Opus 48 kHz mono/stereo, decode-time telemetry), `JitterBuffer` (20 ms frames, reorder/PLC/drop late+duplicate/overflow), `AbrController`/`DecodeStats` (RTT + decode P50 + queue depth → 1–25 Mbps target, ceiling clamp), and `AudioSession`/`AudioRuntime` seams covered by unit tests without audio hardware.
