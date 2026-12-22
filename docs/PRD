@@ -83,6 +83,15 @@ OpenMirror is the definitive open-source, end-to-end encrypted, cross-platform s
 - **F1.4** Hardware-accelerated H.264 encoding on device (MediaCodec)
 - **F1.5** Adaptive bitrate (1–20 Mbps based on link quality)
 - **F1.6** Automatic ADB server APK deployment (zero manual steps)
+- **F1.7** Audio forwarding (Opus) over USB and LAN (Android 11+), with existing jitter/ABR/volume controls
+- **F1.8** Dynamic orientation and rotation end-to-end: device rotation updates frame dimensions, desktop layout, and input mapping; desktop Rotate action works across USB and LAN
+- **F1.9** Multi-touch, pinch, and two-finger gesture parity (multi-pointer touch events through desktop, encrypted control channel, and Android injector)
+- **F1.10** Full keyboard mapping, modifiers/meta state, key repeat, and Unicode text input beyond ASCII
+- **F1.11** Video quality and codec selection: H.264/H.265 with hardware fallback, max size, FPS, and bitrate, stored per device and applied live
+- **F1.12** Device screen and power controls: screen off while mirroring, stay awake, and power/volume hardware keys
+- **F1.13** Physical HID keyboard/mouse mode (UHID) for true HID input, falling back to injected input when unsupported
+- **F1.14** Wireless ADB bootstrap via Android 11+ wireless debugging pairing code (no USB cable required for first setup)
+- **F1.15** Resumable, queued file transfers: pause/resume/cancel, resume offsets across reconnects, offline send queue, per-transfer progress
 
 ### Feature Group 2: iOS Mirroring (Year 1: Read-Only)
 
@@ -101,6 +110,9 @@ OpenMirror is the definitive open-source, end-to-end encrypted, cross-platform s
 - **F3.5** Key fingerprint display (SAS verification) in UI
 - **F3.6** No encryption = no connection; cannot be disabled
 - **F3.7** Desktop display-name frame (G1): right after the authenticated handshake the desktop sends its display name — sanitized and truncated to 64 bytes — inside the encrypted channel (`frame_type` `SESSION_INFO` / 0x05, same envelope, keys, and nonce space as control frames). Trusted devices surface it as their **"In use by &lt;name&gt;"** notification line while the session is live and clear it on disconnect; the name never travels unencrypted and is not retained by the device after the session.
+- **F3.8** QR-code LAN pairing: desktop displays a QR encoding endpoint, identity, and a single-use 128-bit secret; Android proves key possession with an HMAC bound to both device identities; TTL and failed-attempt limit apply; SAS pairing remains the fallback
+- **F3.9** Per-device feature permissions enforced inbound: independent switches per paired device for clipboard, notifications, file transfer, control, audio, and screen; sensitive capabilities default off and are rejected on the receiving device regardless of transport
+- **F3.10** Trust revocation: revoking a paired device removes its pinned keys so the next connection requires SAS verification again
 
 ### Feature Group 4: Desktop Application
 
@@ -114,6 +126,8 @@ OpenMirror is the definitive open-source, end-to-end encrypted, cross-platform s
 - **F4.8** Key fingerprint verification panel
 - **F4.9** Device-frame presentation: device screen shown at true native aspect ratio inside a rendered device bezel (rounded corners, subtle shadow), floating centered over the theme backdrop (dark slate in dark theme, white in light) — matching the macOS iPhone Mirroring look. No distortion, no stretching; letterboxing/pillarboxing only when the window aspect differs from the device.
 - **F4.10** Backdrop is part of the presentation, not the capture: screenshots contain the device frame area only, never the desktop backdrop
+- **F4.11** Hardware-decoded native video surface render path with automatic fallback to the proven canvas path (low-latency surface presentation)
+- **F4.12** Connection diagnostics panel: redacted ADB, keychain, mDNS, LAN reachability, port/firewall, and trust-pin checks with actionable hints
 
 ### Feature Group 5: Device Management
 
@@ -132,6 +146,7 @@ OpenMirror is the definitive open-source, end-to-end encrypted, cross-platform s
 | F6.3 | `openmirror screenshot` | capture frame as PNG |
 | F6.5 | `--json` flag on all commands | machine-readable output |
 | F6.6 | gRPC API server mode | programmatic control |
+| F6.7 | `openmirror diagnose --json` | redacted connectivity diagnostics (ADB, keychain, mDNS, LAN reachability, ports, trust pins) |
 
 Example CLI usage:
 
@@ -148,6 +163,9 @@ openmirror screenshot
 - **F7.3** Local-only SQLite for all persistent data (no cloud sync default)
 - **F7.4** Optional self-hostable QUIC relay for WAN sessions
 - **F7.5** Reproducible builds with published SHA256 checksums
+- **F7.6** Published versioned protocol specification (`docs/protocol/v0.md`) and threat model (`docs/security-model.md`)
+
+> **Scope update (2026-12-22):** F1.7–F1.15, F3.8–F3.10, F4.11–F4.12, F6.7, and F7.6 were added after comparing OpenMirror with NectarLink and scrcpy. They extend the existing feature groups without renumbering prior IDs; implementation sequencing lives in `docs/Implementation_Plan` §6.2 scope update.
 
 ## 1.6 User Stories
 
@@ -309,7 +327,9 @@ openmirror screenshot
 - Remote access over WAN without self-hosted relay
 - Miracast / Google Cast / Chromecast
 - iOS interactive control via App Store (blocked by Apple sandboxing)
-- Session recording
+- Session recording (covered by OBS window capture of the mirror view)
+- Camera mirroring, camera-as-webcam, virtual displays, gamepad support, and OTG mode
+- SMS, RCS, call, or full phone-inbox management (notification mirroring is the supported surface)
 - Android emulator support (physical devices only)
 - Bluetooth transport (latency characteristics incompatible with goals)
 - Multi-user collaboration features

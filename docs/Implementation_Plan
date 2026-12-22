@@ -396,6 +396,48 @@ openmirror sessions export
 - OpenMirror Cloud relay waitlist page live
 - Sponsorship page live (GitHub Sponsors + Open Collective)
 
+### Scope Update (2026-12-22): Borrowed Feature Deliverables
+
+Added after comparing OpenMirror with NectarLink and scrcpy. Existing phase numbering and milestone IDs are unchanged; these deliverables attach to the phases below. Ticket issues are tracked in GitHub as #76–#104 with `ready-for-agent` labels and native blocking edges.
+
+**Baseline fixes and documentation**
+
+- Reconcile README, docs README, and CHANGELOG with the tree; dedupe historical entries.
+- Publish protocol v0 specification and generated capability registry (single source for Rust/Kotlin/Swift constants plus golden-vector checks).
+- Publish threat model and security model covering USB, LAN, key storage per OS, pairing/SAS, helper-token loopback, file paths, and relay assumptions.
+- Add Android JVM tests and desktop FFmpeg-feature checks to CI.
+- Finish the low-latency render path (native surface + hardware decode verification, remove measured host-leg overhead, keep fallback).
+- Execute the hardware smoke checklist and publish measured results.
+
+**LAN runtime completion (Phase 2 / Phase 3 / Phase 5)**
+
+- LAN video end-to-end: Android sender over encrypted QUIC and desktop receiver/render, with truthful capability.
+- LAN input control end-to-end: Android receive/inject path and desktop send path, with truthful capability.
+- Closed-loop ABR applied to the LAN video encoder within the persisted ceiling.
+- Automatic USB↔LAN handoff wired into live sessions (fallback, promotion, fresh key epoch).
+- Resumable, queued file transfers in the desktop runtime.
+- USB audio forwarding parity with the existing Opus/jitter/ABR/volume stack.
+
+**NectarLink borrows (Phase 2 / Phase 5 / Phase 9 / Phase 11)**
+
+- QR-code LAN pairing with single-use secret, HMAC proof, TTL/fail limits, and SAS fallback.
+- Persistent paired-device registry with nicknames, connection preferences, history, and trust revocation.
+- Per-device feature permissions enforced inbound, sensitive capabilities default off.
+- Headless CLI v0 (connect/status/input/screenshot, `--json`).
+- Connection diagnostics (CLI `diagnose` and desktop diagnostics panel).
+
+**scrcpy borrows (Phase 5 / Phase 9 / Phase 10 / Phase 11)**
+
+- Dynamic orientation and rotation end-to-end across USB and LAN.
+- Multi-touch, pinch, and two-finger gestures (append-only multi-pointer protocol extension + Android multi-pointer injection + desktop handlers).
+- Full keyboard mapping, modifiers, key repeat, and Unicode text input.
+- Video quality and codec selection (H.264/H.265, max size, FPS, bitrate, hardware fallback, per-device preferences).
+- Device screen/power controls (screen off while mirroring, stay awake, power/volume keys).
+- Wireless ADB bootstrap via Android 11+ wireless debugging pairing (cable-free first setup).
+- Physical HID keyboard/mouse mode (UHID) with injection fallback.
+
+**Explicitly not borrowed:** session recording (OBS window capture replacement stays), camera/webcam mirroring, virtual displays, gamepad/OTG mode, SMS/RCS/calls/inbox, encrypted clipboard history vault, LocalSend interop, folder sync/photo backup, MCP server, deep theme/i18n work, telemetry/daily counts, and iroh/Qt rewrites.
+
 ## 6.3 Milestone Summary
 
 | Milestone | Target | Criteria |
