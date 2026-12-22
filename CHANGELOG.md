@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-> **Current tree baseline (2026-12-20 audit):** This workspace is an unversioned snapshot of the Android-over-USB core (`crates/core`, `crates/desktop`, `android-server/`), plus the Phase 2a append-only protocol types/codecs/golden vectors. Older entries below include historical features removed in the USB-core cleanup or not fully present in this tree (WiFi/QUIC, `companion-apk`, CLI, desktop clipboard-send UI/runtime, `mirror_sessions`/retention/auto-pause/trusted-peer commands, and `Cargo.lock`). Use `docs/Build Progress.md` (top section) and `get_capabilities` for what actually ships today.
+> **Current tree baseline (2026-12-22):** The workspace is an unversioned snapshot of the Android-over-USB mirroring core plus the Phase 2 LAN continuity stack (desktop QUIC peer + Android LAN server, mDNS discovery, TOFU pairing, handoff, clipboard, notifications, file transfer) and Phase 3 desktop audio/ABR. `get_capabilities` reports `lan`, `audio`, `clipboard_sync`, `notifications`, and `file_transfer` true; `ios_control` and `rotate` false. LAN video/control, automatic USB↔LAN switchover, hardware smoke verification, the iOS companion, CLI, and relay remain pending or deferred. Older entries below include features later removed or re-scoped (WiFi companion APK, CLI, recording, privacy/trust extras, `mirror_sessions` retention commands). Entries are chronological: a pending/deferred note in an earlier phase entry may have been landed by a later one (for example the #66/#68 continuity items completed in #70). Use this baseline, `docs/Build Progress.md` (top section), and `get_capabilities` for what actually ships today.
 
 ### Added
 - CI gates (#79): `android.yml` compiles the debug APK (`:server-apk:assembleDebug`) and runs JVM unit tests (`:server-apk:testDebugUnitTest`) with the Gradle wrapper executable bit fixed; `build.yml` → `desktop-ffmpeg` compiles and runs the desktop FFmpeg-feature tests on Ubuntu (hardware decode remains device-pending); PR triggers include `integration/**`; `scripts/check.sh android` and CI docs updated.
@@ -43,6 +43,7 @@
 - Desktop→phone clipboard seed (Wave 3 C3, Direction B): `ControlEvent::Clipboard` appended as **variant 5** (0..=4 byte-identical; 256 KiB UTF-8-byte cap enforced identically in Rust + both APKs + TS) — click the new toolbar control ("Send clipboard text to phone (Android only)", 4th after the nav cluster) and the desktop clipboard is seeded onto the paired Android device via `setPrimaryClip` with `EXTRA_IS_SENSITIVE` (Android 13+ suppresses the preview), working over USB and WiFi alike; the arm sits **inside** the P1 trust gate in both APKs, the parse is fail-closed (bounds before allocation, strict UTF-8, empty rejected), and desktop-side `send_clipboard` chains SAS gate → `ensure_active_serial` destination guard (proven single-source for both transports — a device-switch race can no longer misroute a payload) → byte-cap validation; audit rows are content-free kind `"clipboard"` under the default-off control-inputs opt-in; honest-disabled on iOS ("view-only") and while paused; **zero new permissions, deps, or Tauri capabilities** (reads via `navigator.clipboard.readText()` in the click gesture; content never enters DOM, logs, toasts, or SQLite — length-only error contract pinned by tests); phone→desktop direction is deliberately absent (platform-blocked on Android 10+); proof: variant-5 wire vectors (append-only), 4-copy vector equality + TS-cap pins in cargo CI, 12-test `ClipboardArmTest` per APK with a mutation-proven trust-gate early-exit pin, byte-semantics cap tests, Playwright leak-proofing
 
 ### Changed
+- Documentation scope reconciliation (#76): README, `docs/README.md`, and this changelog now agree with the tree, `get_capabilities`, and Build Progress — the USB core, Phase 2 LAN continuity stack, and Phase 3 audio/ABR ship; LAN video/control, automatic USB↔LAN switchover, hardware smoke, the iOS companion, CLI, and relay are labelled pending/deferred. The duplicated 0.2.0/0.1.0-alpha changelog block was removed, the docs index links the Phase 2/3/4, blueprint, and privacy docs, and the README no longer claims a published release.
 - Single-surface UI (Track C, Concept A — iPhone Mirroring-inspired): the window is now one floating device screen with a tiny top icon dock (status chip · **Connect** · **Screenshot** · Clipboard · Settings) — the dashboard, sidebar, topbar, toolbar and all routes are gone. The connect popover owns device discovery, the session menu (tap Connect while mirroring) hosts Back/Home/Recents · rotate · scale · window size · security · disconnect, Settings is a modal sheet including the session fingerprint block (encryption status + grouped fingerprint with Verify/Reject), the clipboard control is a one-shot preview (262 KiB cap, kind-only audit, nothing persisted), and first run gets a welcome overlay plus an iPhone guide (view-only, honest disables). Shortcuts: ⌘/Ctrl+K connect · ⌘/Ctrl+, settings · ⌘/Ctrl+Shift+S screenshot. Light-theme contrast fixes (secondary text on tertiary surfaces, primary-button hover state)
 - Touch mapping: canvas-relative proportional contract — bezel/backdrop/viewport/DPR never enter the transform (pixel-exact in every scale mode, NaN/Inf guarded)
 - Rotation and scale-mode changes animate over 150ms (instant under reduced-motion)
@@ -192,19 +193,6 @@
 - Linux packaging scripts (.deb, .AppImage)
 - Device compatibility matrix
 - Crash reporter (opt-in, sentry)
-
-## 0.1.0-alpha (2026-07-09)
-
-### Added
-- WiFi mirroring via QUIC transport (quinn + rustls)
-- mDNS device discovery (_openmirror._tcp.local)
-- Adaptive bitrate estimation (1-20 Mbps range)
-- Transport trait abstraction (USB and WiFi share common interface)
-- Android companion app with Activity UI and QUIC server
-- NsdManager mDNS advertisement for WiFi discovery
-- Desktop WiFi discovery command (start_wifi_discovery)
-- Desktop WiFi connection command (connect_wifi)
-- Security UI: SAS fingerprint displayed after handshake
 
 ## 0.1.0-alpha (2026-07-09)
 
