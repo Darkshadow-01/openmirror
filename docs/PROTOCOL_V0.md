@@ -185,7 +185,7 @@ events only after the control stream is authorized (SAS verified/trusted).
 | Stream / channel | Type | Direction | Priority | Capability |
 |---|---|---|---|---|
 | `0` | Handshake & control | Bidirectional | 0 | — |
-| `1` | Video (H.264/H.265 NAL units, CBR, 0 B-frames, 1–25 Mbps) | Device → Desktop | 1 | `CAPABILITY_VIDEO` |
+| `1` | Video (H.264 NAL units, `codec = 0`, CBR, 0 B-frames, 1–25 Mbps) | Device → Desktop | 1 | `CAPABILITY_VIDEO` |
 | `2` | Audio (Opus 48 kHz, 20 ms frames, jitter buffer) | Device → Desktop | 2 | `CAPABILITY_AUDIO` |
 | `3` | Input control | Desktop → Device | 0 | `CAPABILITY_CONTROL` |
 | `4` | Clipboard | Bidirectional | 4 | `CAPABILITY_CLIPBOARD` |
