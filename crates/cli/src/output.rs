@@ -33,10 +33,7 @@ pub struct SessionOutput {
 
 impl SessionOutput {
     pub fn new(status: SessionStatus) -> Self {
-        Self {
-            ok: true,
-            status,
-        }
+        Self { ok: true, status }
     }
 }
 
@@ -121,11 +118,7 @@ pub fn print_input(json_mode: bool, command: &InputCommand) -> Result<(), AppErr
     Ok(())
 }
 
-pub fn print_screenshot(
-    json_mode: bool,
-    path: &Path,
-    bytes: usize,
-) -> Result<(), AppError> {
+pub fn print_screenshot(json_mode: bool, path: &Path, bytes: usize) -> Result<(), AppError> {
     if json_mode {
         println!(
             "{}",
@@ -166,8 +159,8 @@ mod tests {
             })
         );
 
-        let disconnected = serde_json::to_value(SessionOutput::new(SessionStatus::not_connected()))
-            .unwrap();
+        let disconnected =
+            serde_json::to_value(SessionOutput::new(SessionStatus::not_connected())).unwrap();
         assert_eq!(
             disconnected,
             json!({
@@ -193,7 +186,10 @@ mod tests {
             json!({"ok": true, "action": "key", "keycode": 66})
         );
         assert_eq!(
-            input_json(&InputCommand::Scroll { hscroll: -1.0, vscroll: 2.0 }),
+            input_json(&InputCommand::Scroll {
+                hscroll: -1.0,
+                vscroll: 2.0
+            }),
             json!({"ok": true, "action": "scroll", "hscroll": -1.0, "vscroll": 2.0})
         );
     }

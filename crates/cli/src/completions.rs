@@ -113,8 +113,18 @@ mod tests {
     fn scripts_mention_core_commands_and_flags() {
         let bash = script(Shell::Bash);
         for needle in [
-            "connect", "disconnect", "status", "trust", "input", "tap", "key", "scroll",
-            "screenshot", "completions", "--json", "--transport",
+            "connect",
+            "disconnect",
+            "status",
+            "trust",
+            "input",
+            "tap",
+            "key",
+            "scroll",
+            "screenshot",
+            "completions",
+            "--json",
+            "--transport",
         ] {
             assert!(bash.contains(needle), "bash completion missing {needle}");
         }

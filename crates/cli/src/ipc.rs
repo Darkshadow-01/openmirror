@@ -30,6 +30,13 @@ pub struct LocalEndpoint {
     pub address: String,
 }
 
+impl LocalEndpoint {
+    pub fn cleanup(&self) {
+        #[cfg(unix)]
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StateFile {
     pub pid: u32,
@@ -100,6 +107,24 @@ impl RpcResponse {
         Self {
             ok: true,
             status: Some(status),
+            ..Self::default()
+        }
+    }
+
+    pub fn success_input(input: InputCommand) -> Self {
+        Self {
+            ok: true,
+            input: Some(input),
+            ..Self::default()
+        }
+    }
+
+    pub fn success_screenshot(bytes: &[u8]) -> Self {
+        use base64::Engine;
+        Self {
+            ok: true,
+            screenshot_b64: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
+            screenshot_bytes: Some(bytes.len()),
             ..Self::default()
         }
     }
@@ -237,11 +262,6 @@ impl LocalListener {
             Ok(stream)
         }
     }
-
-    pub fn cleanup(&self) {
-        #[cfg(unix)]
-        let _ = fs::remove_file(&self.endpoint.path);
-    }
 }
 
 pub async fn connect_endpoint(endpoint: &LocalEndpoint) -> io::Result<LocalStream> {
@@ -288,15 +308,21 @@ pub async fn read_line<R: AsyncRead + Unpin, T: DeserializeOwned>(
 pub async fn request(state_dir: &Path, command: RpcCommand) -> Result<RpcResponse, AppError> {
     let state_path = state_file_path(state_dir);
     let state = read_state_file(&state_path).ok_or_else(|| {
-        AppError::runtime("not_connected", "no active session (run 'openmirror connect <device>')")
+        AppError::runtime(
+            "not_connected",
+            "no active session (run 'openmirror connect <device>')",
+        )
     })?;
-    let timeout = match command {
+    let timeout = match &command {
         RpcCommand::Screenshot => SCREENSHOT_TIMEOUT,
         _ => IPC_TIMEOUT,
     };
     let response = tokio::time::timeout(timeout, async {
         let stream = connect_endpoint(&state.endpoint).await.map_err(|_| {
-            AppError::runtime("not_connected", "session is not reachable (stale session state)")
+            AppError::runtime(
+                "not_connected",
+                "session is not reachable (stale session state)",
+            )
         })?;
         let (read_half, mut write_half) = tokio::io::split(stream);
         let mut reader = BufReader::new(read_half);
@@ -318,8 +344,12 @@ pub async fn request(state_dir: &Path, command: RpcCommand) -> Result<RpcRespons
         Ok(response)
     } else {
         Err(AppError::runtime(
-            response.error_code.unwrap_or_else(|| "session_error".into()),
-            response.error.unwrap_or_else(|| "session command failed".into()),
+            response
+                .error_code
+                .unwrap_or_else(|| "session_error".into()),
+            response
+                .error
+                .unwrap_or_else(|| "session command failed".into()),
         ))
     }
 }

@@ -55,16 +55,6 @@ pub enum Shell {
     Fish,
 }
 
-impl Shell {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Bash => "bash",
-            Self::Zsh => "zsh",
-            Self::Fish => "fish",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Connect {
@@ -143,7 +133,9 @@ pub fn parse(args: Vec<String>) -> Result<Cli, AppError> {
     if rest.is_empty() {
         return Err(AppError::usage("missing command (try 'openmirror help')"));
     }
-    if matches!(rest[0].as_str(), "help" | "--help" | "-h") || rest.iter().any(|a| a == "--help" || a == "-h") {
+    if matches!(rest[0].as_str(), "help" | "--help" | "-h")
+        || rest.iter().any(|a| a == "--help" || a == "-h")
+    {
         return Ok(Cli {
             json,
             command: Command::Help,
@@ -166,7 +158,8 @@ pub fn parse(args: Vec<String>) -> Result<Cli, AppError> {
             while i < rest.len() {
                 match rest[i].as_str() {
                     "--transport" | "-t" => {
-                        transport = TransportKind::parse(next_value(&rest, &mut i, "--transport")?)?;
+                        transport =
+                            TransportKind::parse(next_value(&rest, &mut i, "--transport")?)?;
                     }
                     "--port" | "-p" => {
                         let raw = next_value(&rest, &mut i, "--port")?;
@@ -184,10 +177,19 @@ pub fn parse(args: Vec<String>) -> Result<Cli, AppError> {
                 }
                 i += 1;
             }
-            let target = target.ok_or_else(|| AppError::usage("connect requires a device target"))?;
+            let target =
+                target.ok_or_else(|| AppError::usage("connect requires a device target"))?;
             validate_target(&target)?;
-            let (target, target_port) = split_target_port(&target);
-            let port = port.or(target_port).unwrap_or_else(|| transport.default_port());
+            // `host:port` is a LAN convenience only; USB serials may contain
+            // ':' (adb-over-TCP) and must stay verbatim.
+            let (target, target_port) = if transport == TransportKind::Wifi {
+                split_target_port(&target)
+            } else {
+                (target, None)
+            };
+            let port = port
+                .or(target_port)
+                .unwrap_or_else(|| transport.default_port());
             Command::Connect {
                 target,
                 transport,
@@ -214,12 +216,15 @@ pub fn parse(args: Vec<String>) -> Result<Cli, AppError> {
                 }
                 i += 1;
             }
-            if let Some(value) = &sas {
-                if value.trim().is_empty() {
-                    return Err(AppError::usage("--sas must not be empty"));
-                }
+            let sas = sas.ok_or_else(|| {
+                AppError::usage(
+                    "trust requires --sas \"<six words>\" (compare with 'openmirror status')",
+                )
+            })?;
+            if sas.trim().is_empty() {
+                return Err(AppError::usage("--sas must not be empty"));
             }
-            Command::Trust { sas }
+            Command::Trust { sas: Some(sas) }
         }
         "input" => parse_input(rest)?,
         "screenshot" => {
@@ -267,18 +272,16 @@ pub fn parse(args: Vec<String>) -> Result<Cli, AppError> {
             while i < rest.len() {
                 match rest[i].as_str() {
                     "--transport" | "-t" => {
-                        transport = TransportKind::parse(next_value(&rest, &mut i, "--transport")?)?;
+                        transport =
+                            TransportKind::parse(next_value(&rest, &mut i, "--transport")?)?;
                     }
                     "--port" | "-p" => {
                         let raw = next_value(&rest, &mut i, "--port")?;
                         port = Some(parse_port(raw)?);
                     }
                     "--result-file" => {
-                        result_file = Some(PathBuf::from(next_value(
-                            &rest,
-                            &mut i,
-                            "--result-file",
-                        )?));
+                        result_file =
+                            Some(PathBuf::from(next_value(&rest, &mut i, "--result-file")?));
                     }
                     flag if flag.starts_with('-') => {
                         return Err(AppError::usage(format!("unknown option: {flag}")));
@@ -297,8 +300,8 @@ pub fn parse(args: Vec<String>) -> Result<Cli, AppError> {
             let target =
                 target.ok_or_else(|| AppError::usage("session daemon requires a target"))?;
             let port = port.unwrap_or_else(|| transport.default_port());
-            let result_file =
-                result_file.ok_or_else(|| AppError::usage("session daemon requires --result-file"))?;
+            let result_file = result_file
+                .ok_or_else(|| AppError::usage("session daemon requires --result-file"))?;
             Command::SessionDaemon {
                 target,
                 transport,
@@ -360,11 +363,7 @@ fn parse_input(rest: Vec<String>) -> Result<Command, AppError> {
     Ok(Command::Input(command))
 }
 
-fn next_value<'a>(
-    args: &'a [String],
-    index: &mut usize,
-    flag: &str,
-) -> Result<&'a str, AppError> {
+fn next_value<'a>(args: &'a [String], index: &mut usize, flag: &str) -> Result<&'a str, AppError> {
     *index += 1;
     args.get(*index)
         .map(String::as_str)
@@ -455,6 +454,16 @@ mod tests {
                 port: 7100,
             }
         );
+
+        // USB serials may themselves be host:port (adb over TCP).
+        assert_eq!(
+            parse_ok(&["connect", "192.0.2.10:5555"]).command,
+            Command::Connect {
+                target: "192.0.2.10:5555".into(),
+                transport: TransportKind::Usb,
+                port: 7100,
+            }
+        );
     }
 
     #[test]
@@ -470,7 +479,15 @@ mod tests {
             }
         );
 
-        let cli = parse_ok(&["--json", "connect", "SER", "--transport", "wifi", "--port", "9000"]);
+        let cli = parse_ok(&[
+            "--json",
+            "connect",
+            "SER",
+            "--transport",
+            "wifi",
+            "--port",
+            "9000",
+        ]);
         assert_eq!(
             cli.command,
             Command::Connect {
@@ -500,10 +517,7 @@ mod tests {
                 sas: Some("one two three four five six".into())
             }
         );
-        assert_eq!(
-            parse_ok(&["trust"]).command,
-            Command::Trust { sas: None }
-        );
+        assert!(parse_err(&["trust"]).usage);
         assert!(parse_err(&["status", "extra"]).usage);
         assert!(parse_err(&["trust", "--sas"]).usage);
     }
@@ -562,21 +576,15 @@ mod tests {
     fn completions_parse_valid_shells_only() {
         assert_eq!(
             parse_ok(&["completions", "bash"]).command,
-            Command::Completions {
-                shell: Shell::Bash
-            }
+            Command::Completions { shell: Shell::Bash }
         );
         assert_eq!(
             parse_ok(&["completions", "zsh"]).command,
-            Command::Completions {
-                shell: Shell::Zsh
-            }
+            Command::Completions { shell: Shell::Zsh }
         );
         assert_eq!(
             parse_ok(&["completions", "fish"]).command,
-            Command::Completions {
-                shell: Shell::Fish
-            }
+            Command::Completions { shell: Shell::Fish }
         );
         assert!(parse_err(&["completions"]).usage);
         assert!(parse_err(&["completions", "powershell"]).usage);
