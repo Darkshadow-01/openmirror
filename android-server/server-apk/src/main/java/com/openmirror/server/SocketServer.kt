@@ -463,8 +463,8 @@ class SocketServer(
     /**
      * Dispatch a deserialized control event to the input injector.
      * Bincode format: [4B variant tag] + variant data
-     * 0=Touch, 1=Key, 2=Scroll, 3=Rotate, 4=Rekey, 5=Clipboard
-     * (Rust ControlEvent order; 0..=4 bytes frozen, Clipboard appended).
+     * 0=Touch, 1=Key, 2=Scroll, 3=Rotate, 4=Rekey, 5=Clipboard, 6=Text
+     * (Rust ControlEvent order; 0..=4 bytes frozen, later variants appended).
      */
     private fun dispatchControlEvent(data: ByteArray) {
         // P1 gate: refuse ALL control events (incl. rekey) from an unauthorized
@@ -477,7 +477,7 @@ class SocketServer(
         val variant = ByteBuffer.wrap(data, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
 
         when (variant) {
-            0, 1, 2 -> { // Touch / Key / Scroll — validated then forwarded to the shell-UID injector
+            0, 1, 2, 6 -> { // Touch / Key / Scroll / Text — validated then forwarded to the shell-UID injector
                 val command = parseInjectionCommand(data) ?: run {
                     Log.w(TAG, "Malformed control event dropped: variant=$variant size=${data.size}")
                     return

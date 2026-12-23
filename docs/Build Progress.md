@@ -3,6 +3,12 @@
 ## Objective
 End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 alignment.
 
+## Android keyboard, modifier, repeat, and Unicode text injection (#98, 2026-12-23)
+
+- **Protocol/helper:** `ControlEvent::Text` is append-only variant `6` (`text: String`, strict UTF-8, 1..=4,096 bytes, `TEXT_INPUT_MAX_BYTES` mirrored in `wire-constants.json`). `Key` `character` and `modifiers` now cross the token-authenticated loopback IPC to the shell-UID helper: modifiers pass through as Android `KeyEvent.metaState` (allowed meta bits mask `0x7770FF`), repeat count is derived from consecutive same-keycode Down events, and bounded character/Text Down events inject Unicode via `ACTION_MULTIPLE`/`KEYCODE_UNKNOWN` (`KeyEvent(time, text, 0, 0)`, Up no-op). Text content is never logged.
+- **Bounds/fail-closed:** Rust preflight and Android `parseInjectionCommand` reject empty/oversized/hostile-length/invalid-UTF-8 text before string allocation; helper `InjectionCommand.readFrom` rejects bad type/key action/keycode/modifier bits/character width/text length/UTF-8 before allocation; USB and authorized LAN channel 3 dispatch variants `0`/`1`/`2`/`6`; existing keycode whitelist (`3`/`4`/`187`) and touch/scroll behavior unchanged.
+- **Tests/docs:** Kotlin `InjectorProtocolTest`, `KeyInjectionTest`, `LanControlDispatchTest`, `WireConstantsTest`, `WireVectorTest` updated/added; Rust `control` unit tests and `phase2_protocol` frame round-trip cover variant 6; `android_wire_contract.rs` pins the new source contract. `PROTOCOL_V0.md`, `PHASE_2_LAN_PROTOCOL.md`, `PHASE_2_HARDWARE_SMOKE.md`, and `compatibility.md` updated. `:server-apk:testDebugUnitTest` and `cargo test --workspace` green; hardware verification of modifier/repeat/Unicode injection remains pending, and desktop keyboard/Unicode input parity stays in #99.
+
 ## Android LAN video sender (#80, 2026-12-23)
 
 - **Wire codec (`LanVideo.kt`):** `QuicVideoFrame` bincode layout matching Rust `transport::quic::QuicVideoFrame` (`seq: u64`, `timestamp_us: u64`, `codec: u8` with `0=H.264`, `is_keyframe: bool`, `width: u32`, `height: u32`, `data: Vec<u8>`); fail-closed bounds (`width/height > 0`, non-empty data, payload ≤ 4,194,264 B so the 24 B header + 16 B tag envelope fits the 4 MiB cap).

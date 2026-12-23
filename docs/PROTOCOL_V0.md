@@ -243,26 +243,35 @@ Raw envelope `frame_type` values are append-only.
 | Variant | Name | Fields |
 |---|---|---|
 | `0` | `Touch` | `pointer_id: i32`, `action: u8` (0=Down, 1=Up, 2=Move, 3=Cancel), `x: f32`, `y: f32`, `pressure: f32`, `timestamp_us: u64`. |
-| `1` | `Key` | `keycode: u32`, `action: u8` (0=Down, 1=Up), `character: Option<char>`, `modifiers: u32`, `timestamp_us: u64`. |
+| `1` | `Key` | `keycode: u32`, `action: u8` (0=Down, 1=Up), `character: Option<char>`, `modifiers: u32`, `timestamp_us: u64`. `modifiers` carries Android `KeyEvent` meta-state bits (allowed mask `0x7770FF`). |
 | `2` | `Scroll` | `hscroll: f32`, `vscroll: f32`, `timestamp_us: u64`. |
 | `3` | `Rotate` | `rotation: i32`, `timestamp_us: u64`. |
 | `4` | `Rekey` | `new_epoch: u32`. |
 | `5` | `Clipboard` | `text: String`; strict UTF-8, 1..=262,144 bytes inclusive; invalid/empty/oversized/truncated/trailing input fails closed. |
+| `6` | `Text` | `text: String`; strict UTF-8, 1..=4,096 bytes inclusive; invalid/empty/oversized/truncated/trailing input fails closed. |
+
+Android key injection: the helper derives `repeatCount` from consecutive
+`Key` Down events for the same keycode (Up or a different key resets), passes
+`modifiers` as `KeyEvent.metaState`, and injects Down events with a `character`
+as bounded Unicode text (`ACTION_MULTIPLE`/`KEYCODE_UNKNOWN`) with Up as a
+no-op. `Text` inserts the bounded string the same way. Injected text content is
+never logged.
 
 Clipboard echo-loop guard: both peers keep `SHA-256(utf8(text))` in RAM only
 and drop echoes; no clipboard content is persisted. Desktop sends clipboard
 events only after the control stream is authorized (SAS verified/trusted).
 
 On Android LAN channel `3`, `ControlEvent` variants `0` (Touch), `1` (Key,
-including raw keycodes) and `2` (Scroll) reach the shell-UID injector only after
-the session is authorized (TOFU/SAS), `CAPABILITY_CONTROL` was negotiated, the
-envelope is epoch `0` with frame type `0x03`, and the per-channel replay window
-accepts the sequence. The Android dispatcher validates exact canonical lengths
-(Touch 32 B, Key 25..=29 B with strict UTF-8 `Option<char>`, Scroll 20 B), enum
-action ranges, non-negative finite touch coordinates, `pressure` in `0..=1`,
-finite scroll values, and positive keycodes; malformed, truncated,
-trailing-byte, pre-trust, unnegotiated, replayed, and non-injection variants
-(`3`/`4`/`5`) fail closed.
+including raw keycodes and character/modifier fields), `2` (Scroll), and `6`
+(Text) reach the shell-UID injector only after the session is authorized
+(TOFU/SAS), `CAPABILITY_CONTROL` was negotiated, the envelope is epoch `0` with
+frame type `0x03`, and the per-channel replay window accepts the sequence. The
+Android dispatcher validates exact canonical lengths (Touch 32 B, Key
+25..=29 B with strict UTF-8 `Option<char>`, Scroll 20 B, Text 12 + 1..=4,096 B),
+enum action ranges, modifier mask `0x7770FF`, non-negative finite touch
+coordinates, `pressure` in `0..=1`, finite scroll values, positive keycodes,
+and bounded strict UTF-8 text; malformed, truncated, trailing-byte, pre-trust,
+unnegotiated, replayed, and non-injection variants (`3`/`4`/`5`) fail closed.
 
 ## 6. Streams
 
@@ -342,7 +351,8 @@ table.
 | LAN video payload | bincode `QuicVideoFrame` `data` 1..=4,194,230 bytes (34 B header + data = 1..=4,194,264 B plaintext), sealed envelope ≤ 4 MiB; `codec` 0; width/height > 0 |
 | Session-info / negotiation display name | 1..=64 UTF-8 bytes, non-blank, no controls |
 | Clipboard text | 1..=262,144 UTF-8 bytes |
-| Control event (Android LAN injector) | Touch 32 B; Key 25..=29 B; Scroll 20 B; exact length, valid action/keycode ranges, finite touch coordinates (non-negative) and scroll values, pressure 0..=1 |
+| Text input (`ControlEvent::Text`) | 1..=4,096 UTF-8 bytes (`TEXT_INPUT_MAX_BYTES`) |
+| Control event (Android LAN injector) | Touch 32 B; Key 25..=29 B; Scroll 20 B; Text 12 B + 1..=4,096 B; exact length, valid action/keycode ranges, modifier mask `0x7770FF`, finite touch coordinates (non-negative) and scroll values, pressure 0..=1, strict UTF-8 |
 | Audio Opus payload | 1..=8,192 bytes; 48 kHz; 1..=2 channels |
 | Notification app/title/body/icon | 1..=128 / 0..=256 / 0..=4096 / 1..=65,536 bytes |
 | Quick reply text | 1..=4096 bytes |
@@ -359,11 +369,14 @@ table.
 
 - `crates/core/tests/crypto-vectors.json` pins X25519/HKDF/AEAD outputs, the
   6-word SAS and Android hex SAS, USB video/control/session-info frames,
-  bincode payloads for `0x06`..`0x0F` and clipboard variant `5`, and QR
+  bincode payloads for `0x06`..`0x0F` and clipboard variant `5`, QR
   pairing vectors (`qr_pairing_uri`, `qr_pairing_proof_hex`,
-  `qr_pairing_ack_hex`). `gen_vectors.rs` verifies them in Rust; Android
-  `WireVectorTest.kt` and `QrPairingTest.kt` assert the same bytes.
-- `crates/core/tests/wire-constants.json` pins numeric constants; Rust
+  `qr_pairing_ack_hex`), and Android text-input bounds
+  (`TEXT_INPUT_MAX_BYTES = 4096`). `gen_vectors.rs` verifies the payloads in
+  Rust; Android `WireVectorTest.kt` and `QrPairingTest.kt` assert the same
+  bytes.
+- `crates/core/tests/wire-constants.json` pins numeric constants (including
+  QR pairing and `TEXT_INPUT_MAX_BYTES = 4096`); Rust
   `verify_wire_constants` and Android `WireConstantsTest.kt` assert them.
 - `protocol/v0/capabilities.json` pins capability IDs/values; Rust
   `capability_registry.rs` checks the registry against compiled constants,

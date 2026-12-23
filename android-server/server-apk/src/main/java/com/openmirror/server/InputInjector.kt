@@ -18,6 +18,7 @@ object InputInjector {
     private var injectMethod: java.lang.reflect.Method? = null
     private var lastTouchX = 540f
     private var lastTouchY = 1200f
+    private val keyRepeatTracker = KeyRepeatTracker()
 
     init {
         try {
@@ -68,7 +69,7 @@ object InputInjector {
         }
     }
 
-    fun injectKey(keycode: Int, action: Int) {
+    fun injectKey(keycode: Int, action: Int, character: String? = null, modifiers: Int = 0) {
         val im = inputManager
         val method = injectMethod
         if (im == null || method == null) {
@@ -77,6 +78,11 @@ object InputInjector {
         }
 
         try {
+            val repeatCount = keyRepeatTracker.onKeyEvent(keycode, action)
+            if (character != null) {
+                if (action == 0) injectText(character)
+                return
+            }
             val now = SystemClock.uptimeMillis()
             val keyAction = when (action) {
                 0 -> android.view.KeyEvent.ACTION_DOWN  // KeyAction::Down = 0
@@ -89,8 +95,8 @@ object InputInjector {
                 now, // eventTime
                 keyAction,
                 keycode,
-                0, // repeat
-                0, // metaState
+                repeatCount,
+                modifiers, // metaState (wire modifier bits)
                 0, // deviceId
                 0, // scanCode
                 0, // flags
@@ -98,9 +104,33 @@ object InputInjector {
             )
 
             method.invoke(im, event, 0)
-            Log.d(TAG, "injectKey: keycode=$keycode action=$action")
+            Log.d(TAG, "injectKey: keycode=$keycode action=$action repeat=$repeatCount modifiers=$modifiers")
         } catch (e: Exception) {
             Log.e(TAG, "injectKey failed: ${failure(e)}")
+        }
+    }
+
+    fun injectText(text: String) {
+        if (text.isEmpty() || text.toByteArray(Charsets.UTF_8).size > TEXT_INPUT_MAX_BYTES) {
+            Log.w(TAG, "injectText: rejected out-of-bounds text")
+            return
+        }
+        val im = inputManager
+        val method = injectMethod
+        if (im == null || method == null) {
+            Log.w(TAG, "injectText: InputManager not available")
+            return
+        }
+
+        try {
+            val now = SystemClock.uptimeMillis()
+            // ACTION_MULTIPLE KEYCODE_UNKNOWN with the Unicode string: focused
+            // text widgets insert it through BaseKeyListener.onKeyOther.
+            val event = android.view.KeyEvent(now, text, 0, 0)
+            method.invoke(im, event, 0)
+            Log.d(TAG, "injectText: chars=${text.length}")
+        } catch (e: Exception) {
+            Log.e(TAG, "injectText failed: ${failure(e)}")
         }
     }
 

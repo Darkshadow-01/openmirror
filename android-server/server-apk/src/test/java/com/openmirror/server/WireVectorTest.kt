@@ -175,9 +175,9 @@ class WireVectorTest {
         )
         assertEquals("Rust Vector Desktop", parseSessionInfoName(plaintext))
         // Inverse invariant: name bytes relabeled 0x05 → 0x03 must never match
-        // a known ControlEvent variant (0..=4) — dispatch falls to "unknown".
+        // a known ControlEvent variant (0..=6) — dispatch falls to "unknown".
         val variant = ByteBuffer.wrap(plaintext, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
-        assertTrue("name-as-control variant must be unknown, got $variant", variant < 0 || variant > 4)
+        assertTrue("name-as-control variant must be unknown, got $variant", variant < 0 || variant > 6)
     }
 
     /** G1: session-info name validation — only displayable names surface. */

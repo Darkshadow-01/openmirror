@@ -269,7 +269,7 @@ fn canonical_phase2_vectors() -> Phase2Vectors {
 /// mirror is checked against values instead of Kotlin source text.
 fn canonical_wire_constants() -> serde_json::Value {
     use openmirror_core::protocol::continuity::*;
-    use openmirror_core::protocol::control::CLIPBOARD_TEXT_MAX_BYTES;
+    use openmirror_core::protocol::control::{CLIPBOARD_TEXT_MAX_BYTES, TEXT_INPUT_MAX_BYTES};
     use openmirror_core::protocol::frame::{SESSION_INFO_FRAME_TYPE, SESSION_INFO_MAX_BYTES};
     use openmirror_core::transport::adb::INJECTOR_TOKEN_BYTES;
 
@@ -277,6 +277,7 @@ fn canonical_wire_constants() -> serde_json::Value {
         "SESSION_INFO_FRAME_TYPE": SESSION_INFO_FRAME_TYPE,
         "SESSION_INFO_MAX_BYTES": SESSION_INFO_MAX_BYTES,
         "CLIPBOARD_TEXT_MAX_BYTES": CLIPBOARD_TEXT_MAX_BYTES,
+        "TEXT_INPUT_MAX_BYTES": TEXT_INPUT_MAX_BYTES,
         "FRAME_TYPE_AUDIO": FRAME_TYPE_AUDIO,
         "FRAME_TYPE_NOTIFICATION": FRAME_TYPE_NOTIFICATION,
         "FRAME_TYPE_NOTIFICATION_REPLY": FRAME_TYPE_NOTIFICATION_REPLY,

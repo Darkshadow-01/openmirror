@@ -1,12 +1,15 @@
-// Input event types: Touch, Key, Scroll, Rotate, Rekey, Clipboard.
+// Input event types: Touch, Key, Scroll, Rotate, Rekey, Clipboard, Text.
 // Variant tags are the bincode declaration index and MUST NOT be renumbered
-// (post-G0 no-renumbering rule): 0..=5 are append-only on the wire.
+// (post-G0 no-renumbering rule): 0..=6 are append-only on the wire.
 
 use crate::error::ProtocolError;
 use serde::{Deserialize, Serialize};
 
 /// Maximum UTF-8 byte length of a clipboard payload (inclusive).
 pub const CLIPBOARD_TEXT_MAX_BYTES: usize = 262_144;
+
+/// Maximum UTF-8 byte length of a bounded text-input payload (inclusive).
+pub const TEXT_INPUT_MAX_BYTES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TouchAction {
@@ -67,6 +70,12 @@ pub struct ClipboardEvent {
     pub text: String,
 }
 
+/// Desktop→device bounded Unicode text input (append-only variant 6).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextEvent {
+    pub text: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ControlEvent {
     Touch(TouchEvent),
@@ -75,6 +84,7 @@ pub enum ControlEvent {
     Rotate(RotateEvent),
     Rekey(RekeyEvent),
     Clipboard(ClipboardEvent),
+    Text(TextEvent),
 }
 
 /// Fail-closed clipboard validation: non-empty, UTF-8 byte length <= cap.
@@ -223,6 +233,24 @@ pub(crate) fn preflight_control_event(bytes: &[u8]) -> Result<usize, ProtocolErr
                 .map_err(|_| ProtocolError::InvalidFrame("clipboard text is not UTF-8".into()))?;
             total
         }
+        6 => {
+            // Text: 1..=TEXT_INPUT_MAX_BYTES strict UTF-8 bytes, checked before
+            // any String allocation.
+            need(12, bytes.len())?;
+            let len = u64::from_le_bytes(bytes[4..12].try_into().unwrap());
+            if len == 0 || len > TEXT_INPUT_MAX_BYTES as u64 {
+                return Err(ProtocolError::InvalidFrame(
+                    "text input length out of bounds".into(),
+                ));
+            }
+            let total = 12usize
+                .checked_add(len as usize)
+                .ok_or_else(|| ProtocolError::InvalidFrame("text input length overflow".into()))?;
+            need(total, bytes.len())?;
+            std::str::from_utf8(&bytes[12..total])
+                .map_err(|_| ProtocolError::InvalidFrame("text input is not UTF-8".into()))?;
+            total
+        }
         _ => {
             return Err(ProtocolError::InvalidFrame(
                 "unknown ControlEvent variant".into(),
@@ -250,5 +278,51 @@ mod tests {
             clipboard_text_sha256_hex("abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn text_input_variant_is_index_six() {
+        let event = ControlEvent::Text(TextEvent {
+            text: "héllo 🚀".into(),
+        });
+        let bytes = bincode::serialize(&event).unwrap();
+        assert_eq!(&bytes[..4], &6u32.to_le_bytes());
+        assert_eq!(bincode::deserialize::<ControlEvent>(&bytes).unwrap(), event);
+    }
+
+    #[test]
+    fn text_input_preflight_rejects_hostile_lengths_and_invalid_utf8() {
+        let valid =
+            bincode::serialize(&ControlEvent::Text(TextEvent { text: "hi".into() })).unwrap();
+        assert_eq!(preflight_control_event(&valid).unwrap(), valid.len());
+
+        let at_cap = bincode::serialize(&ControlEvent::Text(TextEvent {
+            text: "a".repeat(TEXT_INPUT_MAX_BYTES),
+        }))
+        .unwrap();
+        assert_eq!(preflight_control_event(&at_cap).unwrap(), at_cap.len());
+
+        let over_cap = bincode::serialize(&ControlEvent::Text(TextEvent {
+            text: "a".repeat(TEXT_INPUT_MAX_BYTES + 1),
+        }))
+        .unwrap();
+        assert!(preflight_control_event(&over_cap).is_err());
+
+        let prefix = 6u32.to_le_bytes().to_vec();
+        for len in [0u64, TEXT_INPUT_MAX_BYTES as u64 + 1, u64::MAX] {
+            let mut hostile = prefix.clone();
+            hostile.extend_from_slice(&len.to_le_bytes());
+            assert!(
+                preflight_control_event(&hostile).is_err(),
+                "length {len} must fail before allocation"
+            );
+        }
+
+        let mut bad_utf8 = 6u32.to_le_bytes().to_vec();
+        bad_utf8.extend_from_slice(&2u64.to_le_bytes());
+        bad_utf8.extend_from_slice(&[0xC3, 0x28]);
+        assert!(preflight_control_event(&bad_utf8).is_err());
+
+        assert!(preflight_control_event(&valid[..valid.len() - 1]).is_err());
     }
 }

@@ -13,7 +13,7 @@ off with the host/device/date/evidence noted in the PR or release runbook.
 | Loopback QUIC fake device | `crates/core/tests/quic_transport.rs`, `crates/core/tests/handoff.rs`, `crates/core/tests/fault_injection.rs` (UDP relay packet loss, abrupt close/unplug, hostile/oversized frames, bad file hash, resume ordering) | Real Wi-Fi loss, mDNS across hosts, Android `kwik` ↔ desktop `quinn` interoperability |
 | Desktop LAN runtime | `crates/desktop/src/commands/continuity.rs` unit tests (loopback QUIC clipboard/notification/quick-reply/file send+receive, duplicate clipboard/echo guard, tampered hash cleanup, oversized header/chunk rejection, first-pairing SAS lock, unplug fallback + idle event) | OS keychain pins, real pairing SAS UI, actual OS clipboard/notification permissions |
 | Frontend system flows | `crates/desktop/tests/flows/continuity-flows.spec.ts`, `lan-continuity.spec.ts`, and `real-backend.spec.ts` (real desktop backend via feature-gated `openmirror-test-bridge`: SQLite settings, loopback QUIC device events, clipboard, quick reply, drag-drop file, unplug failure) | Real Tauri window/WebView, native Notification permission, OS clipboard focus rules |
-| Android JVM | `android-server/server-apk/src/test/java/com/openmirror/server/` (`DesktopTrustTest`, `PermissionDeniedContractTest`, `FileTransferTest`, `HandoffTest`, `ClipboardEchoGuardTest`, …) | Android runtime permissions, MediaProjection consent, notification listener access, real capture/Opus/notification relay |
+| Android JVM | `android-server/server-apk/src/test/java/com/openmirror/server/` (`DesktopTrustTest`, `PermissionDeniedContractTest`, `FileTransferTest`, `HandoffTest`, `ClipboardEchoGuardTest`, `InjectorProtocolTest`, `KeyInjectionTest`, `LanControlDispatchTest`, …) | Android runtime permissions, MediaProjection consent, notification listener access, real capture/Opus/notification relay, real focused-app carriage of modifier chords/repeat/Unicode text |
 
 Reproduce automated suites locally:
 
@@ -98,6 +98,7 @@ OEM, and whether the device is stock/unrooted.
 | A5 | File transfer receive/send | Send >256 KiB file both ways | Phone writes verified file; desktop receives verified file; cancel leaves no `.part` | PENDING hardware |
 | A6 | LAN audio (Phase 3 gate) | Observe audio state | Audio forwarding remains honestly disabled in this build | PENDING hardware |
 | A7 | Reconnect / unplug | Drop Wi-Fi, restore; unplug USB during mirror | Runtime reports loss/fallback promptly; no stalled ghost session | PENDING hardware |
+| A8 | Keyboard, modifiers, repeat, Unicode | Focus a text field; type shifted/ctrl chords, hold a key for repeat, then send non-ASCII/Unicode text (e.g. `héllo 🚀`) over USB and LAN control | Modifier chords and repeat reach the focused app; Unicode text inserts correctly; no text content appears in helper logs | PENDING hardware |
 
 ### Android 11–12 (pre-13 notification permission)
 
@@ -106,6 +107,7 @@ OEM, and whether the device is stock/unrooted.
 | P1 | Permission flow | Start capture without POST_NOTIFICATIONS prompt | Screen mirroring starts; audio/projection denial paths as A1 | PENDING hardware |
 | P2 | Trust receiver | First LAN pairing | Trust notification/receiver path works on pre-33 | PENDING hardware |
 | P3 | Clipboard/notifications/files | Same as A3–A5 | Same expected results | PENDING hardware |
+| P4 | Keyboard/modifiers/Unicode | Same as A8 | Same expected results | PENDING hardware |
 
 ### iOS
 
