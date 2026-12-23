@@ -16,7 +16,7 @@ pub mod handshake;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use quinn::{Connection, Endpoint, RecvStream, SendStream};
@@ -25,6 +25,9 @@ use tokio::sync::{mpsc, Mutex, Notify};
 use tokio::time::timeout;
 
 use crate::crypto::keypair::{KeyPair, PublicKey};
+use crate::discovery::qr_pairing::{
+    now_ms, pairing_ack_payload, pairing_ack_valid, QrPairingMode, QrPairingProof,
+};
 use crate::error::{ProtocolError, TransportError};
 use crate::protocol::continuity::{
     negotiate_capabilities, AbrFeedback, AudioFrame, CapabilityNegotiation, FileChunk,
@@ -34,7 +37,8 @@ use crate::protocol::continuity::{
     FRAME_TYPE_ABR_FEEDBACK, FRAME_TYPE_AUDIO, FRAME_TYPE_CAPABILITY_NEGOTIATION,
     FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_RESUME,
     FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_HEARTBEAT,
-    FRAME_TYPE_NOTIFICATION, FRAME_TYPE_NOTIFICATION_REPLY, KNOWN_CAPABILITIES, PROTOCOL_VERSION,
+    FRAME_TYPE_NOTIFICATION, FRAME_TYPE_NOTIFICATION_REPLY, FRAME_TYPE_PAIRING_ACK,
+    FRAME_TYPE_PAIRING_PROOF, KNOWN_CAPABILITIES, PROTOCOL_VERSION,
     STREAM_ID_AUDIO, STREAM_ID_CLIPBOARD, STREAM_ID_FILE_TRANSFER, STREAM_ID_HANDSHAKE,
     STREAM_ID_INPUT_CONTROL, STREAM_ID_NOTIFICATIONS, STREAM_ID_VIDEO,
 };
@@ -44,7 +48,8 @@ use crate::protocol::replay_guard::ReplayGuard;
 use crate::transport::{BitrateHint, Transport, VideoFrameData};
 use framing::{open_frame, seal_frame, EnvelopeDecoder, PlainFrameDecoder};
 use handshake::{
-    derive_keys, read_capability_frame, read_pubkey_frame, sas_for, verify_peer_identity,
+    derive_keys, read_capability_frame, read_plain_frame, read_pubkey_frame, sas_for,
+    verify_peer_identity,
     write_capability_frame, write_plain_frame, write_pubkey_frame, HandshakeState, QuicKeys,
     PUBKEY_BYTES,
 };
@@ -69,6 +74,10 @@ pub struct QuicConfig {
     pub capabilities: u32,
     /// Display name announced in the handshake (1..=64 displayable bytes).
     pub display_name: String,
+    /// Optional QR pairing mode. Client role verifies the device's proof;
+    /// server role issues the proof and waits for the ack. `None` keeps the
+    /// existing SAS/TOFU handshake unchanged.
+    pub pairing: Option<Arc<StdMutex<QrPairingMode>>>,
 }
 
 impl QuicConfig {
@@ -78,6 +87,7 @@ impl QuicConfig {
             expected_peer: None,
             capabilities: KNOWN_CAPABILITIES,
             display_name: display_name.into(),
+            pairing: None,
         }
     }
 }
@@ -279,20 +289,30 @@ impl QuicTransport {
     /// Receive the next decrypted frame (or plaintext stream-0 frame) from
     /// any stream.
     pub async fn recv(&mut self) -> Result<IncomingFrame, TransportError> {
-        if let Ok(frame) = self.inbound.try_recv() {
-            return Ok(frame);
-        }
-        // `inbound_tx` is stored on `self`, so the channel never closes on its
-        // own; watch the QUIC connection so a peer unplug fails `recv()` now
-        // instead of waiting for a frame or the idle timeout.
-        tokio::select! {
-            frame = self.inbound.recv() => {
-                frame.ok_or_else(|| TransportError::Connection("QUIC connection closed".into()))
+        let frame = if let Ok(frame) = self.inbound.try_recv() {
+            frame
+        } else {
+            // `inbound_tx` is stored on `self`, so the channel never closes on its
+            // own; watch the QUIC connection so a peer unplug fails `recv()` now
+            // instead of waiting for a frame or the idle timeout.
+            tokio::select! {
+                frame = self.inbound.recv() => {
+                    frame.ok_or_else(|| TransportError::Connection("QUIC connection closed".into()))?
+                }
+                _ = self.conn.closed() => {
+                    return Err(TransportError::Connection("QUIC connection closed".into()));
+                }
             }
-            _ = self.conn.closed() => {
-                Err(TransportError::Connection("QUIC connection closed".into()))
-            }
+        };
+        if matches!(
+            frame.frame_type,
+            FRAME_TYPE_PAIRING_PROOF | FRAME_TYPE_PAIRING_ACK
+        ) {
+            return Err(TransportError::Protocol(ProtocolError::InvalidFrame(
+                "pairing frame outside pairing mode".into(),
+            )));
         }
+        Ok(frame)
     }
 
     async fn ensure_channel(&self, channel: u32) -> Result<ChannelHandle, TransportError> {
@@ -632,6 +652,7 @@ pub struct QuicServer {
     expected_peer: Option<[u8; PUBKEY_BYTES]>,
     capabilities: u32,
     display_name: String,
+    pairing: Option<Arc<StdMutex<QrPairingMode>>>,
 }
 
 impl QuicServer {
@@ -645,6 +666,7 @@ impl QuicServer {
             expected_peer: config.expected_peer,
             capabilities: config.capabilities,
             display_name: config.display_name,
+            pairing: config.pairing,
         })
     }
 
@@ -672,6 +694,7 @@ impl QuicServer {
                 self.expected_peer,
                 self.capabilities,
                 self.display_name.clone(),
+                self.pairing.clone(),
             ),
         )
         .await
@@ -839,7 +862,8 @@ async fn client_handshake(
 
     let peer_pubkey = read_pubkey_frame(&mut recv).await?;
     let peer_key = PublicKey::from_slice(&peer_pubkey).map_err(TransportError::Crypto)?;
-    let first_pairing = verify_peer_identity(config.expected_peer, &peer_key)?;
+    let mut first_pairing = verify_peer_identity(config.expected_peer, &peer_key)?;
+    let pairing = config.pairing.clone();
 
     let mut state = HandshakeState::new();
     state.mark_pubkey_sent()?;
@@ -860,6 +884,23 @@ async fn client_handshake(
     let capabilities = negotiate_capabilities(&local_negotiation, &remote_negotiation)
         .map_err(TransportError::Protocol)?;
     state.mark_negotiated()?;
+
+    if let Some(mode) = pairing {
+        let (frame_type, payload) = read_plain_frame(&mut recv).await?;
+        if frame_type != FRAME_TYPE_PAIRING_PROOF {
+            return Err(TransportError::Connection(
+                "expected QR pairing proof frame".into(),
+            ));
+        }
+        let proof = QrPairingProof::decode(&payload)
+            .map_err(|e| TransportError::Connection(format!("invalid QR pairing proof: {e}")))?;
+        mode.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .verify_proof(now_ms(), &peer_key, &proof)
+            .map_err(|e| TransportError::Connection(format!("QR pairing rejected: {e}")))?;
+        write_plain_frame(&mut send, FRAME_TYPE_PAIRING_ACK, &pairing_ack_payload()).await?;
+        first_pairing = false;
+    }
 
     let sas = sas_for(&config.identity.public(), &peer_key);
     let transport = build_transport(BuildArgs {
@@ -889,6 +930,7 @@ async fn server_handshake(
     expected_peer: Option<[u8; PUBKEY_BYTES]>,
     capabilities: u32,
     display_name: String,
+    pairing: Option<Arc<StdMutex<QrPairingMode>>>,
 ) -> Result<QuicTransport, TransportError> {
     let (mut send, mut recv) = conn
         .accept_bi()
@@ -908,7 +950,7 @@ async fn server_handshake(
 
     let peer_pubkey = read_pubkey_frame(&mut recv).await?;
     let peer_key = PublicKey::from_slice(&peer_pubkey).map_err(TransportError::Crypto)?;
-    let first_pairing = verify_peer_identity(expected_peer, &peer_key)?;
+    let mut first_pairing = verify_peer_identity(expected_peer, &peer_key)?;
 
     let local_pubkey = identity.public().0;
     write_pubkey_frame(&mut send, &local_pubkey).await?;
@@ -932,6 +974,34 @@ async fn server_handshake(
         .map_err(TransportError::Protocol)?;
     write_capability_frame(&mut send, &local_negotiation).await?;
     state.mark_negotiated()?;
+
+    if let Some(mode) = pairing {
+        let proof = mode
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .issue_proof(now_ms(), &peer_key, &identity.public())
+            .map_err(|e| TransportError::Connection(format!("QR pairing rejected: {e}")))?;
+        write_plain_frame(&mut send, FRAME_TYPE_PAIRING_PROOF, &proof.encode()).await?;
+        let accepted = match read_plain_frame(&mut recv).await {
+            Ok((frame_type, payload)) => {
+                frame_type == FRAME_TYPE_PAIRING_ACK && pairing_ack_valid(&payload)
+            }
+            Err(_) => false,
+        };
+        if !accepted {
+            let _ = mode
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record_failed_attempt();
+            return Err(TransportError::Connection(
+                "QR pairing ack rejected".into(),
+            ));
+        }
+        mode.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .complete_issuer();
+        first_pairing = false;
+    }
 
     let sas = sas_for(&identity.public(), &peer_key);
     Ok(build_transport(BuildArgs {
