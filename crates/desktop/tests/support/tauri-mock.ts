@@ -44,10 +44,12 @@ export interface MockSeed {
    *  resolve/reject the call deterministically via `pendingFileTransfers`. */
   holdFileTransfer?: boolean;
   /** Override backend capability flags (default matches the real desktop
-   *  backend: LAN, audio, clipboard, notifications and file transfer wired). */
+   *  backend: LAN, audio, video, clipboard, notifications and file transfer
+   *  wired). */
   capabilities?: Partial<{
     lan: boolean;
     audio: boolean;
+    video: boolean;
     clipboard_sync: boolean;
     notifications: boolean;
     file_transfer: boolean;

@@ -183,7 +183,10 @@ Stream `1` (video) envelopes are `0x02` with an AEAD-sealed bincode
 `QuicVideoFrame` payload (layout and bounds in §4); the sealed envelope must
 fit the 4 MiB cap. Video frames are sent only after SAS/TOFU authorization and
 a negotiated `CAPABILITY_VIDEO`, and only while the desktop has the stream
-attached.
+attached. The desktop advertises `CAPABILITY_VIDEO` only when its ffmpeg
+decode/render sink is attached and validates every field/length again before
+feeding `Renderer::feed_nal`; a frame on the wrong stream/frame type or with
+invalid fields is dropped before render.
 
 ### 3.3 AEAD rules
 
@@ -386,12 +389,18 @@ table.
 
 ## 12. Scope not in v0 yet
 
-- Android LAN video sending (#80) is wired on encrypted QUIC stream `1`;
-  Android LAN control receive/dispatch (#82) accepts authorized `Touch`/`Key`/
-  `Scroll` events on channel `3` behind TOFU/SAS, capability, epoch-0, and
-  replay gates. Desktop LAN video receive/render (#81), the desktop LAN
-  input-send path, and the LAN ABR actuator remain pending. `get_capabilities`
-  keeps `rotate` and `ios_control` off, and USB video remains unchanged.
+- Android LAN video sending (#80) is wired on encrypted QUIC stream `1`, and
+  desktop LAN video receive/render (#81) consumes, validates and renders those
+  frames through the existing decoder/Canvas2D-or-native pipeline only after
+  SAS/TOFU authorization, negotiated `CAPABILITY_VIDEO` and capability/sink
+  gating; malformed, oversized, tampered, replayed and unauthenticated frames
+  fail closed before render. Android LAN control receive/dispatch (#82) accepts
+  authorized `Touch`/`Key`/`Scroll` events on channel `3` behind TOFU/SAS,
+  capability, epoch-0, and replay gates. The desktop LAN input-send path, the
+  LAN ABR actuator, and hardware cross-language verification remain pending.
+  `get_capabilities` reports `video` only on ffmpeg builds and keeps `rotate`
+  and `ios_control` off; LAN video negotiation is also gated on the decoder
+  sink being attached. USB video remains unchanged.
 - iOS is a non-buildable skeleton and has no verified transport.
 - Hardware cross-language verification remains pending; see
   [`PHASE_2_HARDWARE_SMOKE.md`](PHASE_2_HARDWARE_SMOKE.md).

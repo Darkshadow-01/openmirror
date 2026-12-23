@@ -104,9 +104,13 @@ pub fn run() {
     let frame_slot_protocol = frame_slot.clone();
     let frame_slot_setup = frame_slot.clone();
 
+    let continuity = Arc::new(ContinuityState::new());
+    #[cfg(feature = "ffmpeg")]
+    let renderer_continuity = continuity.clone();
+
     tauri::Builder::default()
         .manage(SessionState::new())
-        .manage(Arc::new(ContinuityState::new()))
+        .manage(continuity)
         .manage(db_state)
         // Scheme registration is Builder-level, NOT ACL'd — no capability entry
         // needed or wanted. The handler serves one in-memory slot only.
@@ -177,6 +181,8 @@ pub fn run() {
                 // Start renderer loop after DB is ready
                 match Renderer::new(handle.clone(), frame_slot_setup.clone(), native_init).await {
                     Ok(renderer) => {
+                        #[cfg(feature = "ffmpeg")]
+                        renderer_continuity.set_video_sink(renderer.clone());
                         handle.manage(renderer.clone());
                         loop {
                             renderer.wait_for_frame().await;

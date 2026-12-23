@@ -46,7 +46,7 @@ use crate::protocol::control::{validate_clipboard_text, ClipboardEvent, ControlE
 use crate::protocol::frame::FrameType;
 use crate::protocol::replay_guard::ReplayGuard;
 use crate::transport::{BitrateHint, Transport, VideoFrameData};
-use framing::{open_frame, seal_frame, EnvelopeDecoder, PlainFrameDecoder};
+use framing::{open_frame, seal_frame, EnvelopeDecoder, PlainFrameDecoder, MAX_ENVELOPE_BYTES};
 use handshake::{
     derive_keys, read_capability_frame, read_plain_frame, read_pubkey_frame, sas_for,
     verify_peer_identity, write_capability_frame, write_plain_frame, write_pubkey_frame,
@@ -102,6 +102,17 @@ pub struct IncomingFrame {
     pub payload: Vec<u8>,
 }
 
+/// H.264 video codec id carried in `QuicVideoFrame::codec`.
+pub const VIDEO_CODEC_H264: u8 = 0;
+/// Fixed bincode header bytes before `data`: seq, timestamp_us, codec,
+/// is_keyframe, width, height and data length.
+pub const LAN_VIDEO_FIXED_BYTES: usize = 34;
+/// Largest encrypted video payload that still fits the 4 MiB LAN envelope
+/// (24 B envelope header + 16 B AEAD tag overhead).
+pub const LAN_VIDEO_MAX_PAYLOAD_BYTES: usize = MAX_ENVELOPE_BYTES - 40;
+/// Largest `data` NAL payload in one video frame.
+pub const LAN_VIDEO_MAX_DATA_BYTES: usize = LAN_VIDEO_MAX_PAYLOAD_BYTES - LAN_VIDEO_FIXED_BYTES;
+
 /// Video payload for a QUIC video stream frame.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuicVideoFrame {
@@ -112,6 +123,102 @@ pub struct QuicVideoFrame {
     pub width: u32,
     pub height: u32,
     pub data: Vec<u8>,
+}
+
+impl QuicVideoFrame {
+    /// Fail-closed field and size validation shared by encode and decode.
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        if self.codec != VIDEO_CODEC_H264 {
+            return Err(ProtocolError::InvalidFrame(
+                "unsupported LAN video codec".into(),
+            ));
+        }
+        if self.width == 0 || self.height == 0 {
+            return Err(ProtocolError::InvalidFrame(
+                "LAN video dimensions must be non-zero".into(),
+            ));
+        }
+        if self.data.is_empty() || self.data.len() > LAN_VIDEO_MAX_DATA_BYTES {
+            return Err(ProtocolError::InvalidFrame(
+                "LAN video data length out of bounds".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Encode the byte-exact Android `LanVideo.kt` bincode layout.
+    pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
+        self.validate()?;
+        let mut out = Vec::with_capacity(LAN_VIDEO_FIXED_BYTES + self.data.len());
+        out.extend_from_slice(&self.seq.to_le_bytes());
+        out.extend_from_slice(&self.timestamp_us.to_le_bytes());
+        out.push(self.codec);
+        out.push(u8::from(self.is_keyframe));
+        out.extend_from_slice(&self.width.to_le_bytes());
+        out.extend_from_slice(&self.height.to_le_bytes());
+        out.extend_from_slice(&(self.data.len() as u64).to_le_bytes());
+        out.extend_from_slice(&self.data);
+        Ok(out)
+    }
+
+    /// Strictly decode one payload without trusting length prefixes before
+    /// bounds checks; rejects truncation, trailing bytes and invalid fields.
+    pub fn decode(payload: &[u8]) -> Result<Self, ProtocolError> {
+        if payload.len() < LAN_VIDEO_FIXED_BYTES + 1 {
+            return Err(ProtocolError::InvalidFrame(
+                "truncated LAN video payload".into(),
+            ));
+        }
+        if payload.len() > LAN_VIDEO_MAX_PAYLOAD_BYTES {
+            return Err(ProtocolError::FrameTooLarge(payload.len()));
+        }
+        let mut cursor = 0usize;
+        let read_u64 = |cursor: &mut usize| -> u64 {
+            let value = u64::from_le_bytes(payload[*cursor..*cursor + 8].try_into().unwrap());
+            *cursor += 8;
+            value
+        };
+        let seq = read_u64(&mut cursor);
+        let timestamp_us = read_u64(&mut cursor);
+        let codec = payload[cursor];
+        cursor += 1;
+        let is_keyframe = match payload[cursor] {
+            0 => false,
+            1 => true,
+            _ => {
+                return Err(ProtocolError::InvalidFrame(
+                    "invalid LAN video keyframe flag".into(),
+                ))
+            }
+        };
+        cursor += 1;
+        let width = u32::from_le_bytes(payload[cursor..cursor + 4].try_into().unwrap());
+        cursor += 4;
+        let height = u32::from_le_bytes(payload[cursor..cursor + 4].try_into().unwrap());
+        cursor += 4;
+        let data_len = read_u64(&mut cursor);
+        if data_len == 0 || data_len > LAN_VIDEO_MAX_DATA_BYTES as u64 {
+            return Err(ProtocolError::InvalidFrame(
+                "LAN video data length out of bounds".into(),
+            ));
+        }
+        if data_len != (payload.len() - LAN_VIDEO_FIXED_BYTES) as u64 {
+            return Err(ProtocolError::InvalidFrame(
+                "LAN video data length mismatch".into(),
+            ));
+        }
+        let video = Self {
+            seq,
+            timestamp_us,
+            codec,
+            is_keyframe,
+            width,
+            height,
+            data: payload[LAN_VIDEO_FIXED_BYTES..].to_vec(),
+        };
+        video.validate()?;
+        Ok(video)
+    }
 }
 
 /// RFC 9218-style stream urgency: lower is sent first. Control/input are
@@ -412,8 +519,7 @@ impl QuicTransport {
     }
 
     pub async fn send_video(&self, frame: &QuicVideoFrame) -> Result<(), TransportError> {
-        let payload = bincode::serialize(frame)
-            .map_err(|e| TransportError::Protocol(ProtocolError::InvalidFrame(e.to_string())))?;
+        let payload = frame.encode().map_err(TransportError::Protocol)?;
         self.send_frame(FrameType::VideoFrame as u32, STREAM_ID_VIDEO, &payload)
             .await
     }
@@ -584,9 +690,7 @@ impl Transport for QuicTransport {
             {
                 continue;
             }
-            let video: QuicVideoFrame = bincode::deserialize(&frame.payload).map_err(|e| {
-                TransportError::Protocol(ProtocolError::InvalidFrame(e.to_string()))
-            })?;
+            let video = QuicVideoFrame::decode(&frame.payload).map_err(TransportError::Protocol)?;
             return Ok((
                 video.seq,
                 video.timestamp_us,
