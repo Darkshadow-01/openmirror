@@ -23,8 +23,10 @@ tested Opus decoder/jitter/ABR core (`crates/core/src/audio`), cpal playback via
 PipeWire/ALSA/WASAPI/CoreAudio (`crates/desktop/src/audio.rs`), stream-0 heartbeats
 with RTT measurement, and `AbrFeedback` emission respecting the persisted 1–25 Mbps
 ceiling. `get_capabilities` turns on `lan`, `audio`, `clipboard_sync`, `notifications`
-and `file_transfer`; `ios_control` and `rotate` stay off, and video/control streaming
-over LAN on Android and hardware cross-language verification remain pending.
+and `file_transfer`; `ios_control` and `rotate` stay off. Android LAN control
+receive/dispatch is wired behind TOFU/SAS, capability negotiation, epoch-0, and
+replay gates; video over LAN, the desktop LAN input-send path, and hardware
+cross-language verification remain pending.
 
 ## 1. mDNS Discovery (`_openmirror._tcp.local`)
 
@@ -133,10 +135,11 @@ idle ──► usb_active ──(USB unplugged + LAN reachable)──► lan_fal
 | `6+` | File Transfer | Bidirectional | Chunked (`256 KiB` default), resumable, SHA-256 verified, background priority |
 
 Phase 2e Android runtime status: stream `0` handshake/control (capability
-negotiation, heartbeat, handoff ack), `2` audio, `4` clipboard, `5` notifications/reply,
-and `6` file transfer are wired in the Android agent. Stream `1` video stays on USB and
-stream `3` input-control injection over LAN is not wired yet (device-side injector is
-USB-session-bound). The Phase 2d desktop runtime (#66) negotiates clipboard +
+negotiation, heartbeat, handoff ack), `2` audio, `3` input control (authorized
+`Touch`/`Key`/`Scroll` events forwarded to the shell-UID injector; see §3.2),
+`4` clipboard, `5` notifications/reply, and `6` file transfer are wired in the
+Android agent. Stream `1` video stays on USB; the desktop LAN input-send path is
+not wired yet. The Phase 2d desktop runtime (#66) negotiates clipboard +
 notification capabilities, processes incoming clipboard/notification/handoff-ack
 frames, and emits the `clipboard:remote`, `notification:received`, and
 `transport:handoff` events. Phase 3 (#70) adds desktop stream-2 audio: encrypted
@@ -238,6 +241,12 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
   MediaCodec encoder, 48 kHz mono, 20 ms/960-sample frames, sealed as `FRAME_TYPE_AUDIO`
   (`0x06`). Requires `RECORD_AUDIO` (requested in `PermissionActivity`; denial leaves
   mirroring running with audio off).
+- **Input control (stream `3`):** authorized sessions with negotiated
+  `CAPABILITY_CONTROL` decrypt epoch-0 `ControlEvent` frames (`0x03`) and dispatch
+  bounded variants `0` Touch, `1` Key (including raw keycodes), and `2` Scroll to the
+  existing shell-UID injector through `InjectorBridge` (same helper/token as USB).
+  Pre-trust, unnegotiated, replayed, malformed, truncated/trailing, out-of-range, and
+  non-injection variants (`3`/`4`/`5`) fail closed; USB dispatch behavior is unchanged.
 - **Notifications + quick reply (stream `5`):** `NotificationListenerService`
   mirrors posted notifications (volatile in-memory pending map; user must grant
   notification access). Desktop quick replies (`0x08`) are injected through the
@@ -264,12 +273,14 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
 
 **Verification:** pure-JVM JUnit tests cover framing, AEAD round trip/tampering,
 discovery TXT contract, capability negotiation, clipboard echo guard, resumable
-file transfer, handoff codec/state machine, and shared HKDF/SAS vectors; Gradle
-`:server-apk:testDebugUnitTest` and `:server-apk:assembleDebug` pass. **Not yet verified
+file transfer, handoff codec/state machine, LAN control dispatch gates/bounds, and
+shared HKDF/SAS vectors; Gradle `:server-apk:testDebugUnitTest` and
+`:server-apk:assembleDebug` pass. **Not yet verified
 on hardware or cross-language against the Rust peer** (both sides have unit/loopback
 coverage against the same pinned contract): kwik on Android/TLS ECDHE behavior,
 NsdManager registration, AudioPlaybackCapture/Opus encoder availability,
-NotificationListener quick reply, and real LAN transfer remain device-run items.
+NotificationListener quick reply, LAN control injection through the shell helper,
+and real LAN transfer remain device-run items.
 
 ### 3.3 Phase 2b desktop core QUIC transport (`crates/core`)
 
@@ -380,8 +391,9 @@ missing. Hardware-only checks are enumerated per OS/device in
   bitrate ceiling; the session-menu quick-mute unlocks once forwarding is on. The
   web-preview shim mirrors the desktop capability payload (no native audio playback).
 
-**Still pending:** Android `kwik` video/control stream handlers, desktop runtime
-dispatch for video, hardware cross-language verification (including cpal output on
+**Still pending:** Android `kwik` video stream handler, desktop LAN input-send
+path, desktop runtime dispatch for video, hardware cross-language verification
+(including cpal output on
 Windows/macOS and on-device Android audio and live ABR), and
 the known file-transfer limits (outgoing sender starts at offset 0; emits its own
 `FileResume` for the peer but does not yet consume a peer resume offset; base64 crosses

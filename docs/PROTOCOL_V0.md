@@ -180,6 +180,17 @@ Clipboard echo-loop guard: both peers keep `SHA-256(utf8(text))` in RAM only
 and drop echoes; no clipboard content is persisted. Desktop sends clipboard
 events only after the control stream is authorized (SAS verified/trusted).
 
+On Android LAN channel `3`, `ControlEvent` variants `0` (Touch), `1` (Key,
+including raw keycodes) and `2` (Scroll) reach the shell-UID injector only after
+the session is authorized (TOFU/SAS), `CAPABILITY_CONTROL` was negotiated, the
+envelope is epoch `0` with frame type `0x03`, and the per-channel replay window
+accepts the sequence. The Android dispatcher validates exact canonical lengths
+(Touch 32 B, Key 25..=29 B with strict UTF-8 `Option<char>`, Scroll 20 B), enum
+action ranges, non-negative finite touch coordinates, `pressure` in `0..=1`,
+finite scroll values, and positive keycodes; malformed, truncated,
+trailing-byte, pre-trust, unnegotiated, replayed, and non-injection variants
+(`3`/`4`/`5`) fail closed.
+
 ## 6. Streams
 
 | Stream / channel | Type | Direction | Priority | Capability |
@@ -257,6 +268,7 @@ table.
 | LAN envelope body | 4 MiB (`MAX_ENVELOPE_BYTES`) |
 | Session-info / negotiation display name | 1..=64 UTF-8 bytes, non-blank, no controls |
 | Clipboard text | 1..=262,144 UTF-8 bytes |
+| Control event (Android LAN injector) | Touch 32 B; Key 25..=29 B; Scroll 20 B; exact length, valid action/keycode ranges, finite non-negative touch coordinates/scroll, pressure 0..=1 |
 | Audio Opus payload | 1..=8,192 bytes; 48 kHz; 1..=2 channels |
 | Notification app/title/body/icon | 1..=128 / 0..=256 / 0..=4096 / 1..=65,536 bytes |
 | Quick reply text | 1..=4096 bytes |
@@ -284,9 +296,10 @@ table.
 
 ## 12. Scope not in v0 yet
 
-- LAN video streaming and LAN input injection are not wired end-to-end;
-  `get_capabilities` keeps `rotate` and `ios_control` off, and Android video
-  remains USB-only.
+- LAN video streaming and the desktop LAN input-send path are not wired
+  end-to-end; Android LAN control receive/dispatch is wired behind TOFU/SAS,
+  capability, epoch, and replay gates. `get_capabilities` keeps `rotate` and
+  `ios_control` off, and Android video remains USB-only.
 - iOS is a non-buildable skeleton and has no verified transport.
 - Hardware cross-language verification remains pending; see
   [`PHASE_2_HARDWARE_SMOKE.md`](PHASE_2_HARDWARE_SMOKE.md).
