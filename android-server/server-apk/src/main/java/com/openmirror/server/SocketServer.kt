@@ -676,7 +676,7 @@ class SocketServer(
      * Ticket #87: one Opus frame on the encrypted USB stream, sealed with the
      * same s2d key as video but on its own stream id/AAD/nonce space.
      */
-    fun sendAudio(frame: AudioFrame): Boolean {
+    internal fun sendAudio(frame: AudioFrame): Boolean {
         if (clientSocket == null) return false
         val payload = encodeAudioFrame(frame) ?: return false
         val encrypted = encryptSealedPayload(payload, frame.seq, STREAM_ID_AUDIO, AUDIO_AAD)
