@@ -7,7 +7,9 @@ use openmirror_core::protocol::control::{
     CLIPBOARD_TEXT_MAX_BYTES,
 };
 use openmirror_core::protocol::control::{
-    KeyAction, KeyEvent, RekeyEvent, RotateEvent, ScrollEvent, TouchAction, TouchEvent,
+    parse_multi_touch_event, validate_multi_touch_event, KeyAction, KeyEvent, MultiTouchEvent,
+    RekeyEvent, RotateEvent, ScrollEvent, TouchAction, TouchEvent, TouchPointer,
+    MULTI_TOUCH_MAX_POINTERS, MULTI_TOUCH_MAX_POINTER_ID, MULTI_TOUCH_VARIANT,
 };
 use openmirror_core::protocol::frame::{
     parse_session_info_name, Frame, FramePayload, FrameType, SESSION_INFO_FRAME_TYPE,
@@ -469,6 +471,25 @@ fn frame_decoder_round_trips_all_control_variants() {
         ControlEvent::Clipboard(ClipboardEvent {
             text: "frame clipboard".into(),
         }),
+        ControlEvent::MultiTouch(MultiTouchEvent {
+            pointers: vec![
+                TouchPointer {
+                    pointer_id: 0,
+                    action: TouchAction::Down,
+                    x: 10.0,
+                    y: 20.0,
+                    pressure: 1.0,
+                },
+                TouchPointer {
+                    pointer_id: 1,
+                    action: TouchAction::Down,
+                    x: 30.0,
+                    y: 40.0,
+                    pressure: 0.5,
+                },
+            ],
+            timestamp_us: 6,
+        }),
     ];
 
     for (i, event) in events.into_iter().enumerate() {
@@ -513,4 +534,161 @@ fn wire_readers_reject_hostile_lengths_before_allocating() {
     bad_name.extend_from_slice(&9u64.to_le_bytes());
     bad_name.extend_from_slice(&[0xFF, 0xFE, 0xFD, 0, 0, 0, 0, 0, 0]);
     assert!(QuickReply::decode(&bad_name).is_err());
+}
+
+
+fn sample_multi_touch() -> MultiTouchEvent {
+    MultiTouchEvent {
+        pointers: vec![
+            TouchPointer {
+                pointer_id: 0,
+                action: TouchAction::Move,
+                x: 100.0,
+                y: 200.0,
+                pressure: 0.75,
+            },
+            TouchPointer {
+                pointer_id: 1,
+                action: TouchAction::Move,
+                x: 300.0,
+                y: 400.0,
+                pressure: 0.5,
+            },
+        ],
+        timestamp_us: 123_456,
+    }
+}
+
+#[test]
+fn multi_touch_is_appended_as_variant_six_and_round_trips() {
+    assert_eq!(MULTI_TOUCH_VARIANT, 6);
+    assert_eq!(MULTI_TOUCH_MAX_POINTERS, 10);
+    assert_eq!(MULTI_TOUCH_MAX_POINTER_ID, 31);
+    let event = sample_multi_touch();
+    validate_multi_touch_event(&event).unwrap();
+    let bytes = bincode::serialize(&ControlEvent::MultiTouch(event.clone())).unwrap();
+    assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()), 6);
+    // [variant 4][count 8][2 pointers * 20][timestamp 8] = 60 bytes
+    assert_eq!(bytes.len(), 4 + 8 + 2 * 20 + 8);
+    assert_eq!(
+        u64::from_le_bytes(bytes[4..12].try_into().unwrap()),
+        2
+    );
+    let parsed: ControlEvent = bincode::deserialize(&bytes).unwrap();
+    assert_eq!(parsed, ControlEvent::MultiTouch(event.clone()));
+    assert_eq!(parse_multi_touch_event(&bytes).unwrap(), event);
+}
+
+#[test]
+fn multi_touch_bounds_fail_closed() {
+    let mut event = sample_multi_touch();
+    event.pointers.clear();
+    assert!(validate_multi_touch_event(&event).is_err());
+
+    let mut too_many = sample_multi_touch();
+    too_many.pointers = (0..=MULTI_TOUCH_MAX_POINTERS as i32)
+        .map(|id| TouchPointer {
+            pointer_id: id,
+            action: TouchAction::Down,
+            x: 1.0,
+            y: 2.0,
+            pressure: 1.0,
+        })
+        .collect();
+    assert!(validate_multi_touch_event(&too_many).is_err());
+
+    let mut dup = sample_multi_touch();
+    dup.pointers[1].pointer_id = dup.pointers[0].pointer_id;
+    assert!(validate_multi_touch_event(&dup).is_err());
+
+    for mutate in [
+        |e: &mut MultiTouchEvent| e.pointers[0].pointer_id = -1,
+        |e: &mut MultiTouchEvent| e.pointers[0].pointer_id = MULTI_TOUCH_MAX_POINTER_ID + 1,
+        |e: &mut MultiTouchEvent| e.pointers[0].x = -1.0,
+        |e: &mut MultiTouchEvent| e.pointers[0].y = f32::NAN,
+        |e: &mut MultiTouchEvent| e.pointers[0].x = f32::INFINITY,
+        |e: &mut MultiTouchEvent| e.pointers[0].pressure = -0.1,
+        |e: &mut MultiTouchEvent| e.pointers[0].pressure = 1.1,
+        |e: &mut MultiTouchEvent| e.pointers[0].pressure = f32::NAN,
+    ] {
+        let mut e = sample_multi_touch();
+        mutate(&mut e);
+        assert!(validate_multi_touch_event(&e).is_err());
+        let bytes = bincode::serialize(&ControlEvent::MultiTouch(e)).unwrap();
+        assert!(parse_multi_touch_event(&bytes).is_err());
+    }
+}
+
+#[test]
+fn multi_touch_parser_rejects_malformed_and_oversized_inputs() {
+    let valid = bincode::serialize(&ControlEvent::MultiTouch(sample_multi_touch())).unwrap();
+    assert_eq!(parse_multi_touch_event(&valid).unwrap(), sample_multi_touch());
+
+    // Wrong variant, truncation at every prefix, trailing byte, hostile counts.
+    let mut wrong_variant = valid.clone();
+    wrong_variant[..4].copy_from_slice(&5u32.to_le_bytes());
+    assert!(parse_multi_touch_event(&wrong_variant).is_err());
+    for cut in 0..valid.len() {
+        assert!(
+            parse_multi_touch_event(&valid[..cut]).is_err(),
+            "accepted truncated multi-touch at {cut}"
+        );
+    }
+    let mut trailing = valid.clone();
+    trailing.push(0);
+    assert!(parse_multi_touch_event(&trailing).is_err());
+
+    let mut zero_count = valid.clone();
+    zero_count[4..12].copy_from_slice(&0u64.to_le_bytes());
+    assert!(parse_multi_touch_event(&zero_count).is_err());
+    let mut over_cap = valid.clone();
+    over_cap[4..12].copy_from_slice(&((MULTI_TOUCH_MAX_POINTERS as u64) + 1).to_le_bytes());
+    assert!(parse_multi_touch_event(&over_cap).is_err());
+    let mut hostile_count = valid.clone();
+    hostile_count[4..12].copy_from_slice(&(u64::MAX / 2).to_le_bytes());
+    assert!(parse_multi_touch_event(&hostile_count).is_err());
+
+    // Invalid action enum tag inside a pointer.
+    let mut bad_action = valid.clone();
+    bad_action[16..20].copy_from_slice(&4u32.to_le_bytes());
+    assert!(parse_multi_touch_event(&bad_action).is_err());
+}
+
+#[test]
+fn frame_decoder_preflights_multi_touch_count_without_allocating() {
+    // bincode Frame: FrameType::ControlEvent (index 1), seq, ts, stream_id,
+    // FramePayload::Control (index 1), ControlEvent variant 6, hostile u64
+    // pointer count with no pointer bytes. Must reject before allocating.
+    let mut frame = Vec::new();
+    frame.extend_from_slice(&1u32.to_le_bytes());
+    frame.extend_from_slice(&1u64.to_le_bytes());
+    frame.extend_from_slice(&0u64.to_le_bytes());
+    frame.extend_from_slice(&2u32.to_le_bytes());
+    frame.extend_from_slice(&1u32.to_le_bytes());
+    frame.extend_from_slice(&6u32.to_le_bytes());
+    frame.extend_from_slice(&(u64::MAX / 2).to_le_bytes());
+    let mut wire = Vec::new();
+    wire.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+    wire.extend_from_slice(&frame);
+
+    let mut decoder = FrameDecoder::new();
+    decoder.feed(&wire);
+    assert!(decoder.try_decode().is_err());
+
+    // Valid multi-touch inside a bincode Frame round-trips through FrameDecoder.
+    let event = ControlEvent::MultiTouch(sample_multi_touch());
+    let frame = Frame {
+        frame_type: FrameType::ControlEvent,
+        seq: 7,
+        timestamp_us: 77,
+        stream_id: 2,
+        payload: FramePayload::Control(event.clone()),
+    };
+    let payload = bincode::serialize(&frame).unwrap();
+    let mut wire = Vec::new();
+    wire.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    wire.extend_from_slice(&payload);
+    let mut decoder = FrameDecoder::new();
+    decoder.feed(&wire);
+    assert_eq!(decoder.try_decode().unwrap(), Some(frame));
 }

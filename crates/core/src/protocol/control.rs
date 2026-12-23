@@ -8,6 +8,13 @@ use serde::{Deserialize, Serialize};
 /// Maximum UTF-8 byte length of a clipboard payload (inclusive).
 pub const CLIPBOARD_TEXT_MAX_BYTES: usize = 262_144;
 
+/// Append-only ControlEvent::MultiTouch variant tag (bincode u32).
+pub const MULTI_TOUCH_VARIANT: u32 = 6;
+/// Maximum pointers carried by one MultiTouch event (Android touchscreen cap).
+pub const MULTI_TOUCH_MAX_POINTERS: usize = 10;
+/// Inclusive pointer-id bound (Android MotionEvent pointer ids are 0..=31).
+pub const MULTI_TOUCH_MAX_POINTER_ID: i32 = 31;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TouchAction {
     Down = 0,
@@ -67,6 +74,23 @@ pub struct ClipboardEvent {
     pub text: String,
 }
 
+/// One pointer sample inside a MultiTouch event.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TouchPointer {
+    pub pointer_id: i32,
+    pub action: TouchAction,
+    pub x: f32,
+    pub y: f32,
+    pub pressure: f32,
+}
+
+/// Desktop→device multi-pointer touch frame (append-only variant 6).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MultiTouchEvent {
+    pub pointers: Vec<TouchPointer>,
+    pub timestamp_us: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ControlEvent {
     Touch(TouchEvent),
@@ -75,6 +99,80 @@ pub enum ControlEvent {
     Rotate(RotateEvent),
     Rekey(RekeyEvent),
     Clipboard(ClipboardEvent),
+    MultiTouch(MultiTouchEvent),
+}
+
+/// Fail-closed multi-touch validation: 1..=10 pointers, unique pointer ids in
+/// 0..=31, finite non-negative coordinates, finite pressure in 0..=1.
+pub fn validate_multi_touch_event(event: &MultiTouchEvent) -> Result<(), ProtocolError> {
+    if event.pointers.is_empty() || event.pointers.len() > MULTI_TOUCH_MAX_POINTERS {
+        return Err(ProtocolError::InvalidFrame(
+            "multi-touch pointer count out of bounds".into(),
+        ));
+    }
+    let mut seen = [false; (MULTI_TOUCH_MAX_POINTER_ID + 1) as usize];
+    for pointer in &event.pointers {
+        if !(0..=MULTI_TOUCH_MAX_POINTER_ID).contains(&pointer.pointer_id) {
+            return Err(ProtocolError::InvalidFrame(
+                "multi-touch pointer id out of bounds".into(),
+            ));
+        }
+        let slot = &mut seen[pointer.pointer_id as usize];
+        if *slot {
+            return Err(ProtocolError::InvalidFrame(
+                "duplicate multi-touch pointer id".into(),
+            ));
+        }
+        *slot = true;
+        if !pointer.x.is_finite()
+            || !pointer.y.is_finite()
+            || pointer.x < 0.0
+            || pointer.y < 0.0
+        {
+            return Err(ProtocolError::InvalidFrame(
+                "multi-touch coordinates must be finite and non-negative".into(),
+            ));
+        }
+        if !pointer.pressure.is_finite() || !(0.0..=1.0).contains(&pointer.pressure) {
+            return Err(ProtocolError::InvalidFrame(
+                "multi-touch pressure out of bounds".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Parse a decrypted ControlEvent variant 6 payload fail-closed: bounds are
+/// checked before allocation and exact length is required.
+pub fn parse_multi_touch_event(bytes: &[u8]) -> Result<MultiTouchEvent, ProtocolError> {
+    if bytes.len() < 4 {
+        return Err(ProtocolError::InvalidFrame(
+            "truncated multi-touch event".into(),
+        ));
+    }
+    let variant = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+    if variant != MULTI_TOUCH_VARIANT {
+        return Err(ProtocolError::InvalidFrame(format!(
+            "expected multi-touch variant {MULTI_TOUCH_VARIANT}, got {variant}"
+        )));
+    }
+    let consumed = preflight_control_event(bytes)?;
+    if consumed != bytes.len() {
+        return Err(ProtocolError::InvalidFrame(
+            "trailing bytes after multi-touch event".into(),
+        ));
+    }
+    match bincode::deserialize::<ControlEvent>(bytes)
+        .map_err(|e| ProtocolError::InvalidFrame(e.to_string()))?
+    {
+        ControlEvent::MultiTouch(event) => {
+            validate_multi_touch_event(&event)?;
+            Ok(event)
+        }
+        _ => Err(ProtocolError::InvalidFrame(
+            "expected multi-touch event".into(),
+        )),
+    }
 }
 
 /// Fail-closed clipboard validation: non-empty, UTF-8 byte length <= cap.
@@ -221,6 +319,60 @@ pub(crate) fn preflight_control_event(bytes: &[u8]) -> Result<usize, ProtocolErr
             need(total, bytes.len())?;
             std::str::from_utf8(&bytes[12..total])
                 .map_err(|_| ProtocolError::InvalidFrame("clipboard text is not UTF-8".into()))?;
+            total
+        }
+        6 => {
+            // MultiTouch: count u64, count * 20-byte pointers, timestamp u64.
+            need(12, bytes.len())?;
+            let count = u64::from_le_bytes(bytes[4..12].try_into().unwrap());
+            if count == 0 || count > MULTI_TOUCH_MAX_POINTERS as u64 {
+                return Err(ProtocolError::InvalidFrame(
+                    "multi-touch pointer count out of bounds".into(),
+                ));
+            }
+            let count = count as usize;
+            let pointers_len = count
+                .checked_mul(20)
+                .ok_or_else(|| ProtocolError::InvalidFrame("multi-touch length overflow".into()))?;
+            let total = 12usize
+                .checked_add(pointers_len)
+                .and_then(|n| n.checked_add(8))
+                .ok_or_else(|| ProtocolError::InvalidFrame("multi-touch length overflow".into()))?;
+            need(total, bytes.len())?;
+            let mut seen = [false; (MULTI_TOUCH_MAX_POINTER_ID + 1) as usize];
+            for i in 0..count {
+                let off = 12 + i * 20;
+                let pointer_id = i32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
+                if !(0..=MULTI_TOUCH_MAX_POINTER_ID).contains(&pointer_id) {
+                    return Err(ProtocolError::InvalidFrame(
+                        "multi-touch pointer id out of bounds".into(),
+                    ));
+                }
+                let slot = &mut seen[pointer_id as usize];
+                if *slot {
+                    return Err(ProtocolError::InvalidFrame(
+                        "duplicate multi-touch pointer id".into(),
+                    ));
+                }
+                *slot = true;
+                let action = u32::from_le_bytes(bytes[off + 4..off + 8].try_into().unwrap());
+                if action > 3 {
+                    return Err(ProtocolError::InvalidFrame("invalid TouchAction".into()));
+                }
+                let x = f32::from_le_bytes(bytes[off + 8..off + 12].try_into().unwrap());
+                let y = f32::from_le_bytes(bytes[off + 12..off + 16].try_into().unwrap());
+                let pressure = f32::from_le_bytes(bytes[off + 16..off + 20].try_into().unwrap());
+                if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
+                    return Err(ProtocolError::InvalidFrame(
+                        "multi-touch coordinates must be finite and non-negative".into(),
+                    ));
+                }
+                if !pressure.is_finite() || !(0.0..=1.0).contains(&pressure) {
+                    return Err(ProtocolError::InvalidFrame(
+                        "multi-touch pressure out of bounds".into(),
+                    ));
+                }
+            }
             total
         }
         _ => {
