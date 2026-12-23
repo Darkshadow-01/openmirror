@@ -167,7 +167,7 @@ pub fn cpu_convert(nv12: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Stri
         return Err("zero frame size".into());
     }
     // The 2x2 chroma grid has no valid sample for an odd edge column/row.
-    if w % 2 != 0 || h % 2 != 0 {
+    if !w.is_multiple_of(2) || !h.is_multiple_of(2) {
         return Err(format!("odd frame size {w}x{h} unsupported"));
     }
     let y_size = w * h;
