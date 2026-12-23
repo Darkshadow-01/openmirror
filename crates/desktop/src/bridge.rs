@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use base64::Engine;
 use openmirror_core::crypto::keypair::{KeyPair, PublicKey};
-use openmirror_core::discovery::pairing::{KeychainPeerPins, PairingSession, PeerPinStore};
+use openmirror_core::discovery::pairing::{KeychainPeerPins, PairingSession};
 use openmirror_core::discovery::{LanEndpoint, Platform};
 use openmirror_core::protocol::continuity::NotificationMessage;
 use openmirror_core::protocol::continuity::{
@@ -35,10 +35,10 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::commands::{
     cancel_file_transfer_command, list_audio_output_devices_for, read_app_settings,
-    send_file_command, sync_clipboard_command, write_app_setting, CapabilitiesPayload,
-    ContinuityState, DatabaseState, LanEvent, PairedDevicePayload, SessionHistoryPayload,
-    DESKTOP_LAN_CAPABILITIES, EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED,
-    EVENT_TRANSFER_UPDATE, EVENT_TRANSPORT_HANDOFF,
+    revoke_paired_device, send_file_command, sync_clipboard_command, write_app_setting,
+    CapabilitiesPayload, ContinuityState, DatabaseState, LanEvent, PairedDevicePayload,
+    SessionHistoryPayload, DESKTOP_LAN_CAPABILITIES, EVENT_CLIPBOARD_REMOTE,
+    EVENT_NOTIFICATION_RECEIVED, EVENT_TRANSFER_UPDATE, EVENT_TRANSPORT_HANDOFF,
 };
 
 #[derive(Default)]
@@ -576,18 +576,18 @@ async fn invoke_command(state: &BridgeState, cmd: &str, args: Value) -> Result<V
         }
         "forget_paired_device" => {
             let fingerprint = field("fingerprint")?.to_string();
-            let fp = fingerprint.clone();
-            tokio::task::spawn_blocking(move || KeychainPeerPins::new().unpin(&fp))
-                .await
-                .map_err(|e| format!("revoke task failed: {e}"))?
-                .map_err(|e| format!("failed to remove trust pin: {e}"))?;
-            let guard = state.db.db.lock().await;
-            let db = guard
-                .as_ref()
-                .ok_or_else(|| "settings database is not initialized".to_string())?;
-            let deleted = db
-                .delete_paired_device(&fingerprint)
-                .map_err(|e| e.to_string())?;
+            let db = {
+                let guard = state.db.db.lock().await;
+                guard
+                    .as_ref()
+                    .cloned()
+                    .ok_or_else(|| "settings database is not initialized".to_string())?
+            };
+            let deleted = tokio::task::spawn_blocking(move || {
+                revoke_paired_device(&db, &KeychainPeerPins::new(), &fingerprint)
+            })
+            .await
+            .map_err(|e| format!("revoke task failed: {e}"))??;
             Ok(json!(deleted))
         }
         "list_session_history" => {

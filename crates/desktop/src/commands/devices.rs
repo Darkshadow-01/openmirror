@@ -140,16 +140,18 @@ pub async fn forget_paired_device(
     fingerprint: String,
     db_state: State<'_, Arc<DatabaseState>>,
 ) -> Result<bool, String> {
-    let fp = fingerprint.clone();
-    tokio::task::spawn_blocking(move || KeychainPeerPins::new().unpin(&fp))
-        .await
-        .map_err(|e| format!("revoke task failed: {e}"))?
-        .map_err(|e| format!("failed to remove trust pin: {e}"))?;
-    with_db(&db_state, |db| {
-        db.delete_paired_device(&fingerprint)
-            .map_err(|e| e.to_string())
+    let db = {
+        let guard = db_state.db.lock().await;
+        guard
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "settings database is not initialized".to_string())?
+    };
+    tokio::task::spawn_blocking(move || {
+        revoke_paired_device(&db, &KeychainPeerPins::new(), &fingerprint)
     })
     .await
+    .map_err(|e| format!("revoke task failed: {e}"))?
 }
 
 #[tauri::command]
