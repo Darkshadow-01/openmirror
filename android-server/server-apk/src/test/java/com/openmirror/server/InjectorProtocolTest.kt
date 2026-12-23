@@ -29,7 +29,9 @@ class InjectorProtocolTest {
         val commands = listOf(
             InjectionCommand.Touch(action = 2, x = 540.5f, y = 1200.25f),
             InjectionCommand.Key(keycode = 4, action = 1),
+            InjectionCommand.Key(keycode = 29, action = 0, character = "é", modifiers = 0x1),
             InjectionCommand.Scroll(hscroll = 0.0f, vscroll = -1.5f),
+            InjectionCommand.Text("héllo 🚀"),
         )
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).use { out ->
@@ -53,6 +55,59 @@ class InjectorProtocolTest {
         } catch (_: IOException) {
             // expected
         }
+    }
+
+    @Test
+    fun malformedHelperCommandsAreRejectedBeforeAllocation() {
+        fun ipc(block: DataOutputStream.() -> Unit): ByteArray =
+            ByteArrayOutputStream().also { bytes ->
+                DataOutputStream(bytes).use { it.block() }
+            }.toByteArray()
+
+        fun assertRejected(label: String, bytes: ByteArray) {
+            try {
+                InjectionCommand.readFrom(DataInputStream(ByteArrayInputStream(bytes)))
+                throw AssertionError("$label must be rejected")
+            } catch (_: IOException) {
+                // expected
+            }
+        }
+
+        assertRejected("unknown type", byteArrayOf(9))
+        assertRejected("bad key action", ipc {
+            writeByte(1); writeInt(4); writeInt(2); writeInt(0); writeInt(0)
+        })
+        assertRejected("bad key modifiers", ipc {
+            writeByte(1); writeInt(4); writeInt(0); writeInt(0x1000000); writeInt(0)
+        })
+        assertRejected("multi-codepoint key character", ipc {
+            writeByte(1); writeInt(4); writeInt(0); writeInt(0); writeInt(2)
+            write("ab".toByteArray())
+        })
+        assertRejected("oversized key character width", ipc {
+            writeByte(1); writeInt(4); writeInt(0); writeInt(0); writeInt(5)
+        })
+        assertRejected("empty text", ipc {
+            writeByte(3); writeInt(0)
+        })
+        assertRejected("negative text length", ipc {
+            writeByte(3); writeInt(-1)
+        })
+        assertRejected("oversized text length before body", ipc {
+            writeByte(3); writeInt(TEXT_INPUT_MAX_BYTES + 1)
+        })
+        assertRejected("hostile text length before allocation", ipc {
+            writeByte(3); writeInt(Int.MAX_VALUE)
+        })
+        assertRejected("invalid UTF-8 text", ipc {
+            writeByte(3); writeInt(2); write(byteArrayOf(0xC3.toByte(), 0x28))
+        })
+
+        val valid = ipc { writeByte(3); writeInt(1); write("a".toByteArray()) }
+        assertEquals(
+            InjectionCommand.Text("a"),
+            InjectionCommand.readFrom(DataInputStream(ByteArrayInputStream(valid))),
+        )
     }
 
     @Test
@@ -91,8 +146,17 @@ class InjectorProtocolTest {
             parseInjectionCommand(keyPayload(keycode = 4, action = 0)),
         )
         assertEquals(
-            InjectionCommand.Key(keycode = 187, action = 1),
-            parseInjectionCommand(keyPayload(keycode = 187, action = 1, char = "é")),
+            InjectionCommand.Key(keycode = 187, action = 1, character = "é", modifiers = 1),
+            parseInjectionCommand(keyPayload(keycode = 187, action = 1, char = "é", modifiers = 1)),
+        )
+        assertEquals(
+            InjectionCommand.Key(
+                keycode = 29,
+                action = 0,
+                character = "😀",
+                modifiers = 0x1001,
+            ),
+            parseInjectionCommand(keyPayload(keycode = 29, action = 0, char = "😀", modifiers = 0x1001)),
         )
 
         // Scroll variant 2: [variant][hscroll][vscroll][timestamp].
@@ -101,6 +165,12 @@ class InjectorProtocolTest {
         assertEquals(
             InjectionCommand.Scroll(hscroll = 0f, vscroll = -1f),
             parseInjectionCommand(scroll),
+        )
+
+        // Text variant 6: [variant][u64 len][UTF-8 bytes].
+        assertEquals(
+            InjectionCommand.Text("héllo 🚀"),
+            parseInjectionCommand(textPayload("héllo 🚀")),
         )
     }
 
@@ -115,6 +185,7 @@ class InjectorProtocolTest {
         assertNull(parseInjectionCommand(ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(3).array()))
         assertNull(parseInjectionCommand(ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(4).array()))
         assertNull(parseInjectionCommand(ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(5).array()))
+        assertNull("short text", parseInjectionCommand(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(6).array()))
     }
 
     @Test
@@ -152,6 +223,30 @@ class InjectorProtocolTest {
         assertNull("bad Option<char> tag", parseInjectionCommand(badTag))
         val badChar = keyPayload(4, 0, char = "A").also { it[13] = 0xC3.toByte() }
         assertNull("invalid UTF-8 char", parseInjectionCommand(badChar))
+        assertNull("invalid modifier bits", parseInjectionCommand(keyPayload(4, 0, modifiers = 0x1000000)))
+        assertNull("negative modifiers", parseInjectionCommand(keyPayload(4, 0, modifiers = -1)))
+        assertNotNull(
+            "combined modifier bits",
+            parseInjectionCommand(keyPayload(4, 0, modifiers = 0x1 or 0x1000 or 0x10000)),
+        )
+
+        assertNotNull(parseInjectionCommand(textPayload("hello")))
+        assertNotNull(parseInjectionCommand(textPayload("é".repeat(TEXT_INPUT_MAX_BYTES / 2))))
+        assertNotNull(parseInjectionCommand(textPayload("a".repeat(TEXT_INPUT_MAX_BYTES))))
+        assertNull("empty text", parseInjectionCommand(textPayload("")))
+        assertNull("oversized text", parseInjectionCommand(textPayload("a".repeat(TEXT_INPUT_MAX_BYTES + 1))))
+        assertNull(
+            "oversized text length before body",
+            parseInjectionCommand(rawTextPayload(TEXT_INPUT_MAX_BYTES + 1L)),
+        )
+        assertNull("hostile text length", parseInjectionCommand(rawTextPayload(Long.MAX_VALUE)))
+        assertNull("negative text length", parseInjectionCommand(rawTextPayload(-1L)))
+        assertNull("truncated text header", parseInjectionCommand(ByteArray(11)))
+        assertNull("truncated text body", parseInjectionCommand(textPayload("hello").copyOf(16)))
+        assertNull("trailing text", parseInjectionCommand(textPayload("hello") + 0))
+        val badUtf8Text = ByteBuffer.allocate(14).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(6).putLong(2).put(byteArrayOf(0xC3.toByte(), 0x28)).array()
+        assertNull("invalid UTF-8 text", parseInjectionCommand(badUtf8Text))
 
         val scroll = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
             .putInt(2).putFloat(0f).putFloat(-1f).putLong(4L).array()
@@ -182,5 +277,15 @@ class InjectorProtocolTest {
         if (charBytes != null) buf.put(charBytes)
         buf.putInt(modifiers).putLong(3L)
         return buf.array()
+    }
+
+    private fun rawTextPayload(length: Long): ByteArray =
+        ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(6).putLong(length).array()
+
+    private fun textPayload(text: String): ByteArray {
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        return ByteBuffer.allocate(12 + bytes.size).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(6).putLong(bytes.size.toLong()).put(bytes).array()
     }
 }

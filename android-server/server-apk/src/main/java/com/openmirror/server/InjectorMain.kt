@@ -73,9 +73,16 @@ object InjectorMain {
                             is InjectionCommand.Touch ->
                                 InputInjector.injectTouch(command.action, command.x, command.y)
                             is InjectionCommand.Key ->
-                                InputInjector.injectKey(command.keycode, command.action)
+                                InputInjector.injectKey(
+                                    command.keycode,
+                                    command.action,
+                                    command.character,
+                                    command.modifiers,
+                                )
                             is InjectionCommand.Scroll ->
                                 InputInjector.injectScroll(command.hscroll, command.vscroll)
+                            is InjectionCommand.Text ->
+                                InputInjector.injectText(command.text)
                         }
                     }
                 } catch (_: EOFException) {

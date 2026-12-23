@@ -25,7 +25,8 @@ internal class LanReplayWindow {
  * reaches the shell-UID injector only when the session is authorized
  * (TOFU/SAS), CAPABILITY_CONTROL was negotiated, the envelope used epoch 0
  * and ControlEvent frame type, and the payload is a bounded Touch, Key
- * (including raw keycodes), or Scroll variant.
+ * (including raw keycodes and text characters/modifiers), Scroll, or Text
+ * variant.
  */
 internal fun parseLanControlCommand(
     authorized: Boolean,

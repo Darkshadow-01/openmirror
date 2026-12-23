@@ -129,14 +129,14 @@ idle ──► usb_active ──(USB unplugged + LAN reachable)──► lan_fal
 | `0` | Handshake & Control | Bidirectional | X25519 KEX, `SESSION_INFO`, ABR hints, handoff ack |
 | `1` | Video | Device → Desktop | H.264 / H.265 NAL units, CBR, 0 B-frames, adaptive 1–25 Mbps |
 | `2` | Audio | Device → Desktop | Opus 48 kHz, 20 ms frames, 20 ms jitter buffer |
-| `3` | Input Control | Desktop → Device | Touch/key/keycode/scroll/nav (blocked until SAS verified) |
+| `3` | Input Control | Desktop → Device | Touch/key/keycode/scroll/text/nav (blocked until SAS verified) |
 | `4` | Clipboard | Bidirectional | Planned: UTF-8 text or PNG digest + payload + SHA-256 echo-loop guard; Phase 2a implements only the append-only desktop→device UTF-8 text variant |
 | `5` | Notifications | Bidirectional | Notification payload (`appName`, `title`, `body`, `supportsQuickReply`) + reply frame |
 | `6+` | File Transfer | Bidirectional | Chunked (`256 KiB` default), resumable, SHA-256 verified, background priority |
 
 Phase 2e Android runtime status: stream `0` handshake/control (capability
 negotiation, heartbeat, handoff ack), `2` audio, `3` input control (authorized
-`Touch`/`Key`/`Scroll` events forwarded to the shell-UID injector; see §3.2),
+`Touch`/`Key`/`Scroll`/`Text` events forwarded to the shell-UID injector; see §3.2),
 `4` clipboard, `5` notifications/reply, and `6` file transfer are wired in the
 Android agent. Stream `1` video stays on USB; the desktop LAN input-send path is
 not wired yet. The Phase 2d desktop runtime (#66) negotiates clipboard +
@@ -184,11 +184,16 @@ Negotiation intersects the two peers' capability masks with the known mask after
 validating both messages.
 
 `ControlEvent` bincode variants remain append-only: `0 = Touch`, `1 = Key`,
-`2 = Scroll`, `3 = Rotate`, `4 = Rekey`, `5 = Clipboard`. Clipboard payloads are a
-length-prefixed strict UTF-8 string of 1..=262144 bytes (inclusive; invalid UTF-8,
-empty, oversized, truncated, and trailing-byte inputs fail closed). The Android
-server dispatch arm for variant 5 sits inside the `controlAuthorized` trust gate
-and parses fail-closed without logging content.
+`2 = Scroll`, `3 = Rotate`, `4 = Rekey`, `5 = Clipboard`, `6 = Text`. Clipboard
+payloads are a length-prefixed strict UTF-8 string of 1..=262144 bytes
+(inclusive; invalid UTF-8, empty, oversized, truncated, and trailing-byte inputs
+fail closed). Text input payloads are the same layout capped at 1..=4096 UTF-8
+bytes (`TEXT_INPUT_MAX_BYTES`); both parse fail-closed without logging content.
+Key `modifiers` carry Android `KeyEvent` meta-state bits (mask `0x7770FF`);
+character/text Down events inject Unicode via `ACTION_MULTIPLE`/`KEYCODE_UNKNOWN`
+and repeat counts are derived from consecutive same-keycode Down events. The
+Android server dispatch arm for variant 5 sits inside the `controlAuthorized`
+trust gate.
 
 **Validation rules (Rust + Kotlin mirror):** length prefixes are `u64` and
 variable-length data uses bincode layout; every decoder checks each length against
@@ -243,10 +248,12 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
   mirroring running with audio off).
 - **Input control (stream `3`):** authorized sessions with negotiated
   `CAPABILITY_CONTROL` decrypt epoch-0 `ControlEvent` frames (`0x03`) and dispatch
-  bounded variants `0` Touch, `1` Key (including raw keycodes), and `2` Scroll to the
+  bounded variants `0` Touch, `1` Key (including raw keycodes, character, and
+  meta-state modifiers), `2` Scroll, and `6` Text (1..=4096 UTF-8 bytes) to the
   existing shell-UID injector through `InjectorBridge` (same helper/token as USB).
-  Pre-trust, unnegotiated, replayed, malformed, truncated/trailing, out-of-range, and
-  non-injection variants (`3`/`4`/`5`) fail closed; USB dispatch behavior is unchanged.
+  Pre-trust, unnegotiated, replayed, malformed, truncated/trailing, out-of-range,
+  and non-injection variants (`3`/`4`/`5`) fail closed; USB dispatch behavior is
+  unchanged.
 - **Notifications + quick reply (stream `5`):** `NotificationListenerService`
   mirrors posted notifications (volatile in-memory pending map; user must grant
   notification access). Desktop quick replies (`0x08`) are injected through the

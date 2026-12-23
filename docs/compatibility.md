@@ -5,7 +5,7 @@
 | Device | Android | USB | Touch | Keyboard | Scroll | Notes |
 |--------|---------|-----|-------|----------|--------|-------|
 | Samsung Galaxy S23 | 14 | ✅ | ⚠️ | ⚠️ | ⚠️ | USB mirroring tested earlier; stock input injection not re-tested on this unit |
-| OnePlus IV2201 | 13 | ✅ | ✅ | ✅ | ✅ | Stock retail device; shell-UID injector verified 2026-12-18 (tap opened a Settings sub-activity, BACK returned, scroll dispatched) |
+| OnePlus IV2201 | 13 | ✅ | ✅ | ✅ | ✅ | Stock retail device; shell-UID injector verified 2026-12-18 (tap opened a Settings sub-activity, BACK returned, scroll dispatched); modifier/repeat/Unicode text paths pending hardware smoke |
 | Google Pixel 7 | 14 | 🔲 | 🔲 | 🔲 | 🔲 | Not yet tested |
 
 ## Compatibility Legend
@@ -38,7 +38,7 @@
 ## Known Issues
 
 ### Universal
-- Input injection uses a shell-UID helper launched over ADB (`app_process`) because `INJECT_EVENTS` is signature-level and not grantable to sideloaded apps. The app forwards already-decrypted, SAS-trusted control events to the helper over per-deployment token-authenticated loopback IPC (`127.0.0.1`); the desktop↔device transport remains E2E encrypted. Events are dropped and logged under `OpenMirrorInput` / `OpenMirrorInjector` if the helper is unavailable or injection throws.
+- Input injection uses a shell-UID helper launched over ADB (`app_process`) because `INJECT_EVENTS` is signature-level and not grantable to sideloaded apps. The app forwards already-decrypted, SAS-trusted control events to the helper over per-deployment token-authenticated loopback IPC (`127.0.0.1`); the desktop↔device transport remains E2E encrypted. Events are dropped and logged under `OpenMirrorInput` / `OpenMirrorInjector` if the helper is unavailable or injection throws. Keyboard events carry Android meta-state modifiers and repeat counts; character/text input is bounded to 4,096 UTF-8 bytes and injected as `ACTION_MULTIPLE`/`KEYCODE_UNKNOWN` text events without logging content. Hardware verification of modifier chords, key repeat, and non-ASCII/Unicode text injection is still pending.
 - Scroll is an `ACTION_SCROLL` axis event injected at the device's last touch position
 
 ### Samsung

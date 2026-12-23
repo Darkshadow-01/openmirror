@@ -3,6 +3,12 @@
 ## Objective
 End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 alignment.
 
+## Android keyboard, modifier, repeat, and Unicode text injection (#98, 2026-12-23)
+
+- **Protocol/helper:** `ControlEvent::Text` is append-only variant `6` (`text: String`, strict UTF-8, 1..=4,096 bytes, `TEXT_INPUT_MAX_BYTES` mirrored in `wire-constants.json`). `Key` `character` and `modifiers` now cross the token-authenticated loopback IPC to the shell-UID helper: modifiers pass through as Android `KeyEvent.metaState` (allowed meta bits mask `0x7770FF`), repeat count is derived from consecutive same-keycode Down events, and bounded character/Text Down events inject Unicode via `ACTION_MULTIPLE`/`KEYCODE_UNKNOWN` (`KeyEvent(time, text, 0, 0)`, Up no-op). Text content is never logged.
+- **Bounds/fail-closed:** Rust preflight and Android `parseInjectionCommand` reject empty/oversized/hostile-length/invalid-UTF-8 text before string allocation; helper `InjectionCommand.readFrom` rejects bad type/key action/keycode/modifier bits/character width/text length/UTF-8 before allocation; USB and authorized LAN channel 3 dispatch variants `0`/`1`/`2`/`6`; existing keycode whitelist (`3`/`4`/`187`) and touch/scroll behavior unchanged.
+- **Tests/docs:** Kotlin `InjectorProtocolTest`, `KeyInjectionTest`, `LanControlDispatchTest`, `WireConstantsTest`, `WireVectorTest` updated/added; Rust `control` unit tests and `phase2_protocol` frame round-trip cover variant 6; `android_wire_contract.rs` pins the new source contract. `PROTOCOL_V0.md`, `PHASE_2_LAN_PROTOCOL.md`, `PHASE_2_HARDWARE_SMOKE.md`, and `compatibility.md` updated. `:server-apk:testDebugUnitTest` and `cargo test --workspace` green; hardware verification of modifier/repeat/Unicode injection remains pending, and desktop keyboard/Unicode input parity stays in #99.
+
 ## CI — Android Gradle + desktop FFmpeg gates (#79, 2026-12-22)
 
 - **Android gate (`android.yml`):** `unit-tests` now compiles the debug APK (`:server-apk:assembleDebug`) and runs the JVM unit tests (`:server-apk:testDebugUnitTest`) on JDK 17; `android-server/gradlew` and `build-apk.sh` regain their executable bit (tracked as 100644, so `./gradlew` previously failed in CI). Verified locally: both tasks `BUILD SUCCESSFUL` on JDK 17 + Android SDK (compileSdk 34).

@@ -40,13 +40,13 @@ class LanControlDispatchTest {
             ),
         )
         assertEquals(
-            InjectionCommand.Key(keycode = 187, action = 0),
+            InjectionCommand.Key(keycode = 187, action = 0, character = "é", modifiers = 0x1),
             parseLanControlCommand(
                 authorized = true,
                 capabilities = caps,
                 epoch = 0,
                 frameType = FRAME_TYPE_CONTROL_EVENT,
-                plaintext = keyPayload(keycode = 187, action = 0),
+                plaintext = keyPayload(keycode = 187, action = 0, char = "é", modifiers = 0x1),
             ),
         )
         assertEquals(
@@ -57,6 +57,16 @@ class LanControlDispatchTest {
                 epoch = 0,
                 frameType = FRAME_TYPE_CONTROL_EVENT,
                 plaintext = scrollPayload(),
+            ),
+        )
+        assertEquals(
+            InjectionCommand.Text("héllo 🚀"),
+            parseLanControlCommand(
+                authorized = true,
+                capabilities = caps,
+                epoch = 0,
+                frameType = FRAME_TYPE_CONTROL_EVENT,
+                plaintext = textPayload("héllo 🚀"),
             ),
         )
     }
@@ -106,6 +116,27 @@ class LanControlDispatchTest {
                 0,
                 FRAME_TYPE_CONTROL_EVENT,
                 ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(5).array(),
+            ),
+        )
+        assertNull(
+            "oversized text",
+            parseLanControlCommand(
+                true,
+                caps,
+                0,
+                FRAME_TYPE_CONTROL_EVENT,
+                textPayload("a".repeat(TEXT_INPUT_MAX_BYTES + 1)),
+            ),
+        )
+        assertNull(
+            "malformed text",
+            parseLanControlCommand(
+                true,
+                caps,
+                0,
+                FRAME_TYPE_CONTROL_EVENT,
+                ByteBuffer.allocate(14).order(ByteOrder.LITTLE_ENDIAN)
+                    .putInt(6).putLong(2).put(byteArrayOf(0xC3.toByte(), 0x28)).array(),
             ),
         )
     }
@@ -158,12 +189,29 @@ class LanControlDispatchTest {
             .putInt(0).putInt(0).putInt(2).putFloat(10.5f).putFloat(20.5f)
             .putFloat(1f).putLong(1L).array()
 
-    private fun keyPayload(keycode: Int, action: Int): ByteArray =
-        ByteBuffer.allocate(25).order(ByteOrder.LITTLE_ENDIAN)
+    private fun keyPayload(
+        keycode: Int,
+        action: Int,
+        char: String? = null,
+        modifiers: Int = 0,
+    ): ByteArray {
+        val charBytes = char?.toByteArray(Charsets.UTF_8)
+        val size = 25 + (charBytes?.size ?: 0)
+        val buf = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
             .putInt(1).putInt(keycode).putInt(action)
-            .put(0).putInt(0).putLong(1L).array()
+            .put((if (charBytes == null) 0 else 1).toByte())
+        if (charBytes != null) buf.put(charBytes)
+        buf.putInt(modifiers).putLong(1L)
+        return buf.array()
+    }
 
     private fun scrollPayload(): ByteArray =
         ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
             .putInt(2).putFloat(0f).putFloat(-1f).putLong(1L).array()
+
+    private fun textPayload(text: String): ByteArray {
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        return ByteBuffer.allocate(12 + bytes.size).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(6).putLong(bytes.size.toLong()).put(bytes).array()
+    }
 }
