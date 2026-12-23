@@ -69,8 +69,12 @@ impl VideoReader {
                             .map(UsbIncoming::Audio)
                     }
                     crate::protocol::frame::FrameType::CapabilityNegotiation => {
-                        let plaintext =
-                            decrypt_capabilities_frame(&frame, &rx_key, epoch, &mut self.replay_guard)?;
+                        let plaintext = decrypt_capabilities_frame(
+                            &frame,
+                            &rx_key,
+                            epoch,
+                            &mut self.replay_guard,
+                        )?;
                         CapabilityNegotiation::decode(&plaintext)
                             .map(UsbIncoming::Capabilities)
                             .map_err(|e| {

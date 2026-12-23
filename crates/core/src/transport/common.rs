@@ -277,7 +277,14 @@ pub fn decrypt_audio_frame(
     if frame.frame_type != FrameType::AudioFrame {
         return Err(TransportError::Connection("expected audio frame".into()));
     }
-    decrypt_sealed(frame, rx_key, epoch, replay_guard, STREAM_ID_AUDIO, AUDIO_AAD)
+    decrypt_sealed(
+        frame,
+        rx_key,
+        epoch,
+        replay_guard,
+        STREAM_ID_AUDIO,
+        AUDIO_AAD,
+    )
 }
 
 /// Decrypt one USB device→desktop capability report (ticket #87). Returns the

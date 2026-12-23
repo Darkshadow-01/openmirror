@@ -258,7 +258,8 @@ fn usb_audio_parity_markers_are_wired() {
     let read = |p: &str| fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
     let server =
         read("android-server/server-apk/src/main/java/com/openmirror/server/SocketServer.kt");
-    let mirror = read("android-server/server-apk/src/main/java/com/openmirror/server/MirrorService.kt");
+    let mirror =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/MirrorService.kt");
     let streamer =
         read("android-server/server-apk/src/main/java/com/openmirror/server/AudioStreamer.kt");
     let session = read("crates/desktop/src/commands/session.rs");
