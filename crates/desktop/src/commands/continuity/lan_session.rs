@@ -13,7 +13,7 @@ use openmirror_core::error::TransportError;
 use openmirror_core::protocol::continuity::{
     validate_file_name, FileResume, Heartbeat, QuickReply, ABR_MAX_RTT_US, FRAME_TYPE_AUDIO,
     FRAME_TYPE_FILE_RESUME, FRAME_TYPE_HEARTBEAT, STREAM_ID_AUDIO, STREAM_ID_FILE_TRANSFER,
-    STREAM_ID_HANDSHAKE,
+    STREAM_ID_HANDSHAKE, STREAM_ID_VIDEO,
 };
 use openmirror_core::protocol::control::validate_clipboard_text;
 use openmirror_core::protocol::frame::FrameType;

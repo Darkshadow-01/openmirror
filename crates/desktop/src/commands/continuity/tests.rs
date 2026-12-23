@@ -1676,7 +1676,7 @@ fn valid_video_frame() -> QuicVideoFrame {
 #[tokio::test]
 async fn loopback_lan_video_reaches_render_sink_at_true_aspect_ratio() {
     let capabilities = DESKTOP_LAN_CAPABILITIES | CAPABILITY_VIDEO;
-    let (client, mut device) = loopback_with_capabilities(capabilities).await;
+    let (client, device) = loopback_with_capabilities(capabilities).await;
     let sink = Arc::new(RecordingVideoSink::default());
     let continuity = Arc::new(ContinuityState::new());
     continuity.set_video_sink(sink.clone());
@@ -1775,7 +1775,7 @@ fn hostile_or_misrouted_video_payloads_fail_closed_before_render() {
 async fn unnegotiated_and_oversized_video_frames_fail_closed() {
     // No negotiated video capability: sender refuses to emit frames.
     let caps_without_video = DESKTOP_LAN_CAPABILITIES & !CAPABILITY_VIDEO;
-    let (client, mut device) = loopback_with_capabilities(caps_without_video).await;
+    let (client, device) = loopback_with_capabilities(caps_without_video).await;
     let sink = Arc::new(RecordingVideoSink::default());
     let continuity = Arc::new(ContinuityState::new());
     continuity.set_video_sink(sink.clone());
@@ -1791,8 +1791,7 @@ async fn unnegotiated_and_oversized_video_frames_fail_closed() {
         .is_err());
 
     // Negotiated video, but oversized frames are rejected before framing.
-    let (client, mut device) =
-        loopback_with_capabilities(caps_without_video | CAPABILITY_VIDEO).await;
+    let (client, device) = loopback_with_capabilities(caps_without_video | CAPABILITY_VIDEO).await;
     let pairing = pair_session(&client);
     let (event_tx, _event_rx) = mpsc::channel(16);
     continuity.stop_lan().await;

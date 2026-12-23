@@ -173,6 +173,7 @@ impl ContinuityState {
         &self.audio
     }
 
+    #[cfg(any(feature = "ffmpeg", test))]
     pub(crate) fn set_video_sink(&self, sink: Arc<dyn VideoSink>) {
         *self.video_sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
     }
