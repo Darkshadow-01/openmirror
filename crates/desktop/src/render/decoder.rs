@@ -180,6 +180,10 @@ fn transfer_hw_frame(frame: &Video) -> Result<Video, String> {
 pub struct FfmpegDecoder {
     decoder: VideoDecoder,
     hw_accel: String,
+    /// Set after a HW→SW switch: the fresh software decoder cannot decode
+    /// mid-GOP P-frames, so decode errors are swallowed until the next frame
+    /// comes out (a keyframe).
+    awaiting_keyframe: bool,
 }
 
 impl FfmpegDecoder {
@@ -198,6 +202,7 @@ impl FfmpegDecoder {
         Ok(Self {
             decoder,
             hw_accel,
+            awaiting_keyframe: false,
         })
     }
 
@@ -212,6 +217,7 @@ impl FfmpegDecoder {
     fn switch_to_software(&mut self) -> Result<(), String> {
         self.decoder = make_video_decoder(None)?;
         self.hw_accel = "sw".into();
+        self.awaiting_keyframe = true;
         Ok(())
     }
 
@@ -231,7 +237,7 @@ impl FfmpegDecoder {
     /// drains and reports the same `Ok(None)` instead of erroring.
     pub fn decode(&mut self, nal: &[u8], pts: u64) -> Result<Option<DecodedFrame>, String> {
         let hw_active = self.hw_accel != "sw";
-        match self.decode_inner(nal, pts) {
+        let result = match self.decode_inner(nal, pts) {
             Err(e) if hw_active => {
                 tracing::warn!("[diag] HW decoder failed: {e}; switching decoder to software");
                 self.switch_to_software()?;
@@ -245,8 +251,16 @@ impl FfmpegDecoder {
                     }
                 }
             }
+            Err(e) if self.awaiting_keyframe => {
+                tracing::debug!("[diag] software decoder waiting for keyframe: {e}");
+                Ok(None)
+            }
             other => other,
+        };
+        if let Ok(Some(_)) = result {
+            self.awaiting_keyframe = false;
         }
+        result
     }
 
     fn decode_inner(&mut self, nal: &[u8], pts: u64) -> Result<Option<DecodedFrame>, String> {

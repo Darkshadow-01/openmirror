@@ -165,10 +165,7 @@ impl Renderer {
     }
 
     async fn ensure_gpu(&self) -> Result<(), String> {
-        if self
-            .gpu_disabled
-            .load(std::sync::atomic::Ordering::Relaxed)
-        {
+        if self.gpu_disabled.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("GPU converter unavailable; CPU fallback active".into());
         }
         let needs_init = {
