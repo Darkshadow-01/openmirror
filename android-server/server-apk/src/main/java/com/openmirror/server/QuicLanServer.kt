@@ -42,12 +42,10 @@ import java.util.concurrent.atomic.AtomicLong
  * with the session key ([sealLanPayload]) and carried in the USB-compatible
  * envelope ([buildLanFrame] / [parseControlWire]).
  *
- * Control events on channel 3 are accepted only for an authorized session
- * with negotiated CAPABILITY_CONTROL, then forwarded to the shell-UID injector
- * through [InjectorBridge] (see [parseLanControlCommand]).
- *
- * Not handled here: video (USB keeps streaming it); see
- * docs/PHASE_2_LAN_PROTOCOL.md §3.2.
+ * Handles streams `0`, `2`, `4`, `5`, `6` plus encrypted video on stream `1`
+ * (`QuicVideoFrame` over the gated channel send path) and authorized input
+ * control events on channel `3` forwarded to the shell-UID injector through
+ * [InjectorBridge] (see [parseLanControlCommand]).
  */
 internal class QuicLanServer(
     private val port: Int = LAN_PORT,
@@ -60,6 +58,7 @@ internal class QuicLanServer(
     @Volatile private var workers: ExecutorService? = null
     @Volatile private var activeSession: Session? = null
     private val incomingFiles = ConcurrentHashMap<Long, FileTransferReceiver>()
+    private val videoPump = LanVideoPump { frame -> activeSession?.sendVideo(frame) == true }
 
     var onConnected: ((String, Boolean) -> Unit)? = null
     var onSessionInfo: ((String) -> Unit)? = null
@@ -68,9 +67,9 @@ internal class QuicLanServer(
     var onNotificationReply: ((QuickReply) -> Unit)? = null
     var onHandoffAck: ((HandoffAck) -> Unit)? = null
     var onError: ((Exception) -> Unit)? = null
-    // shortcut: LAN ABR target has no actuator until LAN video streaming lands;
-    // never wire it to the shared USB H264Encoder because LAN audio feedback
-    // must not throttle USB streaming.
+    // shortcut: LAN ABR target has no actuator yet; never wire it to the
+    // shared USB encoder because LAN audio feedback must not throttle USB
+    // streaming (LAN ABR actuator is a separate ticket).
     internal val abr = AbrRateController()
 
     fun start(): Boolean {
@@ -97,6 +96,7 @@ internal class QuicLanServer(
             workers = Executors.newFixedThreadPool(MAX_STREAMS) { runnable ->
                 Thread(runnable, "lan-quic-worker").apply { isDaemon = true }
             }
+            videoPump.start()
             Log.i(TAG, "QUIC listener started on port $port")
             true
         } catch (e: Exception) {
@@ -109,6 +109,7 @@ internal class QuicLanServer(
 
     fun stop() {
         if (!running.compareAndSet(true, false)) return
+        videoPump.stop()
         activeSession?.close()
         activeSession = null
         try {
@@ -127,6 +128,20 @@ internal class QuicLanServer(
 
     /** Pin the current LAN peer after explicit SAS confirmation. */
     fun trustCurrentDesktop(): Boolean = activeSession?.trustCurrentDesktop() ?: false
+
+    fun sendVideo(frame: QuicVideoFrame): Boolean =
+        activeSession?.sendVideo(frame) == true
+
+    /**
+     * Non-blocking encoder-thread entry point: queues only when an authorized
+     * session has negotiated video and the desktop has opened stream `1`.
+     */
+    fun offerVideo(frame: QuicVideoFrame): Boolean {
+        if (!validLanVideoFrame(frame)) return false
+        val session = activeSession ?: return false
+        if (!session.canSendChannel(LanChannel.VIDEO)) return false
+        return videoPump.offer(frame)
+    }
 
     fun sendAudio(frame: AudioFrame): Boolean {
         val payload = encodeAudioFrame(frame) ?: return false
@@ -396,6 +411,7 @@ internal class QuicLanServer(
         @Volatile private var capabilities = 0
         @Volatile private var handshakeStream: QuicStream? = null
         private val streams = ConcurrentHashMap<Int, QuicStream>()
+        private val writers = ConcurrentHashMap<Int, (ByteArray) -> Boolean>()
         private val sendSeq = ConcurrentHashMap<Int, AtomicLong>()
         private val replayWindow = LanReplayWindow()
         private val echoGuard = ClipboardEchoGuard()
@@ -414,6 +430,16 @@ internal class QuicLanServer(
             if (!canUse(channel)) return false
             return streams.putIfAbsent(channel, stream) == null
         }
+
+        /** Test seam replacing a QUIC stream with a byte sink. */
+        fun attachWriter(channel: Int, writer: (ByteArray) -> Boolean): Boolean {
+            if (!canUse(channel)) return false
+            return writers.putIfAbsent(channel, writer) == null
+        }
+
+        fun canSendChannel(channel: Int): Boolean =
+            authorized && canUse(channel) &&
+                (streams.containsKey(channel) || writers.containsKey(channel))
 
         fun isAuthorized(): Boolean = authorized
 
@@ -465,15 +491,22 @@ internal class QuicLanServer(
             return send(LanChannel.CLIPBOARD, FRAME_TYPE_CONTROL_EVENT, payload)
         }
 
+        fun sendVideo(frame: QuicVideoFrame): Boolean {
+            val payload = encodeLanVideoFrame(frame) ?: return false
+            return send(LanChannel.VIDEO, FRAME_TYPE_VIDEO, payload)
+        }
+
         fun send(channel: Int, frameType: Int, payload: ByteArray): Boolean {
             if (!authorized) return false
             if (!canUse(channel)) return false
-            val stream = streams[channel] ?: return false
+            val writer = writers[channel]
+            val stream = streams[channel]
+            if (writer == null && stream == null) return false
             val key = s2dKey ?: return false
             val seq = sendSeq.getOrPut(channel) { AtomicLong(0) }.getAndIncrement()
             val sealed = sealLanPayload(key, 0, seq, channel, payload) ?: return false
             val frame = buildLanFrame(frameType, 0, seq, channel, sealed) ?: return false
-            return writeFrame(stream, frame)
+            return if (writer != null) writer(frame) else writeFrame(stream!!, frame)
         }
 
         fun writeHandshake(frameType: Int, payload: ByteArray): Boolean {
@@ -488,6 +521,7 @@ internal class QuicLanServer(
 
         fun close() {
             streams.clear()
+            writers.clear()
             handshakeStream = null
             try {
                 connection.close()
