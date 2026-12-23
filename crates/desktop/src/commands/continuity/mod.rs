@@ -17,20 +17,22 @@ use base64::Engine;
 
 use openmirror_core::protocol::continuity::{
     validate_file_name, HandoffAck, NotificationMessage, CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD,
-    CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, FRAME_TYPE_HANDOFF_ACK,
+    CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, CAPABILITY_VIDEO, FRAME_TYPE_HANDOFF_ACK,
     FRAME_TYPE_NOTIFICATION, STREAM_ID_CLIPBOARD, STREAM_ID_HANDSHAKE, STREAM_ID_NOTIFICATIONS,
+    STREAM_ID_VIDEO,
 };
 use openmirror_core::protocol::control::parse_clipboard_event;
 use openmirror_core::protocol::frame::FrameType;
 use openmirror_core::transport::file_transfer::{verify_file_digest, FileTransferReceiver};
 use openmirror_core::transport::handoff::HandoffMachine;
-use openmirror_core::transport::quic::IncomingFrame;
+use openmirror_core::transport::quic::{IncomingFrame, QuicVideoFrame};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
 use tokio::sync::Mutex;
 
 use crate::audio::{AudioRuntime, AudioSink, CpalSink};
+use crate::render::VideoSink;
 
 use super::DatabaseState;
 
@@ -49,10 +51,20 @@ pub const EVENT_CLIPBOARD_REMOTE: &str = "clipboard:remote";
 pub const EVENT_NOTIFICATION_RECEIVED: &str = "notification:received";
 pub const EVENT_TRANSFER_UPDATE: &str = "transfer:update";
 
-/// Channels the desktop LAN peer actually implements today (negotiated
-/// intersection). Video/input stay off until their desktop runtime lands.
-pub(crate) const DESKTOP_LAN_CAPABILITIES: u32 =
-    CAPABILITY_CLIPBOARD | CAPABILITY_NOTIFICATIONS | CAPABILITY_FILE_TRANSFER | CAPABILITY_AUDIO;
+// Video is gated on the ffmpeg decoder feature; desktop input-send stays off
+// until its runtime lands.
+#[cfg(feature = "ffmpeg")]
+const VIDEO_LAN_CAPABILITY: u32 = CAPABILITY_VIDEO;
+#[cfg(not(feature = "ffmpeg"))]
+const VIDEO_LAN_CAPABILITY: u32 = 0;
+
+/// Channels the desktop LAN peer can implement in this build (negotiated
+/// intersection); `lan_capabilities` additionally requires the video sink.
+pub(crate) const DESKTOP_LAN_CAPABILITIES: u32 = CAPABILITY_CLIPBOARD
+    | CAPABILITY_NOTIFICATIONS
+    | CAPABILITY_FILE_TRANSFER
+    | CAPABILITY_AUDIO
+    | VIDEO_LAN_CAPABILITY;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TransportHandoffPayload {
@@ -130,6 +142,7 @@ pub struct ContinuityState {
     incoming_files: StdMutex<HashMap<u64, FileTransferReceiver>>,
     transfer_dir: StdMutex<Option<PathBuf>>,
     audio: Arc<AudioRuntime>,
+    video_sink: StdMutex<Option<Arc<dyn VideoSink>>>,
 }
 
 impl ContinuityState {
@@ -152,11 +165,40 @@ impl ContinuityState {
             incoming_files: StdMutex::new(HashMap::new()),
             transfer_dir: StdMutex::new(None),
             audio: Arc::new(AudioRuntime::new(sink)),
+            video_sink: StdMutex::new(None),
         }
     }
 
     pub fn audio(&self) -> &Arc<AudioRuntime> {
         &self.audio
+    }
+
+    pub(crate) fn set_video_sink(&self, sink: Arc<dyn VideoSink>) {
+        *self.video_sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
+    }
+
+    pub(crate) fn video_sink(&self) -> Option<Arc<dyn VideoSink>> {
+        self.video_sink
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Capabilities advertised to the peer; video stays off until a decoder
+    /// sink is attached (the renderer on ffmpeg builds).
+    pub(crate) fn lan_capabilities(&self) -> u32 {
+        let mut capabilities = DESKTOP_LAN_CAPABILITIES;
+        if self
+            .video_sink
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+        {
+            capabilities |= CAPABILITY_VIDEO;
+        } else {
+            capabilities &= !CAPABILITY_VIDEO;
+        }
+        capabilities
     }
 
     pub(super) fn set_unlocked(&self, unlocked: bool) {
@@ -225,6 +267,26 @@ pub fn dispatch_incoming(
             ))
         }
         _ => None,
+    }
+}
+
+/// Decode, validate and render one incoming video frame; wrong channel/type,
+/// malformed/oversized payloads and missing sinks fail closed without render.
+pub(super) fn dispatch_video_frame(frame: &IncomingFrame, continuity: &ContinuityState) {
+    if frame.stream_id != STREAM_ID_VIDEO || frame.frame_type != FrameType::VideoFrame as u32 {
+        return;
+    }
+    match QuicVideoFrame::decode(&frame.payload) {
+        Ok(video) => {
+            if let Some(sink) = continuity.video_sink() {
+                if let Err(error) =
+                    sink.feed_video(&video.data, video.width, video.height, video.timestamp_us)
+                {
+                    tracing::warn!(%error, "[lan] LAN video frame dropped by renderer");
+                }
+            }
+        }
+        Err(error) => tracing::warn!(%error, "[lan] rejected malformed LAN video frame"),
     }
 }
 

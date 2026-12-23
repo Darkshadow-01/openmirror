@@ -24,14 +24,16 @@ continuity stack and Phase 3 desktop audio:
   transfer, and Android LAN control receive/dispatch to the shell-UID injector.
 - **Audio:** Opus 48 kHz desktop playback with jitter buffer/PLC, output-device,
   volume and mute controls, and closed-loop ABR feedback.
-- **LAN video sender:** Android encrypted QUIC stream-1 frames with bounded
-  non-blocking queue; desktop receive/render (#81) and LAN input control pending.
+- **LAN video:** Android encrypted QUIC stream-1 frames with bounded
+  non-blocking queue, and desktop receive/render (#81) through the existing
+  decode/Canvas2D-or-native pipeline with strict fail-closed validation;
+  desktop LAN input control pending.
 
-`get_capabilities` reports `lan`, `audio`, `clipboard_sync`, `notifications`, and
-`file_transfer` true; `ios_control` and `rotate` false. USB mirroring remains the
-active desktop path; the Android LAN video sender is implemented while desktop
-LAN video receive/render and the desktop LAN input-send path remain pending.
-Pending/deferred: desktop LAN video receive/render, the desktop LAN input-send
+`get_capabilities` reports `lan`, `audio`, `video` (ffmpeg builds), `clipboard_sync`,
+`notifications`, and `file_transfer` true; `ios_control` and `rotate` false. USB
+mirroring remains the active desktop path; desktop LAN video receive/render is
+implemented while the desktop LAN input-send path remains pending.
+Pending/deferred: the desktop LAN input-send
 path, automatic USB↔LAN switchover,
 hardware smoke verification, the iOS read-only companion (Swift modules only, no Xcode
 project), the CLI, and the Year-2 relay. Features described in the source-of-truth

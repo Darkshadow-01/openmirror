@@ -46,6 +46,30 @@ pub struct NativeSurfaceInit {
 
 const FRAME_QUEUE_CAPACITY: usize = 4;
 
+/// Decrypted H.264 frame sink consumed by the LAN runtime; tests inject a
+/// recorder while production wires the Tauri-managed `Renderer`.
+pub trait VideoSink: Send + Sync {
+    fn feed_video(
+        &self,
+        nal: &[u8],
+        width: u32,
+        height: u32,
+        timestamp_us: u64,
+    ) -> Result<(), String>;
+}
+
+impl VideoSink for Renderer {
+    fn feed_video(
+        &self,
+        nal: &[u8],
+        width: u32,
+        height: u32,
+        timestamp_us: u64,
+    ) -> Result<(), String> {
+        self.feed_nal(nal, width, height, timestamp_us)
+    }
+}
+
 /// Compute letterboxed render rectangle within a viewport (always Fit mode).
 ///
 /// No longer in the touch path: visual fit is CSS now (canvas ≡ device rect), so

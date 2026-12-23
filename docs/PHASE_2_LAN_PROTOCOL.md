@@ -8,7 +8,8 @@ Status: **Phase 2a protocol layer, Phase 2b core QUIC transport, Phase 2c mDNS
 discovery/pairing/persistence, Phase 2d desktop continuity runtime (#66), Phase 2e
 Android LAN runtime, Phase 2f desktop clipboard/notifications/file-transfer wiring
 (#68), Phase 2g integration/fault-injection/system tests + hardware smoke checklist
-(#69), and Phase 3 desktop audio playback + closed-loop ABR (#70) implemented.** The
+(#69), Phase 3 desktop audio playback + closed-loop ABR (#70), Android LAN video
+sending (#80), and desktop LAN video receive/render (#81) implemented.** The
 append-only wire types, strict bounded codecs, Kotlin mirror, and cross-language
 golden vectors in §3.1 exist in the tree today.
 `crates/core/src/transport/quic` implements the desktop `quinn` peer (§3.3) against the
@@ -22,13 +23,15 @@ machine and desktop LAN session runtime (`pair_lan_device`, `sync_clipboard`,
 tested Opus decoder/jitter/ABR core (`crates/core/src/audio`), cpal playback via
 PipeWire/ALSA/WASAPI/CoreAudio (`crates/desktop/src/audio.rs`), stream-0 heartbeats
 with RTT measurement, and `AbrFeedback` emission respecting the persisted 1–25 Mbps
-ceiling. `get_capabilities` turns on `lan`, `audio`, `clipboard_sync`, `notifications`
-and `file_transfer`; `ios_control` and `rotate` stay off. The Android LAN video
-sender (#80) streams over encrypted QUIC stream `1`, and Android LAN control
+ceiling. `get_capabilities` turns on `lan`, `audio`, `video` (ffmpeg builds only),
+`clipboard_sync`, `notifications` and `file_transfer`; `ios_control` and `rotate`
+stay off. The Android LAN video sender (#80) streams over encrypted QUIC stream
+`1`, desktop LAN video receive/render (#81) validates and feeds those frames
+through the existing decoder/Canvas2D-or-native renderer only while the video
+sink and negotiated `CAPABILITY_VIDEO` are present, and Android LAN control
 receive/dispatch (#82) accepts authorized control events behind TOFU/SAS,
-capability negotiation, epoch-0, and replay gates; desktop LAN video
-receive/render (#81), the desktop LAN input-send path, and hardware
-cross-language verification remain pending.
+capability negotiation, epoch-0, and replay gates. The desktop LAN input-send
+path and hardware cross-language verification remain pending.
 
 ## 1. mDNS Discovery (`_openmirror._tcp.local`)
 
@@ -142,7 +145,8 @@ negotiation, heartbeat, handoff ack), `1` video, `2` audio, `3` input control
 see §3.2), `4` clipboard, `5` notifications/reply, and `6` file transfer are
 wired in the Android agent. Stream `1` video is gated on TOFU authorization,
 negotiated `CAPABILITY_VIDEO`, and an attached stream `1`; the desktop runtime
-still needs the video receive/render path (#81). Stream `3` control is gated on
+(#81) decodes, bounds-checks and feeds authorized stream-1 frames into
+`Renderer::feed_nal` through a video-sink seam. Stream `3` control is gated on
 TOFU authorization, negotiated `CAPABILITY_CONTROL`, epoch 0, and replay
 protection; the desktop LAN input-send path is not wired yet. The Phase 2d
 desktop runtime (#66) negotiates clipboard +
@@ -160,8 +164,15 @@ desktop-computed, ceiling-clamped target and resets it on session authorization
 ABR must not throttle USB streaming (the LAN ABR actuator is still pending).
 The desktop (`AudioSession`/Rust `AbrController`) owns the rate policy. Live
 on-device verification remains pending.
-Desktop LAN video receive/render (#81), LAN input control, and the remaining UI
-flows remain pending; desktop file-transfer dispatch landed in #68.
+Desktop LAN video receive/render (#81) landed: stream-1 frames pass strict
+`QuicVideoFrame` bounds/layout validation matching Android `LanVideo.kt` before
+render, `DESKTOP_LAN_CAPABILITIES` includes `CAPABILITY_VIDEO` on ffmpeg builds
+only, and the runtime advertises it only once a video sink is attached (the
+Tauri-managed `Renderer` on ffmpeg builds); tampered/replayed/oversized/
+unauthenticated frames fail closed in `crates/core/src/transport/quic` before
+reaching the runtime. `Renderer::feed_nal` keeps the software decoder and
+existing `frame://` Canvas2D fallback pipeline. LAN input control and the
+remaining UI flows remain pending; desktop file-transfer dispatch landed in #68.
 
 ### 3.1 Phase 2a wire additions (protocol layer implemented)
 
@@ -423,8 +434,8 @@ missing. Hardware-only checks are enumerated per OS/device in
   bitrate ceiling; the session-menu quick-mute unlocks once forwarding is on. The
   web-preview shim mirrors the desktop capability payload (no native audio playback).
 
-**Still pending:** desktop runtime receive/render for LAN video (#81), desktop
-LAN input-send path, hardware cross-language verification
+**Still pending:** desktop LAN input-send path, hardware cross-language
+verification
 (including cpal output on
 Windows/macOS and on-device Android audio and live ABR), and
 the known file-transfer limit that base64 still crosses IPC (files are held in RAM

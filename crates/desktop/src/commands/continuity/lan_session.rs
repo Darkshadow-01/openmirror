@@ -16,6 +16,7 @@ use openmirror_core::protocol::continuity::{
     STREAM_ID_HANDSHAKE,
 };
 use openmirror_core::protocol::control::validate_clipboard_text;
+use openmirror_core::protocol::frame::FrameType;
 use openmirror_core::transport::quic::{connect, IncomingFrame, QuicConfig, QuicTransport};
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::{mpsc, oneshot};
@@ -28,9 +29,9 @@ use super::transfers::{
     SendOutcome,
 };
 use super::{
-    dispatch_incoming, ContinuityState, DatabaseState, LanEvent, LanPairingPayload,
-    DESKTOP_LAN_CAPABILITIES, EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED,
-    EVENT_TRANSFER_UPDATE, EVENT_TRANSPORT_HANDOFF,
+    dispatch_incoming, dispatch_video_frame, ContinuityState, DatabaseState, LanEvent,
+    LanPairingPayload, EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED, EVENT_TRANSFER_UPDATE,
+    EVENT_TRANSPORT_HANDOFF,
 };
 
 pub(super) const DISPLAY_NAME: &str = "OpenMirror Desktop";
@@ -333,6 +334,10 @@ async fn run_lan_session(
                         send_audio_feedback(&transport, &mut audio, &continuity.audio, last_rtt_us)
                             .await;
                     }
+                } else if frame.stream_id == STREAM_ID_VIDEO
+                    && frame.frame_type == FrameType::VideoFrame as u32
+                {
+                    dispatch_video_frame(&frame, &continuity);
                 } else if frame.stream_id == STREAM_ID_FILE_TRANSFER
                     && frame.frame_type == FRAME_TYPE_FILE_RESUME
                 {
@@ -503,7 +508,7 @@ pub async fn pair_lan_device(
     let config = QuicConfig {
         identity: identity.clone(),
         expected_peer: expected.flatten(),
-        capabilities: DESKTOP_LAN_CAPABILITIES,
+        capabilities: continuity.lan_capabilities(),
         display_name: DISPLAY_NAME.to_string(),
     };
     let mut transport = tokio::time::timeout(CONNECT_TIMEOUT, connect(addr, config))
