@@ -11,9 +11,10 @@ Open-source, end-to-end encrypted screen mirroring and control for Android over 
 The current tree ships the Android-over-USB mirroring core plus the Phase 2 LAN
 continuity stack and Phase 3 desktop audio. Mirroring itself is still USB-only:
 the LAN session carries clipboard, notifications, file transfer, audio, and
-Android-side receipt/dispatch of authorized input control. Video over LAN, the
-desktop LAN input-send path, automatic USB↔LAN switchover, and the iOS companion,
-CLI, and relay server remain pending or deferred.
+end-to-end authorized input control (desktop send over channel 3, Android receive
+to the shell injector). Video over LAN, automatic USB↔LAN switchover, hardware
+cross-language verification, and the iOS companion, CLI, and relay server remain
+pending or deferred.
 
 Shipped today:
 
@@ -22,15 +23,15 @@ Shipped today:
 - SAS fingerprint verification and rejection in the desktop UI
 - Touch, key, keycode, scroll, and screenshot controls (device-side rotate is not implemented yet)
 - Local desktop database (`app.db`) initialized with `app_settings` schema, exposed via validated `get_app_settings` / `set_app_setting` IPC commands
-- Backend capability flags (`get_capabilities`) gating unimplemented features honestly (`ios_control` and `rotate` stay off)
+- Backend capability flags (`get_capabilities`) gating unimplemented features honestly (`control` on with the LAN input path; `ios_control` and `rotate` stay off)
 - Device-frame mirror view (true aspect, rounded bezel, theme backdrop)
 - LAN transport: desktop QUIC peer, Android LAN server, mDNS discovery, TOFU pairing with OS-keychain pins, and the USB↔LAN handoff state machine
-- Continuity: desktop→phone clipboard send, notification mirroring with quick reply, and resumable SHA-256 file transfer
+- Continuity: desktop→phone clipboard send, notification mirroring with quick reply, resumable SHA-256 file transfer, and desktop→Android LAN input control (touch, key, scroll, raw keycodes; loopback-tested, hardware verification pending)
 - Audio: Opus 48 kHz desktop playback with jitter buffer, volume/mute, output-device selection, and closed-loop ABR feedback (48 kHz-only output; no resampling)
 
 Pending / deferred:
 
-- Video over LAN and the desktop LAN input-send path (the Android LAN server receives/dispatches authorized control events to the shell injector; desktop mirroring and input still run over USB)
+- Video over LAN (mirroring video still runs over USB; input control works over authorized LAN channel 3 and over USB)
 - Automatic USB↔LAN switchover (the handoff machine is wired; LAN sessions are user-paired)
 - Hardware smoke verification across the OS/device matrix (`docs/PHASE_2_HARDWARE_SMOKE.md`, all rows pending)
 - iOS read-only companion (Swift modules only, no Xcode project yet), CLI, and the Year-2 relay server

@@ -17,7 +17,7 @@ use base64::Engine;
 
 use openmirror_core::protocol::continuity::{
     validate_file_name, HandoffAck, NotificationMessage, CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD,
-    CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, FRAME_TYPE_HANDOFF_ACK,
+    CAPABILITY_CONTROL, CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, FRAME_TYPE_HANDOFF_ACK,
     FRAME_TYPE_NOTIFICATION, STREAM_ID_CLIPBOARD, STREAM_ID_HANDSHAKE, STREAM_ID_NOTIFICATIONS,
 };
 use openmirror_core::protocol::control::parse_clipboard_event;
@@ -50,9 +50,13 @@ pub const EVENT_NOTIFICATION_RECEIVED: &str = "notification:received";
 pub const EVENT_TRANSFER_UPDATE: &str = "transfer:update";
 
 /// Channels the desktop LAN peer actually implements today (negotiated
-/// intersection). Video/input stay off until their desktop runtime lands.
-pub(crate) const DESKTOP_LAN_CAPABILITIES: u32 =
-    CAPABILITY_CLIPBOARD | CAPABILITY_NOTIFICATIONS | CAPABILITY_FILE_TRANSFER | CAPABILITY_AUDIO;
+/// intersection): clipboard, notifications, file transfer, audio playback and
+/// input control (touch/key/scroll/raw keycodes over channel 3).
+pub(crate) const DESKTOP_LAN_CAPABILITIES: u32 = CAPABILITY_CLIPBOARD
+    | CAPABILITY_NOTIFICATIONS
+    | CAPABILITY_FILE_TRANSFER
+    | CAPABILITY_AUDIO
+    | CAPABILITY_CONTROL;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TransportHandoffPayload {

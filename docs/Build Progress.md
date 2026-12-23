@@ -3,6 +3,13 @@
 ## Objective
 End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 alignment.
 
+## Desktop LAN input control send path (#83, 2026-12-23)
+
+- **LAN send routing:** `send_touch`/`send_key`/`send_scroll`/`send_keycode` now route through shared command bodies that send bincode `ControlEvent` frames on the active LAN session's channel `3` (`FrameType::ControlEvent`) via `QuicTransport::send_control`, keeping USB fallback only when no LAN session is installed. A failed LAN send returns `Err` (no silent cross-transport fallback); SAS verification, touch tap-vs-swipe thresholds, single-source `map_touch_coords`/`map_keycode`, finite/invalid input rejection, and the raw-keycode whitelist `{3, 4, 187}` are preserved.
+- **Capability honesty:** `DESKTOP_LAN_CAPABILITIES` includes `CAPABILITY_CONTROL`; `get_capabilities` truthfully reports `control: true`; frontend `CapabilitiesPayload`/`BackendCapabilities`, fixture defaults, shim, and Playwright mocks carry `control`; nav cluster/input handlers honest-disable with a reason when `control` is false. `get_capabilities` still keeps `ios_control` and `rotate` false.
+- **Tests:** Rust loopback tests cover verified Touch/Key/Scroll/raw-keycode sends end-to-end on channel 3, tap/swipe shared mapping, invalid input rejection without frames, unverified/stopped/missing-session rejection, first-pairing lock including control, and capability negotiation; Playwright `u2-controls.spec.ts` covers `control: false` nav disablement plus dropped keyboard/touch/scroll input.
+- **Docs/verification:** `PROTOCOL_V0.md`, `PHASE_2_LAN_PROTOCOL.md`, README, docs index, security model, and CHANGELOG updated. Local Rust/desktop tests and frontend checks run on the build host; **hardware cross-language LAN control verification remains pending**. Note: current tree has no session-pause runtime (`clipboard_paused` and transfer pause states are unrelated); stopped/missing/unverified rejection is covered, and any future pause runtime must re-audit input gating.
+
 ## CI — Android Gradle + desktop FFmpeg gates (#79, 2026-12-22)
 
 - **Android gate (`android.yml`):** `unit-tests` now compiles the debug APK (`:server-apk:assembleDebug`) and runs the JVM unit tests (`:server-apk:testDebugUnitTest`) on JDK 17; `android-server/gradlew` and `build-apk.sh` regain their executable bit (tracked as 100644, so `./gradlew` previously failed in CI). Verified locally: both tasks `BUILD SUCCESSFUL` on JDK 17 + Android SDK (compileSdk 34).

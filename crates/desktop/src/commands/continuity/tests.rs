@@ -9,10 +9,11 @@ use openmirror_core::protocol::continuity::{
     FileTransferHeader, HandoffAck, HandoffTransport, Heartbeat, NotificationMessage, QuickReply,
     ABR_MAX_RTT_US, FRAME_TYPE_ABR_FEEDBACK, FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH,
     FRAME_TYPE_FILE_RESUME, FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_HANDOFF_ACK,
-    FRAME_TYPE_HEARTBEAT, PROTOCOL_VERSION, STREAM_ID_FILE_TRANSFER,
+    FRAME_TYPE_HEARTBEAT, PROTOCOL_VERSION, STREAM_ID_FILE_TRANSFER, STREAM_ID_INPUT_CONTROL,
 };
 use openmirror_core::protocol::control::{
-    clipboard_text_sha256_hex, parse_clipboard_event, ControlEvent,
+    clipboard_text_sha256_hex, parse_clipboard_event, ControlEvent, KeyAction, KeyEvent,
+    ScrollEvent, TouchAction, TouchEvent,
 };
 use openmirror_core::protocol::frame::FrameType;
 use openmirror_core::transport::file_transfer::{file_sha256, FileTransferSender};
@@ -26,6 +27,11 @@ use tokio::sync::mpsc;
 use super::lan_session::DISPLAY_NAME;
 use super::*;
 use crate::audio::AudioSink;
+use crate::commands::input::{
+    send_key_command, send_keycode_command, send_scroll_command, send_touch_command, TouchInput,
+};
+use crate::commands::SessionState;
+use crate::controls::input::{map_keycode, map_touch_coords};
 
 fn handoff_machine_promoting() -> StdMutex<HandoffMachine> {
     let mut machine = HandoffMachine::new(42);
@@ -530,6 +536,12 @@ async fn first_pairing_stays_locked_until_sas_is_confirmed() {
         .send_notification_reply(1, "blocked".into())
         .await
         .is_err());
+    // Control is transport-gated too, even if the UI SAS flag were bypassed.
+    let state = SessionState::new();
+    *state.sas_verified.lock().await = true;
+    assert!(send_key_command("KeyA".into(), "down".into(), &state, &continuity)
+        .await
+        .is_err());
     // File sends queue while locked but nothing leaves until SAS is confirmed.
     let digest = file_sha256(b"blocked");
     continuity
@@ -555,6 +567,21 @@ async fn first_pairing_stays_locked_until_sas_is_confirmed() {
         .expect("send");
     let frame = next_data_frame(&mut device).await;
     assert_eq!(parse_clipboard_event(&frame.payload).unwrap(), "unlocked");
+    send_keycode_command(4, "down".into(), &state, &continuity)
+        .await
+        .expect("control after confirm_sas");
+    let frame = next_data_frame(&mut device).await;
+    assert_eq!(frame.stream_id, STREAM_ID_INPUT_CONTROL);
+    assert_eq!(frame.frame_type, FrameType::ControlEvent as u32);
+    match bincode::deserialize::<ControlEvent>(&frame.payload).unwrap() {
+        ControlEvent::Key(event) => {
+            assert_eq!(event.keycode, 4);
+            assert_eq!(event.action, KeyAction::Down);
+            assert_eq!(event.character, None);
+            assert_eq!(event.modifiers, 0);
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
     continuity.stop_lan().await;
 }
 
@@ -573,6 +600,10 @@ async fn negotiated_capabilities_are_the_desktop_intersection() {
     assert!(negotiation.validate().is_ok());
     let (client, _device) = loopback().await;
     assert_eq!(client.capabilities(), DESKTOP_LAN_CAPABILITIES);
+    assert_ne!(
+        client.capabilities() & openmirror_core::protocol::continuity::CAPABILITY_CONTROL,
+        0
+    );
     // Video is not negotiated, so sending it fails closed.
     let error = client
         .send_video(&openmirror_core::transport::quic::QuicVideoFrame {
@@ -1620,4 +1651,308 @@ async fn incoming_header_reuse_for_a_different_file_fails_closed() {
     assert!(!dir.path().join("a.txt").exists());
     assert!(!dir.path().join("b.txt").exists());
     continuity.stop_lan().await;
+}
+
+
+async fn recv_control(transport: &mut QuicTransport) -> ControlEvent {
+    let frame = next_data_frame(transport).await;
+    assert_eq!(frame.stream_id, STREAM_ID_INPUT_CONTROL);
+    assert_eq!(frame.frame_type, FrameType::ControlEvent as u32);
+    bincode::deserialize(&frame.payload).expect("control payload")
+}
+
+fn touch_input(action: &str, x: f32, y: f32, pointer_id: i32) -> TouchInput {
+    TouchInput {
+        action: action.into(),
+        x,
+        y,
+        pointer_id,
+        width: 1280,
+        height: 720,
+        frame_w: 1920,
+        frame_h: 1080,
+    }
+}
+
+#[tokio::test]
+async fn verified_lan_session_sends_touch_key_scroll_and_keycode_end_to_end() {
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+    let state = SessionState::new();
+    *state.sas_verified.lock().await = true;
+
+    let (mx, my) = map_touch_coords(640.0, 360.0, 1280, 720, 1920, 1080);
+    send_touch_command(
+        "device".into(),
+        touch_input("down", 640.0, 360.0, 7),
+        &state,
+        &continuity,
+    )
+    .await
+    .expect("touch down");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::Touch(TouchEvent {
+            pointer_id,
+            action,
+            x,
+            y,
+            pressure,
+            ..
+        }) => {
+            assert_eq!(pointer_id, 7);
+            assert_eq!(action, TouchAction::Down);
+            assert_eq!((x, y), (mx, my));
+            assert_eq!(pressure, 1.0);
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+
+    let keycode = map_keycode("KeyA").expect("KeyA maps");
+    send_key_command("KeyA".into(), "down".into(), &state, &continuity)
+        .await
+        .expect("key");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::Key(KeyEvent {
+            keycode: got,
+            action,
+            character,
+            modifiers,
+            ..
+        }) => {
+            assert_eq!(got, keycode);
+            assert_eq!(action, KeyAction::Down);
+            assert_eq!(character, None);
+            assert_eq!(modifiers, 0);
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+
+    send_scroll_command(0.0, -120.0, &state, &continuity)
+        .await
+        .expect("scroll");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::Scroll(ScrollEvent {
+            hscroll,
+            vscroll,
+            ..
+        }) => {
+            assert_eq!(hscroll, 0.0);
+            assert_eq!(vscroll, -120.0);
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+
+    send_keycode_command(187, "up".into(), &state, &continuity)
+        .await
+        .expect("raw keycode");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::Key(event) => {
+            assert_eq!(event.keycode, 187);
+            assert_eq!(event.action, KeyAction::Up);
+            assert_eq!(event.character, None);
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+
+    // Invalid inputs fail closed before anything reaches the LAN channel.
+    assert!(send_keycode_command(122, "down".into(), &state, &continuity)
+        .await
+        .is_err());
+    assert!(send_key_command("NotAKey".into(), "down".into(), &state, &continuity)
+        .await
+        .is_err());
+    assert!(send_scroll_command(f32::NAN, 0.0, &state, &continuity)
+        .await
+        .is_err());
+    assert!(send_touch_command(
+        "device".into(),
+        touch_input("down", 1.0, 1.0, -1),
+        &state,
+        &continuity,
+    )
+    .await
+    .is_err());
+    assert!(tokio::time::timeout(
+        Duration::from_millis(250),
+        next_data_frame(&mut device.transport)
+    )
+    .await
+    .is_err());
+
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn lan_touch_tap_and_swipe_use_the_shared_coordinate_mapping() {
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+    let state = SessionState::new();
+    *state.sas_verified.lock().await = true;
+
+    // Tap: down + up within 10 device px -> one Up (no Move).
+    let (down_x, down_y) = map_touch_coords(640.0, 360.0, 1280, 720, 1920, 1080);
+    let (up_x, up_y) = map_touch_coords(645.0, 364.0, 1280, 720, 1920, 1080);
+    send_touch_command(
+        "device".into(),
+        touch_input("down", 640.0, 360.0, 1),
+        &state,
+        &continuity,
+    )
+    .await
+    .expect("tap down");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::Touch(event) => {
+            assert_eq!(event.pointer_id, 1);
+            assert_eq!(event.action, TouchAction::Down);
+            assert_eq!((event.x, event.y), (down_x, down_y));
+            assert_eq!(event.pressure, 1.0);
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+    send_touch_command(
+        "device".into(),
+        touch_input("up", 645.0, 364.0, 1),
+        &state,
+        &continuity,
+    )
+    .await
+    .expect("tap up");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::Touch(event) => {
+            assert_eq!(event.pointer_id, 1);
+            assert_eq!(event.action, TouchAction::Up);
+            assert_eq!((event.x, event.y), (up_x, up_y));
+            assert_eq!(event.pressure, 0.0);
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+
+    // Swipe: up beyond threshold -> Move then Up.
+    let (start_x, start_y) = map_touch_coords(100.0, 100.0, 1280, 720, 1920, 1080);
+    let (end_x, end_y) = map_touch_coords(400.0, 400.0, 1280, 720, 1920, 1080);
+    send_touch_command(
+        "device".into(),
+        touch_input("down", 100.0, 100.0, 2),
+        &state,
+        &continuity,
+    )
+    .await
+    .expect("swipe down");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::Touch(event) => {
+            assert_eq!(event.action, TouchAction::Down);
+            assert_eq!((event.x, event.y), (start_x, start_y));
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+    send_touch_command(
+        "device".into(),
+        touch_input("up", 400.0, 400.0, 2),
+        &state,
+        &continuity,
+    )
+    .await
+    .expect("swipe up");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::Touch(event) => {
+            assert_eq!(event.action, TouchAction::Move);
+            assert_eq!((event.x, event.y), (end_x, end_y));
+            assert_eq!(event.pressure, 1.0);
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+    match recv_control(&mut device.transport).await {
+        ControlEvent::Touch(event) => {
+            assert_eq!(event.action, TouchAction::Up);
+            assert_eq!((event.x, event.y), (end_x, end_y));
+            assert_eq!(event.pressure, 0.0);
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
+    // Missing session: verified SAS flag alone never produces a send.
+    let continuity = Arc::new(ContinuityState::new());
+    let state = SessionState::new();
+    *state.sas_verified.lock().await = true;
+    assert!(send_touch_command(
+        "device".into(),
+        touch_input("down", 1.0, 1.0, 1),
+        &state,
+        &continuity,
+    )
+    .await
+    .is_err());
+    assert!(send_key_command("KeyA".into(), "down".into(), &state, &continuity)
+        .await
+        .is_err());
+    assert!(send_keycode_command(3, "down".into(), &state, &continuity)
+        .await
+        .is_err());
+    assert!(send_scroll_command(0.0, 1.0, &state, &continuity)
+        .await
+        .is_err());
+
+    // Active LAN session, but SAS not verified for this session.
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+    let unverified = SessionState::new();
+    assert!(send_key_command("KeyA".into(), "down".into(), &unverified, &continuity)
+        .await
+        .is_err());
+    assert!(send_keycode_command(3, "down".into(), &unverified, &continuity)
+        .await
+        .is_err());
+    assert!(send_scroll_command(0.0, 1.0, &unverified, &continuity)
+        .await
+        .is_err());
+    assert!(send_touch_command(
+        "device".into(),
+        touch_input("down", 1.0, 1.0, 1),
+        &unverified,
+        &continuity,
+    )
+    .await
+    .is_err());
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            next_data_frame(&mut device.transport)
+        )
+        .await
+        .is_err(),
+        "unverified session must not send control frames"
+    );
+
+    // Stopped session: LAN handle is gone and no USB sender exists.
+    continuity.stop_lan().await;
+    assert!(send_key_command("KeyA".into(), "down".into(), &state, &continuity)
+        .await
+        .is_err());
+    assert!(send_touch_command(
+        "device".into(),
+        touch_input("down", 1.0, 1.0, 1),
+        &state,
+        &continuity,
+    )
+    .await
+    .is_err());
 }

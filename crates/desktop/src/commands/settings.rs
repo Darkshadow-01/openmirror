@@ -17,15 +17,17 @@ pub struct CapabilitiesPayload {
     pub clipboard_sync: bool,
     pub notifications: bool,
     pub file_transfer: bool,
+    pub control: bool,
     pub ios_control: bool,
     pub rotate: bool,
 }
 
 impl CapabilitiesPayload {
     // Phase 2d (#66) LAN discovery/pairing/handoff, Phase 2f (#68) clipboard,
-    // notifications and file transfer, and Phase 3 (#70) desktop audio + ABR
-    // are wired end-to-end, so their flags are truthfully on. iOS control is
-    // read-only Year 1; rotate is still a no-op on device.
+    // notifications and file transfer, Phase 3 (#70) desktop audio + ABR, and
+    // LAN input control (#83) are wired end-to-end, so their flags are
+    // truthfully on. iOS control is read-only Year 1; rotate is still a no-op
+    // on device.
     pub const fn current() -> Self {
         Self {
             lan: true,
@@ -33,6 +35,7 @@ impl CapabilitiesPayload {
             clipboard_sync: true,
             notifications: true,
             file_transfer: true,
+            control: true,
             ios_control: false,
             rotate: false,
         }
@@ -109,6 +112,7 @@ mod tests {
         assert!(caps.clipboard_sync);
         assert!(caps.notifications);
         assert!(caps.file_transfer);
+        assert!(caps.control);
         assert!(!caps.ios_control);
         assert!(!caps.rotate);
     }

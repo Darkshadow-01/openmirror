@@ -191,6 +191,17 @@ finite scroll values, and positive keycodes; malformed, truncated,
 trailing-byte, pre-trust, unnegotiated, replayed, and non-injection variants
 (`3`/`4`/`5`) fail closed.
 
+On the desktop side, `send_touch`, `send_key`, `send_scroll`, and `send_keycode`
+route over the active LAN session's channel `3` when one is installed. The desktop
+LAN send path still requires SAS verification, rejects sends (no silent USB
+fallback) when the LAN leg's `CAPABILITY_CONTROL` channel is unauthorized, keeps
+canvas→device coordinate and key mappings single-source (`map_touch_coords`,
+`map_keycode`), and accepts raw keycodes only from the `{3, 4, 187}` whitelist.
+Without a LAN session the same commands retain their USB behavior. Loopback tests
+cover verified Touch/Key/Scroll/raw-keycode sends end-to-end and unverified,
+stopped, and missing-session rejection; hardware cross-language verification
+remains pending.
+
 ## 6. Streams
 
 | Stream / channel | Type | Direction | Priority | Capability |
@@ -296,10 +307,11 @@ table.
 
 ## 12. Scope not in v0 yet
 
-- LAN video streaming and the desktop LAN input-send path are not wired
-  end-to-end; Android LAN control receive/dispatch is wired behind TOFU/SAS,
-  capability, epoch, and replay gates. `get_capabilities` keeps `rotate` and
-  `ios_control` off, and Android video remains USB-only.
+- LAN video streaming is not wired end-to-end. Desktop LAN input send and
+  Android LAN control receive/dispatch are wired behind TOFU/SAS, capability,
+  epoch, and replay gates (loopback-tested; hardware cross-language verification
+  pending). `get_capabilities` keeps `rotate` and `ios_control` off, and Android
+  video remains USB-only.
 - iOS is a non-buildable skeleton and has no verified transport.
 - Hardware cross-language verification remains pending; see
   [`PHASE_2_HARDWARE_SMOKE.md`](PHASE_2_HARDWARE_SMOKE.md).

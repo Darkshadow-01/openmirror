@@ -52,6 +52,7 @@ export const BACKEND_CAPABILITIES_WIRE: CapabilitiesPayload = {
   clipboard_sync: true,
   notifications: true,
   file_transfer: true,
+  control: true,
   ios_control: false,
   rotate: false,
 };
@@ -62,6 +63,7 @@ export const SAFE_CAPABILITIES: BackendCapabilities = {
   clipboardSync: false,
   notifications: false,
   fileTransfer: false,
+  control: false,
   iosControl: false,
   rotate: false,
 };
@@ -181,6 +183,7 @@ export function parseWireCapabilities(
     clipboardSync: !!raw.clipboard_sync,
     notifications: !!raw.notifications,
     fileTransfer: !!raw.file_transfer,
+    control: !!raw.control,
     iosControl: !!raw.ios_control,
     rotate: !!raw.rotate,
   };

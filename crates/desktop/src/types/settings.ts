@@ -26,6 +26,7 @@ export interface BackendCapabilities {
   clipboardSync: boolean;
   notifications: boolean;
   fileTransfer: boolean;
+  control: boolean;
   iosControl: boolean;
   rotate: boolean;
 }

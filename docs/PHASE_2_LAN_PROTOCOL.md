@@ -17,16 +17,18 @@ same wire contract as the Android Phase 2e QUIC/mDNS server (§3.2),
 LAN endpoints (§1.1) with desktop Tauri commands, and `crates/core/src/transport/handoff`
 plus `crates/desktop/src/commands/continuity/` wire the USB ↔ LAN handoff state
 machine and desktop LAN session runtime (`pair_lan_device`, `sync_clipboard`,
-`send_notification_reply`, `send_file`, `cancel_file_transfer`; `transport:handoff`,
-`clipboard:remote`, `notification:received`, `transfer:update`). Phase 3 (#70) adds the
+`send_notification_reply`, `send_file`, `cancel_file_transfer`, and the input
+commands; `transport:handoff`, `clipboard:remote`, `notification:received`,
+`transfer:update`). Phase 3 (#70) adds the
 tested Opus decoder/jitter/ABR core (`crates/core/src/audio`), cpal playback via
 PipeWire/ALSA/WASAPI/CoreAudio (`crates/desktop/src/audio.rs`), stream-0 heartbeats
 with RTT measurement, and `AbrFeedback` emission respecting the persisted 1–25 Mbps
-ceiling. `get_capabilities` turns on `lan`, `audio`, `clipboard_sync`, `notifications`
-and `file_transfer`; `ios_control` and `rotate` stay off. Android LAN control
-receive/dispatch is wired behind TOFU/SAS, capability negotiation, epoch-0, and
-replay gates; video over LAN, the desktop LAN input-send path, and hardware
-cross-language verification remain pending.
+ceiling. `get_capabilities` turns on `lan`, `audio`, `clipboard_sync`, `notifications`,
+`file_transfer`, and `control`; `ios_control` and `rotate` stay off. Desktop LAN
+input send (touch/key/scroll/raw keycodes over channel `3`) and Android LAN control
+receive/dispatch are wired behind TOFU/SAS, capability negotiation, epoch-0, and
+replay gates; video over LAN and hardware cross-language verification remain
+pending.
 
 ## 1. mDNS Discovery (`_openmirror._tcp.local`)
 
@@ -138,8 +140,9 @@ Phase 2e Android runtime status: stream `0` handshake/control (capability
 negotiation, heartbeat, handoff ack), `2` audio, `3` input control (authorized
 `Touch`/`Key`/`Scroll` events forwarded to the shell-UID injector; see §3.2),
 `4` clipboard, `5` notifications/reply, and `6` file transfer are wired in the
-Android agent. Stream `1` video stays on USB; the desktop LAN input-send path is
-not wired yet. The Phase 2d desktop runtime (#66) negotiates clipboard +
+Android agent. Stream `1` video stays on USB; desktop LAN input send routes
+touch/key/scroll/raw keycodes over authorized channel `3` (loopback-tested,
+hardware verification pending). The Phase 2d desktop runtime (#66) negotiates clipboard +
 notification capabilities, processes incoming clipboard/notification/handoff-ack
 frames, and emits the `clipboard:remote`, `notification:received`, and
 `transport:handoff` events. Phase 3 (#70) adds desktop stream-2 audio: encrypted
@@ -247,6 +250,9 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
   existing shell-UID injector through `InjectorBridge` (same helper/token as USB).
   Pre-trust, unnegotiated, replayed, malformed, truncated/trailing, out-of-range, and
   non-injection variants (`3`/`4`/`5`) fail closed; USB dispatch behavior is unchanged.
+  Desktop `send_touch`/`send_key`/`send_scroll`/`send_keycode` route to the active LAN
+  session's channel `3` after SAS verification (shared coordinate/key mapping,
+  raw-keycode whitelist `{3, 4, 187}`, fail-closed without silent USB fallback).
 - **Notifications + quick reply (stream `5`):** `NotificationListenerService`
   mirrors posted notifications (volatile in-memory pending map; user must grant
   notification access). Desktop quick replies (`0x08`) are injected through the
@@ -332,8 +338,13 @@ Incoming frames are dispatched to `clipboard:remote` / `notification:received` /
 frames, and stream-2 audio frames. Outbound commands `pair_lan_device`, `sync_clipboard`,
 `send_notification_reply`, `send_file` (base64 file + caller SHA-256 validated before
 queueing; progress emitted per chunk), `cancel_file_transfer`,
-`pause_file_transfer`, `resume_file_transfer`, and `list_audio_output_devices` are
-registered and emitted in `bindings.ts`. Incoming stream-6 headers start a
+`pause_file_transfer`, `resume_file_transfer`, `list_audio_output_devices`, and the
+input commands `send_touch`/`send_key`/`send_scroll`/`send_keycode` are registered and
+emitted in `bindings.ts`. With a LAN session installed, input commands send
+bincode `ControlEvent` frames on channel `3` (`0x03`) only after SAS confirmation and
+negotiated `CAPABILITY_CONTROL`; without one they keep the USB sender, and a failed
+LAN send never falls back silently. `get_capabilities().control` reports this support
+truthfully and the UI honest-disables nav/input when it is off. Incoming stream-6 headers start a
 `FileTransferReceiver` in `~/Downloads/OpenMirror` (test override in `cfg(test)` only),
 reply with `FileResume`, write to a `.part` file, verify whole-file SHA-256 and rename
 only on match, and emit `transfer:update`
@@ -405,10 +416,9 @@ missing. Hardware-only checks are enumerated per OS/device in
   bitrate ceiling; the session-menu quick-mute unlocks once forwarding is on. The
   web-preview shim mirrors the desktop capability payload (no native audio playback).
 
-**Still pending:** Android `kwik` video stream handler, desktop LAN input-send
-path, desktop runtime dispatch for video, hardware cross-language verification
-(including cpal output on
-Windows/macOS and on-device Android audio and live ABR), and
+**Still pending:** Android `kwik` video stream handler, desktop runtime dispatch for
+video, hardware cross-language verification (including desktop↔Android LAN control
+smoke, cpal output on Windows/macOS, and on-device Android audio and live ABR), and
 the known file-transfer limit that base64 still crosses IPC (files are held in RAM
 while queued or in flight; nothing is persisted across app restarts).
 
