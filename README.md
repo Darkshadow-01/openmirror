@@ -10,10 +10,10 @@ Open-source, end-to-end encrypted screen mirroring and control for Android over 
 
 The current tree ships the Android-over-USB mirroring core plus the Phase 2 LAN
 continuity stack and Phase 3 desktop audio. The LAN session carries clipboard,
-notifications, file transfer, audio, and an Android encrypted video sender;
-desktop LAN video receive/render, input control over LAN, automatic USB↔LAN
-switchover, and the iOS companion, CLI, and relay server remain pending or
-deferred.
+notifications, file transfer, audio, Android encrypted video sending, and
+Android-side receipt/dispatch of authorized input control. Desktop LAN video
+receive/render, the desktop LAN input-send path, automatic USB↔LAN switchover,
+and the iOS companion, CLI, and relay server remain pending or deferred.
 
 Shipped today:
 
@@ -31,7 +31,7 @@ Shipped today:
 
 Pending / deferred:
 
-- Desktop LAN video receive/render and input control over LAN (the Android LAN server ships; desktop mirroring still runs over USB)
+- Desktop LAN video receive/render and the desktop LAN input-send path (the Android LAN server ships video sending and receives/dispatches authorized control events; desktop mirroring and input still run over USB)
 - Automatic USB↔LAN switchover (the handoff machine is wired; LAN sessions are user-paired)
 - Hardware smoke verification across the OS/device matrix (`docs/PHASE_2_HARDWARE_SMOKE.md`, all rows pending)
 - iOS read-only companion (Swift modules only, no Xcode project yet), CLI, and the Year-2 relay server

@@ -43,9 +43,9 @@ import java.util.concurrent.atomic.AtomicLong
  * envelope ([buildLanFrame] / [parseControlWire]).
  *
  * Handles streams `0`, `2`, `4`, `5`, `6` plus encrypted video on stream `1`
- * (`QuicVideoFrame` over the gated channel send path). Control-over-LAN input
- * injection (needs the shared injector dispatcher; deferred, see
- * docs/PHASE_2_LAN_PROTOCOL.md §3.2) is not wired here.
+ * (`QuicVideoFrame` over the gated channel send path) and authorized input
+ * control events on channel `3` forwarded to the shell-UID injector through
+ * [InjectorBridge] (see [parseLanControlCommand]).
  */
 internal class QuicLanServer(
     private val port: Int = LAN_PORT,
@@ -324,9 +324,11 @@ internal class QuicLanServer(
 
     private fun dispatch(session: Session, channel: Int, body: ByteArray) {
         if (body.size < 4) return
+        if (!session.isAuthorized()) return
         val frameType = ByteBuffer.wrap(body, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
         val wire = parseControlWire(body, frameType) ?: return
         if (wire.streamId != channel) return
+        if (wire.epoch != 0) return
         if (!session.canUse(channel)) return
         val key = session.inboundKey() ?: return
         if (session.isReplay(channel, wire.seq)) return
@@ -336,6 +338,16 @@ internal class QuicLanServer(
         session.commitSeq(channel, wire.seq)
 
         when (channel) {
+            LanChannel.CONTROL -> {
+                val command = parseLanControlCommand(
+                    authorized = session.isAuthorized(),
+                    capabilities = session.negotiatedCapabilities(),
+                    epoch = wire.epoch,
+                    frameType = frameType,
+                    plaintext = plaintext,
+                ) ?: return
+                InjectorBridge.send(command)
+            }
             LanChannel.CLIPBOARD -> {
                 if (frameType != FRAME_TYPE_CONTROL_EVENT) return
                 val text = parseClipboardEvent(plaintext) ?: return
@@ -401,7 +413,7 @@ internal class QuicLanServer(
         private val streams = ConcurrentHashMap<Int, QuicStream>()
         private val writers = ConcurrentHashMap<Int, (ByteArray) -> Boolean>()
         private val sendSeq = ConcurrentHashMap<Int, AtomicLong>()
-        private val recvSeq = ConcurrentHashMap<Int, Long>()
+        private val replayWindow = LanReplayWindow()
         private val echoGuard = ClipboardEchoGuard()
 
         fun installKeys(peer: ByteArray, secret: ByteArray) {
@@ -442,6 +454,8 @@ internal class QuicLanServer(
             capabilities = mask
         }
 
+        fun negotiatedCapabilities(): Int = capabilities
+
         fun inboundKey(): ByteArray? = d2sKey
 
         fun trustCurrentDesktop(): Boolean {
@@ -466,16 +480,9 @@ internal class QuicLanServer(
             return capabilities and bit != 0
         }
 
-        @Synchronized
-        fun isReplay(channel: Int, seq: Long): Boolean {
-            val last = recvSeq[channel] ?: -1L
-            return seq <= last
-        }
+        fun isReplay(channel: Int, seq: Long): Boolean = replayWindow.isReplay(channel, seq)
 
-        @Synchronized
-        fun commitSeq(channel: Int, seq: Long) {
-            recvSeq[channel] = seq
-        }
+        fun commitSeq(channel: Int, seq: Long) = replayWindow.commit(channel, seq)
 
         fun acceptClipboard(text: String): Boolean = echoGuard.acceptRemote(text)
 
@@ -568,10 +575,6 @@ internal class QuicLanServer(
         private val KEY_PASSWORD = "openmirror".toCharArray()
         private val SESSION_SALT = "openmirror-v1".toByteArray()
         private const val DAY_MS = 24L * 60 * 60 * 1000
-
-        // USB ControlEvent frame type (Rust FrameType::ControlEvent = 0x03);
-        // clipboard payloads are variant 5 inside it.
-        private const val FRAME_TYPE_CONTROL_EVENT: Int = 0x03
 
         // Application error codes for stream aborts (device-local).
         private const val ERROR_UNAVAILABLE = 1L

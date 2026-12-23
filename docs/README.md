@@ -20,8 +20,8 @@ continuity stack and Phase 3 desktop audio:
   UI, and the local SQLite `app_settings` schema.
 - **LAN continuity:** desktop `quinn` peer and Android `kwik` server, mDNS discovery,
   TOFU pairing with OS-keychain pins, the USB↔LAN handoff state machine, desktop→phone
-  clipboard send, notification mirroring with quick reply, and resumable SHA-256 file
-  transfer.
+  clipboard send, notification mirroring with quick reply, resumable SHA-256 file
+  transfer, and Android LAN control receive/dispatch to the shell-UID injector.
 - **Audio:** Opus 48 kHz desktop playback with jitter buffer/PLC, output-device,
   volume and mute controls, and closed-loop ABR feedback.
 - **LAN video sender:** Android encrypted QUIC stream-1 frames with bounded
@@ -30,9 +30,9 @@ continuity stack and Phase 3 desktop audio:
 `get_capabilities` reports `lan`, `audio`, `clipboard_sync`, `notifications`, and
 `file_transfer` true; `ios_control` and `rotate` false. USB mirroring remains the
 active desktop path; the Android LAN video sender is implemented while desktop
-LAN video receive/render and input control remain pending. Pending/deferred:
-desktop LAN video receive/render, input control over LAN, automatic USB↔LAN
-switchover,
+LAN video receive/render and the desktop LAN input-send path remain pending.
+Pending/deferred: desktop LAN video receive/render, the desktop LAN input-send
+path, automatic USB↔LAN switchover,
 hardware smoke verification, the iOS read-only companion (Swift modules only, no Xcode
 project), the CLI, and the Year-2 relay. Features described in the source-of-truth
 documents beyond this scope are plans, not shipped behavior.
