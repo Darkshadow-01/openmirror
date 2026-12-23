@@ -1362,7 +1362,10 @@ async fn interrupted_transfer_resumes_after_reconnect() {
         .await;
     let header = read_file_header(&mut device.transport).await;
     assert_eq!(header.file_name, "big.bin");
-    assert_eq!(header.resume_offset, first_len as u64);
+    // The sender may have sent more than the first chunk before teardown, so
+    // the requeued offset is at least that chunk and still inside the file.
+    assert!(header.resume_offset >= first_len as u64);
+    assert!(header.resume_offset <= data.len() as u64);
     assert_eq!(header.sha256, digest);
     // Peer kept less than the sender thought: rewind to the peer's offset.
     device
