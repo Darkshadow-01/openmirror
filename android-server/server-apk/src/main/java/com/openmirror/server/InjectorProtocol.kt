@@ -77,10 +77,10 @@ internal fun isInjectorTokenValid(expected: ByteArray, provided: ByteArray): Boo
         MessageDigest.isEqual(expected, provided)
 
 /**
- * Parse a decrypted ControlEvent bincode payload (variants 0..2; variant 3
- * rotate is currently a no-op; variants 4 rekey and 5 clipboard are handled
- * in SocketServer / WireProtocol). Offsets follow the frozen Rust bincode
- * layout: [4B LE variant][variant fields...].
+ * Parse a decrypted ControlEvent bincode payload (variants 0..2). USB
+ * dispatch handles variants 3 (rotate no-op), 4 (rekey) and 5 (clipboard)
+ * separately; the LAN control path rejects them as non-injector events.
+ * Offsets follow the frozen Rust bincode layout: [4B LE variant][variant fields...].
  *
  * Fail-closed bounds: exact canonical lengths, enum ranges, and finite
  * coordinates/scroll values are required. Truncated, oversized, or trailing

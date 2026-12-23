@@ -268,7 +268,7 @@ table.
 | LAN envelope body | 4 MiB (`MAX_ENVELOPE_BYTES`) |
 | Session-info / negotiation display name | 1..=64 UTF-8 bytes, non-blank, no controls |
 | Clipboard text | 1..=262,144 UTF-8 bytes |
-| Control event (Android LAN injector) | Touch 32 B; Key 25..=29 B; Scroll 20 B; exact length, valid action/keycode ranges, finite non-negative touch coordinates/scroll, pressure 0..=1 |
+| Control event (Android LAN injector) | Touch 32 B; Key 25..=29 B; Scroll 20 B; exact length, valid action/keycode ranges, finite touch coordinates (non-negative) and scroll values, pressure 0..=1 |
 | Audio Opus payload | 1..=8,192 bytes; 48 kHz; 1..=2 channels |
 | Notification app/title/body/icon | 1..=128 / 0..=256 / 0..=4096 / 1..=65,536 bytes |
 | Quick reply text | 1..=4096 bytes |
