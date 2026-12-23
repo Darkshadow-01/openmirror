@@ -38,9 +38,9 @@ use crate::protocol::continuity::{
     FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_RESUME,
     FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_HEARTBEAT,
     FRAME_TYPE_NOTIFICATION, FRAME_TYPE_NOTIFICATION_REPLY, FRAME_TYPE_PAIRING_ACK,
-    FRAME_TYPE_PAIRING_PROOF, KNOWN_CAPABILITIES, PROTOCOL_VERSION,
-    STREAM_ID_AUDIO, STREAM_ID_CLIPBOARD, STREAM_ID_FILE_TRANSFER, STREAM_ID_HANDSHAKE,
-    STREAM_ID_INPUT_CONTROL, STREAM_ID_NOTIFICATIONS, STREAM_ID_VIDEO,
+    FRAME_TYPE_PAIRING_PROOF, KNOWN_CAPABILITIES, PROTOCOL_VERSION, STREAM_ID_AUDIO,
+    STREAM_ID_CLIPBOARD, STREAM_ID_FILE_TRANSFER, STREAM_ID_HANDSHAKE, STREAM_ID_INPUT_CONTROL,
+    STREAM_ID_NOTIFICATIONS, STREAM_ID_VIDEO,
 };
 use crate::protocol::control::{validate_clipboard_text, ClipboardEvent, ControlEvent};
 use crate::protocol::frame::FrameType;
@@ -49,9 +49,8 @@ use crate::transport::{BitrateHint, Transport, VideoFrameData};
 use framing::{open_frame, seal_frame, EnvelopeDecoder, PlainFrameDecoder};
 use handshake::{
     derive_keys, read_capability_frame, read_plain_frame, read_pubkey_frame, sas_for,
-    verify_peer_identity,
-    write_capability_frame, write_plain_frame, write_pubkey_frame, HandshakeState, QuicKeys,
-    PUBKEY_BYTES,
+    verify_peer_identity, write_capability_frame, write_plain_frame, write_pubkey_frame,
+    HandshakeState, QuicKeys, PUBKEY_BYTES,
 };
 
 const ALPN: &[u8] = b"openmirror/2";
@@ -993,9 +992,7 @@ async fn server_handshake(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .record_failed_attempt();
-            return Err(TransportError::Connection(
-                "QR pairing ack rejected".into(),
-            ));
+            return Err(TransportError::Connection("QR pairing ack rejected".into()));
         }
         mode.lock()
             .unwrap_or_else(|e| e.into_inner())

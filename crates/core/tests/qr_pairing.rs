@@ -243,12 +243,8 @@ async fn try_pairing(
         timeout(WAIT, server.accept())
     );
     (
-        client
-            .expect("connect timeout")
-            .map_err(|e| e.to_string()),
-        accepted
-            .expect("accept timeout")
-            .map_err(|e| e.to_string()),
+        client.expect("connect timeout").map_err(|e| e.to_string()),
+        accepted.expect("accept timeout").map_err(|e| e.to_string()),
     )
 }
 
@@ -283,7 +279,10 @@ async fn qr_pairing_loopback_unlocks_both_sides_and_is_single_use() {
     assert!(!device_mode.lock().unwrap().is_active(now_ms()));
 
     // Data channels unlocked without SAS prompt.
-    client.send_clipboard("paired").await.expect("send clipboard");
+    client
+        .send_clipboard("paired")
+        .await
+        .expect("send clipboard");
     let frame = timeout(WAIT, device_transport.recv())
         .await
         .expect("recv timeout")
@@ -321,16 +320,14 @@ async fn qr_pairing_rejects_wrong_proof_and_wrong_identity() {
     // Wrong secret => HMAC mismatch.
     let desktop_offer = make_offer(&desktop, "127.0.0.1", 7200, [1; 16], expires);
     let device_offer = make_offer(&desktop, "127.0.0.1", 7200, [2; 16], expires);
-    let (client, accepted) =
-        try_pairing(&desktop, &device, desktop_offer, device_offer).await;
+    let (client, accepted) = try_pairing(&desktop, &device, desktop_offer, device_offer).await;
     assert!(client.is_err(), "wrong proof must fail on desktop");
     assert!(accepted.is_err(), "wrong proof must fail on device");
 
     // Wrong desktop identity on the device side.
     let desktop_offer = make_offer(&desktop, "127.0.0.1", 7200, [3; 16], expires);
     let device_offer = make_offer(&attacker, "127.0.0.1", 7200, [3; 16], expires);
-    let (client, accepted) =
-        try_pairing(&desktop, &device, desktop_offer, device_offer).await;
+    let (client, accepted) = try_pairing(&desktop, &device, desktop_offer, device_offer).await;
     assert!(client.is_err(), "wrong desktop identity must fail");
     assert!(accepted.is_err(), "device must reject desktop identity");
 
@@ -338,8 +335,7 @@ async fn qr_pairing_rejects_wrong_proof_and_wrong_identity() {
     // and is pinned under its own identity (the QR commits only to desktop).
     let desktop_offer = make_offer(&desktop, "127.0.0.1", 7200, [5; 16], expires);
     let device_offer = make_offer(&desktop, "127.0.0.1", 7200, [5; 16], expires);
-    let (client, accepted) =
-        try_pairing(&desktop, &attacker, desktop_offer, device_offer).await;
+    let (client, accepted) = try_pairing(&desktop, &attacker, desktop_offer, device_offer).await;
     let client = client.expect("pairing with known secret succeeds");
     assert_eq!(client.peer_identity(), attacker.public().0);
     assert_eq!(
@@ -379,7 +375,10 @@ async fn sas_tofu_fallback_still_works_without_qr_mode() {
     assert!(client.send_clipboard("locked").await.is_err());
     client.confirm_sas().await.expect("confirm SAS");
     assert!(!client.is_first_pairing());
-    client.send_clipboard("unlocked").await.expect("send after SAS");
+    client
+        .send_clipboard("unlocked")
+        .await
+        .expect("send after SAS");
 }
 
 #[tokio::test]
@@ -402,9 +401,7 @@ async fn pairing_frames_are_rejected_outside_pairing_mode() {
         .expect("connect");
     accept.abort();
     let mut client = client;
-    let result = timeout(WAIT, client.recv())
-        .await
-        .expect("recv timeout");
+    let result = timeout(WAIT, client.recv()).await.expect("recv timeout");
     assert!(
         result.is_err(),
         "pairing frame must not be accepted outside pairing mode"

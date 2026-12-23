@@ -45,7 +45,9 @@ pub fn run() {
             list_saved_lan_endpoints,
             save_lan_endpoint,
             delete_saved_lan_endpoint,
+            create_lan_pairing_qr,
             pair_lan_device,
+            pair_lan_device_qr,
             sync_clipboard,
             send_notification_reply,
             send_file,
@@ -68,6 +70,7 @@ pub fn run() {
         .typ::<NotificationReceivedPayload>()
         .typ::<TransferUpdatePayload>()
         .typ::<LanPairingPayload>()
+        .typ::<LanPairingQrPayload>()
         .typ::<AudioOutputDevice>();
 
     // H2/M1: `crates/desktop/src/bindings.ts` is the single tracked copy of
@@ -273,7 +276,9 @@ mod tests {
                 list_saved_lan_endpoints,
                 save_lan_endpoint,
                 delete_saved_lan_endpoint,
+                create_lan_pairing_qr,
                 pair_lan_device,
+                pair_lan_device_qr,
                 sync_clipboard,
                 send_notification_reply,
                 send_file,
@@ -296,6 +301,7 @@ mod tests {
             .typ::<NotificationReceivedPayload>()
             .typ::<TransferUpdatePayload>()
             .typ::<LanPairingPayload>()
+            .typ::<LanPairingQrPayload>()
             .typ::<AudioOutputDevice>();
 
         // H2/M1: `crates/desktop/src/bindings.ts` is the single tracked copy

@@ -21,6 +21,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.Certificate
 import java.util.Date
@@ -28,6 +29,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -57,6 +59,8 @@ internal class QuicLanServer(
     @Volatile private var workers: ExecutorService? = null
     @Volatile private var activeSession: Session? = null
     private val incomingFiles = ConcurrentHashMap<Long, FileTransferReceiver>()
+    @Volatile private var qrOffer: QrPairingOffer? = null
+    private val qrFailedAttempts = AtomicInteger(0)
 
     var onConnected: ((String, Boolean) -> Unit)? = null
     var onSessionInfo: ((String) -> Unit)? = null
@@ -115,12 +119,31 @@ internal class QuicLanServer(
         connector = null
         for (receiver in incomingFiles.values) receiver.abort()
         incomingFiles.clear()
+        cancelQrPairing()
         workers?.shutdownNow()
         workers = null
         Log.i(TAG, "QUIC listener stopped")
     }
 
     fun isTrusted(): Boolean = activeSession?.isAuthorized() == true
+
+    /**
+     * Enter QR pairing mode from a pasted/scanned `openmirror://pair?...` URI.
+     * Single-use, TTL-bound and failed-attempt-limited; SAS pairing stays the
+     * fallback once pairing mode exits.
+     */
+    fun startQrPairing(uri: String): Boolean {
+        val offer = QrPairingOffer.parseUri(uri) ?: return false
+        if (offer.isExpired(System.currentTimeMillis())) return false
+        qrFailedAttempts.set(0)
+        qrOffer = offer
+        return true
+    }
+
+    fun cancelQrPairing() {
+        qrOffer = null
+        qrFailedAttempts.set(0)
+    }
 
     /** Pin the current LAN peer after explicit SAS confirmation. */
     fun trustCurrentDesktop(): Boolean = activeSession?.trustCurrentDesktop() ?: false
@@ -268,7 +291,11 @@ internal class QuicLanServer(
             .array()
         if (!writeRawFrame(stream, capabilityReply)) return
         onCapabilities?.invoke(negotiated)
-        if (authorized) onSessionInfo?.invoke(remote.displayName)
+        val offer = qrOffer
+        if (offer != null && !handleQrPairing(session, stream, input, offer, peerPub, ourPub, sas)) {
+            return
+        }
+        if (session.isAuthorized()) onSessionInfo?.invoke(remote.displayName)
 
         while (running.get()) {
             val body = readLanFrame(input) ?: break
@@ -302,6 +329,50 @@ internal class QuicLanServer(
                 else -> Unit
             }
         }
+    }
+
+    private fun handleQrPairing(
+        session: Session,
+        stream: QuicStream,
+        input: java.io.InputStream,
+        offer: QrPairingOffer,
+        peerPub: ByteArray,
+        ourPub: ByteArray,
+        sas: String,
+    ): Boolean {
+        if (offer.isExpired(System.currentTimeMillis())) {
+            cancelQrPairing()
+            return false
+        }
+        if (!MessageDigest.isEqual(offer.desktopPublic, peerPub)) return failQrAttempt()
+        val proof = offer.proofFor(ourPub) ?: return failQrAttempt()
+        val proofFrame = ByteBuffer.allocate(4 + proof.size)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(FRAME_TYPE_PAIRING_PROOF)
+            .put(proof)
+            .array()
+        if (!writeRawFrame(stream, proofFrame)) return failQrAttempt()
+        val reply = readLanFrame(input) ?: return failQrAttempt()
+        if (reply.size < 4) return failQrAttempt()
+        val frameType = ByteBuffer.wrap(reply, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        val payload = reply.copyOfRange(4, reply.size)
+        if (frameType != FRAME_TYPE_PAIRING_ACK || !pairingAckValid(payload)) {
+            return failQrAttempt()
+        }
+        // Single-use success: pin the desktop identity and authorize LAN data.
+        qrOffer = null
+        qrFailedAttempts.set(0)
+        trust?.trust(peerPub)
+        session.setAuthorized(true)
+        onConnected?.invoke(sas, true)
+        return true
+    }
+
+    private fun failQrAttempt(): Boolean {
+        if (qrFailedAttempts.incrementAndGet() >= QR_PAIRING_MAX_FAILED_ATTEMPTS) {
+            cancelQrPairing()
+        }
+        return false
     }
 
     private fun dispatch(session: Session, channel: Int, body: ByteArray) {

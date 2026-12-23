@@ -109,9 +109,7 @@ impl QrPairingOffer {
         }
         let mut secret = [0u8; QR_PAIRING_SECRET_BYTES];
         rand::rngs::OsRng.fill_bytes(&mut secret);
-        let expires_at_ms = now_ms
-            .checked_add(ttl_ms)
-            .ok_or(PairingError::InvalidTtl)?;
+        let expires_at_ms = now_ms.checked_add(ttl_ms).ok_or(PairingError::InvalidTtl)?;
         Self::new(desktop_public, host, port, secret, expires_at_ms)
     }
 
@@ -269,7 +267,9 @@ impl QrPairingProof {
             return Err(PairingError::InvalidProof("wrong proof length".into()));
         }
         if bytes[0] != QR_PAIRING_PROOF_VERSION {
-            return Err(PairingError::InvalidProof("unsupported proof version".into()));
+            return Err(PairingError::InvalidProof(
+                "unsupported proof version".into(),
+            ));
         }
         let mut mac = [0u8; 32];
         mac.copy_from_slice(&bytes[1..]);
