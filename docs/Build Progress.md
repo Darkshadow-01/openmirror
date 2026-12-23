@@ -3,6 +3,13 @@
 ## Objective
 End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 alignment.
 
+## Headless CLI v0 (#93, 2026-12-22)
+
+- **New crate:** `crates/cli` builds the `openmirror` binary linking `openmirror-core`; workspace members updated and `docs/CLI.md` linked from `docs/README.md`/`README.md`.
+- **Session runtime:** `connect` spawns a detached session daemon owning the core USB encrypted stream or LAN QUIC transport; CLI invocations talk to it over a private local socket + state file (0600, random token), with `status`/`disconnect`/`trust --sas` and no-secret logging. LAN pins reuse `KeychainPeerPins`/`PairingSession` and fail closed on mismatch.
+- **Commands/output:** `connect`/`disconnect`/`status`/`trust --sas "<six words>"`, `input tap/key/scroll`, `screenshot [--output]`, `completions bash|zsh|fish`; stable `--json` shapes, human output, exit codes 0/1/2. Input and screenshot require the session SAS to be verified; `input`/`screenshot` are rejected with `unsupported_transport` on LAN because Android LAN control injection is not wired end-to-end yet (screenshots use an ADB serial).
+- **Tests:** 23 unit tests (parser, JSON shapes, control-event mapping, SAS gate/comparison, pairing, IPC token/permissions) + 5 compiled-binary integration tests; workspace privacy/repo-policy/capability tests pass. Hardware pairing/input/display verification remains pending (no device/keychain on host).
+
 ## CI — Android Gradle + desktop FFmpeg gates (#79, 2026-12-22)
 
 - **Android gate (`android.yml`):** `unit-tests` now compiles the debug APK (`:server-apk:assembleDebug`) and runs the JVM unit tests (`:server-apk:testDebugUnitTest`) on JDK 17; `android-server/gradlew` and `build-apk.sh` regain their executable bit (tracked as 100644, so `./gradlew` previously failed in CI). Verified locally: both tasks `BUILD SUCCESSFUL` on JDK 17 + Android SDK (compileSdk 34).

@@ -35,22 +35,27 @@ openmirror version
   down+up; `input tap` sends down+up; `input scroll` sends one encrypted
   `ScrollEvent`.
 - `screenshot` defaults to `screenshot.png` and writes the PNG returned by
-  `adb shell screencap -p` for the session target. It requires ADB access to
-  that serial (USB, or an ADB-over-TCP serial); a LAN-only endpoint without ADB
-  access returns a clear `screenshot_failed` error.
+  `adb shell screencap -p` for the session target. It requires the `usb`
+  transport target to be an ADB serial (USB, or an ADB-over-TCP serial), and
+  returns `unsupported_transport` on a LAN-only session.
 - `completions` prints a small bash, zsh, or fish completion script.
 
 ### Transports
 
-- `usb` (default): the target is an ADB serial. The CLI creates the ADB forward
-  `tcp:<port> -> tcp:<port>` (default port `7100`, matching the desktop), then
-  performs the core X25519 handshake and encrypted video/control session. The
-  Android server must already be running and permission granted on the device.
+- `usb` (default): the target is an ADB serial (including an ADB-over-TCP
+  serial). The CLI creates the ADB forward `tcp:<port> -> tcp:<port>` (default
+  port `7100`, matching the desktop), then performs the core X25519 handshake
+  and encrypted video/control session. The Android server must already be
+  running and permission granted on the device. This is the supported transport
+  for `input` and `screenshot` in CLI v0.
 - `wifi` (`--transport wifi`, alias `lan`): the target is `host` or
   `host:port` (default port `7200`). The CLI connects with the core QUIC
   transport using the desktop identity from the OS keychain. A previously pinned
   peer key unlocks automatically; a first pairing waits for SAS confirmation.
-  A pinned key mismatch fails closed.
+  A pinned key mismatch fails closed. `connect`, `status`, `trust`, and
+  `disconnect` work over this path; `input` and `screenshot` return
+  `unsupported_transport` because Android LAN control injection is not wired
+  end-to-end yet and screenshots use an ADB serial.
 
 ## SAS trust (required before input or screenshot)
 
@@ -63,6 +68,9 @@ openmirror connect SER123
 openmirror trust --sas "word1 word2 word3 word4 word5 word6"
 openmirror input tap 540 1200
 ```
+
+On an Android device, also accept the device-side SAS/trust prompt if shown;
+the device enforces its own TOFU trust gate independently.
 
 The comparison is whitespace- and case-insensitive, but all six words must
 match. Input and screenshot return `sas_not_verified` until `trust` succeeds;
@@ -115,7 +123,8 @@ Errors:
 
 Common error codes: `usage`, `not_connected`, `already_connected`,
 `connect_failed`, `sas_not_verified`, `sas_mismatch`, `peer_key_mismatch`,
-`keychain`, `send_failed`, `screenshot_failed`, `screenshot_write`, `timeout`.
+`keychain`, `unsupported_transport`, `send_failed`, `screenshot_failed`,
+`screenshot_write`, `timeout`.
 
 ## Exit codes
 

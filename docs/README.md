@@ -30,11 +30,12 @@ continuity stack and Phase 3 desktop audio:
 
 `get_capabilities` reports `lan`, `audio`, `clipboard_sync`, `notifications`, and
 `file_transfer` true; `ios_control` and `rotate` false. Mirroring still runs over USB.
-Pending/deferred: desktop video/input control over LAN, automatic USB↔LAN switchover,
-hardware smoke verification, the iOS read-only companion (Swift modules only, no Xcode
-project), the rest of the Phase 9 CLI surface (gRPC, devices/sessions/diagnose), and the
-Year-2 relay. Features described in the source-of-truth documents beyond this scope are
-plans, not shipped behavior.
+Pending/deferred: video and input control end-to-end over LAN (Android LAN
+video/control handlers and desktop LAN control send path still pending), automatic
+USB↔LAN switchover, hardware smoke verification, the iOS read-only companion (Swift
+modules only, no Xcode project), the rest of the Phase 9 CLI surface (gRPC,
+devices/sessions/diagnose), and the Year-2 relay. Features described in the
+source-of-truth documents beyond this scope are plans, not shipped behavior.
 
 ## Working documents
 

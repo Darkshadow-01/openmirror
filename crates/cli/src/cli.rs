@@ -101,7 +101,7 @@ COMMANDS:
     connect <device> [--transport usb|wifi] [--port <port>]  Start an encrypted session
     disconnect                                               End the active session
     status                                                   Show session status (always exits 0)
-    trust [--sas \"six words\"]                               Confirm the session SAS
+    trust --sas \"<six words>\"                              Confirm the session SAS
     input tap <x> <y>                                        Send a tap at device pixels
     input key <keycode>                                      Send an Android keycode (down+up)
     input scroll <hscroll> <vscroll>                         Send a scroll event

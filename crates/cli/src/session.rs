@@ -131,6 +131,19 @@ impl SessionMeta {
         }
     }
 
+    pub fn require_android_command(&self, command: &str) -> Result<(), AppError> {
+        if self.transport == TransportKind::Usb {
+            Ok(())
+        } else {
+            Err(AppError::runtime(
+                "unsupported_transport",
+                format!(
+                    "{command} over Wi-Fi/LAN is not supported in CLI v0; use '--transport usb' (USB or ADB-over-TCP serial)"
+                ),
+            ))
+        }
+    }
+
     pub fn check_sas(&self, provided: &str) -> Result<(), AppError> {
         if sas_matches(&self.sas, provided) {
             Ok(())
@@ -408,6 +421,9 @@ async fn handle_command(
             if let Err(error) = meta.require_trusted() {
                 return (RpcResponse::error(error.code, error.message), false);
             }
+            if let Err(error) = meta.require_android_command("input") {
+                return (RpcResponse::error(error.code, error.message), false);
+            }
             let events = build_control_events(&event, now_us());
             if let Err(error) = transport.send_control(&events).await {
                 return (RpcResponse::error(error.code, error.message), false);
@@ -416,6 +432,9 @@ async fn handle_command(
         }
         RpcCommand::Screenshot => {
             if let Err(error) = meta.require_trusted() {
+                return (RpcResponse::error(error.code, error.message), false);
+            }
+            if let Err(error) = meta.require_android_command("screenshot") {
                 return (RpcResponse::error(error.code, error.message), false);
             }
             match tokio::time::timeout(SCREENSHOT_TIMEOUT, adb::screenshot(&meta.target)).await {
@@ -817,6 +836,20 @@ mod tests {
                 sas_verified: true,
             }
         );
+        meta.require_android_command("input").unwrap();
+
+        let wifi = SessionMeta {
+            target: "phone.local".into(),
+            transport: TransportKind::Wifi,
+            port: 7200,
+            sas: "one two three".into(),
+            sas_verified: true,
+        };
+        let error = wifi
+            .require_android_command("input")
+            .expect_err("LAN input is not wired end-to-end yet");
+        assert_eq!(error.code, "unsupported_transport");
+        assert!(error.message.contains("--transport usb"));
     }
 
     #[test]

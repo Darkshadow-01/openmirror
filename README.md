@@ -9,10 +9,10 @@ Open-source, end-to-end encrypted screen mirroring and control for Android over 
 ## Status
 
 The current tree ships the Android-over-USB mirroring core plus the Phase 2 LAN
-continuity stack and Phase 3 desktop audio. Mirroring itself is still USB-only:
-the LAN session carries clipboard, notifications, file transfer, and audio.
-Video/input over LAN, automatic USB↔LAN switchover, and the iOS companion, CLI,
-and relay server remain pending or deferred.
+continuity stack, Phase 3 desktop audio, and a headless CLI v0. Mirroring itself
+is still USB-only: the LAN session carries clipboard, notifications, file
+transfer, and audio. Video/input over LAN, automatic USB↔LAN switchover, the iOS
+companion, and the relay server remain pending or deferred.
 
 Shipped today:
 
@@ -20,6 +20,7 @@ Shipped today:
 - Encrypted video streaming (X25519 + ChaCha20-Poly1305)
 - SAS fingerprint verification and rejection in the desktop UI
 - Touch, key, keycode, scroll, and screenshot controls (device-side rotate is not implemented yet)
+- Headless `openmirror` CLI v0 ([docs/CLI.md](docs/CLI.md)): connect/disconnect/status, SAS-gated input tap/key/scroll, screenshot, stable `--json`, and shell completions
 - Local desktop database (`app.db`) initialized with `app_settings` schema, exposed via validated `get_app_settings` / `set_app_setting` IPC commands
 - Backend capability flags (`get_capabilities`) gating unimplemented features honestly (`ios_control` and `rotate` stay off)
 - Device-frame mirror view (true aspect, rounded bezel, theme backdrop)
@@ -32,7 +33,7 @@ Pending / deferred:
 - Video and input control over LAN (the Android LAN server ships; desktop mirroring still runs over USB)
 - Automatic USB↔LAN switchover (the handoff machine is wired; LAN sessions are user-paired)
 - Hardware smoke verification across the OS/device matrix (`docs/PHASE_2_HARDWARE_SMOKE.md`, all rows pending)
-- iOS read-only companion (Swift modules only, no Xcode project yet), CLI, and the Year-2 relay server
+- iOS read-only companion (Swift modules only, no Xcode project yet) and the Year-2 relay server
 
 ## Mirror view
 
@@ -146,6 +147,7 @@ vulnerabilities per [SECURITY.md](SECURITY.md).
 |------|---------|
 | `crates/core` | Shared Rust library: crypto, protocol, transport, local settings store |
 | `crates/desktop` | Tauri desktop app (video render + input injection) |
+| `crates/cli` | Headless `openmirror` CLI v0 (encrypted session, JSON output) |
 | `android-server/` | Kotlin server APK (capture + encode + stream) |
 
 Wire contract: [`docs/PROTOCOL_V0.md`](docs/PROTOCOL_V0.md) · documentation index: [`docs/README.md`](docs/README.md)
