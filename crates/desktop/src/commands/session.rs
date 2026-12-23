@@ -188,7 +188,9 @@ pub async fn start_raw_session(
         let probe = timeout(Duration::from_secs(5), async {
             loop {
                 match reader.read_incoming().await? {
-                    UsbIncoming::Video(video) => return Ok(video),
+                    UsbIncoming::Video(video) => {
+                        return Ok::<_, openmirror_core::error::TransportError>(video)
+                    }
                     UsbIncoming::Capabilities(caps) => {
                         emit_session_capabilities(&app, &serial, &caps);
                     }
