@@ -3,6 +3,14 @@
 ## Objective
 End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 alignment.
 
+## Phase 2e — Android LAN video sender (#80, 2026-12-23)
+
+- **Wire codec (`LanVideo.kt`):** `QuicVideoFrame` bincode layout matching Rust `transport::quic::QuicVideoFrame` (`seq: u64`, `timestamp_us: u64`, `codec: u8` with `0=H.264`, `is_keyframe: bool`, `width: u32`, `height: u32`, `data: Vec<u8>`); fail-closed bounds (`width/height > 0`, non-empty data, payload ≤ 4,194,264 B so the 24 B header + 16 B tag envelope fits the 4 MiB cap).
+- **Sender (`QuicLanServer.kt`):** `sendVideo`/`offerVideo`/`canSendChannel` on the encrypted stream-1 path via `Session.send`; requires TOFU authorization, negotiated `CAPABILITY_VIDEO`, and an attached stream/writer. `LanVideoPump` provides a bounded non-blocking queue from the encoder thread (drop-newest; daemon worker).
+- **Wiring (`MirrorService.kt`):** shared `H264Encoder.onEncodedFrame` still calls USB `SocketServer.sendFrame` first, then offers the frame to `QuicLanServer`; encoder code untouched. LAN ABR feedback remains isolated from the shared USB encoder (LAN ABR actuator pending).
+- **Tests/docs:** `LanVideoTest` (byte layout/bounds, independent receiver decrypt, replay/tamper/wrong-key rejection, unauthorized/unnegotiated/unattached rejection, pump queue bounds/order) and `LanVideoContractTest` (USB-first wiring, no encoder coupling, authorization gates); `PROTOCOL_V0.md` §3.2/§4/§10/§12, `PHASE_2_LAN_PROTOCOL.md`, README, security model, and CHANGELOG updated.
+- **Pending:** desktop LAN video receive/render (#81), LAN ABR actuator, hardware cross-language verification.
+
 ## CI — Android Gradle + desktop FFmpeg gates (#79, 2026-12-22)
 
 - **Android gate (`android.yml`):** `unit-tests` now compiles the debug APK (`:server-apk:assembleDebug`) and runs the JVM unit tests (`:server-apk:testDebugUnitTest`) on JDK 17; `android-server/gradlew` and `build-apk.sh` regain their executable bit (tracked as 100644, so `./gradlew` previously failed in CI). Verified locally: both tasks `BUILD SUCCESSFUL` on JDK 17 + Android SDK (compileSdk 34).
@@ -16,7 +24,7 @@ End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 
 - **LAN runtime (`commands/continuity/`):** accepts stream-2 encrypted audio frames through `AudioSession`, sends stream-0 heartbeats for RTT measurement, replies to device heartbeats, and emits `FRAME_TYPE_ABR_FEEDBACK` every 5 played frames or on congestion, clamped by the user ceiling. Audio forwarding defaults off and drops frames when disabled. Loopback tests cover real Opus decode into a recording sink, malformed-frame rejection, heartbeat reply/RTT, and ceiling-respecting ABR feedback.
 - **Settings & UI:** SQLite `app_settings` adds `audio_forwarding`, `audio_muted`, `audio_volume` (0–100 default 80), `audio_output_device` (validated ≤256 B), `max_bitrate_kbps` (1–25 Mbps default 16000), applied live via `set_app_setting`. New `list_audio_output_devices` command; Settings → Continuity unlocks Audio forwarding; Continuity drawer has volume/mute, output-device select, and bitrate ceiling; session-menu mute unlocks once forwarding is on; web preview mirrors the desktop capability payload (no native audio playback).
 - **Capabilities/docs:** desktop `get_capabilities` truthfully enables `lan` + `audio`; `bindings.ts` regenerated; `docs/PHASE_2_LAN_PROTOCOL.md`, `docs/Backend_Schema`, and `CHANGELOG.md` updated.
-- **Pending:** Android LAN ABR target is tracked and reset on session authorization but not yet applied to a LAN video encoder (LAN video streaming pending; the shared USB H.264 encoder is deliberately untouched); live on-device Android verification / hardware smoke (closed-loop ABR is verified in Rust/desktop loopback tests and covered by Android unit tests); non-48 kHz output resampling; hardware verification on Windows/macOS and on-device Android audio; remaining #68 UI flows.
+- **Pending:** Android LAN ABR target is tracked and reset on session authorization but not yet applied to a LAN video encoder (desktop LAN video receive/render and LAN ABR actuator pending; the shared USB H.264 encoder is deliberately untouched); live on-device Android verification / hardware smoke (closed-loop ABR is verified in Rust/desktop loopback tests and covered by Android unit tests); non-48 kHz output resampling; hardware verification on Windows/macOS and on-device Android audio; remaining #68 UI flows.
 
 ## Phase 2g — Phase 2 integration, fault-injection, system tests & hardware checklist (#69, 2026-12-21)
 

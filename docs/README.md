@@ -24,10 +24,15 @@ continuity stack and Phase 3 desktop audio:
   transfer.
 - **Audio:** Opus 48 kHz desktop playback with jitter buffer/PLC, output-device,
   volume and mute controls, and closed-loop ABR feedback.
+- **LAN video sender:** Android encrypted QUIC stream-1 frames with bounded
+  non-blocking queue; desktop receive/render (#81) and LAN input control pending.
 
 `get_capabilities` reports `lan`, `audio`, `clipboard_sync`, `notifications`, and
-`file_transfer` true; `ios_control` and `rotate` false. Mirroring still runs over USB.
-Pending/deferred: video and input control over LAN, automatic USB↔LAN switchover,
+`file_transfer` true; `ios_control` and `rotate` false. USB mirroring remains the
+active desktop path; the Android LAN video sender is implemented while desktop
+LAN video receive/render and input control remain pending. Pending/deferred:
+desktop LAN video receive/render, input control over LAN, automatic USB↔LAN
+switchover,
 hardware smoke verification, the iOS read-only companion (Swift modules only, no Xcode
 project), the CLI, and the Year-2 relay. Features described in the source-of-truth
 documents beyond this scope are plans, not shipped behavior.
