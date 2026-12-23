@@ -139,7 +139,7 @@ class MultiTouchTest {
             ),
         )
         val bytes = ByteArrayOutputStream()
-        DataOutputStream(bytes).use { it.writeTo(command) }
+        DataOutputStream(bytes).use { command.writeTo(it) }
         val input = DataInputStream(ByteArrayInputStream(bytes.toByteArray()))
         assertEquals(command, InjectionCommand.readFrom(input))
 

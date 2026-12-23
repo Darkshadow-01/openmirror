@@ -327,6 +327,113 @@ fn android_lan_control_dispatch_is_authorized_and_bounded() {
     }
 }
 
+/// #96: append-only ControlEvent::MultiTouch variant 6 must stay bounded and
+/// gated in Kotlin, produce multi-pointer MotionEvents in the shell injector,
+/// and share the Rust golden vector with Swift.
+#[test]
+fn android_and_swift_multi_touch_contract_matches_rust() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap();
+    let read = |p: &str| fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let server =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/SocketServer.kt");
+    let wire_protocol =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/WireProtocol.kt");
+    let injector_protocol =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/InjectorProtocol.kt");
+    let planner =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/MultiTouchPlanner.kt");
+    let injector =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/InputInjector.kt");
+    let injector_main =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/InjectorMain.kt");
+    let swift_codec = read("ios-app/OpenMirrorApp/Protocol/MultiTouchCodec.swift");
+    let swift_tests = read("ios-app/OpenMirrorAppTests/MultiTouchCodecTests.swift");
+    let vectors: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(root.join("crates/core/tests/crypto-vectors.json")).unwrap(),
+    )
+    .unwrap();
+
+    assert!(
+        server.contains("0, 1, 2, 6 ->"),
+        "SocketServer: MultiTouch variant 6 must share the authorized injection arm"
+    );
+    assert!(
+        injector_main.contains("is InjectionCommand.MultiTouch ->")
+            && injector_main.contains("InputInjector.injectMultiTouch(command.pointers)"),
+        "InjectorMain: MultiTouch IPC command must dispatch to injectMultiTouch"
+    );
+    for needle in [
+        "internal const val MULTI_TOUCH_VARIANT: Int = 6",
+        "internal const val MULTI_TOUCH_MAX_POINTERS: Int = 10",
+        "internal const val MULTI_TOUCH_MAX_POINTER_ID: Int = 31",
+    ] {
+        assert!(
+            wire_protocol.contains(needle),
+            "WireProtocol.kt: missing `{needle}`"
+        );
+    }
+    for needle in [
+        "internal fun parseMultiTouchEvent",
+        "internal fun encodeMultiTouchEvent",
+        "internal fun isValidMultiTouchPointers",
+        "private const val TYPE_MULTI_TOUCH = 3",
+        "data class MultiTouch(val pointers: List<TouchPointer>)",
+        "6 -> { // MultiTouch",
+    ] {
+        assert!(
+            injector_protocol.contains(needle),
+            "InjectorProtocol.kt: missing `{needle}`"
+        );
+    }
+    for needle in [
+        "fun injectTouch(action: Int, x: Float, y: Float)",
+        "fun injectMultiTouch(pointers: List<TouchPointer>)",
+        "MotionEvent.ACTION_POINTER_DOWN",
+        "MotionEvent.ACTION_POINTER_UP",
+        "MotionEvent.ACTION_POINTER_INDEX_SHIFT",
+        "InputDevice.SOURCE_TOUCHSCREEN",
+        "multiTouchPlanner.plan(pointers)",
+    ] {
+        assert!(
+            injector.contains(needle),
+            "InputInjector.kt: missing `{needle}`"
+        );
+    }
+    for needle in [
+        "enum class TouchFrameAction",
+        "POINTER_DOWN",
+        "POINTER_UP",
+        "ACTION_CANCEL",
+    ] {
+        assert!(
+            planner.contains(needle),
+            "MultiTouchPlanner.kt: missing `{needle}`"
+        );
+    }
+    for needle in [
+        "static let variant: UInt32 = 6",
+        "static let maxPointers: Int = 10",
+        "static let maxPointerId: Int = 31",
+        "static func encode(_ event: MultiTouchEvent) -> Data?",
+        "static func decode(_ data: Data) -> MultiTouchEvent?",
+    ] {
+        assert!(
+            swift_codec.contains(needle),
+            "MultiTouchCodec.swift: missing `{needle}`"
+        );
+    }
+    let golden = vectors["multi_touch_plaintext_base64"]
+        .as_str()
+        .expect("crypto-vectors.json missing multi_touch_plaintext_base64");
+    assert!(
+        swift_tests.contains(golden),
+        "MultiTouchCodecTests.swift is stale — embed {golden}"
+    );
+}
+
 /// Canonical vectors have synced copies (Rust source of truth + APK test
 /// resources) — only `cargo test` runs in CI, so a stale copy must fail HERE
 /// instead of drifting silently. Byte-for-byte equality, not semantic.

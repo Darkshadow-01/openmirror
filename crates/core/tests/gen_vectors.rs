@@ -17,7 +17,10 @@ use openmirror_core::protocol::continuity::{
     CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, CAPABILITY_VIDEO, FILE_CHUNK_DEFAULT_BYTES,
     FILE_SHA256_LEN, PROTOCOL_VERSION,
 };
-use openmirror_core::protocol::control::{ClipboardEvent, ControlEvent, TouchAction, TouchEvent};
+use openmirror_core::protocol::control::{
+    parse_multi_touch_event, validate_multi_touch_event, ClipboardEvent, ControlEvent,
+    MultiTouchEvent, TouchAction, TouchEvent, TouchPointer,
+};
 use openmirror_core::protocol::frame::{Frame, FramePayload, FrameType, VideoFrame};
 use openmirror_core::protocol::frame_codec::FrameDecoder;
 use openmirror_core::transport::common::{
@@ -61,6 +64,8 @@ struct CryptoVector {
     session_info_plaintext_base64: String,
     /// Phase 2a: bincode plaintext of ControlEvent::Clipboard variant 5.
     clipboard_plaintext_base64: String,
+    /// #96: bincode plaintext of ControlEvent::MultiTouch variant 6.
+    multi_touch_plaintext_base64: String,
     /// Phase 2a message payloads (bincode bytes from the real Rust writers).
     audio_opus_frame_hex: String,
     notification_frame_hex: String,
@@ -141,6 +146,7 @@ fn canonical_session_info_wire(d2s: &EncryptionKey) -> (Vec<u8>, Vec<u8>) {
 /// produced through the real Rust `encode()` writer (validate + bincode).
 struct Phase2Vectors {
     clipboard: Vec<u8>,
+    multi_touch: Vec<u8>,
     audio_opus_frame_hex: Vec<u8>,
     notification_frame_hex: Vec<u8>,
     quick_reply_hex: Vec<u8>,
@@ -186,13 +192,40 @@ fn canonical_file_header() -> FileTransferHeader {
     }
 }
 
+fn canonical_multi_touch_event() -> MultiTouchEvent {
+    MultiTouchEvent {
+        pointers: vec![
+            TouchPointer {
+                pointer_id: 0,
+                action: TouchAction::Move,
+                x: 100.0,
+                y: 200.0,
+                pressure: 0.75,
+            },
+            TouchPointer {
+                pointer_id: 1,
+                action: TouchAction::Move,
+                x: 300.0,
+                y: 400.0,
+                pressure: 0.5,
+            },
+        ],
+        timestamp_us: 123_456,
+    }
+}
+
 fn canonical_phase2_vectors() -> Phase2Vectors {
     let clipboard = bincode::serialize(&ControlEvent::Clipboard(ClipboardEvent {
         text: "OpenMirror — héllo 🚀".into(),
     }))
     .expect("serialize clipboard event");
+    let multi_touch_event = canonical_multi_touch_event();
+    validate_multi_touch_event(&multi_touch_event).expect("validate multi-touch vector");
+    let multi_touch = bincode::serialize(&ControlEvent::MultiTouch(multi_touch_event))
+        .expect("serialize multi-touch event");
     Phase2Vectors {
         clipboard,
+        multi_touch,
         audio_opus_frame_hex: canonical_audio_frame().encode().expect("encode audio"),
         notification_frame_hex: canonical_notification()
             .encode()
@@ -260,7 +293,10 @@ fn canonical_phase2_vectors() -> Phase2Vectors {
 /// mirror is checked against values instead of Kotlin source text.
 fn canonical_wire_constants() -> serde_json::Value {
     use openmirror_core::protocol::continuity::*;
-    use openmirror_core::protocol::control::CLIPBOARD_TEXT_MAX_BYTES;
+    use openmirror_core::protocol::control::{
+        CLIPBOARD_TEXT_MAX_BYTES, MULTI_TOUCH_MAX_POINTERS, MULTI_TOUCH_MAX_POINTER_ID,
+        MULTI_TOUCH_VARIANT,
+    };
     use openmirror_core::protocol::frame::{SESSION_INFO_FRAME_TYPE, SESSION_INFO_MAX_BYTES};
     use openmirror_core::transport::adb::INJECTOR_TOKEN_BYTES;
 
@@ -268,6 +304,9 @@ fn canonical_wire_constants() -> serde_json::Value {
         "SESSION_INFO_FRAME_TYPE": SESSION_INFO_FRAME_TYPE,
         "SESSION_INFO_MAX_BYTES": SESSION_INFO_MAX_BYTES,
         "CLIPBOARD_TEXT_MAX_BYTES": CLIPBOARD_TEXT_MAX_BYTES,
+        "MULTI_TOUCH_VARIANT": MULTI_TOUCH_VARIANT,
+        "MULTI_TOUCH_MAX_POINTERS": MULTI_TOUCH_MAX_POINTERS,
+        "MULTI_TOUCH_MAX_POINTER_ID": MULTI_TOUCH_MAX_POINTER_ID,
         "FRAME_TYPE_AUDIO": FRAME_TYPE_AUDIO,
         "FRAME_TYPE_NOTIFICATION": FRAME_TYPE_NOTIFICATION,
         "FRAME_TYPE_NOTIFICATION_REPLY": FRAME_TYPE_NOTIFICATION_REPLY,
@@ -423,6 +462,8 @@ fn generate_vectors() {
             .encode(&session_info_plaintext),
         clipboard_plaintext_base64: base64::engine::general_purpose::STANDARD
             .encode(&phase2.clipboard),
+        multi_touch_plaintext_base64: base64::engine::general_purpose::STANDARD
+            .encode(&phase2.multi_touch),
         audio_opus_frame_hex: hex::encode(&phase2.audio_opus_frame_hex),
         notification_frame_hex: hex::encode(&phase2.notification_frame_hex),
         quick_reply_hex: hex::encode(&phase2.quick_reply_hex),
@@ -605,6 +646,17 @@ fn verify_vectors() {
     assert_eq!(
         openmirror_core::protocol::control::parse_clipboard_event(&phase2.clipboard).unwrap(),
         "OpenMirror — héllo 🚀"
+    );
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(&vector.multi_touch_plaintext_base64)
+            .expect("multi-touch b64"),
+        phase2.multi_touch,
+        "multi-touch vector mismatch"
+    );
+    assert_eq!(
+        parse_multi_touch_event(&phase2.multi_touch).unwrap(),
+        canonical_multi_touch_event()
     );
 
     macro_rules! check_phase2 {

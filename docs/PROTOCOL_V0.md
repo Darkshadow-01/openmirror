@@ -175,21 +175,27 @@ Raw envelope `frame_type` values are append-only.
 | `3` | `Rotate` | `rotation: i32`, `timestamp_us: u64`. |
 | `4` | `Rekey` | `new_epoch: u32`. |
 | `5` | `Clipboard` | `text: String`; strict UTF-8, 1..=262,144 bytes inclusive; invalid/empty/oversized/truncated/trailing input fails closed. |
+| `6` | `MultiTouch` | `pointers: Vec<TouchPointer>` (1..=10; each `pointer_id: i32` 0..=31 unique, `action: u8` 0=Down/1=Up/2=Move/3=Cancel, `x: f32`, `y: f32` finite and ≥ 0, `pressure: f32` finite 0..=1), `timestamp_us: u64`. Bincode layout: `[4B variant=6][8B LE count][count × 20B pointer][8B LE timestamp_us]` = `20 + 20 × count` bytes (40..=220 B); count is checked before allocation and exact length is required. |
 
 Clipboard echo-loop guard: both peers keep `SHA-256(utf8(text))` in RAM only
 and drop echoes; no clipboard content is persisted. Desktop sends clipboard
 events only after the control stream is authorized (SAS verified/trusted).
 
 On Android LAN channel `3`, `ControlEvent` variants `0` (Touch), `1` (Key,
-including raw keycodes) and `2` (Scroll) reach the shell-UID injector only after
-the session is authorized (TOFU/SAS), `CAPABILITY_CONTROL` was negotiated, the
-envelope is epoch `0` with frame type `0x03`, and the per-channel replay window
-accepts the sequence. The Android dispatcher validates exact canonical lengths
-(Touch 32 B, Key 25..=29 B with strict UTF-8 `Option<char>`, Scroll 20 B), enum
-action ranges, non-negative finite touch coordinates, `pressure` in `0..=1`,
-finite scroll values, and positive keycodes; malformed, truncated,
-trailing-byte, pre-trust, unnegotiated, replayed, and non-injection variants
-(`3`/`4`/`5`) fail closed.
+including raw keycodes), `2` (Scroll) and `6` (MultiTouch) reach the shell-UID
+injector only after the session is authorized (TOFU/SAS),
+`CAPABILITY_CONTROL` was negotiated, the envelope is epoch `0` with frame type
+`0x03`, and the per-channel replay window accepts the sequence. The Android
+dispatcher validates exact canonical lengths (Touch 32 B, Key 25..=29 B with
+strict UTF-8 `Option<char>`, Scroll 20 B, MultiTouch `20 + 20 × N` B for
+`N = 1..=10`), enum action ranges, unique pointer ids in `0..=31`, non-negative
+finite touch coordinates, `pressure` in `0..=1`, finite scroll values, and
+positive keycodes; malformed, truncated, trailing-byte, pre-trust,
+unnegotiated, replayed, and non-injection variants (`3`/`4`/`5`) fail closed.
+MultiTouch variant `6` drives multi-pointer Android `MotionEvent`s
+(`ACTION_DOWN`/`ACTION_POINTER_DOWN`/`ACTION_MOVE`/`ACTION_POINTER_UP`/
+`ACTION_UP`/`ACTION_CANCEL`) for pinch/zoom and two-finger gestures; the
+existing single-touch variant `0` path is unchanged.
 
 ## 6. Streams
 
@@ -268,7 +274,7 @@ table.
 | LAN envelope body | 4 MiB (`MAX_ENVELOPE_BYTES`) |
 | Session-info / negotiation display name | 1..=64 UTF-8 bytes, non-blank, no controls |
 | Clipboard text | 1..=262,144 UTF-8 bytes |
-| Control event (Android LAN injector) | Touch 32 B; Key 25..=29 B; Scroll 20 B; exact length, valid action/keycode ranges, finite touch coordinates (non-negative) and scroll values, pressure 0..=1 |
+| Control event (Android LAN injector) | Touch 32 B; Key 25..=29 B; Scroll 20 B; MultiTouch 40..=220 B (`20 + 20 × N`, `N = 1..=10`, unique pointer ids 0..=31); exact length, valid action/keycode ranges, finite touch coordinates (non-negative) and scroll values, pressure 0..=1 |
 | Audio Opus payload | 1..=8,192 bytes; 48 kHz; 1..=2 channels |
 | Notification app/title/body/icon | 1..=128 / 0..=256 / 0..=4096 / 1..=65,536 bytes |
 | Quick reply text | 1..=4096 bytes |
@@ -283,9 +289,11 @@ table.
 
 - `crates/core/tests/crypto-vectors.json` pins X25519/HKDF/AEAD outputs, the
   6-word SAS and Android hex SAS, USB video/control/session-info frames, and
-  bincode payloads for `0x06`..`0x0F` and clipboard variant `5`.
-  `gen_vectors.rs` verifies them in Rust; Android `WireVectorTest.kt` asserts
-  the same bytes.
+  bincode payloads for `0x06`..`0x0F`, clipboard variant `5`, and multi-touch
+  variant `6`. `gen_vectors.rs` verifies them in Rust; Android
+  `WireVectorTest.kt` / `MultiTouchTest.kt` assert the same bytes, and the
+  Swift `MultiTouchCodec.swift` codec + `MultiTouchCodecTests.swift` pin the
+  same variant-6 golden vector (Rust contract test checks the literal).
 - `crates/core/tests/wire-constants.json` pins numeric constants; Rust
   `verify_wire_constants` and Android `WireConstantsTest.kt` assert them.
 - `protocol/v0/capabilities.json` pins capability IDs/values; Rust
@@ -300,6 +308,9 @@ table.
   end-to-end; Android LAN control receive/dispatch is wired behind TOFU/SAS,
   capability, epoch, and replay gates. `get_capabilities` keeps `rotate` and
   `ios_control` off, and Android video remains USB-only.
+- Multi-touch protocol/injection (`#96`) is in place on the control contract
+  and Android injector; desktop multi-touch gesture handlers and UI wiring are
+  tracked separately (`#97`).
 - iOS is a non-buildable skeleton and has no verified transport.
 - Hardware cross-language verification remains pending; see
   [`PHASE_2_HARDWARE_SMOKE.md`](PHASE_2_HARDWARE_SMOKE.md).

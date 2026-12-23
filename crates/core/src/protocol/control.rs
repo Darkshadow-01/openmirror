@@ -124,11 +124,7 @@ pub fn validate_multi_touch_event(event: &MultiTouchEvent) -> Result<(), Protoco
             ));
         }
         *slot = true;
-        if !pointer.x.is_finite()
-            || !pointer.y.is_finite()
-            || pointer.x < 0.0
-            || pointer.y < 0.0
-        {
+        if !pointer.x.is_finite() || !pointer.y.is_finite() || pointer.x < 0.0 || pointer.y < 0.0 {
             return Err(ProtocolError::InvalidFrame(
                 "multi-touch coordinates must be finite and non-negative".into(),
             ));

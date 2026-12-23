@@ -536,7 +536,6 @@ fn wire_readers_reject_hostile_lengths_before_allocating() {
     assert!(QuickReply::decode(&bad_name).is_err());
 }
 
-
 fn sample_multi_touch() -> MultiTouchEvent {
     MultiTouchEvent {
         pointers: vec![
@@ -570,10 +569,7 @@ fn multi_touch_is_appended_as_variant_six_and_round_trips() {
     assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()), 6);
     // [variant 4][count 8][2 pointers * 20][timestamp 8] = 60 bytes
     assert_eq!(bytes.len(), 4 + 8 + 2 * 20 + 8);
-    assert_eq!(
-        u64::from_le_bytes(bytes[4..12].try_into().unwrap()),
-        2
-    );
+    assert_eq!(u64::from_le_bytes(bytes[4..12].try_into().unwrap()), 2);
     let parsed: ControlEvent = bincode::deserialize(&bytes).unwrap();
     assert_eq!(parsed, ControlEvent::MultiTouch(event.clone()));
     assert_eq!(parse_multi_touch_event(&bytes).unwrap(), event);
@@ -622,7 +618,10 @@ fn multi_touch_bounds_fail_closed() {
 #[test]
 fn multi_touch_parser_rejects_malformed_and_oversized_inputs() {
     let valid = bincode::serialize(&ControlEvent::MultiTouch(sample_multi_touch())).unwrap();
-    assert_eq!(parse_multi_touch_event(&valid).unwrap(), sample_multi_touch());
+    assert_eq!(
+        parse_multi_touch_event(&valid).unwrap(),
+        sample_multi_touch()
+    );
 
     // Wrong variant, truncation at every prefix, trailing byte, hostile counts.
     let mut wrong_variant = valid.clone();
