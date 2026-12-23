@@ -22,6 +22,7 @@ use crate::protocol::continuity::{
 
 pub mod browser;
 pub mod pairing;
+pub mod qr_pairing;
 
 /// Service type used by the Android agent (`_openmirror._tcp.`); mdns-sd
 /// reports it with the `.local.` suffix.

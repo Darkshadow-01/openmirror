@@ -74,7 +74,9 @@ type ArgsMap = {
   send_scroll: { serial: string; hscroll: number; vscroll: number };
   send_rotate: { serial: string; rotation: number };
   take_screenshot: { serial: string };
+  create_lan_pairing_qr: { host: string; port: number; ttlMs?: number | null };
   pair_lan_device: { host: string; port: number; label?: string | null };
+  pair_lan_device_qr: { uri: string; label?: string | null };
   sync_clipboard: { text: string; sha256: string };
   send_notification_reply: { id: number; text: string };
   send_file: {

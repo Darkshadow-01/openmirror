@@ -32,6 +32,8 @@ internal const val FRAME_TYPE_FILE_HASH: Int = 0x0C
 internal const val FRAME_TYPE_CAPABILITY_NEGOTIATION: Int = 0x0D
 internal const val FRAME_TYPE_HEARTBEAT: Int = 0x0E
 internal const val FRAME_TYPE_ABR_FEEDBACK: Int = 0x0F
+internal const val FRAME_TYPE_PAIRING_PROOF: Int = 0x11
+internal const val FRAME_TYPE_PAIRING_ACK: Int = 0x12
 
 internal const val AUDIO_OPUS_SAMPLE_RATE_HZ: Int = 48_000
 internal const val AUDIO_OPUS_FRAME_DURATION_MS: Int = 20

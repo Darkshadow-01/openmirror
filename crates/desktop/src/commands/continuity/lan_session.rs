@@ -1,12 +1,16 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use openmirror_core::crypto::keystore::IdentityStore;
 use openmirror_core::discovery::pairing::{
     expected_peer, KeychainPeerPins, PairingSession, PeerPinStore,
+};
+use openmirror_core::discovery::qr_pairing::{
+    now_ms, QrPairingMode, QrPairingOffer, QR_PAIRING_DEFAULT_TTL_MS,
+    QR_PAIRING_MAX_FAILED_ATTEMPTS,
 };
 use openmirror_core::discovery::{discovery_fingerprint, LanEndpoint, Platform};
 use openmirror_core::error::TransportError;
@@ -29,8 +33,8 @@ use super::transfers::{
 };
 use super::{
     dispatch_incoming, ContinuityState, DatabaseState, LanEvent, LanPairingPayload,
-    DESKTOP_LAN_CAPABILITIES, EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED,
-    EVENT_TRANSFER_UPDATE, EVENT_TRANSPORT_HANDOFF,
+    LanPairingQrPayload, DESKTOP_LAN_CAPABILITIES, EVENT_CLIPBOARD_REMOTE,
+    EVENT_NOTIFICATION_RECEIVED, EVENT_TRANSFER_UPDATE, EVENT_TRANSPORT_HANDOFF,
 };
 
 pub(super) const DISPLAY_NAME: &str = "OpenMirror Desktop";
@@ -451,6 +455,55 @@ async fn resolve_addr(host: &str, port: u16) -> Result<SocketAddr, String> {
         .ok_or_else(|| "LAN host resolved to no address".to_string())
 }
 
+/// Generate the desktop-side QR pairing offer: the desktop identity key,
+/// target LAN endpoint, a single-use 128-bit secret and absolute expiry.
+/// The caller renders the returned URI as a QR code for the Android app.
+#[tauri::command]
+#[specta::specta]
+pub async fn create_lan_pairing_qr(
+    host: String,
+    port: u16,
+    ttl_ms: Option<u64>,
+) -> Result<LanPairingQrPayload, String> {
+    validate_lan_target(&host, port)?;
+    let identity = tokio::task::spawn_blocking(|| {
+        IdentityStore::new()
+            .and_then(|store| store.load_or_generate())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("identity task failed: {e}"))??;
+    let ttl_ms = ttl_ms.unwrap_or(QR_PAIRING_DEFAULT_TTL_MS);
+    let offer = QrPairingOffer::generate(identity.public(), host.clone(), port, ttl_ms, now_ms())
+        .map_err(|e| e.to_string())?;
+    Ok(LanPairingQrPayload {
+        uri: offer.encode_uri(),
+        host,
+        port,
+        expires_at_ms: offer.expires_at_ms(),
+    })
+}
+
+/// QR pairing: the Android device scans/pastes the desktop URI, bounds the
+/// HMAC proof to both identities, and both sides pin the peer key.
+#[tauri::command]
+#[specta::specta]
+pub async fn pair_lan_device_qr(
+    uri: String,
+    label: Option<String>,
+    continuity: State<'_, Arc<ContinuityState>>,
+    db_state: State<'_, Arc<DatabaseState>>,
+    app: AppHandle,
+) -> Result<LanPairingPayload, String> {
+    let offer = QrPairingOffer::parse_uri(&uri).map_err(|e| e.to_string())?;
+    if offer.is_expired(now_ms()) {
+        return Err("pairing QR code has expired".into());
+    }
+    let host = offer.host().to_string();
+    let port = offer.port();
+    pair_lan_device_inner(host, port, label, continuity, db_state, app, Some(offer)).await
+}
+
 /// Pair and connect to a LAN device over encrypted QUIC (PHASE_2 §1/§5).
 /// Returns the 6-word SAS; a first pairing stays locked until
 /// `verify_fingerprint` confirms it.
@@ -464,15 +517,31 @@ pub async fn pair_lan_device(
     db_state: State<'_, Arc<DatabaseState>>,
     app: AppHandle,
 ) -> Result<LanPairingPayload, String> {
+    pair_lan_device_inner(host, port, label, continuity, db_state, app, None).await
+}
+
+fn validate_lan_target(host: &str, port: u16) -> Result<(), String> {
     let probe = LanEndpoint {
         fingerprint_hex: "0000000000000000".into(),
         label: "probe".into(),
         platform: Platform::Android,
         capabilities: 0,
-        host: host.clone(),
+        host: host.to_string(),
         port,
     };
-    probe.validate().map_err(|e| e.to_string())?;
+    probe.validate().map_err(|e| e.to_string())
+}
+
+async fn pair_lan_device_inner(
+    host: String,
+    port: u16,
+    label: Option<String>,
+    continuity: State<'_, Arc<ContinuityState>>,
+    db_state: State<'_, Arc<DatabaseState>>,
+    app: AppHandle,
+    qr_offer: Option<QrPairingOffer>,
+) -> Result<LanPairingPayload, String> {
+    validate_lan_target(&host, port)?;
 
     let saved = {
         let guard = db_state.db.lock().await;
@@ -499,12 +568,30 @@ pub async fn pair_lan_device(
     .await
     .map_err(|e| format!("identity task failed: {e}"))??;
 
+    let using_qr = qr_offer.is_some();
+    if let Some(offer) = &qr_offer {
+        if offer.desktop_public() != identity.public() {
+            return Err("pairing QR code was generated for a different desktop identity".into());
+        }
+        if offer.is_expired(now_ms()) {
+            return Err("pairing QR code has expired".into());
+        }
+    }
+    let pairing_mode = qr_offer
+        .map(|offer| {
+            QrPairingMode::new(offer, QR_PAIRING_MAX_FAILED_ATTEMPTS)
+                .map(|mode| Arc::new(StdMutex::new(mode)))
+        })
+        .transpose()
+        .map_err(|e| e.to_string())?;
+
     let addr = resolve_addr(&host, port).await?;
     let config = QuicConfig {
         identity: identity.clone(),
         expected_peer: expected.flatten(),
         capabilities: DESKTOP_LAN_CAPABILITIES,
         display_name: DISPLAY_NAME.to_string(),
+        pairing: pairing_mode,
     };
     let mut transport = tokio::time::timeout(CONNECT_TIMEOUT, connect(addr, config))
         .await
@@ -523,7 +610,7 @@ pub async fn pair_lan_device(
             .map_err(|e| format!("pin lookup task failed: {e}"))?
             .map_err(|e| e.to_string())?
     };
-    let trusted = match pinned {
+    let mut trusted = match pinned {
         Some(pin) if pin != peer_key => {
             return Err("peer key does not match the pinned key".into());
         }
@@ -551,6 +638,14 @@ pub async fn pair_lan_device(
         PairingSession::begin(endpoint, identity.public(), peer_key).map_err(|e| e.to_string())?;
     let sas = pairing.sas().to_string();
 
+    if using_qr && !trusted {
+        let pairing_for_pin = pairing.clone();
+        tokio::task::spawn_blocking(move || pairing_for_pin.confirm(&KeychainPeerPins, true))
+            .await
+            .map_err(|e| format!("pairing task failed: {e}"))?
+            .map_err(|e| e.to_string())?;
+        trusted = true;
+    }
     if trusted {
         transport.confirm_sas().await.map_err(|e| e.to_string())?;
     }

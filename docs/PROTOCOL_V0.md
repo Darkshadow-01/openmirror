@@ -45,6 +45,10 @@ Source of truth for code-level constants:
   locked until the user confirms the SAS; a trusted reconnect must match the
   pinned peer key or fails closed. Keys are stored in the OS keychain, never
   in SQLite.
+- QR pairing is the optional first-pairing path (PRD F3.8, §2.3): a
+  single-use 128-bit secret in the QR URI authenticates an HMAC proof bound
+  to both X25519 identities. SAS/TOFU remains the fallback and existing
+  sessions without a QR offer are unchanged.
 
 ### 2.1 USB handshake
 
@@ -66,11 +70,71 @@ Source of truth for code-level constants:
 - Keys and SAS are derived exactly as USB (epoch 0). Both sides then exchange
   `CapabilityNegotiation` (`0x0D`) as plaintext `[4B len][4B type][payload]`
   stream-0 frames and intersect capability masks fail-closed.
+- Optional QR pairing: when the desktop has a QR offer and the device is in
+  pairing mode, the device sends `FRAME_TYPE_PAIRING_PROOF` (`0x11`) and the
+  desktop replies with `FRAME_TYPE_PAIRING_ACK` (`0x12`) on stream `0` after
+  capability negotiation. A verified proof unlocks both sides without the SAS
+  prompt; without a pairing mode the handshake is byte-for-byte unchanged.
 - Known limit: one X25519 key per peer per connection (identity-key driven),
   so app-layer forward secrecy relies on the QUIC TLS ephemeral ECDHE; a
   dual-key handshake would be a protocol revision.
 - The iOS skeleton in this tree is not buildable or verified and is not part
   of the conformance contract.
+
+### 2.3 QR pairing URI and proof
+
+The desktop displays a QR code encoding this URI (UTF-8, no whitespace):
+
+```text
+openmirror://pair?v=1&host=<host>&port=<port>&pk=<b64url>&secret=<b64url>&exp=<unix-ms>
+```
+
+| Field | Rule |
+|---|---|
+| `v` | `1` (exact version, unsupported versions reject). |
+| `host` | Target LAN host, 1..=255 UTF-8 bytes; no control/whitespace or `/`, `\`, `?`, `#`, `&`, `=`, `%`; no escaping/normalization. |
+| `port` | Decimal `1..=65535`. |
+| `pk` | Desktop X25519 public key: canonical unpadded base64url of exactly 32 bytes. |
+| `secret` | Single-use 128-bit random secret: canonical unpadded base64url of exactly 16 bytes. |
+| `exp` | Decimal Unix time in milliseconds; non-zero and compared against current wall clock (`now >= exp` is expired). |
+
+Parsing is strict and fail-closed: exactly six query fields, each known key
+once (order-independent), no extra fields, canonical unpadded base64url
+(no `=`), and no log/persist of the secret or full URI. Default TTL is 120 s
+and maximum TTL 600 s (`QR_PAIRING_DEFAULT_TTL_MS` /
+`QR_PAIRING_MAX_TTL_MS`); offers with TTL 0 or above the max reject.
+
+HMAC-SHA256 message layout (domain-separated, 32+32+8 fixed bytes):
+
+```text
+"openmirror-qr-pair-v1" || desktop_pub(32) || device_pub(32) || exp_le64(8)
+```
+
+`HMAC-SHA256(secret, message)` is carried as a stream-0 pairing proof payload
+`[1B version=1][32B HMAC]` (33 bytes, `FRAME_TYPE_PAIRING_PROOF = 0x11`).
+The device (QUIC server) generates the proof using its actual handshake
+X25519 public key and the desktop public key from the QR; the desktop
+(QUIC client) verifies it in constant time against the presented peer key
+and replies with `FRAME_TYPE_PAIRING_ACK = 0x12` payload `[1B version=1]`
+(1 byte). A different desktop identity, wrong proof, wrong ACK, replayed
+proof/offer, expired offer, or wrong proof version rejects the handshake.
+
+Pairing-mode rules (both sides):
+
+- Only one successful proof per offer; success consumes the offer and exits
+  pairing mode. A replayed proof/handshake is rejected (`Inactive`).
+- `now >= exp` exits pairing mode (`Expired`); mode never accepts after
+  expiry even if a valid proof was computed earlier.
+- Failed identity/proof attempts count toward a fixed limit (default 5);
+  reaching the limit exits pairing mode (`TooManyAttempts`) and rejects even
+  a later correct proof.
+- Pairing frames (`0x11`/`0x12`) are only valid during the pairing-mode
+  handshake; outside pairing mode they are rejected, never treated as data.
+- Successful QR pairing pins both identities end-to-end: desktop persists
+  the device key before unlock; device pins the desktop key and authorizes
+  data channels without the SAS prompt. Android's per-connection ephemeral
+  device identity remains the documented limitation until persistent Android
+  identity keys land.
 
 ## 3. Framing
 
@@ -111,8 +175,9 @@ connection), and max body `MAX_ENVELOPE_BYTES` = 4 MiB.
 Stream `0` after the public-key exchange carries plaintext
 `[4B len][4B frame_type][payload]` control frames only: capability
 negotiation (`0x0D`), heartbeat (`0x0E`), ABR feedback (`0x0F`), handoff ack
-(`0x10`). Stream `0` never carries mirror, input, clipboard, notification, or
-file payloads.
+(`0x10`), and during a pairing-mode handshake QR pairing proof/ack
+(`0x11`/`0x12`). Stream `0` never carries mirror, input, clipboard,
+notification, or file payloads.
 
 Stream `1` (video) envelopes are `0x02` with an AEAD-sealed bincode
 `QuicVideoFrame` payload (layout and bounds in §4); the sealed envelope must
@@ -166,6 +231,8 @@ Raw envelope `frame_type` values are append-only.
 | `0x0E` | `FRAME_TYPE_HEARTBEAT` | `seq: u64`, `timestamp_us: u64`, `reply_to: Option<u64>`. |
 | `0x0F` | `FRAME_TYPE_ABR_FEEDBACK` | `seq: u64`, `rtt_us: u32` (≤ 60,000,000), `decode_p50_us: u32` (≤ 60,000,000), `target_bitrate_kbps: u32` (1000..=25000). |
 | `0x10` | `FRAME_TYPE_HANDOFF_ACK` | Fixed 11 bytes: `[1B version=1][1B transport: 0=USB, 1=LAN][1B accepted: 0/1][8B LE session_id]`; `session_id ≤ i64::MAX`. Plaintext on stream `0`. |
+| `0x11` | `FRAME_TYPE_PAIRING_PROOF` | QR pairing only, stream `0` during handshake: fixed 33 bytes `[1B version=1][32B HMAC-SHA256]` (§2.3). |
+| `0x12` | `FRAME_TYPE_PAIRING_ACK` | QR pairing only, stream `0` during handshake: fixed 1 byte `[1B version=1]`. |
 
 `KNOWN_CAPABILITIES` currently equals `0x3F` (all six bits below).
 
@@ -283,16 +350,19 @@ table.
 | File chunk | 1..=262,144 bytes; `offset + len` no overflow; total ≤ 16 GiB |
 | ABR target | 1,000..=25,000 kbps; RTT/decode P50 ≤ 60,000,000 µs |
 | Handoff ack | exactly 11 bytes, version 1, transport 0/1, `session_id ≤ i64::MAX` |
+| QR pairing URI | version 1; exactly 6 unique fields; `pk` 32 B, `secret` 16 B unpadded base64url; host 1..=255; port 1..=65535; exp > 0 |
+| QR pairing mode | default/max TTL 120,000/600,000 ms; max 5 failed attempts; proof 33 B, ack 1 B; single-use |
 | Discovery | ≤ 16 TXT records, key ≤ 32 B, value ≤ 256 B, label ≤ 64 B, host ≤ 255 B |
 | QUIC handshake / idle | handshake 10 s, channel wait 10 s, idle 30 s, keep-alive 5 s |
 
 ## 11. Conformance and golden vectors
 
 - `crates/core/tests/crypto-vectors.json` pins X25519/HKDF/AEAD outputs, the
-  6-word SAS and Android hex SAS, USB video/control/session-info frames, and
-  bincode payloads for `0x06`..`0x0F` and clipboard variant `5`.
-  `gen_vectors.rs` verifies them in Rust; Android `WireVectorTest.kt` asserts
-  the same bytes.
+  6-word SAS and Android hex SAS, USB video/control/session-info frames,
+  bincode payloads for `0x06`..`0x0F` and clipboard variant `5`, and QR
+  pairing vectors (`qr_pairing_uri`, `qr_pairing_proof_hex`,
+  `qr_pairing_ack_hex`). `gen_vectors.rs` verifies them in Rust; Android
+  `WireVectorTest.kt` and `QrPairingTest.kt` assert the same bytes.
 - `crates/core/tests/wire-constants.json` pins numeric constants; Rust
   `verify_wire_constants` and Android `WireConstantsTest.kt` assert them.
 - `protocol/v0/capabilities.json` pins capability IDs/values; Rust

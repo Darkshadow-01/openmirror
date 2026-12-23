@@ -66,7 +66,9 @@ function installTauriBrowserShim(): void {
           listeners[event] = list.filter((item) => item.id !== eventId);
           return Promise.resolve();
         }
+        case "create_lan_pairing_qr":
         case "pair_lan_device":
+        case "pair_lan_device_qr":
         case "sync_clipboard":
         case "send_notification_reply":
         case "send_file":
