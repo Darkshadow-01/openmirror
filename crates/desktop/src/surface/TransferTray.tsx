@@ -1,4 +1,4 @@
-import { FileUp, X, Trash2 } from "lucide-react";
+import { FileUp, Pause, Play, X, Trash2 } from "lucide-react";
 import { useTransferStore } from "@/stores/transferStore";
 
 function formatBytes(bytes: number): string {
@@ -8,11 +8,18 @@ function formatBytes(bytes: number): string {
 }
 
 function isActive(status: string): boolean {
-  return status === "hashing" || status === "queued" || status === "transferring";
+  return (
+    status === "hashing" ||
+    status === "queued" ||
+    status === "transferring" ||
+    status === "paused"
+  );
 }
 
 export function TransferTray() {
   const items = useTransferStore((s) => s.items);
+  const pauseTransfer = useTransferStore((s) => s.pauseTransfer);
+  const resumeTransfer = useTransferStore((s) => s.resumeTransfer);
   const cancelTransfer = useTransferStore((s) => s.cancelTransfer);
   const dismissTransfer = useTransferStore((s) => s.dismissTransfer);
   const clearCompleted = useTransferStore((s) => s.clearCompleted);
@@ -70,18 +77,40 @@ export function TransferTray() {
                     {item.sha256 ? ` · ${item.sha256.slice(0, 8)}…` : ""}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    active ? cancelTransfer(item.id) : dismissTransfer(item.id)
-                  }
-                  aria-label={
-                    active ? `Cancel ${item.name}` : `Dismiss ${item.name}`
-                  }
-                  className="rounded-md p-0.5 text-[rgb(var(--color-text-secondary))] hover:bg-[rgb(var(--color-bg-tertiary))] hover:text-[rgb(var(--color-text))]"
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
+                <div className="flex items-center gap-1">
+                  {(item.status === "queued" || item.status === "transferring") && (
+                    <button
+                      type="button"
+                      onClick={() => pauseTransfer(item.id)}
+                      aria-label={`Pause ${item.name}`}
+                      className="rounded-md p-0.5 text-[rgb(var(--color-text-secondary))] hover:bg-[rgb(var(--color-bg-tertiary))] hover:text-[rgb(var(--color-text))]"
+                    >
+                      <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                  {item.status === "paused" && (
+                    <button
+                      type="button"
+                      onClick={() => resumeTransfer(item.id)}
+                      aria-label={`Resume ${item.name}`}
+                      className="rounded-md p-0.5 text-[rgb(var(--color-text-secondary))] hover:bg-[rgb(var(--color-bg-tertiary))] hover:text-[rgb(var(--color-text))]"
+                    >
+                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      active ? cancelTransfer(item.id) : dismissTransfer(item.id)
+                    }
+                    aria-label={
+                      active ? `Cancel ${item.name}` : `Dismiss ${item.name}`
+                    }
+                    className="rounded-md p-0.5 text-[rgb(var(--color-text-secondary))] hover:bg-[rgb(var(--color-bg-tertiary))] hover:text-[rgb(var(--color-text))]"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
               {(active || item.status === "completed") && (
                 <div

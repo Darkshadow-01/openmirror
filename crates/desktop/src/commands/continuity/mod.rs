@@ -8,9 +8,9 @@
 // every data channel locked until `verify_fingerprint` confirms it. Clipboard
 // text and notifications stay in RAM only — nothing here touches SQLite.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use base64::Engine;
@@ -88,7 +88,8 @@ pub struct TransferUpdatePayload {
     pub name: String,
     pub size: u64,
     pub transferred: u64,
-    /// `"transferring"`, `"completed"`, `"error"` or `"cancelled"`.
+    /// `"queued"`, `"transferring"`, `"paused"`, `"completed"`, `"error"` or
+    /// `"cancelled"`.
     pub status: String,
     pub error: Option<String>,
     pub path: Option<String>,
@@ -122,6 +123,10 @@ pub struct ContinuityState {
     last_clipboard_hash: StdMutex<Option<String>>,
     next_transfer_id: AtomicU64,
     cancelled_transfers: StdMutex<HashSet<String>>,
+    paused_transfers: StdMutex<HashSet<String>>,
+    pending_files: StdMutex<VecDeque<transfers::PendingFile>>,
+    /// True once the active LAN leg is trusted/unlocked for data channels.
+    unlocked: Arc<AtomicBool>,
     incoming_files: StdMutex<HashMap<u64, FileTransferReceiver>>,
     transfer_dir: StdMutex<Option<PathBuf>>,
     audio: Arc<AudioRuntime>,
@@ -141,6 +146,9 @@ impl ContinuityState {
             last_clipboard_hash: StdMutex::new(None),
             next_transfer_id: AtomicU64::new(1),
             cancelled_transfers: StdMutex::new(HashSet::new()),
+            paused_transfers: StdMutex::new(HashSet::new()),
+            pending_files: StdMutex::new(VecDeque::new()),
+            unlocked: Arc::new(AtomicBool::new(false)),
             incoming_files: StdMutex::new(HashMap::new()),
             transfer_dir: StdMutex::new(None),
             audio: Arc::new(AudioRuntime::new(sink)),
@@ -149,6 +157,14 @@ impl ContinuityState {
 
     pub fn audio(&self) -> &Arc<AudioRuntime> {
         &self.audio
+    }
+
+    pub(super) fn set_unlocked(&self, unlocked: bool) {
+        self.unlocked.store(unlocked, Ordering::Relaxed);
+    }
+
+    pub(super) fn is_unlocked(&self) -> bool {
+        self.unlocked.load(Ordering::Relaxed)
     }
 
     /// Override the incoming file directory (tests); defaults to
@@ -222,7 +238,8 @@ pub async fn sync_clipboard_command(
     continuity.send_clipboard(text).await
 }
 
-/// Shared command body: validate and stream one drag-dropped file over LAN.
+/// Shared command body: validate, hash-check and queue one drag-dropped file.
+/// Returns as soon as it is queued; `transfer:update` events drive progress.
 pub async fn send_file_command(
     continuity: &ContinuityState,
     transfer_id: String,
@@ -240,7 +257,7 @@ pub async fn send_file_command(
         .await
 }
 
-/// Shared command body: cancel an in-flight outgoing file transfer.
+/// Shared command body: cancel an in-flight or queued outgoing file transfer.
 pub fn cancel_file_transfer_command(
     continuity: &ContinuityState,
     transfer_id: String,
@@ -249,6 +266,32 @@ pub fn cancel_file_transfer_command(
         return Err("invalid transfer id".into());
     }
     continuity.cancel_transfer(&transfer_id);
+    Ok(())
+}
+
+/// Shared command body: pause a queued/in-flight outgoing transfer.
+pub async fn pause_file_transfer_command(
+    continuity: &ContinuityState,
+    transfer_id: String,
+) -> Result<(), String> {
+    if transfer_id.is_empty() || transfer_id.len() > 128 {
+        return Err("invalid transfer id".into());
+    }
+    continuity.pause_transfer(&transfer_id);
+    continuity.pump_lan().await;
+    Ok(())
+}
+
+/// Shared command body: resume a paused outgoing transfer.
+pub async fn resume_file_transfer_command(
+    continuity: &ContinuityState,
+    transfer_id: String,
+) -> Result<(), String> {
+    if transfer_id.is_empty() || transfer_id.len() > 128 {
+        return Err("invalid transfer id".into());
+    }
+    continuity.resume_transfer(&transfer_id);
+    continuity.pump_lan().await;
     Ok(())
 }
 
@@ -276,9 +319,10 @@ pub async fn send_notification_reply(
     continuity.send_notification_reply(id, text).await
 }
 
-/// Stream one drag-and-dropped file to the paired device over the encrypted
+/// Queue one drag-and-dropped file for the paired device over the encrypted
 /// LAN file channel. The caller supplies the SHA-256 of the bytes; mismatches
-/// are rejected before any frame is sent.
+/// are rejected before anything is queued. Files queued while offline or
+/// behind another transfer start automatically when the LAN leg is ready.
 #[tauri::command]
 #[specta::specta]
 pub async fn send_file(
@@ -298,7 +342,7 @@ pub async fn send_file(
     .await
 }
 
-/// Cancel an in-flight outgoing file transfer between chunks.
+/// Cancel an in-flight or queued outgoing file transfer.
 #[tauri::command]
 #[specta::specta]
 pub fn cancel_file_transfer(
@@ -306,6 +350,26 @@ pub fn cancel_file_transfer(
     continuity: State<'_, Arc<ContinuityState>>,
 ) -> Result<(), String> {
     cancel_file_transfer_command(continuity.inner(), transfer_id)
+}
+
+/// Pause an in-flight or queued outgoing file transfer.
+#[tauri::command]
+#[specta::specta]
+pub async fn pause_file_transfer(
+    transfer_id: String,
+    continuity: State<'_, Arc<ContinuityState>>,
+) -> Result<(), String> {
+    pause_file_transfer_command(continuity.inner(), transfer_id).await
+}
+
+/// Resume a paused outgoing file transfer from its acknowledged offset.
+#[tauri::command]
+#[specta::specta]
+pub async fn resume_file_transfer(
+    transfer_id: String,
+    continuity: State<'_, Arc<ContinuityState>>,
+) -> Result<(), String> {
+    resume_file_transfer_command(continuity.inner(), transfer_id).await
 }
 
 #[cfg(test)]

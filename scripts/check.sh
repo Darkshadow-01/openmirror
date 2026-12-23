@@ -15,7 +15,7 @@ Targets:
   test       cargo test --workspace
   ffmpeg     cargo test -p openmirror-desktop --features ffmpeg
   frontend   build desktop frontend and run Playwright
-  android    Gradle APK unit tests
+  android    Gradle debug APK compile + JVM unit tests
   audit      cargo audit
   deny       cargo deny check
   packaging  packaging manifests, release scripts, checksums self-test
@@ -40,7 +40,7 @@ run_frontend() {
 }
 
 run_android() {
-  (cd android-server && ./gradlew :server-apk:testDebugUnitTest)
+  (cd android-server && ./gradlew :server-apk:assembleDebug :server-apk:testDebugUnitTest)
 }
 
 run_audit() {
