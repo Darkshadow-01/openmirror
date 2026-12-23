@@ -1,0 +1,169 @@
+package com.openmirror.server
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/**
+ * Android LAN control receive/dispatch contract (#82): a decrypted
+ * ControlEvent reaches the shell-UID injector only after the session is
+ * authorized (TOFU/SAS), CAPABILITY_CONTROL was negotiated, the envelope is
+ * epoch 0 / frame type 0x03, and the replay window accepted the sequence.
+ */
+class LanControlDispatchTest {
+
+    @Test
+    fun authorizedSessionDecodesTouchKeyAndScrollForInjector() {
+        val caps = CAPABILITY_CONTROL or CAPABILITY_CLIPBOARD
+        assertEquals(
+            InjectionCommand.Touch(action = 2, x = 10.5f, y = 20.5f),
+            parseLanControlCommand(
+                authorized = true,
+                capabilities = caps,
+                epoch = 0,
+                frameType = FRAME_TYPE_CONTROL_EVENT,
+                plaintext = touchPayload(),
+            ),
+        )
+        assertEquals(
+            InjectionCommand.Key(keycode = 4, action = 1),
+            parseLanControlCommand(
+                authorized = true,
+                capabilities = caps,
+                epoch = 0,
+                frameType = FRAME_TYPE_CONTROL_EVENT,
+                plaintext = keyPayload(keycode = 4, action = 1),
+            ),
+        )
+        assertEquals(
+            InjectionCommand.Key(keycode = 187, action = 0),
+            parseLanControlCommand(
+                authorized = true,
+                capabilities = caps,
+                epoch = 0,
+                frameType = FRAME_TYPE_CONTROL_EVENT,
+                plaintext = keyPayload(keycode = 187, action = 0),
+            ),
+        )
+        assertEquals(
+            InjectionCommand.Scroll(hscroll = 0f, vscroll = -1f),
+            parseLanControlCommand(
+                authorized = true,
+                capabilities = caps,
+                epoch = 0,
+                frameType = FRAME_TYPE_CONTROL_EVENT,
+                plaintext = scrollPayload(),
+            ),
+        )
+    }
+
+    @Test
+    fun preTrustUnnegotiatedWrongEnvelopeAndMalformedAreRejected() {
+        val caps = CAPABILITY_CONTROL
+        val touch = touchPayload()
+
+        assertNull(
+            "pre-trust session",
+            parseLanControlCommand(false, caps, 0, FRAME_TYPE_CONTROL_EVENT, touch),
+        )
+        assertNull(
+            "control capability not negotiated",
+            parseLanControlCommand(
+                true,
+                CAPABILITY_VIDEO or CAPABILITY_CLIPBOARD,
+                0,
+                FRAME_TYPE_CONTROL_EVENT,
+                touch,
+            ),
+        )
+        assertNull(
+            "nonzero epoch on LAN",
+            parseLanControlCommand(true, caps, 1, FRAME_TYPE_CONTROL_EVENT, touch),
+        )
+        assertNull(
+            "wrong frame type",
+            parseLanControlCommand(true, caps, 0, FRAME_TYPE_AUDIO, touch),
+        )
+        assertNull(
+            "truncated event",
+            parseLanControlCommand(
+                true,
+                caps,
+                0,
+                FRAME_TYPE_CONTROL_EVENT,
+                touch.copyOf(touch.size - 1),
+            ),
+        )
+        assertNull(
+            "non-injection variant",
+            parseLanControlCommand(
+                true,
+                caps,
+                0,
+                FRAME_TYPE_CONTROL_EVENT,
+                ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(5).array(),
+            ),
+        )
+    }
+
+    @Test
+    fun replayWindowIsPerChannelMonotonicAndCommitsOnlyAfterAccept() {
+        val window = LanReplayWindow()
+        assertFalse("fresh channel accepts seq 0", window.isReplay(LanChannel.CONTROL, 0))
+        window.commit(LanChannel.CONTROL, 0)
+        assertTrue("duplicate seq rejected", window.isReplay(LanChannel.CONTROL, 0))
+        assertFalse("next seq accepted", window.isReplay(LanChannel.CONTROL, 1))
+        window.commit(LanChannel.CONTROL, 1)
+        assertTrue("lower seq rejected", window.isReplay(LanChannel.CONTROL, 0))
+        assertFalse("other channel independent", window.isReplay(LanChannel.CLIPBOARD, 0))
+    }
+
+    @Test
+    fun lanDispatchWiresGateReplayAndShellInjectorInOrder() {
+        val src = serverApkSource("src/main/java/com/openmirror/server/QuicLanServer.kt")
+        val dispatch = src.substring(
+            src.indexOf("private fun dispatch("),
+            src.indexOf("private fun handleFileFrame("),
+        )
+        val auth = dispatch.indexOf("if (!session.isAuthorized()) return")
+        val parse = dispatch.indexOf("parseControlWire(")
+        val capability = dispatch.indexOf("if (!session.canUse(channel)) return")
+        val replay = dispatch.indexOf("if (session.isReplay(channel, wire.seq)) return")
+        val decrypt = dispatch.indexOf("openLanPayload(")
+        val commit = dispatch.indexOf("session.commitSeq(channel, wire.seq)")
+        val controlArm = dispatch.indexOf("LanChannel.CONTROL ->")
+        val gate = dispatch.indexOf("parseLanControlCommand(")
+        val send = dispatch.indexOf("InjectorBridge.send(command)")
+        assertTrue("missing authorization gate", auth >= 0)
+        assertTrue("authorization gate must precede decrypt", auth < parse)
+        assertTrue("capability gate must precede decrypt", capability in 0 until decrypt)
+        assertTrue("replay gate must precede decrypt", replay in 0 until decrypt)
+        assertTrue("sequence commits only after AEAD success", decrypt < commit)
+        assertTrue("control arm must exist", controlArm > commit)
+        assertTrue("control arm must use bounded gate", gate > controlArm)
+        assertTrue("injector forward must follow gate", send > gate)
+        assertTrue("LAN server must not call InputInjector directly", !src.contains("InputInjector."))
+        assertTrue(
+            "CONTROL channel maps to CAPABILITY_CONTROL",
+            src.contains("LanChannel.CONTROL -> CAPABILITY_CONTROL"),
+        )
+    }
+
+    private fun touchPayload(): ByteArray =
+        ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(0).putInt(0).putInt(2).putFloat(10.5f).putFloat(20.5f)
+            .putFloat(1f).putLong(1L).array()
+
+    private fun keyPayload(keycode: Int, action: Int): ByteArray =
+        ByteBuffer.allocate(25).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(1).putInt(keycode).putInt(action)
+            .put(0).putInt(0).putLong(1L).array()
+
+    private fun scrollPayload(): ByteArray =
+        ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(2).putFloat(0f).putFloat(-1f).putLong(1L).array()
+}

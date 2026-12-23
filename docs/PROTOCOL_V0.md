@@ -179,6 +179,12 @@ negotiation (`0x0D`), heartbeat (`0x0E`), ABR feedback (`0x0F`), handoff ack
 (`0x11`/`0x12`). Stream `0` never carries mirror, input, clipboard,
 notification, or file payloads.
 
+Stream `1` (video) envelopes are `0x02` with an AEAD-sealed bincode
+`QuicVideoFrame` payload (layout and bounds in §4); the sealed envelope must
+fit the 4 MiB cap. Video frames are sent only after SAS/TOFU authorization and
+a negotiated `CAPABILITY_VIDEO`, and only while the desktop has the stream
+attached.
+
 ### 3.3 AEAD rules
 
 - Nonces:
@@ -211,7 +217,7 @@ Raw envelope `frame_type` values are append-only.
 
 | Type | Constant | Payload and bounds |
 |---|---|---|
-| `0x02` | `VideoFrame` | bincode `Frame` with `VideoFrame { seq: u64, timestamp_us: u64, codec: u8, is_keyframe: bool, width: u32, height: u32, data: Ciphertext }`; `codec 0` = H.264. Device → desktop. |
+| `0x02` | `VideoFrame` | USB (§3.1): bincode `Frame` with `VideoFrame { seq: u64, timestamp_us: u64, codec: u8, is_keyframe: bool, width: u32, height: u32, data: Ciphertext }`. LAN stream `1` (§3.2): AEAD-sealed bincode `QuicVideoFrame { seq: u64, timestamp_us: u64, codec: u8, is_keyframe: bool, width: u32, height: u32, data: Vec<u8> }`; `codec 0` = H.264; width/height > 0; `data` and payload bounds in §10. Device → desktop. |
 | `0x03` | `ControlEvent` | bincode `ControlEvent` (see §5), AEAD-sealed on the control stream. |
 | `0x05` | `SESSION_INFO_FRAME_TYPE` | UTF-8 display name, 1..=64 bytes, non-blank, no control chars; plaintext is the name itself, encrypted under the control key/stream/AAD. Sent once by desktop. |
 | `0x06` | `FRAME_TYPE_AUDIO` | `seq: u64`, `timestamp_us: u64`, `sample_rate_hz: u32` (= 48000), `channels: u8` (1..=2), `opus: Vec<u8>` (1..=8192 bytes). |
@@ -246,6 +252,17 @@ Raw envelope `frame_type` values are append-only.
 Clipboard echo-loop guard: both peers keep `SHA-256(utf8(text))` in RAM only
 and drop echoes; no clipboard content is persisted. Desktop sends clipboard
 events only after the control stream is authorized (SAS verified/trusted).
+
+On Android LAN channel `3`, `ControlEvent` variants `0` (Touch), `1` (Key,
+including raw keycodes) and `2` (Scroll) reach the shell-UID injector only after
+the session is authorized (TOFU/SAS), `CAPABILITY_CONTROL` was negotiated, the
+envelope is epoch `0` with frame type `0x03`, and the per-channel replay window
+accepts the sequence. The Android dispatcher validates exact canonical lengths
+(Touch 32 B, Key 25..=29 B with strict UTF-8 `Option<char>`, Scroll 20 B), enum
+action ranges, non-negative finite touch coordinates, `pressure` in `0..=1`,
+finite scroll values, and positive keycodes; malformed, truncated,
+trailing-byte, pre-trust, unnegotiated, replayed, and non-injection variants
+(`3`/`4`/`5`) fail closed.
 
 ## 6. Streams
 
@@ -322,8 +339,10 @@ table.
 |---|---|
 | USB frame body | 4 MiB (`MAX_FRAME_SIZE`); decoder buffer 8 MiB |
 | LAN envelope body | 4 MiB (`MAX_ENVELOPE_BYTES`) |
+| LAN video payload | bincode `QuicVideoFrame` `data` 1..=4,194,230 bytes (34 B header + data = 1..=4,194,264 B plaintext), sealed envelope ≤ 4 MiB; `codec` 0; width/height > 0 |
 | Session-info / negotiation display name | 1..=64 UTF-8 bytes, non-blank, no controls |
 | Clipboard text | 1..=262,144 UTF-8 bytes |
+| Control event (Android LAN injector) | Touch 32 B; Key 25..=29 B; Scroll 20 B; exact length, valid action/keycode ranges, finite touch coordinates (non-negative) and scroll values, pressure 0..=1 |
 | Audio Opus payload | 1..=8,192 bytes; 48 kHz; 1..=2 channels |
 | Notification app/title/body/icon | 1..=128 / 0..=256 / 0..=4096 / 1..=65,536 bytes |
 | Quick reply text | 1..=4096 bytes |
@@ -354,9 +373,12 @@ table.
 
 ## 12. Scope not in v0 yet
 
-- LAN video streaming and LAN input injection are not wired end-to-end;
-  `get_capabilities` keeps `rotate` and `ios_control` off, and Android video
-  remains USB-only.
+- Android LAN video sending (#80) is wired on encrypted QUIC stream `1`;
+  Android LAN control receive/dispatch (#82) accepts authorized `Touch`/`Key`/
+  `Scroll` events on channel `3` behind TOFU/SAS, capability, epoch-0, and
+  replay gates. Desktop LAN video receive/render (#81), the desktop LAN
+  input-send path, and the LAN ABR actuator remain pending. `get_capabilities`
+  keeps `rotate` and `ios_control` off, and USB video remains unchanged.
 - iOS is a non-buildable skeleton and has no verified transport.
 - Hardware cross-language verification remains pending; see
   [`PHASE_2_HARDWARE_SMOKE.md`](PHASE_2_HARDWARE_SMOKE.md).

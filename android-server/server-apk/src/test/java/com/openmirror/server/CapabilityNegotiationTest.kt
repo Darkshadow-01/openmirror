@@ -45,10 +45,12 @@ class CapabilityNegotiationTest {
         val pre29 = androidCapabilities(28)
         assertEquals(0, pre29 and CAPABILITY_AUDIO)
         assertEquals(CAPABILITY_VIDEO, pre29 and CAPABILITY_VIDEO)
+        assertEquals(CAPABILITY_CONTROL, pre29 and CAPABILITY_CONTROL)
         assertEquals(CAPABILITY_FILE_TRANSFER, pre29 and CAPABILITY_FILE_TRANSFER)
 
         val api29 = androidCapabilities(29)
         assertEquals(CAPABILITY_AUDIO, api29 and CAPABILITY_AUDIO)
+        assertEquals(CAPABILITY_CONTROL, api29 and CAPABILITY_CONTROL)
         assertEquals(KNOWN_CAPABILITIES, api29)
     }
 
