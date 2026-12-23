@@ -30,6 +30,11 @@
   - Screen Recording (for mirroring)
   - Notification permission (Android 13+)
 
+### Wireless ADB bootstrap (Android 11+)
+- **Requires**: Android 11+ on the phone; desktop and phone on the same non-AP-isolated network; desktop `adb` with `adb pair` (current Android SDK Platform Tools).
+- **Flow**: pair with the 6-digit code from **Wireless debugging → Pair device with pairing code**, connect over TCP using the **IP address & Port** from the **Wireless debugging** screen, then deploy/launch the server APK and proceed on the normal ADB-forwarded, E2E-encrypted session transport.
+- **Limitations**: pairing is manual (no QR or mDNS port auto-discovery); pairing and connect ports differ and the pairing code expires when the pairing dialog closes; Android 10 and older remain USB-only. ADB's own control channel is unencrypted (as with USB ADB), while OpenMirror app traffic remains E2E encrypted. Failed pairing/connect attempts leave no OpenMirror trust state; the code is never logged or persisted. Revoke device-side pairing via **Forget** or by disabling Wireless debugging.
+
 ## Known Issues
 
 ### Universal

@@ -46,7 +46,7 @@ Pending / deferred:
 - **OS keychain**: the desktop identity is stored in the OS keychain; on Linux this requires Secret Service (GNOME Keyring or KWallet). If unavailable, the session fails instead of silently regenerating the TOFU identity.
 - **Linux build deps**: `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `libdbus-1-dev` (Debian/Ubuntu names)
 - **ffmpeg test deps** (for `--features ffmpeg`): `clang`, `libclang-dev`, `libavcodec-dev`, `libavformat-dev`, `libavutil-dev`, `libswscale-dev`, `libswresample-dev`, `libavfilter-dev`, `libavdevice-dev` (Debian/Ubuntu names). If ffmpeg lives in a non-system prefix, set `FFMPEG_DIR`, `LIBRARY_PATH`, `LD_LIBRARY_PATH`, `LIBCLANG_PATH`, and `BINDGEN_EXTRA_CLANG_ARGS` as needed.
-- **ADB**: Must be installed and in PATH
+- **ADB**: Android Platform Tools (`adb`) installed and in PATH. Wireless debugging pairing requires a platform-tools build with `adb pair` (the one bundled with Android Studio / current SDK Platform Tools).
 - **Rust**: stable toolchain (pinned in `rust-toolchain.toml`)
 - **Node.js**: 20+ for building the desktop frontend and running Playwright
 
@@ -90,6 +90,15 @@ cd android-server && ./gradlew :server-apk:assembleDebug
 4. Grant screen capture permission on the device
 5. Verify the SAS fingerprint shown on both sides, then control the device from the desktop
 
+### Wireless first setup (Android 11+, no USB cable)
+
+1. Put the phone and desktop on the same Wi-Fi network (not a guest or AP-isolated SSID)
+2. On the phone: **Settings → Developer options → Wireless debugging** → enable it, then **Pair device with pairing code**. Note the IP address, the pairing port, the 6-digit pairing code, and the **IP address & Port** shown on the main Wireless debugging screen.
+3. In the desktop Connect popover, open **Wireless debugging (Android 11+)**, enter the IP address, pairing port, pairing code, and connect port, then choose **Pair & connect**
+4. The desktop runs `adb pair`, `adb connect`, and deploys/launches the server APK through the same ADB forward and encrypted session path as USB. Grant screen capture permission and verify the SAS as usual.
+
+Limitations: the pairing code dialog must stay open while pairing and codes change each time it opens; pairing and connect ports differ; discovery is manual (no QR or mDNS auto-detection of the ports); Android 10 and older have no pairing-code flow and still need USB. Wireless ADB's own control channel is not encrypted, but OpenMirror app traffic still uses the normal E2E-encrypted transport. To revoke trust, disable Wireless debugging or tap **Forget** on the phone's Wireless debugging screen.
+
 ## Known Issues
 
 - Input injection uses a shell-UID helper launched over ADB (`app_process`)
@@ -114,6 +123,14 @@ cd android-server && ./gradlew :server-apk:assembleDebug
 1. Check that the OpenMirror server is running on the device
 2. Ensure port 7100 is not blocked by firewall
 3. Reconnect the USB cable and retry
+
+### Wireless Debugging Pairing Fails
+
+- **"pairing code was rejected"**: reopen **Pair device with pairing code** and use the fresh 6-digit code; the old one expired.
+- **"phone unreachable"**: verify both devices are on the same non-isolated Wi-Fi and the pairing dialog is still open; check the IP address and pairing port.
+- **"could not connect"**: use the **IP address & Port** from the main Wireless debugging screen as the connect port (it differs from the pairing port), and make sure Wireless debugging stays enabled.
+- **"ADB is not installed"**: install Android Platform Tools and ensure `adb` is on PATH, then retry.
+- A failed pair or connect stores no OpenMirror trust state; fix the input and retry.
 
 ## Security
 
