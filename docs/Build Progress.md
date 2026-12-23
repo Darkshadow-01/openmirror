@@ -3,6 +3,20 @@
 ## Objective
 End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 alignment.
 
+## Android LAN video sender (#80, 2026-12-23)
+
+- **Wire codec (`LanVideo.kt`):** `QuicVideoFrame` bincode layout matching Rust `transport::quic::QuicVideoFrame` (`seq: u64`, `timestamp_us: u64`, `codec: u8` with `0=H.264`, `is_keyframe: bool`, `width: u32`, `height: u32`, `data: Vec<u8>`); fail-closed bounds (`width/height > 0`, non-empty data, payload ≤ 4,194,264 B so the 24 B header + 16 B tag envelope fits the 4 MiB cap).
+- **Sender (`QuicLanServer.kt`):** `sendVideo`/`offerVideo`/`canSendChannel` on the encrypted stream-1 path via `Session.send`; requires TOFU authorization, negotiated `CAPABILITY_VIDEO`, and an attached stream/writer. `LanVideoPump` provides a bounded non-blocking queue from the encoder thread (drop-newest; daemon worker).
+- **Wiring (`MirrorService.kt`):** shared `H264Encoder.onEncodedFrame` still calls USB `SocketServer.sendFrame` first, then offers the frame to `QuicLanServer`; encoder code untouched. LAN ABR feedback remains isolated from the shared USB encoder (LAN ABR actuator pending).
+- **Tests/docs:** `LanVideoTest` (byte layout/bounds, independent receiver decrypt, replay/tamper/wrong-key rejection, unauthorized/unnegotiated/unattached rejection, pump queue bounds/order) and `LanVideoContractTest` (USB-first wiring, no encoder coupling, authorization gates); `PROTOCOL_V0.md` §3.2/§4/§10/§12, `PHASE_2_LAN_PROTOCOL.md`, README, security model, and CHANGELOG updated.
+- **Pending:** desktop LAN video receive/render (#81), LAN ABR actuator, hardware cross-language verification.
+
+## Android LAN control receive/dispatch (#82, 2026-12-23)
+
+- **LAN control path:** `QuicLanServer` channel `3` now requires an authorized TOFU/SAS session with negotiated `CAPABILITY_CONTROL`, checks epoch `0` and the per-channel replay window before AEAD decrypt, and dispatches decrypted variants `0`/`1`/`2` (Touch/Key/Scroll, including raw keycodes) through `parseLanControlCommand` → `InjectorBridge.send` to the existing shell-UID helper. USB dispatch is unchanged.
+- **Bounds/trust:** `InjectorProtocol.parseInjectionCommand` now enforces exact canonical bincode lengths, action/keycode ranges, finite non-negative touch coordinates, pressure `0..=1`, finite scroll values, and strict UTF-8 `Option<char>` before any command reaches the helper; pre-trust, unnegotiated, replayed, malformed, and non-injection variants fail closed. Shared `LanReplayWindow` keeps replay state testable on the JVM.
+- **Tests/docs:** `LanControlDispatchTest` covers authorized decode, pre-trust/capability/epoch/frame-type/malformed rejection, replay ordering, and source-contract gate order; `InjectorProtocolTest` covers canonical bounds; `CapabilityNegotiationTest` pins `CAPABILITY_CONTROL`; `android_wire_contract.rs` pins the LAN dispatch contract. `PROTOCOL_V0.md`, `PHASE_2_LAN_PROTOCOL.md`, README/docs index, security model, and CHANGELOG updated. `:server-apk:testDebugUnitTest` green; hardware verification and the desktop LAN input-send path remain pending.
+
 ## Headless CLI v0 (#93, 2026-12-22)
 
 - **New crate:** `crates/cli` builds the `openmirror` binary linking `openmirror-core`; workspace members updated and `docs/CLI.md` linked from `docs/README.md`/`README.md`.
@@ -16,6 +30,12 @@ End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 
 - **Desktop FFmpeg gate (`build.yml` → `desktop-ffmpeg`):** compiles and runs `cargo test -p openmirror-desktop --features ffmpeg` on Ubuntu with distro ffmpeg dev libs plus GTK/WebKit; no compile-only leg — hardware decode stays runtime/device-pending and is documented as such in `docs/compatibility.md`.
 - **Triggers/docs/scripts:** PR triggers on `integration/**` added alongside master/main so integration-branch PRs actually run the gates; `scripts/check.sh android` and `CONTRIBUTING.md` now run/describe both Gradle tasks; `docs/PHASE_3_DESKTOP_PACKAGING.md` CI matrix updated; existing golden-vector/source-contract jobs in `test.yml` untouched.
 
+## Android LAN control receive/dispatch (#82, 2026-12-22)
+
+- **LAN control path:** `QuicLanServer` channel `3` now requires an authorized TOFU/SAS session with negotiated `CAPABILITY_CONTROL`, checks epoch `0` and the per-channel replay window before AEAD decrypt, and dispatches decrypted variants `0`/`1`/`2` (Touch/Key/Scroll, including raw keycodes) through `parseLanControlCommand` → `InjectorBridge.send` to the existing shell-UID helper. USB dispatch is unchanged.
+- **Bounds/trust:** `InjectorProtocol.parseInjectionCommand` now enforces exact canonical bincode lengths, action/keycode ranges, finite non-negative touch coordinates, pressure `0..=1`, finite scroll values, and strict UTF-8 `Option<char>` before any command reaches the helper; pre-trust, unnegotiated, replayed, malformed, and non-injection variants fail closed. Shared `LanReplayWindow` keeps replay state testable on the JVM.
+- **Tests/docs:** `LanControlDispatchTest` covers authorized decode, pre-trust/capability/epoch/frame-type/malformed rejection, replay ordering, and source-contract gate order; `InjectorProtocolTest` covers canonical bounds; `CapabilityNegotiationTest` pins `CAPABILITY_CONTROL`; `android_wire_contract.rs` pins the LAN dispatch contract. `PROTOCOL_V0.md`, `PHASE_2_LAN_PROTOCOL.md`, README/docs index, security model, and CHANGELOG updated. `:server-apk:testDebugUnitTest` green; hardware verification and the desktop LAN input-send path remain pending.
+
 ## Phase 3 — Desktop audio playback, jitter buffer & closed-loop ABR (#70, 2026-12-21)
 
 - **Core audio (`crates/core/src/audio`):** pure `AudioDecoder` (Opus 48 kHz mono/stereo, decode-time telemetry), `JitterBuffer` (20 ms frames, reorder/PLC/drop late+duplicate/overflow), `AbrController`/`DecodeStats` (RTT + decode P50 + queue depth → 1–25 Mbps target, ceiling clamp), and `AudioSession`/`AudioRuntime` seams covered by unit tests without audio hardware.
@@ -23,7 +43,7 @@ End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 
 - **LAN runtime (`commands/continuity/`):** accepts stream-2 encrypted audio frames through `AudioSession`, sends stream-0 heartbeats for RTT measurement, replies to device heartbeats, and emits `FRAME_TYPE_ABR_FEEDBACK` every 5 played frames or on congestion, clamped by the user ceiling. Audio forwarding defaults off and drops frames when disabled. Loopback tests cover real Opus decode into a recording sink, malformed-frame rejection, heartbeat reply/RTT, and ceiling-respecting ABR feedback.
 - **Settings & UI:** SQLite `app_settings` adds `audio_forwarding`, `audio_muted`, `audio_volume` (0–100 default 80), `audio_output_device` (validated ≤256 B), `max_bitrate_kbps` (1–25 Mbps default 16000), applied live via `set_app_setting`. New `list_audio_output_devices` command; Settings → Continuity unlocks Audio forwarding; Continuity drawer has volume/mute, output-device select, and bitrate ceiling; session-menu mute unlocks once forwarding is on; web preview mirrors the desktop capability payload (no native audio playback).
 - **Capabilities/docs:** desktop `get_capabilities` truthfully enables `lan` + `audio`; `bindings.ts` regenerated; `docs/PHASE_2_LAN_PROTOCOL.md`, `docs/Backend_Schema`, and `CHANGELOG.md` updated.
-- **Pending:** Android LAN ABR target is tracked and reset on session authorization but not yet applied to a LAN video encoder (LAN video streaming pending; the shared USB H.264 encoder is deliberately untouched); live on-device Android verification / hardware smoke (closed-loop ABR is verified in Rust/desktop loopback tests and covered by Android unit tests); non-48 kHz output resampling; hardware verification on Windows/macOS and on-device Android audio; remaining #68 UI flows.
+- **Pending:** Android LAN ABR target is tracked and reset on session authorization but not yet applied to a LAN video encoder (desktop LAN video receive/render and LAN ABR actuator pending; the shared USB H.264 encoder is deliberately untouched); live on-device Android verification / hardware smoke (closed-loop ABR is verified in Rust/desktop loopback tests and covered by Android unit tests); non-48 kHz output resampling; hardware verification on Windows/macOS and on-device Android audio; remaining #68 UI flows.
 
 ## Phase 2g — Phase 2 integration, fault-injection, system tests & hardware checklist (#69, 2026-12-21)
 

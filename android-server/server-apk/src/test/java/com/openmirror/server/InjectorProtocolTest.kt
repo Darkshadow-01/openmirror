@@ -3,6 +3,7 @@ package com.openmirror.server
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -75,7 +76,7 @@ class InjectorProtocolTest {
 
     @Test
     fun parsesDecryptedBincodeControlEvents() {
-        // Touch variant 0: [variants][pointer_id][action][x][y] little-endian.
+        // Touch variant 0: [variant][pointer_id][action][x][y][pressure][timestamp].
         val touch = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
             .putInt(0).putInt(0).putInt(1).putFloat(540f).putFloat(1200f)
             .putFloat(1f).putLong(1L).array()
@@ -84,12 +85,17 @@ class InjectorProtocolTest {
             parseInjectionCommand(touch),
         )
 
-        // Key variant 1: [variant][keycode][action].
-        val key = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
-            .putInt(1).putInt(4).putInt(0).putLong(3L).array()
-        assertEquals(InjectionCommand.Key(keycode = 4, action = 0), parseInjectionCommand(key))
+        // Key variant 1: [variant][keycode][action][Option<char>][modifiers][timestamp].
+        assertEquals(
+            InjectionCommand.Key(keycode = 4, action = 0),
+            parseInjectionCommand(keyPayload(keycode = 4, action = 0)),
+        )
+        assertEquals(
+            InjectionCommand.Key(keycode = 187, action = 1),
+            parseInjectionCommand(keyPayload(keycode = 187, action = 1, char = "é")),
+        )
 
-        // Scroll variant 2: [variant][hscroll][vscroll].
+        // Scroll variant 2: [variant][hscroll][vscroll][timestamp].
         val scroll = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
             .putInt(2).putFloat(0f).putFloat(-1f).putLong(4L).array()
         assertEquals(
@@ -109,5 +115,72 @@ class InjectorProtocolTest {
         assertNull(parseInjectionCommand(ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(3).array()))
         assertNull(parseInjectionCommand(ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(4).array()))
         assertNull(parseInjectionCommand(ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(5).array()))
+    }
+
+    @Test
+    fun injectionPayloadBoundsAreExactAndFailClosed() {
+        fun touch(
+            pointerId: Int = 0,
+            action: Int = 0,
+            x: Float = 10f,
+            y: Float = 20f,
+            pressure: Float = 1f,
+        ) = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(0).putInt(pointerId).putInt(action).putFloat(x).putFloat(y)
+            .putFloat(pressure).putLong(1L).array()
+
+        assertNotNull(parseInjectionCommand(touch()))
+        assertNull("truncated touch", parseInjectionCommand(touch().copyOf(31)))
+        assertNull("trailing touch", parseInjectionCommand(touch() + 0))
+        assertNull("negative pointer", parseInjectionCommand(touch(pointerId = -1)))
+        assertNull("invalid touch action", parseInjectionCommand(touch(action = 4)))
+        assertNull("negative x", parseInjectionCommand(touch(x = -1f)))
+        assertNull("NaN x", parseInjectionCommand(touch(x = Float.NaN)))
+        assertNull("infinite y", parseInjectionCommand(touch(y = Float.POSITIVE_INFINITY)))
+        assertNull("pressure above 1", parseInjectionCommand(touch(pressure = 1.1f)))
+        assertNull("NaN pressure", parseInjectionCommand(touch(pressure = Float.NaN)))
+
+        assertNotNull(parseInjectionCommand(keyPayload(4, 0)))
+        assertNotNull(parseInjectionCommand(keyPayload(4, 0, char = "A")))
+        assertNotNull(parseInjectionCommand(keyPayload(4, 0, char = "😀")))
+        assertNull("truncated key", parseInjectionCommand(keyPayload(4, 0).copyOf(24)))
+        assertNull("trailing key", parseInjectionCommand(keyPayload(4, 0) + 0))
+        assertNull("invalid key action", parseInjectionCommand(keyPayload(4, 2)))
+        assertNull("zero keycode", parseInjectionCommand(keyPayload(0, 0)))
+        assertNull("negative keycode", parseInjectionCommand(keyPayload(-1, 0)))
+        val badTag = keyPayload(4, 0).also { it[12] = 2 }
+        assertNull("bad Option<char> tag", parseInjectionCommand(badTag))
+        val badChar = keyPayload(4, 0, char = "A").also { it[13] = 0xC3.toByte() }
+        assertNull("invalid UTF-8 char", parseInjectionCommand(badChar))
+
+        val scroll = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(2).putFloat(0f).putFloat(-1f).putLong(4L).array()
+        assertNotNull(parseInjectionCommand(scroll))
+        assertNull("truncated scroll", parseInjectionCommand(scroll.copyOf(19)))
+        assertNull("trailing scroll", parseInjectionCommand(scroll + 0))
+        assertNull(
+            "NaN scroll",
+            parseInjectionCommand(
+                ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+                    .putInt(2).putFloat(Float.NaN).putFloat(0f).putLong(1L).array(),
+            ),
+        )
+        assertNull("oversized payload", parseInjectionCommand(ByteArray(64)))
+    }
+
+    private fun keyPayload(
+        keycode: Int,
+        action: Int,
+        char: String? = null,
+        modifiers: Int = 0,
+    ): ByteArray {
+        val charBytes = char?.toByteArray(Charsets.UTF_8)
+        val size = 4 + 4 + 4 + 1 + (charBytes?.size ?: 0) + 4 + 8
+        val buf = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(1).putInt(keycode).putInt(action)
+            .put((if (charBytes == null) 0 else 1).toByte())
+        if (charBytes != null) buf.put(charBytes)
+        buf.putInt(modifiers).putLong(3L)
+        return buf.array()
     }
 }

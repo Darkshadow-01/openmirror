@@ -9,10 +9,12 @@ Open-source, end-to-end encrypted screen mirroring and control for Android over 
 ## Status
 
 The current tree ships the Android-over-USB mirroring core plus the Phase 2 LAN
-continuity stack, Phase 3 desktop audio, and a headless CLI v0. Mirroring itself
-is still USB-only: the LAN session carries clipboard, notifications, file
-transfer, and audio. Video/input over LAN, automatic USB↔LAN switchover, the iOS
-companion, and the relay server remain pending or deferred.
+continuity stack, Phase 3 desktop audio, and a headless CLI v0. The LAN session
+carries clipboard, notifications, file transfer, audio, Android encrypted video
+sending, and Android-side receipt/dispatch of authorized input control.
+Desktop LAN video receive/render, the desktop LAN input-send path, automatic
+USB↔LAN switchover, the iOS companion, and the relay server remain pending or
+deferred.
 
 Shipped today:
 
@@ -27,10 +29,11 @@ Shipped today:
 - LAN transport: desktop QUIC peer, Android LAN server, mDNS discovery, TOFU pairing with OS-keychain pins, and the USB↔LAN handoff state machine
 - Continuity: desktop→phone clipboard send, notification mirroring with quick reply, and resumable SHA-256 file transfer
 - Audio: Opus 48 kHz desktop playback with jitter buffer, volume/mute, output-device selection, and closed-loop ABR feedback (48 kHz-only output; no resampling)
+- LAN video sender: Android encrypted QUIC stream-1 frames with bounded non-blocking queue (USB mirroring unchanged; desktop receive/render pending #81)
 
 Pending / deferred:
 
-- Video and input control over LAN (the Android LAN server ships; desktop mirroring still runs over USB)
+- Desktop LAN video receive/render and the desktop LAN input-send path (the Android LAN server ships video sending and receives/dispatches authorized control events; desktop mirroring and input still run over USB)
 - Automatic USB↔LAN switchover (the handoff machine is wired; LAN sessions are user-paired)
 - Hardware smoke verification across the OS/device matrix (`docs/PHASE_2_HARDWARE_SMOKE.md`, all rows pending)
 - iOS read-only companion (Swift modules only, no Xcode project yet) and the Year-2 relay server
