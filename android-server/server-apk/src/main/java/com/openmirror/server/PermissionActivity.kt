@@ -52,6 +52,9 @@ class PermissionActivity : ComponentActivity() {
                     putExtra(MirrorService.EXTRA_INJECTOR_PORT, injectorPort)
                     putExtra(MirrorService.EXTRA_INJECTOR_TOKEN, injectorToken)
                 }
+                intent?.getStringExtra(MirrorService.EXTRA_PAIRING_URI)?.let {
+                    putExtra(MirrorService.EXTRA_PAIRING_URI, it)
+                }
                 Log.i(TAG, "display metrics from Activity: ${m.widthPixels}x${m.heightPixels} dpi=${m.densityDpi}")
             }
             try {

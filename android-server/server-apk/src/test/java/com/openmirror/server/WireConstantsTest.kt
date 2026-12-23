@@ -32,6 +32,8 @@ class WireConstantsTest {
             "FRAME_TYPE_HEARTBEAT" to FRAME_TYPE_HEARTBEAT.toLong(),
             "FRAME_TYPE_ABR_FEEDBACK" to FRAME_TYPE_ABR_FEEDBACK.toLong(),
             "FRAME_TYPE_HANDOFF_ACK" to LAN_FRAME_TYPE_HANDOFF_ACK.toLong(),
+            "FRAME_TYPE_PAIRING_PROOF" to FRAME_TYPE_PAIRING_PROOF.toLong(),
+            "FRAME_TYPE_PAIRING_ACK" to FRAME_TYPE_PAIRING_ACK.toLong(),
             "HANDOFF_ACK_VERSION" to HANDOFF_ACK_VERSION.toLong(),
             "HANDOFF_ACK_BYTES" to HANDOFF_ACK_LEN.toLong(),
             "AUDIO_OPUS_SAMPLE_RATE_HZ" to AUDIO_OPUS_SAMPLE_RATE_HZ.toLong(),
@@ -64,6 +66,14 @@ class WireConstantsTest {
             "ABR_MAX_RTT_US" to ABR_MAX_RTT_US.toLong(),
             "ABR_MAX_DECODE_P50_US" to ABR_MAX_DECODE_P50_US.toLong(),
             "INJECTOR_TOKEN_BYTES" to INJECTOR_TOKEN_LEN.toLong(),
+            "QR_PAIRING_URI_VERSION" to QR_PAIRING_URI_VERSION.toLong(),
+            "QR_PAIRING_SECRET_BYTES" to QR_PAIRING_SECRET_BYTES.toLong(),
+            "QR_PAIRING_PROOF_VERSION" to QR_PAIRING_PROOF_VERSION.toLong(),
+            "QR_PAIRING_PROOF_BYTES" to QR_PAIRING_PROOF_BYTES.toLong(),
+            "QR_PAIRING_ACK_BYTES" to QR_PAIRING_ACK_BYTES.toLong(),
+            "QR_PAIRING_DEFAULT_TTL_MS" to QR_PAIRING_DEFAULT_TTL_MS,
+            "QR_PAIRING_MAX_TTL_MS" to QR_PAIRING_MAX_TTL_MS,
+            "QR_PAIRING_MAX_FAILED_ATTEMPTS" to QR_PAIRING_MAX_FAILED_ATTEMPTS.toLong(),
         )
 
         assertEquals(

@@ -182,6 +182,11 @@ class MirrorService : Service() {
                     updateNotificationWithSAS(fingerprint, false)
                 }
             }
+            intent.getStringExtra(EXTRA_PAIRING_URI)?.let { uri ->
+                if (!lanServer.startQrPairing(uri)) {
+                    Log.w(TAG, "LAN QR pairing URI rejected")
+                }
+            }
             lanServer.onCapabilities = { mask -> Log.i(TAG, "LAN capabilities negotiated: 0x${mask.toString(16)}") }
             // LAN ABR targets are validated/tracked by QuicLanServer but
             // intentionally not applied to the shared USB H264Encoder: LAN
@@ -338,5 +343,6 @@ class MirrorService : Service() {
         const val EXTRA_DENSITY = "display_density"
         const val EXTRA_INJECTOR_PORT = "injector_port"
         const val EXTRA_INJECTOR_TOKEN = "injector_token"
+        const val EXTRA_PAIRING_URI = "pairing_uri"
     }
 }

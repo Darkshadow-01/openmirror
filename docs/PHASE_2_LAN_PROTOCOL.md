@@ -32,6 +32,14 @@ sink and negotiated `CAPABILITY_VIDEO` are present, and Android LAN control
 receive/dispatch (#82) accepts authorized control events behind TOFU/SAS,
 capability negotiation, epoch-0, and replay gates. The desktop LAN input-send
 path and hardware cross-language verification remain pending.
+QR-code LAN pairing (PRD F3.8) is implemented in core, desktop commands and the
+Android LAN service: the desktop generates a strict bounded `openmirror://pair?...`
+URI with its X25519 identity, target endpoint, single-use 128-bit secret and
+expiry; the device proves possession with a stream-0 HMAC-SHA256 proof bound to
+both identities, and both sides pin on success with TTL/failed-attempt exit and
+pairing-frame gating outside pairing mode. SAS/TOFU remains unchanged as fallback.
+The wire contract and golden vectors live in
+[PROTOCOL_V0.md §2.3](PROTOCOL_V0.md) and `crates/core/tests/crypto-vectors.json`.
 
 ## 1. mDNS Discovery (`_openmirror._tcp.local`)
 
@@ -70,6 +78,18 @@ transport/runtime composition is the handoff ticket (#66).
   `lan-peer-<fp>`); `expected_peer()` returns the pinned key for
   `QuicClientConfig::expected_peer`. The QUIC handshake already enforces the same rules
   (`verify_peer_identity`/`confirm_sas`); #66 composes them.
+- **QR pairing (#90):** `discovery::qr_pairing` provides strict `openmirror://pair?...`
+  URI parsing/encoding, HMAC-SHA256 proof generation/verification (domain
+  `openmirror-qr-pair-v1`, desktop+device public keys+expiry) and `QrPairingMode`
+  with single-use consumption, expiry and a 5-failed-attempt limit. `QuicConfig.pairing`
+  enables the stream-0 `0x11` proof / `0x12` ack exchange on the handshake; successful
+  pairing marks both transports trusted without SAS and pins the peer keys, while
+  non-pairing connections follow the untouched SAS/TOFU handshake. Desktop commands
+  `create_lan_pairing_qr` and `pair_lan_device_qr` are registered in `lib.rs`/bindings;
+  Android `QuicLanServer.startQrPairing` consumes a scanned/pasted URI from the service
+  intent and mirrors the same proof/ack validation (Kotlin `QrPairing.kt` and
+  `QrPairingTest.kt` share the Rust golden vectors). Live QR scanning/paste UI and a
+  persistent Android X25519 identity remain pending.
 - **Persistence:** SQLite `lan_endpoints` stores `fingerprint_hex`, `label`, `platform`,
   `capabilities`, `host`, `port`, `last_seen_at` only — no keys, secrets, or tokens.
   Writes validate and fail closed; corrupt rows are skipped on list and error on get.
@@ -455,7 +475,9 @@ while queued or in flight; nothing is persisted across app restarts).
 | `transport:handoff` | Rust → UI | `{ serial, transport: "usb" \| "lan", handoff, rttMs? }` (implemented #66) |
 | `clipboard:remote` | Rust → UI | `{ text }` (implemented #66, emitted only when clipboard capability is active) |
 | `notification:received` | Rust → UI | `{ id, appName, title, body, timestamp, supportsQuickReply }` (implemented #66) |
+| `create_lan_pairing_qr` | UI → Rust | `{ host, port, ttlMs? }` → `{ uri, host, port, expiresAtMs }` (implemented #90) |
 | `pair_lan_device` | UI → Rust | `{ host, port, label? }` → `{ fingerprint, label, sas, trusted }` (implemented #66) |
+| `pair_lan_device_qr` | UI → Rust | `{ uri, label? }` → `{ fingerprint, label, sas, trusted }` (implemented #90) |
 | `sync_clipboard` | UI → Rust | `{ text, sha256 }` → `()` (implemented #66) |
 | `send_notification_reply` | UI → Rust | `{ id, text }` → `()` (implemented #66) |
 | `transfer:update` | Rust → UI | `{ id, name, size, transferred, status: "queued" \| "transferring" \| "paused" \| "completed" \| "error" \| "cancelled", error, path }` (implemented #68/#86) |

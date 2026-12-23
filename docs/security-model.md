@@ -16,7 +16,7 @@ them is marked **Planned**. Terminology matches the protocol specification
 | **USB session** | Process able to connect to the forwarded loopback port, or a fake device on that port. | X25519 ECDH → HKDF-SHA256 directional keys → ChaCha20-Poly1305 AEAD; 6-word SAS shown on both sides; desktop refuses to send input until the user confirms SAS (`commands/input.rs::require_sas_verified`); Android refuses to inject until the desktop key matches its TOFU pin (`SocketServer.kt::controlAuthorized`, `DesktopTrust.kt`). No plaintext mode exists. | Implemented |
 | **LAN discovery (mDNS)** | Anyone on the same LAN can send spoofed `_openmirror._tcp.local` records or observe device presence. | TXT parsing is bounded and validated (`crates/core/src/discovery`); the `fp` TXT record is treated as a discovery hint only and never authenticates. | Implemented |
 | **LAN session** | On-path LAN attacker can complete the QUIC/TLS handshake (the self-signed certificate is not validated — `AcceptAnyCertificate` in `transport/quic/mod.rs`) and relay traffic. | TLS protects the wire; peer identity is the app-layer X25519 handshake with the same USB HKDF, SAS, and ChaCha20-Poly1305. First pairing keeps all data channels locked until the desktop confirms SAS (`confirm_sas`); a key mismatch against a pin fails closed (`verify_peer_identity`, `PeerKeyMismatch`); per-(epoch, stream) monotonic sequence guard rejects duplicates/out-of-order (`protocol/replay_guard.rs`). | Implemented; Android LAN video sender (#80), desktop LAN video receive/render (#81), and Android LAN control receive/dispatch (#82) wired behind trust/capability/epoch/replay gates and strict `QuicVideoFrame` bounds before render; desktop LAN input-send path pending (see protocol spec status) |
-| **Pairing / SAS** | Active MITM presenting its own key, or a user who skips the SAS comparison. | SAS = first 6 bytes of `SHA-256(sorted(local_pub ‖ peer_pub))` mapped to 6 words (48 bits, `crypto/fingerprint.rs`, `crypto/sas.rs`). Android writes its desktop pin only after an explicit on-device notification action gated by the signature permission `com.openmirror.server.permission.TRUST`; the desktop refuses to overwrite a mismatched pin (`PeerKeyMismatch`), while Android replaces its single pin only on an explicit on-device trust action. | Implemented (SAS, TOFU pins); QR pairing with single-use secret and user-facing revocation are **Planned** (PRD F3.8, F3.10) |
+| **Pairing / SAS** | Active MITM presenting its own key, or a user who skips the SAS comparison. | SAS = first 6 bytes of `SHA-256(sorted(local_pub ‖ peer_pub))` mapped to 6 words (48 bits, `crypto/fingerprint.rs`, `crypto/sas.rs`). Android writes its desktop pin only after an explicit on-device notification action gated by the signature permission `com.openmirror.server.permission.TRUST`; the desktop refuses to overwrite a mismatched pin (`PeerKeyMismatch`), while Android replaces its single pin only on an explicit on-device trust action. Optional QR pairing (`discovery/qr_pairing.rs`) encodes the desktop identity plus a single-use 128-bit secret and expiry; the device proves possession with HMAC-SHA256 bound to both identities, default/max TTL 120 s/600 s, max 5 failed attempts, pairing mode exits on success/expiry/overflow, and pairing frames are rejected outside pairing mode. | Implemented (SAS, TOFU pins, QR pairing); user-facing trust revocation remains **Planned** (PRD F3.10) |
 | **Desktop identity / key storage** | Disk thief or another OS user reading stored keys; same-user malware; missing keychain backend. | 32-byte X25519 private key stored in the OS keychain via `keyring` 3 (`crypto/keystore.rs`, service `openmirror`, account `desktop-identity`), never in SQLite. `Cargo.toml` enables only native stores (no mock fallback); a test asserts the native store is used. If the store is unavailable, session connect fails instead of generating a throwaway identity. Rust key types zero on drop (`zeroize`). | Implemented; Linux caveat in §4 |
 | **Android identity / trust storage** | Another app on the device, or offline access to app storage. | App-private `MODE_PRIVATE` SharedPreferences with `allowBackup="false"`: desktop TOFU pin (`DesktopTrust.kt`) and discovery seed (`DeviceIdentity.kt`). Discovery seed is explicitly not a key. | Implemented, with limitations in §4 |
 | **Loopback helper (injector)** | Another app on the device connecting to loopback, or racing the app's helper connection. | Shell-UID helper binds `127.0.0.1:7101` only; requires a fresh 32-byte (256-bit) random token per deploy generated with `OsRng`, compared in constant time (`MessageDigest.isEqual`) with a 2 s auth timeout (`InjectorMain.kt`, `InjectorProtocol.kt`). The app forwards only already-decrypted, TOFU-authorized control commands on USB or authorized LAN channel 3 (`InjectorBridge.kt`); the desktop redacts the token from launch output (`adb.rs::launch_app_process`). Stale helpers are killed before deploy and on session stop. | Implemented |
@@ -71,8 +71,21 @@ them is marked **Planned**. Terminology matches the protocol specification
 - **Revocation:** the primitives exist (`unpin` in `pairing.rs`,
   `DesktopTrust.forget` in Kotlin) but no desktop command or device UI exposes
   them yet; user-facing trust revocation is **Planned** (PRD F3.10).
-- **QR pairing:** **Planned** (PRD F3.8); no QR code or single-use pairing
-  secret exists in the tree.
+- **QR pairing:** the desktop generates `openmirror://pair?v=1&host=…&port=…&pk=…&secret=…&exp=…`
+  (`create_lan_pairing_qr`) with a fresh 128-bit secret and a bounded TTL
+  (default 120 s, max 600 s). The device parses it strictly, sends
+  `FRAME_TYPE_PAIRING_PROOF` (`0x11`, payload `[1B version=1][32B HMAC-SHA256]`)
+  over stream 0 during the handshake, and unlocks both sides only after the
+  desktop verifies the HMAC and replies `FRAME_TYPE_PAIRING_ACK` (`0x12`,
+  `[1B version=1]`). The HMAC message is
+  `"openmirror-qr-pair-v1" || desktop_pub || device_pub || exp_le_u64`, so the
+  proof is bound to both X25519 identities and expiry. Successful pairing is
+  single-use, pins the desktop's peer key and the device's desktop pin, and
+  exits pairing mode; expiry and 5 failed attempts also exit pairing mode.
+  Pairing frames outside pairing mode are protocol errors. The offer binds the
+  desktop identity, not a pre-existing device identity (Android still uses an
+  ephemeral handshake key; its real key is pinned on success). SAS/TOFU remains
+  the fallback when no QR pairing mode is active.
 
 ## 4. Key and identity storage per OS
 
@@ -195,6 +208,9 @@ following are design assumptions to revisit when relay work starts:
   `crates/desktop/src/commands/continuity/tests.rs`.
 - Helper token and protocol: `android-server/.../InjectorProtocolTest.kt`,
   `DesktopTrustTest.kt`, `crates/core/tests/android_wire_contract.rs`.
+- QR pairing URI/HMAC/proof, TTL, replay, failed-attempt overflow, identity
+  mismatch and pairing-frame gating: `crates/core/tests/qr_pairing.rs`,
+  `crates/core/tests/gen_vectors.rs`, `android-server/.../QrPairingTest.kt`.
 - File transfer validation and digest handling:
   `crates/core/src/transport/file_transfer.rs` tests,
   `android-server/.../FileTransferTest.kt`.

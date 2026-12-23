@@ -45,7 +45,9 @@ pub fn run() {
             list_saved_lan_endpoints,
             save_lan_endpoint,
             delete_saved_lan_endpoint,
+            create_lan_pairing_qr,
             pair_lan_device,
+            pair_lan_device_qr,
             sync_clipboard,
             send_notification_reply,
             send_file,
@@ -68,6 +70,7 @@ pub fn run() {
         .typ::<NotificationReceivedPayload>()
         .typ::<TransferUpdatePayload>()
         .typ::<LanPairingPayload>()
+        .typ::<LanPairingQrPayload>()
         .typ::<AudioOutputDevice>();
 
     // H2/M1: `crates/desktop/src/bindings.ts` is the single tracked copy of
@@ -203,9 +206,16 @@ pub fn run() {
 /// `SurfaceTargetHandle` currently targets the shared Tauri toplevel, which
 /// would paint over the WebView until the dedicated child surface lands.
 fn native_surface_requested() -> bool {
-    std::env::var("OPENMIRROR_NATIVE_SURFACE")
-        .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false)
+    env_flag(std::env::var("OPENMIRROR_NATIVE_SURFACE").ok().as_deref())
+}
+
+/// Opt-in env flag: `1` / `true` / `yes` (case-insensitive) enables; anything
+/// else, including unset, leaves the safe default path active.
+fn env_flag(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "true" | "yes")
+    )
 }
 
 /// Pure body of the `frame:` URI-scheme handler (Track C — binary frame
@@ -279,7 +289,9 @@ mod tests {
                 list_saved_lan_endpoints,
                 save_lan_endpoint,
                 delete_saved_lan_endpoint,
+                create_lan_pairing_qr,
                 pair_lan_device,
+                pair_lan_device_qr,
                 sync_clipboard,
                 send_notification_reply,
                 send_file,
@@ -302,6 +314,7 @@ mod tests {
             .typ::<NotificationReceivedPayload>()
             .typ::<TransferUpdatePayload>()
             .typ::<LanPairingPayload>()
+            .typ::<LanPairingQrPayload>()
             .typ::<AudioOutputDevice>();
 
         // H2/M1: `crates/desktop/src/bindings.ts` is the single tracked copy
@@ -320,6 +333,19 @@ mod tests {
             )
             .unwrap();
     }
+}
+
+/// Native-surface gate: only explicit opt-in values enable it; unset or
+/// anything else keeps the proven `frame://` fallback active.
+#[test]
+fn env_flag_only_explicit_opt_in_enables() {
+    for on in ["1", "true", "TRUE", "Yes", " yes "] {
+        assert!(env_flag(Some(on)), "{on:?} must enable");
+    }
+    for off in ["", "0", "false", "no", "off", "2", "enabled"] {
+        assert!(!env_flag(Some(off)), "{off:?} must not enable");
+    }
+    assert!(!env_flag(None));
 }
 
 /// Track C: `frame:` protocol handler contract (AGENTS — every new protocol

@@ -42,7 +42,7 @@ mod lan_session;
 mod transfers;
 
 pub use clipboard::validate_clipboard_sync;
-pub use lan_session::pair_lan_device;
+pub use lan_session::{create_lan_pairing_qr, pair_lan_device, pair_lan_device_qr};
 
 use handoff::fresh_session_id;
 
@@ -105,6 +105,16 @@ pub struct TransferUpdatePayload {
     pub status: String,
     pub error: Option<String>,
     pub path: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LanPairingQrPayload {
+    /// `openmirror://pair?...` URI to display as a QR code.
+    pub uri: String,
+    pub host: String,
+    pub port: u16,
+    pub expires_at_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

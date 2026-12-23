@@ -1,7 +1,7 @@
 // GPU-accelerated NV12 → RGBA conversion via wgpu compute shader.
 //
 // Runs offscreen — no window surface required, so Wayland-compatible.
-// Used when the `gpu` feature is enabled; falls back to CPU otherwise.
+// `cpu_convert` is the software fallback for hosts with no usable adapter.
 
 /// WGSL compute shader: converts NV12 (Y plane + interleaved UV plane) to RGBA8.
 /// Input planes are packed as u32 arrays (4 bytes per element).
@@ -153,6 +153,63 @@ impl CachedConvert {
             bind_group,
         }
     }
+}
+
+/// Software NV12 → RGBA8 fallback for hosts where wgpu cannot produce an
+/// adapter (VMs, remote desktops, broken drivers) — without it the `frame://`
+/// canvas path would paint nothing at all. Same BT.601 full-range math as the
+/// compute shader (parity pinned by `test_cpu_convert_matches_gpu`), split
+/// across the available cores because one core cannot keep up with 30 fps.
+pub fn cpu_convert(nv12: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 {
+        return Err("zero frame size".into());
+    }
+    // The 2x2 chroma grid has no valid sample for an odd edge column/row.
+    if !w.is_multiple_of(2) || !h.is_multiple_of(2) {
+        return Err(format!("odd frame size {w}x{h} unsupported"));
+    }
+    let y_size = w * h;
+    let uv_size = w * h / 2;
+    if nv12.len() < y_size + uv_size {
+        return Err(format!(
+            "nv12 buffer too small: {} < {}",
+            nv12.len(),
+            y_size + uv_size
+        ));
+    }
+    let (y_plane, uv_plane) = nv12.split_at(y_size);
+
+    let mut out = vec![0u8; y_size * 4];
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(h);
+    let rows_per = h.div_ceil(threads);
+    std::thread::scope(|scope| {
+        for (chunk_idx, chunk) in out.chunks_mut(rows_per * w * 4).enumerate() {
+            let row0 = chunk_idx * rows_per;
+            scope.spawn(move || {
+                for (r, row_out) in chunk.chunks_mut(w * 4).enumerate() {
+                    let row = row0 + r;
+                    let uv_row = (row / 2) * w;
+                    let y_row = row * w;
+                    for col in 0..w {
+                        let y = y_plane[y_row + col] as f32;
+                        let u = uv_plane[uv_row + (col & !1)] as f32 - 127.5;
+                        let v = uv_plane[uv_row + (col & !1) + 1] as f32 - 127.5;
+                        let px = &mut row_out[col * 4..col * 4 + 4];
+                        px[0] = (y + 1.402 * v).clamp(0.0, 255.0) as u8;
+                        px[1] = (y - 0.344_136 * u - 0.714_136 * v).clamp(0.0, 255.0) as u8;
+                        px[2] = (y + 1.772 * u).clamp(0.0, 255.0) as u8;
+                        px[3] = 255;
+                    }
+                }
+            });
+        }
+    });
+    Ok(out)
 }
 
 impl GpuConvert {
@@ -379,6 +436,81 @@ mod tests {
         assert!((120..=136).contains(&r), "r={r}");
         assert!((120..=136).contains(&g), "g={g}");
         assert!((120..=136).contains(&b), "b={b}");
+    }
+
+    // The CPU converter is the transparent software fallback for hosts with no
+    // usable wgpu adapter (VM / remote desktop / broken driver). It has no GPU
+    // dependency, so these tests always run.
+
+    #[test]
+    fn test_cpu_convert_gray_and_pixel_positions() {
+        // Same Y ramp as the GPU position test: with neutral chroma R == Y,
+        // so this pins both the channel math and every pixel's position.
+        let width = 8u32;
+        let height = 2u32;
+        let mut nv12 = Vec::new();
+        for row in 0..height {
+            for col in 0..width {
+                nv12.push((col * 16 + row * 2) as u8);
+            }
+        }
+        nv12.extend_from_slice(&vec![128u8; (width * height / 2) as usize]);
+
+        let rgba = cpu_convert(&nv12, width, height).unwrap();
+        assert_eq!(rgba.len(), (width * height * 4) as usize);
+        for row in 0..height {
+            for col in 0..width {
+                let expected = (col * 16 + row * 2) as i32;
+                let px = ((row * width + col) as usize) * 4;
+                assert_eq!(rgba[px + 3], 255, "alpha must be opaque");
+                let r = rgba[px] as i32;
+                assert!(
+                    (r - expected).abs() <= 1,
+                    "pixel ({col},{row}): r={r}, expected ≈{expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_cpu_convert_rejects_bad_input() {
+        // Too small for its claimed size.
+        assert!(cpu_convert(&[0u8; 16], 8, 2).is_err());
+        // Odd dimensions cannot be sampled on the 2x2 chroma grid.
+        assert!(cpu_convert(&[0u8; 12], 3, 2).is_err());
+    }
+
+    /// BT.601 full-range parity with the compute shader: the fallback must not
+    /// shift colours when it takes over. Skipped without an adapter.
+    #[tokio::test]
+    async fn test_cpu_convert_matches_gpu() {
+        let gpu = match GpuConvert::new().await {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("skipping CPU/GPU parity test: {e}");
+                return;
+            }
+        };
+        let (width, height) = (8u32, 4u32);
+        let mut nv12 = Vec::new();
+        for row in 0..height {
+            for col in 0..width {
+                nv12.push(((col * 13 + row * 21) % 256) as u8);
+            }
+        }
+        for i in 0..(width * height / 2) as usize {
+            nv12.push((i * 37 % 256) as u8);
+        }
+
+        let cpu = cpu_convert(&nv12, width, height).unwrap();
+        let gpu_rgba = gpu.convert(&nv12, width, height).unwrap();
+        assert_eq!(cpu.len(), gpu_rgba.len());
+        for (i, (c, g)) in cpu.iter().zip(&gpu_rgba).enumerate() {
+            assert!(
+                (*c as i32 - *g as i32).abs() <= 1,
+                "channel {i}: cpu={c} gpu={g}"
+            );
+        }
     }
 
     #[tokio::test]

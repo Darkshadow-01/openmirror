@@ -31,5 +31,8 @@
   "file_hash_hex": "09000000000000000000100000000000cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
   "capability_negotiation_hex": "02003f0000000b00000000000000576f726b73746174696f6e",
   "heartbeat_hex": "0b0000000000000015cd5b0700000000010a00000000000000",
-  "abr_feedback_hex": "0c00000000000000983a0000401f0000e02e0000"
+  "abr_feedback_hex": "0c00000000000000983a0000401f0000e02e0000",
+  "qr_pairing_uri": "openmirror://pair?v=1&host=192.168.1.20&port=7200&pk=_TOE4TKtAqVsePRVR-5AA43HkAK5DSntkOCO7nYq5xU&secret=IiIiIiIiIiIiIiIiIiIiIg&exp=1700000000000",
+  "qr_pairing_proof_hex": "01154338c7ee0209f6f14b55993f34deef5888e0091527354903609e9e37baaaf9",
+  "qr_pairing_ack_hex": "01"
 }
