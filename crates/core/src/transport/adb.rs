@@ -32,8 +32,191 @@ pub enum AdbError {
     Connection(String),
     #[error("adb protocol error: {0}")]
     Protocol(String),
+    #[error(
+        "ADB is not installed or not on PATH. Install Android Platform Tools (adb) and retry."
+    )]
+    AdbNotFound,
+    #[error("wireless pairing failed: {0}")]
+    Pairing(String),
+    #[error("wireless connect failed: {0}")]
+    WirelessConnect(String),
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+}
+
+fn validate_host(host: &str) -> Result<String, AdbError> {
+    let h = host.trim();
+    if h.is_empty()
+        || h.len() > 253
+        || h.starts_with('-')
+        || !h
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return Err(AdbError::InvalidInput(
+            "enter the phone's IP address or hostname only (for example 192.168.1.50; no port or spaces)"
+                .into(),
+        ));
+    }
+    Ok(h.to_string())
+}
+
+fn validate_port(port: u16, label: &str) -> Result<u16, AdbError> {
+    if port == 0 {
+        return Err(AdbError::InvalidInput(format!(
+            "{label} port must be between 1 and 65535"
+        )));
+    }
+    Ok(port)
+}
+
+fn validate_pairing_code(code: &str) -> Result<String, AdbError> {
+    let c = code.trim();
+    if c.len() != 6 || !c.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(AdbError::InvalidInput(
+            "pairing code must be 6 digits (shown under 'Pair device with pairing code')".into(),
+        ));
+    }
+    Ok(c.to_string())
+}
+
+/// Run the `adb` CLI, mapping a missing binary to an actionable error.
+async fn run_adb(adb: &std::path::Path, args: &[String]) -> Result<std::process::Output, AdbError> {
+    Command::new(adb).args(args).output().await.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            AdbError::AdbNotFound
+        } else {
+            AdbError::Io(e)
+        }
+    })
+}
+
+fn combined_output(out: &std::process::Output) -> String {
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    format!("{} {}", stdout.trim(), stderr.trim())
+        .trim()
+        .to_string()
+}
+
+async fn run_pair(
+    adb: &std::path::Path,
+    host: &str,
+    port: u16,
+    code: &str,
+) -> Result<(), AdbError> {
+    let out = run_adb(
+        adb,
+        &["pair".into(), format!("{host}:{port}"), code.to_string()],
+    )
+    .await?;
+    let text = combined_output(&out);
+    let lowered = text.to_lowercase();
+    if out.status.success() && lowered.contains("successfully paired") {
+        return Ok(());
+    }
+    let base = format!("could not pair with {host}:{port}");
+    if lowered.contains("wrong password") || lowered.contains("password") {
+        return Err(AdbError::Pairing(format!(
+            "{base}: the pairing code was rejected. The 6-digit code changes every time the 'Pair device with pairing code' dialog opens - reopen it, enter the fresh code and retry."
+        )));
+    }
+    if lowered.contains("connection refused")
+        || lowered.contains("protocol fault")
+        || lowered.contains("timed out")
+        || lowered.contains("no route")
+        || lowered.contains("cannot connect")
+        || lowered.contains("failed to pair")
+    {
+        return Err(AdbError::Pairing(format!(
+            "{base}: phone unreachable or pairing dialog closed. Keep the phone and desktop on the same network (avoid guest/AP-isolated Wi-Fi), leave the pairing dialog open, and re-check the IP address and pairing port."
+        )));
+    }
+    let detail = if text.is_empty() {
+        format!("adb exited with {}", out.status)
+    } else {
+        text
+    };
+    Err(AdbError::Pairing(format!("{base}: {detail}")))
+}
+
+async fn wireless_connect_with(
+    adb: &std::path::Path,
+    host: &str,
+    port: u16,
+) -> Result<String, AdbError> {
+    let host = validate_host(host)?;
+    let port = validate_port(port, "connect")?;
+    let endpoint = format!("{host}:{port}");
+    let out = run_adb(adb, &["connect".into(), endpoint.clone()]).await?;
+    let text = combined_output(&out);
+    let lowered = text.to_lowercase();
+    let failed = lowered.contains("failed to connect")
+        || lowered.contains("cannot connect")
+        || lowered.contains("unable to connect")
+        || lowered.contains("no route to host")
+        || lowered.contains("connection refused");
+    if out.status.success() && !failed && lowered.contains("connected to") {
+        return Ok(endpoint);
+    }
+    let detail = if text.is_empty() {
+        format!("adb exited with {}", out.status)
+    } else {
+        text
+    };
+    Err(AdbError::WirelessConnect(format!(
+        "could not connect to {endpoint}: {detail}. Make sure 'Wireless debugging' is still enabled, the phone is on the same network, and the 'IP address & Port' shown on the Wireless debugging screen matches {endpoint}."
+    )))
+}
+
+/// Pair (Android 11+ pairing code), connect over TCP, and return the `adb`
+/// serial (`host:port`) to use for the normal deploy/session flow.
+/// If pairing succeeds but connecting fails, any endpoint entry is cleared so
+/// no half-configured device is left behind; no app trust state is stored.
+async fn wireless_bootstrap_with(
+    adb: &std::path::Path,
+    host: &str,
+    pair_port: u16,
+    code: &str,
+    connect_port: u16,
+) -> Result<String, AdbError> {
+    let host = validate_host(host)?;
+    let pair_port = validate_port(pair_port, "pairing")?;
+    let connect_port = validate_port(connect_port, "connect")?;
+    let code = validate_pairing_code(code)?;
+    run_pair(adb, &host, pair_port, &code).await?;
+    match wireless_connect_with(adb, &host, connect_port).await {
+        Ok(serial) => Ok(serial),
+        Err(e) => {
+            let _ = run_adb(
+                adb,
+                &["disconnect".into(), format!("{host}:{connect_port}")],
+            )
+            .await;
+            Err(e)
+        }
+    }
+}
+
+/// Android 11+ wireless ADB bootstrap using the system pairing code.
+/// Runs `adb pair`, `adb connect`, and returns the resulting serial; the
+/// caller then uses the normal encrypted deploy/session path.
+pub async fn wireless_bootstrap(
+    host: &str,
+    pair_port: u16,
+    code: &str,
+    connect_port: u16,
+) -> Result<String, AdbError> {
+    wireless_bootstrap_with(
+        std::path::Path::new("adb"),
+        host,
+        pair_port,
+        code,
+        connect_port,
+    )
+    .await
 }
 
 /// Low-level service request: connect to ADB server, send hex-length + payload,
@@ -636,6 +819,251 @@ mod tests {
 
     // The `{:04X}` request framing breaks above 0xFFFF — reject before
     // writing anything to the socket.
+    #[cfg(unix)]
+    mod wireless_fake_adb {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::{Path, PathBuf};
+
+        struct FakeAdb {
+            _dir: tempfile::TempDir,
+            bin: PathBuf,
+            log: PathBuf,
+        }
+
+        fn sh_quote(s: &str) -> String {
+            format!("'{}'", s.replace('\'', "'\\''"))
+        }
+
+        impl FakeAdb {
+            fn new(pair: (&str, i32), connect: (&str, i32), disconnect: (&str, i32)) -> Self {
+                let dir = tempfile::tempdir().unwrap();
+                let log = dir.path().join("calls.log");
+                let script = format!(
+                    "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {log}\ncase \"$1\" in\n  pair) printf '%s' {pair_out}; exit {pair_exit} ;;\n  connect) printf '%s' {connect_out}; exit {connect_exit} ;;\n  disconnect) printf '%s' {disc_out}; exit {disc_exit} ;;\n  *) echo \"unexpected: $*\" >&2; exit 99 ;;\nesac\n",
+                    log = sh_quote(log.to_str().unwrap()),
+                    pair_out = sh_quote(pair.0),
+                    pair_exit = pair.1,
+                    connect_out = sh_quote(connect.0),
+                    connect_exit = connect.1,
+                    disc_out = sh_quote(disconnect.0),
+                    disc_exit = disconnect.1,
+                );
+                let bin = dir.path().join("adb");
+                std::fs::write(&bin, script).unwrap();
+                let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&bin, perms).unwrap();
+                Self {
+                    _dir: dir,
+                    bin,
+                    log,
+                }
+            }
+
+            fn calls(&self) -> Vec<String> {
+                std::fs::read_to_string(&self.log)
+                    .unwrap_or_default()
+                    .lines()
+                    .map(str::to_string)
+                    .collect()
+            }
+
+            fn path(&self) -> &Path {
+                &self.bin
+            }
+        }
+
+        #[tokio::test]
+        async fn success_pairs_connects_and_returns_serial() {
+            let fake = FakeAdb::new(
+                (
+                    "Successfully paired to 192.168.1.50:37123 [guid=adb-X]\n",
+                    0,
+                ),
+                ("connected to 192.168.1.50:5555\n", 0),
+                ("", 0),
+            );
+            let serial =
+                wireless_bootstrap_with(fake.path(), "192.168.1.50", 37123, "123456", 5555)
+                    .await
+                    .unwrap();
+            assert_eq!(serial, "192.168.1.50:5555");
+            assert_eq!(
+                fake.calls(),
+                vec![
+                    "pair 192.168.1.50:37123 123456",
+                    "connect 192.168.1.50:5555",
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn invalid_pairing_code_rejected_before_running_adb() {
+            let fake = FakeAdb::new(("", 0), ("", 0), ("", 0));
+            let err = wireless_bootstrap_with(fake.path(), "192.168.1.50", 37123, "12345", 5555)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, AdbError::InvalidInput(m) if m.contains("6 digits")),
+                "{err}"
+            );
+            assert!(fake.calls().is_empty(), "adb must not run on invalid input");
+        }
+
+        #[tokio::test]
+        async fn rejects_host_that_looks_like_an_adb_flag() {
+            let fake = FakeAdb::new(("", 0), ("", 0), ("", 0));
+            for bad in ["-s", "host with space", "192.168.1.5:5555", ""] {
+                let err = wireless_bootstrap_with(fake.path(), bad, 37123, "123456", 5555)
+                    .await
+                    .unwrap_err();
+                assert!(matches!(err, AdbError::InvalidInput(_)), "{bad:?} -> {err}");
+            }
+            assert!(fake.calls().is_empty());
+        }
+
+        #[tokio::test]
+        async fn wrong_pairing_code_is_actionable_and_stops_before_connect() {
+            let fake = FakeAdb::new(
+                ("Failed: Wrong password or connection was dropped.\n", 1),
+                ("connected to 192.168.1.50:5555\n", 0),
+                ("", 0),
+            );
+            let err = wireless_bootstrap_with(fake.path(), "192.168.1.50", 37123, "000000", 5555)
+                .await
+                .unwrap_err();
+            let msg = err.to_string();
+            assert!(msg.contains("pairing code"), "bad message: {msg}");
+            assert!(
+                msg.contains("reopen") || msg.contains("changes"),
+                "message should explain code lifetime: {msg}"
+            );
+            assert_eq!(fake.calls(), vec!["pair 192.168.1.50:37123 000000"]);
+        }
+
+        #[tokio::test]
+        async fn unreachable_pairing_port_is_actionable() {
+            let fake = FakeAdb::new(
+                (
+                    "error: protocol fault (couldn't read status): Connection refused\n",
+                    1,
+                ),
+                ("", 0),
+                ("", 0),
+            );
+            let err = wireless_bootstrap_with(fake.path(), "192.168.1.50", 37123, "123456", 5555)
+                .await
+                .unwrap_err();
+            let msg = err.to_string();
+            assert!(
+                msg.contains("same network") || msg.contains("pairing dialog"),
+                "bad message: {msg}"
+            );
+            assert_eq!(fake.calls().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn connect_failure_reports_error_and_clears_endpoint() {
+            let fake = FakeAdb::new(
+                (
+                    "Successfully paired to 192.168.1.50:37123 [guid=adb-X]\n",
+                    0,
+                ),
+                (
+                    "failed to connect to '192.168.1.50:5555': Connection refused\n",
+                    1,
+                ),
+                ("", 0),
+            );
+            let err = wireless_bootstrap_with(fake.path(), "192.168.1.50", 37123, "123456", 5555)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, AdbError::WirelessConnect(_)), "{err}");
+            let msg = err.to_string();
+            assert!(msg.contains("Wireless debugging"), "bad message: {msg}");
+            assert_eq!(
+                fake.calls(),
+                vec![
+                    "pair 192.168.1.50:37123 123456",
+                    "connect 192.168.1.50:5555",
+                    "disconnect 192.168.1.50:5555",
+                ]
+            );
+        }
+
+        // Some adb versions exit 0 even when `adb connect` failed; output is
+        // the source of truth.
+        #[tokio::test]
+        async fn connect_failure_with_zero_exit_is_still_an_error() {
+            let fake = FakeAdb::new(
+                ("Successfully paired to 192.168.1.50:37123\n", 0),
+                (
+                    "failed to connect to '192.168.1.50:5555': No route to host\n",
+                    0,
+                ),
+                ("", 0),
+            );
+            let err = wireless_bootstrap_with(fake.path(), "192.168.1.50", 37123, "123456", 5555)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, AdbError::WirelessConnect(_)), "{err}");
+        }
+
+        #[tokio::test]
+        async fn already_connected_counts_as_success() {
+            let fake = FakeAdb::new(
+                ("Successfully paired to 192.168.1.50:37123\n", 0),
+                ("already connected to 192.168.1.50:5555\n", 0),
+                ("", 0),
+            );
+            let serial =
+                wireless_bootstrap_with(fake.path(), "192.168.1.50", 37123, "123456", 5555)
+                    .await
+                    .unwrap();
+            assert_eq!(serial, "192.168.1.50:5555");
+        }
+
+        #[tokio::test]
+        async fn missing_adb_binary_is_actionable() {
+            let dir = tempfile::tempdir().unwrap();
+            let missing = dir.path().join("no-such-adb");
+            let err = wireless_bootstrap_with(&missing, "192.168.1.50", 37123, "123456", 5555)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, AdbError::AdbNotFound), "{err}");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("Platform Tools") || msg.contains("install"),
+                "{msg}"
+            );
+        }
+
+        #[tokio::test]
+        async fn success_without_keyword_is_rejected() {
+            let fake = FakeAdb::new(("garbage\n", 0), ("", 0), ("", 0));
+            let err = wireless_bootstrap_with(fake.path(), "192.168.1.50", 37123, "123456", 5555)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, AdbError::Pairing(_)), "{err}");
+        }
+
+        // Trimming whitespace around pasted host/code is user-friendly and safe.
+        #[tokio::test]
+        async fn trims_pasted_whitespace() {
+            let fake = FakeAdb::new(
+                ("Successfully paired to 192.168.1.50:37123\n", 0),
+                ("connected to 192.168.1.50:5555\n", 0),
+                ("", 0),
+            );
+            let serial =
+                wireless_bootstrap_with(fake.path(), " 192.168.1.50 ", 37123, " 123456 ", 5555)
+                    .await
+                    .unwrap();
+            assert_eq!(serial, "192.168.1.50:5555");
+        }
+    }
+
     #[tokio::test]
     async fn test_service_name_too_long_rejected() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

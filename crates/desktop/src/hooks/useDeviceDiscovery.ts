@@ -35,7 +35,8 @@ export function useDeviceDiscovery(onAutoConnect?: (d: AutoConnectCandidate) => 
           model: null,
           manufacturer: null,
           osVersion: null,
-          transport: "usb" as const,
+          // Wireless ADB devices report serials like `192.168.1.50:5555`.
+          transport: (d.serial.includes(":") ? "lan" : "usb") as "usb" | "lan",
           status: "available" as const,
           lastSeenAt: Date.now(),
           trusted: false,

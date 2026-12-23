@@ -306,13 +306,9 @@ async fn no_lan_session_rejects_clipboard_and_notification_reply() {
 }
 
 #[tokio::test]
-async fn send_file_rejects_missing_session_and_bad_id() {
+async fn send_file_rejects_bad_ids_and_names_and_queues_offline() {
     let continuity = ContinuityState::new();
     let digest = file_sha256(b"hi");
-    assert!(continuity
-        .send_file("ui-1".into(), "a.txt".into(), b"hi".to_vec(), digest)
-        .await
-        .is_err());
     assert!(continuity
         .send_file(String::new(), "a.txt".into(), b"hi".to_vec(), digest)
         .await
@@ -321,6 +317,11 @@ async fn send_file_rejects_missing_session_and_bad_id() {
         .send_file("ui-1".into(), "../evil".into(), b"hi".to_vec(), digest)
         .await
         .is_err());
+    // No LAN session yet: a valid file queues instead of failing.
+    continuity
+        .send_file("ui-queued".into(), "a.txt".into(), b"hi".to_vec(), digest)
+        .await
+        .expect("offline file queues");
 }
 
 #[tokio::test]
@@ -377,6 +378,44 @@ async fn next_data_frame(transport: &mut QuicTransport) -> IncomingFrame {
             continue;
         }
         return frame;
+    }
+}
+
+async fn read_file_header(transport: &mut QuicTransport) -> FileTransferHeader {
+    let frame = next_data_frame(transport).await;
+    assert_eq!(frame.stream_id, STREAM_ID_FILE_TRANSFER);
+    assert_eq!(frame.frame_type, FRAME_TYPE_FILE_TRANSFER_HEADER);
+    FileTransferHeader::decode(&frame.payload).unwrap()
+}
+
+async fn next_file_chunk(transport: &mut QuicTransport) -> FileChunk {
+    let frame = next_data_frame(transport).await;
+    assert_eq!(frame.stream_id, STREAM_ID_FILE_TRANSFER);
+    assert_eq!(frame.frame_type, FRAME_TYPE_FILE_CHUNK);
+    FileChunk::decode(&frame.payload).unwrap()
+}
+
+async fn next_transfer_event(rx: &mut mpsc::Receiver<LanEvent>) -> TransferUpdatePayload {
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("event timeout")
+            .expect("event");
+        if let LanEvent::Transfer(payload) = event {
+            return payload;
+        }
+    }
+}
+
+async fn wait_transfer_status(
+    rx: &mut mpsc::Receiver<LanEvent>,
+    status: &str,
+) -> TransferUpdatePayload {
+    loop {
+        let payload = next_transfer_event(rx).await;
+        if payload.status == status {
+            return payload;
+        }
     }
 }
 
@@ -491,16 +530,24 @@ async fn first_pairing_stays_locked_until_sas_is_confirmed() {
         .send_notification_reply(1, "blocked".into())
         .await
         .is_err());
+    // File sends queue while locked but nothing leaves until SAS is confirmed.
     let digest = file_sha256(b"blocked");
-    assert!(continuity
+    continuity
         .send_file(
             "ui-blocked".into(),
             "a.txt".into(),
             b"blocked".to_vec(),
-            digest
+            digest,
         )
         .await
-        .is_err());
+        .expect("queue while locked");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), next_data_frame(&mut device))
+            .await
+            .is_err(),
+        "locked pairing must not send queued file frames"
+    );
+    continuity.cancel_transfer("ui-blocked");
     continuity.confirm_sas().await.expect("confirm_sas unlocks");
     continuity
         .send_clipboard("unlocked".into())
@@ -665,6 +712,15 @@ async fn loopback_desktop_sends_chunked_verified_file_with_progress() {
     assert_eq!(header.file_name, "note.txt");
     assert_eq!(header.total_size, data.len() as u64);
     assert_eq!(header.sha256, digest);
+    assert_eq!(header.resume_offset, 0);
+    device
+        .transport
+        .send_file_resume(&FileResume {
+            transfer_id: header.transfer_id,
+            next_offset: 0,
+        })
+        .await
+        .unwrap();
 
     let chunk_frame = next_data_frame(&mut device.transport).await;
     assert_eq!(chunk_frame.frame_type, FRAME_TYPE_FILE_CHUNK);
@@ -763,16 +819,18 @@ async fn loopback_heartbeat_reply_and_abr_feedback_respect_bitrate_ceiling() {
 
 #[tokio::test]
 async fn loopback_cancelled_file_transfer_stops_between_chunks() {
-    let (client, _device) = loopback().await;
+    let (client, mut device) = loopback().await;
     let pairing = pair_session(&client);
     let continuity = Arc::new(ContinuityState::new());
-    let (event_tx, _event_rx) = mpsc::channel(64);
+    let (event_tx, mut event_rx) = mpsc::channel(64);
     continuity
         .install_lan(client, pairing, true, "fp".into(), event_tx)
         .await;
+
+    // Cancelled before it starts: the queued file is dropped silently.
     continuity.cancel_transfer("ui-cancel");
     let data = b"cancel me".to_vec();
-    let error = continuity
+    continuity
         .send_file(
             "ui-cancel".into(),
             "cancel.txt".into(),
@@ -780,8 +838,52 @@ async fn loopback_cancelled_file_transfer_stops_between_chunks() {
             file_sha256(&data),
         )
         .await
-        .expect_err("cancelled transfer must fail");
-    assert!(error.contains("cancelled"));
+        .expect("queue cancelled file");
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(300),
+            next_data_frame(&mut device.transport)
+        )
+        .await
+        .is_err(),
+        "cancelled queued file must never send a header"
+    );
+
+    // Cancelled mid-transfer: the sender stops before the next chunk.
+    let big = vec![7u8; 600_000];
+    continuity
+        .send_file(
+            "ui-mid".into(),
+            "mid.bin".into(),
+            big.clone(),
+            file_sha256(&big),
+        )
+        .await
+        .expect("queue big file");
+    let header = read_file_header(&mut device.transport).await;
+    device
+        .transport
+        .send_file_resume(&FileResume {
+            transfer_id: header.transfer_id,
+            next_offset: 0,
+        })
+        .await
+        .unwrap();
+    let first = next_file_chunk(&mut device.transport).await;
+    assert_eq!(first.offset, 0);
+    continuity.cancel_transfer("ui-mid");
+    let cancelled = wait_transfer_status(&mut event_rx, "cancelled").await;
+    assert_eq!(cancelled.id, "ui-mid");
+    assert_eq!(cancelled.transferred, first.data.len() as u64);
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(300),
+            next_data_frame(&mut device.transport)
+        )
+        .await
+        .is_err(),
+        "cancelled transfer must not send further frames"
+    );
     continuity.stop_lan().await;
 }
 
@@ -1095,4 +1197,427 @@ async fn loopback_unplug_during_mirror_falls_back_to_lan_then_reports_idle() {
         }
         other => panic!("unexpected event: {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn queued_file_transfer_starts_when_a_lan_session_installs() {
+    let continuity = Arc::new(ContinuityState::new());
+    let data = b"queued while offline".to_vec();
+    let digest = file_sha256(&data);
+    continuity
+        .send_file(
+            "ui-queued".into(),
+            "queued.txt".into(),
+            data.clone(),
+            digest,
+        )
+        .await
+        .expect("queue offline file");
+
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let (event_tx, mut event_rx) = mpsc::channel(64);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+
+    let header = read_file_header(&mut device.transport).await;
+    assert_eq!(header.file_name, "queued.txt");
+    assert_eq!(header.resume_offset, 0);
+    assert_eq!(header.sha256, digest);
+    device
+        .transport
+        .send_file_resume(&FileResume {
+            transfer_id: header.transfer_id,
+            next_offset: 0,
+        })
+        .await
+        .unwrap();
+    let chunk = next_file_chunk(&mut device.transport).await;
+    assert_eq!(chunk.data, data);
+    let hash_frame = next_data_frame(&mut device.transport).await;
+    assert_eq!(hash_frame.frame_type, FRAME_TYPE_FILE_HASH);
+    let hash = FileHashHeader::decode(&hash_frame.payload).unwrap();
+    assert_eq!(hash.offset, data.len() as u64);
+    assert_eq!(hash.sha256, digest);
+
+    let completed = wait_transfer_status(&mut event_rx, "completed").await;
+    assert_eq!(completed.id, "ui-queued");
+    assert_eq!(completed.transferred, data.len() as u64);
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn outgoing_transfer_resumes_from_peer_acknowledged_offset() {
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, mut event_rx) = mpsc::channel(64);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+
+    let data = b"0123456789".to_vec();
+    let digest = file_sha256(&data);
+    continuity
+        .send_file(
+            "ui-resume".into(),
+            "resume.bin".into(),
+            data.clone(),
+            digest,
+        )
+        .await
+        .unwrap();
+
+    let header = read_file_header(&mut device.transport).await;
+    assert_eq!(header.resume_offset, 0);
+    device
+        .transport
+        .send_file_resume(&FileResume {
+            transfer_id: header.transfer_id,
+            next_offset: 4,
+        })
+        .await
+        .unwrap();
+    let chunk = next_file_chunk(&mut device.transport).await;
+    assert_eq!(chunk.offset, 4);
+    assert_eq!(chunk.data, data[4..]);
+    let hash_frame = next_data_frame(&mut device.transport).await;
+    assert_eq!(hash_frame.frame_type, FRAME_TYPE_FILE_HASH);
+    let hash = FileHashHeader::decode(&hash_frame.payload).unwrap();
+    assert_eq!(hash.offset, data.len() as u64);
+    assert_eq!(hash.sha256, digest);
+
+    let completed = wait_transfer_status(&mut event_rx, "completed").await;
+    assert_eq!(completed.id, "ui-resume");
+    assert_eq!(completed.transferred, data.len() as u64);
+    continuity.stop_lan().await;
+}
+
+fn patterned_file(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i % 251) as u8).collect()
+}
+
+async fn collect_remaining_frames(
+    transport: &mut QuicTransport,
+    mut assembled: Vec<u8>,
+) -> (Vec<u8>, FileHashHeader) {
+    loop {
+        let frame = next_data_frame(transport).await;
+        match frame.frame_type {
+            FRAME_TYPE_FILE_CHUNK => {
+                let chunk = FileChunk::decode(&frame.payload).unwrap();
+                let start = chunk.offset as usize;
+                assembled[start..start + chunk.data.len()].copy_from_slice(&chunk.data);
+            }
+            FRAME_TYPE_FILE_HASH => {
+                let hash = FileHashHeader::decode(&frame.payload).unwrap();
+                return (assembled, hash);
+            }
+            other => panic!("unexpected file frame: {other}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn interrupted_transfer_resumes_after_reconnect() {
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, mut event_rx) = mpsc::channel(128);
+    let data = patterned_file(600_000);
+    let digest = file_sha256(&data);
+
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx.clone())
+        .await;
+    continuity
+        .send_file("ui-resume".into(), "big.bin".into(), data.clone(), digest)
+        .await
+        .unwrap();
+    let header = read_file_header(&mut device.transport).await;
+    assert_eq!(header.resume_offset, 0);
+    device
+        .transport
+        .send_file_resume(&FileResume {
+            transfer_id: header.transfer_id,
+            next_offset: 0,
+        })
+        .await
+        .unwrap();
+    let first = next_file_chunk(&mut device.transport).await;
+    assert_eq!(first.offset, 0);
+    let first_len = first.data.len();
+    let mut assembled = vec![0u8; data.len()];
+    assembled[..first_len].copy_from_slice(&first.data);
+
+    // Drop the LAN leg mid-transfer; the runtime requeues at its offset.
+    device.transport.disconnect();
+    continuity.stop_lan().await;
+
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+    let header = read_file_header(&mut device.transport).await;
+    assert_eq!(header.file_name, "big.bin");
+    assert_eq!(header.resume_offset, first_len as u64);
+    assert_eq!(header.sha256, digest);
+    // Peer kept less than the sender thought: rewind to the peer's offset.
+    device
+        .transport
+        .send_file_resume(&FileResume {
+            transfer_id: header.transfer_id,
+            next_offset: 200_000,
+        })
+        .await
+        .unwrap();
+    let (assembled, hash) = collect_remaining_frames(&mut device.transport, assembled).await;
+    assert_eq!(hash.offset, data.len() as u64);
+    assert_eq!(hash.sha256, digest);
+    assert_eq!(assembled, data);
+
+    let completed = wait_transfer_status(&mut event_rx, "completed").await;
+    assert_eq!(completed.id, "ui-resume");
+    assert_eq!(completed.transferred, data.len() as u64);
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn paused_transfer_requeues_and_resumes_from_offset() {
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, mut event_rx) = mpsc::channel(128);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+
+    let data = patterned_file(600_000);
+    let digest = file_sha256(&data);
+    continuity
+        .send_file("ui-pause".into(), "pause.bin".into(), data.clone(), digest)
+        .await
+        .unwrap();
+    let header = read_file_header(&mut device.transport).await;
+    device
+        .transport
+        .send_file_resume(&FileResume {
+            transfer_id: header.transfer_id,
+            next_offset: 0,
+        })
+        .await
+        .unwrap();
+    let first = next_file_chunk(&mut device.transport).await;
+    let first_len = first.data.len();
+    let mut assembled = vec![0u8; data.len()];
+    assembled[..first_len].copy_from_slice(&first.data);
+
+    continuity.pause_transfer("ui-pause");
+    let paused = wait_transfer_status(&mut event_rx, "paused").await;
+    assert_eq!(paused.id, "ui-pause");
+    assert_eq!(paused.transferred, first_len as u64);
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(250),
+            next_data_frame(&mut device.transport)
+        )
+        .await
+        .is_err(),
+        "paused transfer must not send frames"
+    );
+
+    continuity.resume_transfer("ui-pause");
+    continuity.pump_lan().await;
+    let header = read_file_header(&mut device.transport).await;
+    assert_eq!(header.resume_offset, first_len as u64);
+    device
+        .transport
+        .send_file_resume(&FileResume {
+            transfer_id: header.transfer_id,
+            next_offset: first_len as u64,
+        })
+        .await
+        .unwrap();
+    let (assembled, hash) = collect_remaining_frames(&mut device.transport, assembled).await;
+    assert_eq!(hash.offset, data.len() as u64);
+    assert_eq!(assembled, data);
+    let completed = wait_transfer_status(&mut event_rx, "completed").await;
+    assert_eq!(completed.id, "ui-pause");
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn send_file_rejects_bad_digest_before_queueing() {
+    use base64::Engine;
+    let continuity = Arc::new(ContinuityState::new());
+    let encoded = base64::engine::general_purpose::STANDARD.encode(b"data");
+    assert!(send_file_command(
+        &continuity,
+        "ui-bad".into(),
+        "ok.txt".into(),
+        encoded.clone(),
+        "0".repeat(64),
+    )
+    .await
+    .is_err());
+    assert!(send_file_command(
+        &continuity,
+        "ui-bad".into(),
+        "ok.txt".into(),
+        "not base64!!".into(),
+        openmirror_core::transport::file_transfer::file_sha256_hex(b"data"),
+    )
+    .await
+    .is_err());
+    assert!(send_file_command(
+        &continuity,
+        "ui-bad".into(),
+        "../escape.txt".into(),
+        encoded,
+        openmirror_core::transport::file_transfer::file_sha256_hex(b"data"),
+    )
+    .await
+    .is_err());
+
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let (event_tx, _event_rx) = mpsc::channel(64);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(300),
+            next_data_frame(&mut device.transport)
+        )
+        .await
+        .is_err(),
+        "rejected files must not be queued"
+    );
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn incoming_transfer_resumes_partial_after_reconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let continuity = Arc::new(ContinuityState::new());
+    continuity.set_transfer_dir(dir.path().to_path_buf());
+    let (event_tx, mut event_rx) = mpsc::channel(64);
+
+    let data = b"0123456789".to_vec();
+    let digest = file_sha256(&data);
+    let sender =
+        FileTransferSender::new(9, "resume.txt", data.clone(), Some(4), Some(digest)).unwrap();
+
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx.clone())
+        .await;
+    device
+        .transport
+        .send_file_header(&sender.header(0).unwrap())
+        .await
+        .unwrap();
+    let resume_frame = next_data_frame(&mut device.transport).await;
+    assert_eq!(resume_frame.frame_type, FRAME_TYPE_FILE_RESUME);
+    let resume = FileResume::decode(&resume_frame.payload).unwrap();
+    assert_eq!(resume.next_offset, 0);
+    device
+        .transport
+        .send_file_chunk(&sender.chunk_at(0).unwrap())
+        .await
+        .unwrap();
+    let progress = loop {
+        let payload = next_transfer_event(&mut event_rx).await;
+        if payload.status == "transferring" && payload.transferred >= 4 {
+            break payload;
+        }
+    };
+    assert_eq!(progress.transferred, 4);
+
+    device.transport.disconnect();
+    continuity.stop_lan().await;
+
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+    device
+        .transport
+        .send_file_header(&sender.header(4).unwrap())
+        .await
+        .unwrap();
+    let resume_frame = next_data_frame(&mut device.transport).await;
+    assert_eq!(resume_frame.frame_type, FRAME_TYPE_FILE_RESUME);
+    let resume = FileResume::decode(&resume_frame.payload).unwrap();
+    assert_eq!(resume.transfer_id, 9);
+    assert_eq!(resume.next_offset, 4);
+    let mut offset = 4;
+    while let Some(chunk) = sender.chunk_at(offset) {
+        device.transport.send_file_chunk(&chunk).await.unwrap();
+        offset += chunk.data.len() as u64;
+    }
+    device
+        .transport
+        .send_file_hash(&sender.hash_at(offset).unwrap())
+        .await
+        .unwrap();
+
+    let completed = wait_transfer_status(&mut event_rx, "completed").await;
+    assert_eq!(completed.id, "recv-9");
+    assert_eq!(completed.transferred, data.len() as u64);
+    let path = completed.path.expect("final path");
+    assert_eq!(std::fs::read(path).unwrap(), data);
+    assert!(!dir.path().join("resume.txt.part").exists());
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn incoming_header_reuse_for_a_different_file_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let continuity = Arc::new(ContinuityState::new());
+    continuity.set_transfer_dir(dir.path().to_path_buf());
+    let (event_tx, mut event_rx) = mpsc::channel(64);
+
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+
+    let first = FileTransferHeader {
+        transfer_id: 30,
+        file_name: "a.txt".into(),
+        total_size: 4,
+        chunk_size: 4,
+        resume_offset: 0,
+        sha256: file_sha256(b"aaaa"),
+    };
+    device.transport.send_file_header(&first).await.unwrap();
+    let resume_frame = next_data_frame(&mut device.transport).await;
+    assert_eq!(resume_frame.frame_type, FRAME_TYPE_FILE_RESUME);
+
+    let collision = FileTransferHeader {
+        transfer_id: 30,
+        file_name: "b.txt".into(),
+        total_size: 4,
+        chunk_size: 4,
+        resume_offset: 0,
+        sha256: file_sha256(b"bbbb"),
+    };
+    device.transport.send_file_header(&collision).await.unwrap();
+    let error = wait_transfer_status(&mut event_rx, "error").await;
+    assert_eq!(error.id, "recv-30");
+    assert!(error
+        .error
+        .unwrap_or_default()
+        .contains("reused for a different file"));
+    assert!(!dir.path().join("a.txt.part").exists());
+    assert!(!dir.path().join("a.txt").exists());
+    assert!(!dir.path().join("b.txt").exists());
+    continuity.stop_lan().await;
 }

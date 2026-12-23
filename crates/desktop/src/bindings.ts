@@ -14,6 +14,19 @@ async listDevices() : Promise<Result<DeviceInfo[], string>> {
 }
 },
 /**
+ * Android 11+ wireless ADB bootstrap: pair with the phone's pairing code,
+ * connect over TCP, and return the `adb` serial to feed to `forward_port`.
+ * Nothing is persisted here; the pairing code is never logged.
+ */
+async pairWirelessDevice(host: string, pairingPort: number, pairingCode: string, connectPort: number) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("pair_wireless_device", { host, pairingPort, pairingCode, connectPort }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Deploy the APK, forward the ADB port, and launch the mirror service.
  */
 async forwardPort(serial: string, port: number) : Promise<Result<null, string>> {
@@ -206,9 +219,10 @@ async sendNotificationReply(id: number, text: string) : Promise<Result<null, str
 }
 },
 /**
- * Stream one drag-and-dropped file to the paired device over the encrypted
+ * Queue one drag-and-dropped file for the paired device over the encrypted
  * LAN file channel. The caller supplies the SHA-256 of the bytes; mismatches
- * are rejected before any frame is sent.
+ * are rejected before anything is queued. Files queued while offline or
+ * behind another transfer start automatically when the LAN leg is ready.
  */
 async sendFile(transferId: string, fileName: string, dataBase64: string, sha256: string) : Promise<Result<null, string>> {
     try {
@@ -219,11 +233,33 @@ async sendFile(transferId: string, fileName: string, dataBase64: string, sha256:
 }
 },
 /**
- * Cancel an in-flight outgoing file transfer between chunks.
+ * Cancel an in-flight or queued outgoing file transfer.
  */
 async cancelFileTransfer(transferId: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("cancel_file_transfer", { transferId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Pause an in-flight or queued outgoing file transfer.
+ */
+async pauseFileTransfer(transferId: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("pause_file_transfer", { transferId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Resume a paused outgoing file transfer from its acknowledged offset.
+ */
+async resumeFileTransfer(transferId: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("resume_file_transfer", { transferId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -367,7 +403,8 @@ export type SessionHistoryPayload = { id: number; device_id: string; transport: 
 export type TouchInput = { action: string; x: number; y: number; pointer_id: number; width: number; height: number; frame_w: number; frame_h: number }
 export type TransferUpdatePayload = { id: string; name: string; size: number; transferred: number; 
 /**
- * `"transferring"`, `"completed"`, `"error"` or `"cancelled"`.
+ * `"queued"`, `"transferring"`, `"paused"`, `"completed"`, `"error"` or
+ * `"cancelled"`.
  */
 status: string; error: string | null; path: string | null }
 export type TransportHandoffPayload = { serial: string; 

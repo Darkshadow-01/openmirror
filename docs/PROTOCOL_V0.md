@@ -1,0 +1,305 @@
+# OpenMirror Wire Protocol v0
+
+Status: **draft-as-existing contract**. This document describes the wire
+contract implemented in the tree today across USB and LAN. It does not
+introduce new behavior; where the implementation changes, update this
+document in the same change. Wire bytes are append-only: existing frame
+types, variant indices, stream IDs, and capability bits never get renumbered.
+
+Source of truth for code-level constants:
+
+- Capabilities and protocol versions: [`protocol/v0/capabilities.json`](../protocol/v0/capabilities.json)
+  (generates `crates/core/src/protocol/capabilities_generated.rs`,
+  `android-server/.../CapabilitiesGenerated.kt`,
+  `ios-app/OpenMirrorApp/Protocol/CapabilitiesGenerated.swift`).
+- Golden bytes: [`crates/core/tests/crypto-vectors.json`](../crates/core/tests/crypto-vectors.json)
+  and [`crates/core/tests/wire-constants.json`](../crates/core/tests/wire-constants.json).
+- Implementation notes and pending hardware work: [`PHASE_2_LAN_PROTOCOL.md`](PHASE_2_LAN_PROTOCOL.md).
+
+## 1. Conventions
+
+- All multi-byte integers are little-endian unless stated otherwise.
+- Variable-length payloads use bincode's default layout: fixed-width
+  integers, `u64` length prefixes, `u32` enum variant tags, `u8` bool/Option
+  tags. UTF-8 strings are validated strictly.
+- Every decoder is fail-closed: lengths are checked against the field cap and
+  remaining input before allocation; truncation, trailing bytes, invalid
+  UTF-8, invalid tags, and out-of-range values reject the frame.
+- No plaintext data path exists for video, input, clipboard, notifications,
+  audio, or files. Both transports AEAD-encrypt payloads.
+
+## 2. Crypto and pairing
+
+- Identity and session key exchange: X25519 (`crates/core/src/crypto`).
+  Public keys are 32 raw bytes.
+- Key derivation: HKDF-SHA256 with salt `openmirror-v1`.
+  - Epoch 0 info strings: `openmirror-v1-d2s-enc` (desktop → device) and
+    `openmirror-v1-s2d-enc` (device → desktop), 32-byte keys.
+  - Epoch N > 0 info strings: `openmirror-v1-d2s-enc-eN` /
+    `openmirror-v1-s2d-enc-eN`.
+- AEAD: ChaCha20-Poly1305, 12-byte nonce, 16-byte tag.
+- SAS: `SHA-256(sorted(local_pub || peer_pub))`; the first 6 bytes render as
+  6 words from the 256-word list on desktop (48 bits) or 12 hex characters on
+  Android. Both peers derive the same digest because keys are sorted.
+- Trust is TOFU with SAS confirmation. A first pairing keeps all data channels
+  locked until the user confirms the SAS; a trusted reconnect must match the
+  pinned peer key or fails closed. Keys are stored in the OS keychain, never
+  in SQLite.
+
+### 2.1 USB handshake
+
+1. ADB forwards device TCP port `tcp:<port>` to desktop `127.0.0.1:<port>`
+   (ADB server port `5037`).
+2. Both sides exchange `[4B LE len=32][32B X25519 public key]`; any other
+   length fails closed.
+3. Both sides derive `d2s`/`s2d` epoch-0 keys and the SAS.
+4. Desktop sends `SESSION_INFO` (`0x05`) once, encrypted on the control
+   stream.
+
+### 2.2 LAN handshake (QUIC)
+
+- ALPN `openmirror/2`; default port `7200` (per saved endpoint).
+- TLS uses an ephemeral self-signed certificate and is not the identity;
+  peer identity comes from the app-layer X25519 handshake.
+- Stream `0` starts with channel byte `0`, then `[4B LE len=32][32B X25519
+  public key]` in each direction.
+- Keys and SAS are derived exactly as USB (epoch 0). Both sides then exchange
+  `CapabilityNegotiation` (`0x0D`) as plaintext `[4B len][4B type][payload]`
+  stream-0 frames and intersect capability masks fail-closed.
+- Known limit: one X25519 key per peer per connection (identity-key driven),
+  so app-layer forward secrecy relies on the QUIC TLS ephemeral ECDHE; a
+  dual-key handshake would be a protocol revision.
+- The iOS skeleton in this tree is not buildable or verified and is not part
+  of the conformance contract.
+
+## 3. Framing
+
+### 3.1 USB frame envelope
+
+The USB socket is a byte stream of length-prefixed frames:
+
+```text
+Video (device → desktop):  [4B LE len][bincode Frame]
+```
+
+`Frame` is `{ frame_type: FrameType, seq: u64, timestamp_us: u64,
+stream_id: u32, payload: FramePayload }`; `FrameType` bincode discriminants
+stay declaration-order (`VideoFrame = 0`, `ControlEvent = 1`). Maximum frame
+body `MAX_FRAME_SIZE` = 4 MiB; decoder buffer cap 8 MiB.
+
+Encrypted desktop ↔ device envelopes (control, session info, and LAN data
+streams) use:
+
+```text
+[4B total_len][4B frame_type][4B epoch][8B seq][4B stream_id]
+[4B ct_len][ct][16B tag]
+```
+
+`total_len` counts every byte after the length prefix; `ct_len` is the
+ciphertext length without the tag. The legacy USB control envelope keeps
+`stream_id = 2` (`CONTROL_STREAM_ID`); video uses `stream_id = 1`
+(`VIDEO_STREAM_ID`).
+
+### 3.2 LAN streams and framing
+
+Each peer-initiated bidirectional QUIC stream starts with one channel byte
+`0..=6` (see §6). Data channels (`1..=6`) then carry
+`[4B LE len][envelope]` frames using the encrypted envelope above with
+`stream_id = channel`, `epoch = 0` (a transport transition opens a new QUIC
+connection), and max body `MAX_ENVELOPE_BYTES` = 4 MiB.
+
+Stream `0` after the public-key exchange carries plaintext
+`[4B len][4B frame_type][payload]` control frames only: capability
+negotiation (`0x0D`), heartbeat (`0x0E`), ABR feedback (`0x0F`), handoff ack
+(`0x10`). Stream `0` never carries mirror, input, clipboard, notification, or
+file payloads.
+
+### 3.3 AEAD rules
+
+- Nonces:
+  - Epoch 0: `[8B BE seq][4B BE stream_id]`.
+  - Epoch N > 0: `[4B BE epoch][4B BE stream_id][4B BE seq_lo32]`
+    (sequence must stay within `u32::MAX`).
+- Associated data:
+  - USB video: `openmirror-video`.
+  - USB control/session-info: `openmirror-control`.
+  - LAN data channels: `openmirror-lan-v1:<channel>`.
+- Replay protection: per `(epoch, stream_id)` monotonic sequence numbers;
+  duplicate or out-of-order frames are rejected before decryption. LAN
+  channels start at sequence `0`; USB desktop control sequences start at `1`.
+- A nonzero epoch on LAN, wrong channel, malformed envelope, or AEAD failure
+  fails closed.
+
+### 3.4 Key epochs (USB)
+
+- `REKEY_THRESHOLD` = 10,000,000 transmitted control frames (control and
+  session-info only; video is not counted).
+- Desktop sends `ControlEvent::Rekey { new_epoch }` under the current epoch,
+  then installs keys for the new epoch. Receiver keeps the previous epoch for
+  a grace window of `GRACE_FRAMES` = 64 frames.
+- Each transport transition on handoff opens a fresh leg and increments the
+  epoch.
+
+## 4. Frame types
+
+Raw envelope `frame_type` values are append-only.
+
+| Type | Constant | Payload and bounds |
+|---|---|---|
+| `0x02` | `VideoFrame` | bincode `Frame` with `VideoFrame { seq: u64, timestamp_us: u64, codec: u8, is_keyframe: bool, width: u32, height: u32, data: Ciphertext }`; `codec 0` = H.264. Device → desktop. |
+| `0x03` | `ControlEvent` | bincode `ControlEvent` (see §5), AEAD-sealed on the control stream. |
+| `0x05` | `SESSION_INFO_FRAME_TYPE` | UTF-8 display name, 1..=64 bytes, non-blank, no control chars; plaintext is the name itself, encrypted under the control key/stream/AAD. Sent once by desktop. |
+| `0x06` | `FRAME_TYPE_AUDIO` | `seq: u64`, `timestamp_us: u64`, `sample_rate_hz: u32` (= 48000), `channels: u8` (1..=2), `opus: Vec<u8>` (1..=8192 bytes). |
+| `0x07` | `FRAME_TYPE_NOTIFICATION` | `id: u64`, `app_name: str` (1..=128 bytes), `title: str` (0..=256), `body: str` (0..=4096), `timestamp_ms: u64`, `supports_quick_reply: bool`, `icon: Option<Vec<u8>>` (when present 1..=65536). |
+| `0x08` | `FRAME_TYPE_NOTIFICATION_REPLY` | `notification_id: u64`, `text: str` (1..=4096 bytes). |
+| `0x09` | `FRAME_TYPE_FILE_TRANSFER_HEADER` | `transfer_id: u64`, `file_name: str` (1..=255 bytes; not `.`/`..`, no controls, `/`, or `\`), `total_size: u64`, `chunk_size: u32` (1..=262144), `resume_offset: u64` (≤ `total_size`), `sha256: [u8; 32]`. |
+| `0x0A` | `FRAME_TYPE_FILE_CHUNK` | `transfer_id: u64`, `offset: u64`, `data: Vec<u8>` (1..=262144 bytes; `offset + len` must not overflow `u64`). |
+| `0x0B` | `FRAME_TYPE_FILE_RESUME` | `transfer_id: u64`, `next_offset: u64`. |
+| `0x0C` | `FRAME_TYPE_FILE_HASH` | `transfer_id: u64`, `offset: u64`, `sha256: [u8; 32]`. |
+| `0x0D` | `FRAME_TYPE_CAPABILITY_NEGOTIATION` | `protocol_version: u16` (1..=2), `capabilities: u32` (known bits only), `display_name: str` (1..=64 bytes, non-blank, no controls). |
+| `0x0E` | `FRAME_TYPE_HEARTBEAT` | `seq: u64`, `timestamp_us: u64`, `reply_to: Option<u64>`. |
+| `0x0F` | `FRAME_TYPE_ABR_FEEDBACK` | `seq: u64`, `rtt_us: u32` (≤ 60,000,000), `decode_p50_us: u32` (≤ 60,000,000), `target_bitrate_kbps: u32` (1000..=25000). |
+| `0x10` | `FRAME_TYPE_HANDOFF_ACK` | Fixed 11 bytes: `[1B version=1][1B transport: 0=USB, 1=LAN][1B accepted: 0/1][8B LE session_id]`; `session_id ≤ i64::MAX`. Plaintext on stream `0`. |
+
+`KNOWN_CAPABILITIES` currently equals `0x3F` (all six bits below).
+
+## 5. Control events
+
+`ControlEvent` bincode variant indices are append-only:
+
+| Variant | Name | Fields |
+|---|---|---|
+| `0` | `Touch` | `pointer_id: i32`, `action: u8` (0=Down, 1=Up, 2=Move, 3=Cancel), `x: f32`, `y: f32`, `pressure: f32`, `timestamp_us: u64`. |
+| `1` | `Key` | `keycode: u32`, `action: u8` (0=Down, 1=Up), `character: Option<char>`, `modifiers: u32`, `timestamp_us: u64`. |
+| `2` | `Scroll` | `hscroll: f32`, `vscroll: f32`, `timestamp_us: u64`. |
+| `3` | `Rotate` | `rotation: i32`, `timestamp_us: u64`. |
+| `4` | `Rekey` | `new_epoch: u32`. |
+| `5` | `Clipboard` | `text: String`; strict UTF-8, 1..=262,144 bytes inclusive; invalid/empty/oversized/truncated/trailing input fails closed. |
+
+Clipboard echo-loop guard: both peers keep `SHA-256(utf8(text))` in RAM only
+and drop echoes; no clipboard content is persisted. Desktop sends clipboard
+events only after the control stream is authorized (SAS verified/trusted).
+
+On Android LAN channel `3`, `ControlEvent` variants `0` (Touch), `1` (Key,
+including raw keycodes) and `2` (Scroll) reach the shell-UID injector only after
+the session is authorized (TOFU/SAS), `CAPABILITY_CONTROL` was negotiated, the
+envelope is epoch `0` with frame type `0x03`, and the per-channel replay window
+accepts the sequence. The Android dispatcher validates exact canonical lengths
+(Touch 32 B, Key 25..=29 B with strict UTF-8 `Option<char>`, Scroll 20 B), enum
+action ranges, non-negative finite touch coordinates, `pressure` in `0..=1`,
+finite scroll values, and positive keycodes; malformed, truncated,
+trailing-byte, pre-trust, unnegotiated, replayed, and non-injection variants
+(`3`/`4`/`5`) fail closed.
+
+## 6. Streams
+
+| Stream / channel | Type | Direction | Priority | Capability |
+|---|---|---|---|---|
+| `0` | Handshake & control | Bidirectional | 0 | — |
+| `1` | Video (H.264 NAL units, `codec = 0`, CBR, 0 B-frames, 1–25 Mbps) | Device → Desktop | 1 | `CAPABILITY_VIDEO` |
+| `2` | Audio (Opus 48 kHz, 20 ms frames, jitter buffer) | Device → Desktop | 2 | `CAPABILITY_AUDIO` |
+| `3` | Input control | Desktop → Device | 0 | `CAPABILITY_CONTROL` |
+| `4` | Clipboard | Bidirectional | 4 | `CAPABILITY_CLIPBOARD` |
+| `5` | Notifications + quick reply | Bidirectional | 4 | `CAPABILITY_NOTIFICATIONS` |
+| `6` | File transfer (256 KiB default chunks, resumable, SHA-256, 1–25 Mbps pacing, 16 GiB max) | Bidirectional | 6 | `CAPABILITY_FILE_TRANSFER` |
+
+Sending on a LAN channel whose capability was not negotiated fails closed.
+ABR feedback targets are clamped to 1–25 Mbps and the persisted
+`max_bitrate_kbps` ceiling; default start 16,000 kbps.
+
+## 7. Capability negotiation and registry
+
+`CapabilityNegotiation` carries `protocol_version` (1..=2; current `2`),
+`capabilities`, and `display_name`. Both messages are validated, then
+`negotiated = local & remote & KNOWN_CAPABILITIES`.
+
+Capability IDs and values live in one machine-readable source,
+[`protocol/v0/capabilities.json`](../protocol/v0/capabilities.json). Generated
+constants must not be hand-edited:
+
+| Bit | Mask | Constant | TXT name |
+|---|---|---|---|
+| 0 | 1 | `CAPABILITY_VIDEO` | `video` |
+| 1 | 2 | `CAPABILITY_AUDIO` | `audio` |
+| 2 | 4 | `CAPABILITY_CONTROL` | `control` |
+| 3 | 8 | `CAPABILITY_CLIPBOARD` | `clip` |
+| 4 | 16 | `CAPABILITY_NOTIFICATIONS` | `notif` |
+| 5 | 32 | `CAPABILITY_FILE_TRANSFER` | `file` |
+
+Generated outputs:
+
+- Rust: `crates/core/src/protocol/capabilities_generated.rs`
+- Kotlin: `android-server/server-apk/src/main/java/com/openmirror/server/CapabilitiesGenerated.kt`
+- Swift: `ios-app/OpenMirrorApp/Protocol/CapabilitiesGenerated.swift`
+
+Regenerate after editing the registry:
+
+```sh
+cargo test -p openmirror-core --test capability_registry --features test-utils generate_capability_constants
+```
+
+Unknown capability bits fail closed on the wire and in discovery.
+
+## 8. LAN discovery (mDNS)
+
+- Service: `_openmirror._tcp.local`, default port `7200`.
+- TXT records: `v` (protocol version 1..=2), `plat` (`android` | `ios`),
+  `fp` (16 lowercase hex chars; truncated SHA-256 discovery hint only — never
+  authenticates), `caps` (comma-separated TXT names above; empty = none).
+- Bounds before allocation: ≤ 16 TXT records, keys ≤ 32 bytes, values ≤ 256
+  bytes, labels ≤ 64 bytes, hosts ≤ 255 bytes, port 1..=65535. Missing or
+  duplicate known keys, unknown platforms/capabilities, out-of-range versions,
+  and foreign service types fail closed; unknown TXT keys are ignored.
+
+## 9. USB ↔ LAN handoff
+
+Handoff ack (`0x10`) is plaintext on stream `0`. The state machine
+(`crates/core/src/transport/handoff.rs`) preserves the session ID across
+transitions and never drops the mirror window; each new leg increments
+`key_epoch` and re-keys. USB is preferred when both transports are available.
+See [`PHASE_2_LAN_PROTOCOL.md`](PHASE_2_LAN_PROTOCOL.md) §2 for the transition
+table.
+
+## 10. Fail-closed bounds summary
+
+| Item | Bound |
+|---|---|
+| USB frame body | 4 MiB (`MAX_FRAME_SIZE`); decoder buffer 8 MiB |
+| LAN envelope body | 4 MiB (`MAX_ENVELOPE_BYTES`) |
+| Session-info / negotiation display name | 1..=64 UTF-8 bytes, non-blank, no controls |
+| Clipboard text | 1..=262,144 UTF-8 bytes |
+| Control event (Android LAN injector) | Touch 32 B; Key 25..=29 B; Scroll 20 B; exact length, valid action/keycode ranges, finite touch coordinates (non-negative) and scroll values, pressure 0..=1 |
+| Audio Opus payload | 1..=8,192 bytes; 48 kHz; 1..=2 channels |
+| Notification app/title/body/icon | 1..=128 / 0..=256 / 0..=4096 / 1..=65,536 bytes |
+| Quick reply text | 1..=4096 bytes |
+| File name | 1..=255 bytes, not `.`/`..`, no controls/`/`/`\` |
+| File chunk | 1..=262,144 bytes; `offset + len` no overflow; total ≤ 16 GiB |
+| ABR target | 1,000..=25,000 kbps; RTT/decode P50 ≤ 60,000,000 µs |
+| Handoff ack | exactly 11 bytes, version 1, transport 0/1, `session_id ≤ i64::MAX` |
+| Discovery | ≤ 16 TXT records, key ≤ 32 B, value ≤ 256 B, label ≤ 64 B, host ≤ 255 B |
+| QUIC handshake / idle | handshake 10 s, channel wait 10 s, idle 30 s, keep-alive 5 s |
+
+## 11. Conformance and golden vectors
+
+- `crates/core/tests/crypto-vectors.json` pins X25519/HKDF/AEAD outputs, the
+  6-word SAS and Android hex SAS, USB video/control/session-info frames, and
+  bincode payloads for `0x06`..`0x0F` and clipboard variant `5`.
+  `gen_vectors.rs` verifies them in Rust; Android `WireVectorTest.kt` asserts
+  the same bytes.
+- `crates/core/tests/wire-constants.json` pins numeric constants; Rust
+  `verify_wire_constants` and Android `WireConstantsTest.kt` assert them.
+- `protocol/v0/capabilities.json` pins capability IDs/values; Rust
+  `capability_registry.rs` checks the registry against compiled constants,
+  discovery TXT names, and the generated Rust/Kotlin/Swift files, and Android
+  `CapabilityRegistryTest.kt` checks the generated Kotlin constants and TXT
+  behavior against the copied registry.
+
+## 12. Scope not in v0 yet
+
+- LAN video streaming and the desktop LAN input-send path are not wired
+  end-to-end; Android LAN control receive/dispatch is wired behind TOFU/SAS,
+  capability, epoch, and replay gates. `get_capabilities` keeps `rotate` and
+  `ios_control` off, and Android video remains USB-only.
+- iOS is a non-buildable skeleton and has no verified transport.
+- Hardware cross-language verification remains pending; see
+  [`PHASE_2_HARDWARE_SMOKE.md`](PHASE_2_HARDWARE_SMOKE.md).

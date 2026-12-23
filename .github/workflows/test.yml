@@ -4,7 +4,7 @@ on:
   push:
     branches: [master, main]
   pull_request:
-    branches: [master, main]
+    branches: [master, main, "integration/**"]
   schedule:
     - cron: "0 6 * * 1" # Every Monday 6AM UTC
 

@@ -278,6 +278,10 @@ export async function installTauriMock(
       invoke(cmd: string, args: any = {}) {
         mock.calls.push({ cmd, args });
         switch (cmd) {
+          case "pair_wireless_device":
+            return failPortForward
+              ? Promise.reject(new Error("mock: pair_wireless_device failed"))
+              : Promise.resolve(`${args.host}:${args.connectPort}`);
           case "forward_port":
             return failPortForward
               ? Promise.reject(new Error("mock: forward_port failed"))
@@ -359,6 +363,8 @@ export async function installTauriMock(
             }
             return Promise.resolve(null);
           case "cancel_file_transfer":
+          case "pause_file_transfer":
+          case "resume_file_transfer":
             return Promise.resolve(null);
           case "sync_clipboard":
           case "send_notification_reply":

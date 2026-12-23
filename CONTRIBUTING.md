@@ -21,9 +21,9 @@ All contributors must adhere to the [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md).
 | `fmt` | `cargo fmt --check` |
 | `clippy` | `cargo clippy --workspace --all-targets -- -D warnings` |
 | `test` | `cargo test --workspace` |
-| `ffmpeg` | `cargo test -p openmirror-desktop --features ffmpeg` |
+| `ffmpeg` | `cargo test -p openmirror-desktop --features ffmpeg` (compiles + runs ffmpeg-gated tests) |
 | `frontend` | desktop `npm run build` and Playwright |
-| `android` | `./gradlew :server-apk:testDebugUnitTest` |
+| `android` | `./gradlew :server-apk:assembleDebug :server-apk:testDebugUnitTest` |
 | `audit` | `cargo audit` |
 | `deny` | `cargo deny check` |
 

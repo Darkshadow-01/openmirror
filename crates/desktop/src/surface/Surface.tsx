@@ -207,7 +207,7 @@ export function Surface() {
     setDraggingFiles(false);
     const files = Array.from(e.dataTransfer.files);
     if (files.length === 0) return;
-    void enqueueFiles(files, sessionLive);
+    void enqueueFiles(files);
     toast.info(
       `Preparing ${files.length} file${files.length === 1 ? "" : "s"} for encrypted SHA-256-verified transfer…`,
     );

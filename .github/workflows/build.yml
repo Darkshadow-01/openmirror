@@ -7,7 +7,7 @@ on:
   push:
     branches: [master, main, "phase-*"]
   pull_request:
-    branches: [master, main]
+    branches: [master, main, "integration/**"]
 
 # Least privilege for every job below — none of them write to the repo.
 permissions:
@@ -59,10 +59,11 @@ jobs:
 
   desktop-ffmpeg:
     name: Desktop tests (ffmpeg feature)
-    # The render decoder tests (EAGAIN contract, openh264 vectors) live behind
-    # `--features ffmpeg` and were previously untested in CI — a silent gap
-    # flagged by both reviewers (appsec 🟡4 / code-reviewer 💭7). Ubuntu's
-    # libavcodec package pulls the real Cisco libopenh264 runtime.
+    # Compiles and runs the desktop crate with `--features ffmpeg` (render
+    # decoder EAGAIN contract, openh264/NV12 and screenshot vectors). Ubuntu's
+    # ffmpeg dev packages provide the libav* headers/libs and runtime. Hardware
+    # decode (VAAPI/D3D11VA/VideoToolbox) is only selected at runtime and stays
+    # device-pending; this gate is compile + tests, not a hardware leg.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -82,7 +83,8 @@ jobs:
       - name: Build frontend (dist/ for tauri codegen)
         working-directory: crates/desktop
         run: npm ci && npm run build
-      - run: cargo test -p openmirror-desktop --features ffmpeg
+      - name: Compile and test desktop (ffmpeg feature)
+        run: cargo test -p openmirror-desktop --features ffmpeg
 
   audit:
     name: Security Audit
