@@ -298,13 +298,26 @@ test.describe("Phase 2f continuity flows (#68)", () => {
       tray.getByRole("progressbar", { name: "hello.txt transfer progress" }),
     ).toHaveAttribute("aria-valuenow", "50");
 
-    await page.evaluate(() =>
-      window.__TAURI_MOCK__.pendingFileTransfers[0].resolve(),
+    await page.evaluate(
+      ([id, size]) =>
+        window.__TAURI_MOCK__.emit("transfer:update", {
+          id,
+          name: "hello.txt",
+          size,
+          transferred: size,
+          status: "completed",
+          error: null,
+          path: null,
+        }),
+      [transferId, Buffer.byteLength(contents)] as const,
     );
     await expect(tray.getByText("Sent · SHA-256 verified")).toBeVisible();
     await expect(
       tray.getByRole("progressbar", { name: "hello.txt transfer progress" }),
     ).toHaveAttribute("aria-valuenow", "100");
+    await page.evaluate(() =>
+      window.__TAURI_MOCK__.pendingFileTransfers[0].resolve(),
+    );
 
     await tray.getByRole("button", { name: "Clear finished transfers" }).click();
     await expect(tray).toBeHidden();
@@ -317,6 +330,10 @@ test.describe("Phase 2f continuity flows (#68)", () => {
     const second = await page.evaluate(
       () => window.__TAURI_MOCK__.pendingFileTransfers[1].args,
     );
+    await tray.getByRole("button", { name: "Pause cancel.bin" }).click();
+    await expect(tray.getByText("Paused")).toBeVisible();
+    await tray.getByRole("button", { name: "Resume cancel.bin" }).click();
+    await expect(tray.getByText("Queued")).toBeVisible();
     await tray.getByRole("button", { name: "Cancel cancel.bin" }).click();
     await expect(tray.getByText("Cancelled")).toBeVisible();
     const cancelCalls = await page.evaluate(() =>

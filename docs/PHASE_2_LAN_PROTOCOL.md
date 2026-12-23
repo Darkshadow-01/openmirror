@@ -1,5 +1,9 @@
 # Phase 2 — Wireless LAN (QUIC) & Continuity Wire Specification
 
+> The normative wire contract is published in [PROTOCOL_V0.md](PROTOCOL_V0.md)
+> (capabilities generated from `protocol/v0/capabilities.json`); this document
+> tracks Phase 2 implementation status and pending work.
+
 Status: **Phase 2a protocol layer, Phase 2b core QUIC transport, Phase 2c mDNS
 discovery/pairing/persistence, Phase 2d desktop continuity runtime (#66), Phase 2e
 Android LAN runtime, Phase 2f desktop clipboard/notifications/file-transfer wiring
@@ -19,8 +23,12 @@ tested Opus decoder/jitter/ABR core (`crates/core/src/audio`), cpal playback via
 PipeWire/ALSA/WASAPI/CoreAudio (`crates/desktop/src/audio.rs`), stream-0 heartbeats
 with RTT measurement, and `AbrFeedback` emission respecting the persisted 1–25 Mbps
 ceiling. `get_capabilities` turns on `lan`, `audio`, `clipboard_sync`, `notifications`
-and `file_transfer`; `ios_control` and `rotate` stay off, and video/control streaming
-over LAN on Android and hardware cross-language verification remain pending.
+and `file_transfer`; `ios_control` and `rotate` stay off. The Android LAN video
+sender (#80) streams over encrypted QUIC stream `1`, and Android LAN control
+receive/dispatch (#82) accepts authorized control events behind TOFU/SAS,
+capability negotiation, epoch-0, and replay gates; desktop LAN video
+receive/render (#81), the desktop LAN input-send path, and hardware
+cross-language verification remain pending.
 
 ## 1. mDNS Discovery (`_openmirror._tcp.local`)
 
@@ -129,10 +137,15 @@ idle ──► usb_active ──(USB unplugged + LAN reachable)──► lan_fal
 | `6+` | File Transfer | Bidirectional | Chunked (`256 KiB` default), resumable, SHA-256 verified, background priority |
 
 Phase 2e Android runtime status: stream `0` handshake/control (capability
-negotiation, heartbeat, handoff ack), `2` audio, `4` clipboard, `5` notifications/reply,
-and `6` file transfer are wired in the Android agent. Stream `1` video stays on USB and
-stream `3` input-control injection over LAN is not wired yet (device-side injector is
-USB-session-bound). The Phase 2d desktop runtime (#66) negotiates clipboard +
+negotiation, heartbeat, handoff ack), `1` video, `2` audio, `3` input control
+(authorized `Touch`/`Key`/`Scroll` events forwarded to the shell-UID injector;
+see §3.2), `4` clipboard, `5` notifications/reply, and `6` file transfer are
+wired in the Android agent. Stream `1` video is gated on TOFU authorization,
+negotiated `CAPABILITY_VIDEO`, and an attached stream `1`; the desktop runtime
+still needs the video receive/render path (#81). Stream `3` control is gated on
+TOFU authorization, negotiated `CAPABILITY_CONTROL`, epoch 0, and replay
+protection; the desktop LAN input-send path is not wired yet. The Phase 2d
+desktop runtime (#66) negotiates clipboard +
 notification capabilities, processes incoming clipboard/notification/handoff-ack
 frames, and emits the `clipboard:remote`, `notification:received`, and
 `transport:handoff` events. Phase 3 (#70) adds desktop stream-2 audio: encrypted
@@ -143,10 +156,12 @@ every 5 decoded/played 20 ms frames or when queue congestion is detected; the ta
 clamped to 1–25 Mbps and the persisted `max_bitrate_kbps` ceiling. Android
 `QuicLanServer` consumes `FRAME_TYPE_ABR_FEEDBACK`, validates it and tracks the
 desktop-computed, ceiling-clamped target and resets it on session authorization
-(replay-guarded); it is not applied to the shared USB H.264 encoder because LAN video
-streaming is pending. The desktop (`AudioSession`/Rust `AbrController`) owns the rate
-policy. Live on-device verification remains pending.
-Video/file-transfer desktop dispatch and the remaining UI flows remain pending (#68).
+(replay-guarded); it is not applied to the shared USB H.264 encoder because LAN
+ABR must not throttle USB streaming (the LAN ABR actuator is still pending).
+The desktop (`AudioSession`/Rust `AbrController`) owns the rate policy. Live
+on-device verification remains pending.
+Desktop LAN video receive/render (#81), LAN input control, and the remaining UI
+flows remain pending; desktop file-transfer dispatch landed in #68.
 
 ### 3.1 Phase 2a wire additions (protocol layer implemented)
 
@@ -230,10 +245,25 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
   SharedPreferences, truncated to a 16-hex SHA-256 fingerprint. **Pending:** replace it
   with the device's X25519 identity-key fingerprint once identity-key storage lands; it
   is a discovery hint only and never authenticates.
+- **Video (stream `1`, #80):** the shared `H264Encoder` callback still sends to
+  the USB `SocketServer` first and then offers the same encoded frame to
+  `QuicLanServer` non-blockingly. A bounded `LanVideoPump` queue (drop-newest;
+  no blocking of the encoder thread) writes bincode `QuicVideoFrame` payloads
+  (`seq`, `timestamp_us`, `codec=0` H.264, `is_keyframe`, `width`, `height`,
+  `data` 1..=4,194,230 bytes) through the encrypted stream-1 envelope (`0x02`,
+  max 4 MiB frame). Sending requires authorization, negotiated
+  `CAPABILITY_VIDEO`, and an attached stream `1`. Keyframes still prepend
+  SPS/PPS from the shared encoder; USB behavior is unchanged.
 - **Audio (stream `2`):** API 29+ `AudioPlaybackCapture` → platform `audio/opus`
   MediaCodec encoder, 48 kHz mono, 20 ms/960-sample frames, sealed as `FRAME_TYPE_AUDIO`
   (`0x06`). Requires `RECORD_AUDIO` (requested in `PermissionActivity`; denial leaves
   mirroring running with audio off).
+- **Input control (stream `3`):** authorized sessions with negotiated
+  `CAPABILITY_CONTROL` decrypt epoch-0 `ControlEvent` frames (`0x03`) and dispatch
+  bounded variants `0` Touch, `1` Key (including raw keycodes), and `2` Scroll to the
+  existing shell-UID injector through `InjectorBridge` (same helper/token as USB).
+  Pre-trust, unnegotiated, replayed, malformed, truncated/trailing, out-of-range, and
+  non-injection variants (`3`/`4`/`5`) fail closed; USB dispatch behavior is unchanged.
 - **Notifications + quick reply (stream `5`):** `NotificationListenerService`
   mirrors posted notifications (volatile in-memory pending map; user must grant
   notification access). Desktop quick replies (`0x08`) are injected through the
@@ -259,13 +289,16 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
   persistence before silent LAN reconnects work end-to-end.
 
 **Verification:** pure-JVM JUnit tests cover framing, AEAD round trip/tampering,
-discovery TXT contract, capability negotiation, clipboard echo guard, resumable
-file transfer, handoff codec/state machine, and shared HKDF/SAS vectors; Gradle
+discovery TXT contract, capability negotiation, LAN video framing/bounds and
+authorization/capability gating, clipboard echo guard, resumable
+file transfer, handoff codec/state machine, LAN control dispatch
+gates/bounds, and shared HKDF/SAS vectors; Gradle
 `:server-apk:testDebugUnitTest` and `:server-apk:assembleDebug` pass. **Not yet verified
 on hardware or cross-language against the Rust peer** (both sides have unit/loopback
 coverage against the same pinned contract): kwik on Android/TLS ECDHE behavior,
 NsdManager registration, AudioPlaybackCapture/Opus encoder availability,
-NotificationListener quick reply, and real LAN transfer remain device-run items.
+NotificationListener quick reply, LAN control injection through the shell helper,
+LAN video capture-to-desktop decode, and real LAN transfer remain device-run items.
 
 ### 3.3 Phase 2b desktop core QUIC transport (`crates/core`)
 
@@ -316,13 +349,27 @@ Incoming frames are dispatched to `clipboard:remote` / `notification:received` /
 `transfer:update` (validated codecs, echo guard on clipboard), stream-0 `HandoffAck`
 frames, and stream-2 audio frames. Outbound commands `pair_lan_device`, `sync_clipboard`,
 `send_notification_reply`, `send_file` (base64 file + caller SHA-256 validated before
-transport; progress emitted per chunk), `cancel_file_transfer`, and
-`list_audio_output_devices` are registered and emitted in `bindings.ts`. Incoming
-stream-6 headers start a `FileTransferReceiver` in `~/Downloads/OpenMirror` (test
-override in `cfg(test)` only), reply with `FileResume`, write to a `.part` file, verify
-whole-file SHA-256 and rename only on match, and emit `transfer:update`
+queueing; progress emitted per chunk), `cancel_file_transfer`,
+`pause_file_transfer`, `resume_file_transfer`, and `list_audio_output_devices` are
+registered and emitted in `bindings.ts`. Incoming stream-6 headers start a
+`FileTransferReceiver` in `~/Downloads/OpenMirror` (test override in `cfg(test)` only),
+reply with `FileResume`, write to a `.part` file, verify whole-file SHA-256 and rename
+only on match, and emit `transfer:update`
 (`{ id, name, size, transferred, status, error, path }`, incoming ids `recv-<id>`).
 Chunks are paced by `TransferRate` (default 16 Mbps, clamped 1..=25 Mbps).
+
+**Resumable/queued transfers (#86):** `send_file` validates the name, base64 and
+caller SHA-256, then queues the file in RAM and returns; queued files start
+automatically when a LAN leg is ready (offline queue) or after the current transfer
+finishes. Each outgoing transfer sends its header, waits for the peer's `FileResume`
+(fail closed on mismatched ids/out-of-range offsets), and streams from the
+acknowledged offset; the sender keeps the transfer offset on pause (`paused` event) or
+LAN drop and requeues it with that offset, so a reconnect resumes through the same
+`FileResume` handshake. Cancelled transfers drop their queued bytes and emit
+`cancelled`; pause/resume/cancel are exposed to the UI tray. Incoming receivers keep
+their `.part` file and receiver state across LAN reconnects: a resent header for the
+same transfer id/file/size/digest replays `FileResume` at the on-disk offset, while a
+reused id for a different file aborts and deletes the partial (fail closed).
 
 **Phase 2f settings & UI (#68):** SQLite `app_settings` persists the allowlisted
 booleans `auto_connect_lan`, `usb_fallback_to_lan`, `clipboard_sync`,
@@ -394,12 +441,12 @@ same as LAN — the shared H.264 encoder is deliberately untouched). The desktop
 reason when the device reports audio unavailable. Existing LAN audio frames and
 settings are unchanged; no plaintext transport or custom crypto was added.
 
-**Still pending:** Android `kwik` video/control stream handlers, desktop runtime
-dispatch for video, hardware cross-language verification (including cpal output on
+**Still pending:** desktop runtime receive/render for LAN video (#81), desktop
+LAN input-send path, hardware cross-language verification
+(including cpal output on
 Windows/macOS and on-device Android audio and live ABR), and
-the known file-transfer limits (outgoing sender starts at offset 0; emits its own
-`FileResume` for the peer but does not yet consume a peer resume offset; base64 crosses
-IPC; incoming path collision/resume across reconnects is not persisted).
+the known file-transfer limit that base64 still crosses IPC (files are held in RAM
+while queued or in flight; nothing is persisted across app restarts).
 
 ## 4. Continuity Safeguards
 
@@ -418,9 +465,11 @@ IPC; incoming path collision/resume across reconnects is not persisted).
 | `pair_lan_device` | UI → Rust | `{ host, port, label? }` → `{ fingerprint, label, sas, trusted }` (implemented #66) |
 | `sync_clipboard` | UI → Rust | `{ text, sha256 }` → `()` (implemented #66) |
 | `send_notification_reply` | UI → Rust | `{ id, text }` → `()` (implemented #66) |
-| `transfer:update` | Rust → UI | `{ id, name, size, transferred, status: "transferring" \| "completed" \| "error" \| "cancelled", error, path }` (implemented #68) |
-| `send_file` | UI → Rust | `{ transferId, fileName, dataBase64, sha256 }` → `()` (implemented #68) |
+| `transfer:update` | Rust → UI | `{ id, name, size, transferred, status: "queued" \| "transferring" \| "paused" \| "completed" \| "error" \| "cancelled", error, path }` (implemented #68/#86) |
+| `send_file` | UI → Rust | `{ transferId, fileName, dataBase64, sha256 }` → `()` (validates + queues; implemented #68/#86) |
 | `cancel_file_transfer` | UI → Rust | `{ transferId }` → `()` (implemented #68) |
+| `pause_file_transfer` | UI → Rust | `{ transferId }` → `()` (implemented #86) |
+| `resume_file_transfer` | UI → Rust | `{ transferId }` → `()` (implemented #86) |
 | `discover_lan_devices` | UI → Rust | `{ timeoutMs? }` → `[{ fingerprint, label, platform, capabilities, host, port }]` (implemented #65) |
 | `list_saved_lan_endpoints` | UI → Rust | `[]` → `[{ fingerprint, label, platform, capabilities, host, port }]` (implemented #65) |
 | `save_lan_endpoint` | UI → Rust | `{ fingerprint, label, platform, capabilities, host, port }` (implemented #65) |

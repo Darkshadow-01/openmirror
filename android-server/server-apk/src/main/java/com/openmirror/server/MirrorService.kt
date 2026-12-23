@@ -29,7 +29,7 @@ class MirrorService : Service() {
     private var capture: ScreenCapture? = null
     private var socket: SocketServer? = null
     // Phase 2e LAN runtime (API 26+): QUIC server + mDNS + audio capture.
-    private var lan: QuicLanServer? = null
+    @Volatile private var lan: QuicLanServer? = null
     private var advertiser: MdnsAdvertiser? = null
     private var audio: AudioStreamer? = null
     // G1: written on the socket thread (onConnected/onSessionInfo/
@@ -119,6 +119,17 @@ class MirrorService : Service() {
         enc.onEncodedFrame = { seq, ts, w, h, keyframe, data ->
             Log.d(TAG, "onEncodedFrame: seq=$seq, ts=$ts, ${w}x${h}, keyframe=$keyframe, size=${data.size}")
             sock.sendFrame(seq, ts, w, h, keyframe, data)
+            lan?.offerVideo(
+                QuicVideoFrame(
+                    seq = seq,
+                    timestampUs = ts,
+                    codec = VIDEO_CODEC_H264,
+                    isKeyframe = keyframe,
+                    width = w,
+                    height = h,
+                    data = data,
+                )
+            )
         }
         enc.onEncoderError = { e ->
             Log.e(TAG, "encoder error", e)
@@ -178,9 +189,10 @@ class MirrorService : Service() {
                 }
             }
             lanServer.onCapabilities = { mask -> Log.i(TAG, "LAN capabilities negotiated: 0x${mask.toString(16)}") }
-            // LAN ABR targets are validated/tracked by QuicLanServer but have
-            // no actuator: LAN video streaming is pending, and LAN audio
-            // feedback must not throttle the shared USB H264Encoder.
+            // LAN ABR targets are validated/tracked by QuicLanServer but
+            // intentionally not applied to the shared USB H264Encoder: LAN
+            // audio feedback must not throttle USB streaming (LAN ABR actuator
+            // is still pending).
             lanServer.onNotificationReply = { reply ->
                 NotificationRelay.replyTo(reply.notificationId, reply.text)
             }

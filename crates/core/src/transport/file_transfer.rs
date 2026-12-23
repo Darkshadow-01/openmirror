@@ -145,6 +145,10 @@ impl FileTransferSender {
         self.sha256
     }
 
+    pub fn into_data(self) -> Vec<u8> {
+        self.data
+    }
+
     pub fn header(&self, resume_offset: u64) -> Result<FileTransferHeader, ProtocolError> {
         let header = FileTransferHeader {
             transfer_id: self.transfer_id,
@@ -224,19 +228,20 @@ impl FileTransferReceiver {
             .metadata()
             .map_err(|e| io_error("stat partial", e))?
             .len();
-        if existing < header.resume_offset {
-            return Err(invalid("partial file is shorter than resume_offset"));
-        }
-        if existing > header.resume_offset {
-            file.set_len(header.resume_offset)
+        // The on-disk prefix is authoritative: never resume past what exists.
+        // A peer claiming more gets rewound via `FileResume` (the whole-file
+        // digest still verifies the result before the final rename).
+        let start_offset = existing.min(header.resume_offset);
+        if existing > start_offset {
+            file.set_len(start_offset)
                 .map_err(|e| io_error("truncate partial", e))?;
         }
 
         let mut hasher = Sha256::new();
         let mut consumed = 0u64;
         let mut buf = vec![0u8; 64 * 1024];
-        while consumed < header.resume_offset {
-            let want = (header.resume_offset - consumed).min(buf.len() as u64) as usize;
+        while consumed < start_offset {
+            let want = (start_offset - consumed).min(buf.len() as u64) as usize;
             file.read_exact(&mut buf[..want])
                 .map_err(|e| io_error("read partial", e))?;
             hasher.update(&buf[..want]);
@@ -251,7 +256,7 @@ impl FileTransferReceiver {
             total_size: header.total_size,
             chunk_size: header.chunk_size,
             expected_sha256: header.sha256,
-            received: header.resume_offset,
+            received: start_offset,
             hasher,
             part_path,
             final_path,
@@ -284,6 +289,15 @@ impl FileTransferReceiver {
             transfer_id: self.transfer_id,
             next_offset: self.received,
         }
+    }
+
+    /// True when a (re)sent header describes the same file this receiver
+    /// already holds a partial for; anything else is a transfer-id collision.
+    pub fn matches_header(&self, header: &FileTransferHeader) -> bool {
+        self.transfer_id == header.transfer_id
+            && self.file_name == header.file_name
+            && self.total_size == header.total_size
+            && self.expected_sha256 == header.sha256
     }
 
     pub fn on_chunk(&mut self, chunk: &FileChunk) -> Result<(), ProtocolError> {
@@ -432,12 +446,29 @@ mod tests {
     }
 
     #[test]
-    fn receiver_rejects_out_of_order_chunks_and_missing_prefix() {
+    fn receiver_clamps_resume_to_on_disk_prefix_and_rejects_bad_chunks() {
         let dir = tempfile::tempdir().unwrap();
         let sender = sender(b"abcdefgh");
+        // No partial on disk: a header claiming offset 4 rewinds to 0 instead
+        // of trusting the peer, then the whole-file digest still gates rename.
         let header = sender.header(4).unwrap();
-        // No partial prefix on disk: resume start fails closed.
-        assert!(FileTransferReceiver::start(&header, dir.path()).is_err());
+        let mut receiver = FileTransferReceiver::start(&header, dir.path()).unwrap();
+        assert_eq!(receiver.received(), 0);
+        assert_eq!(receiver.resume_message().next_offset, 0);
+        receiver.on_chunk(&sender.chunk_at(0).unwrap()).unwrap();
+        assert_eq!(receiver.received(), 4);
+        drop(receiver);
+        let path = {
+            let mut receiver =
+                FileTransferReceiver::start(&sender.header(4).unwrap(), dir.path()).unwrap();
+            // Existing 4-byte partial is kept when the peer claims offset 4.
+            assert_eq!(receiver.received(), 4);
+            while let Some(chunk) = sender.chunk_at(receiver.received()) {
+                receiver.on_chunk(&chunk).unwrap();
+            }
+            receiver.finish().unwrap()
+        };
+        assert_eq!(fs::read(path).unwrap(), b"abcdefgh");
 
         let header = sender.header(0).unwrap();
         let mut receiver = FileTransferReceiver::start(&header, dir.path()).unwrap();
@@ -474,6 +505,24 @@ mod tests {
         assert!(receiver.finish().is_err());
         assert!(!dir.path().join("photo.bin").exists());
         assert!(!dir.path().join("photo.bin.part").exists());
+    }
+
+    #[test]
+    fn receiver_matches_only_headers_for_the_same_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let sender = sender(b"abcdefgh");
+        let header = sender.header(0).unwrap();
+        let receiver = FileTransferReceiver::start(&header, dir.path()).unwrap();
+        assert!(receiver.matches_header(&header));
+        let mut renamed = header.clone();
+        renamed.file_name = "other.bin".into();
+        assert!(!receiver.matches_header(&renamed));
+        let mut resized = header.clone();
+        resized.total_size += 1;
+        assert!(!receiver.matches_header(&resized));
+        let mut redigested = header;
+        redigested.sha256 = file_sha256(b"different");
+        assert!(!receiver.matches_header(&redigested));
     }
 
     #[test]

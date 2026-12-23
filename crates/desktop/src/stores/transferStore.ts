@@ -5,6 +5,7 @@ export type TransferStatus =
   | "hashing"
   | "queued"
   | "transferring"
+  | "paused"
   | "completed"
   | "cancelled"
   | "error";
@@ -36,8 +37,10 @@ export interface TransferUpdatePayload {
 
 interface TransferStore {
   items: FileTransferItem[];
-  enqueueFiles: (files: File[], hasLiveSession: boolean) => Promise<void>;
+  enqueueFiles: (files: File[]) => Promise<void>;
   applyTransferUpdate: (payload: TransferUpdatePayload) => void;
+  pauseTransfer: (id: string) => void;
+  resumeTransfer: (id: string) => void;
   cancelTransfer: (id: string) => void;
   dismissTransfer: (id: string) => void;
   clearCompleted: () => void;
@@ -65,6 +68,7 @@ function isTransferStatus(value: string): value is TransferStatus {
     value === "hashing" ||
     value === "queued" ||
     value === "transferring" ||
+    value === "paused" ||
     value === "completed" ||
     value === "cancelled" ||
     value === "error"
@@ -94,6 +98,8 @@ function statusNote(
       return payload.error ?? "Transfer failed";
     case "cancelled":
       return "Cancelled";
+    case "paused":
+      return "Paused";
     case "hashing":
     case "queued":
       return "Queued";
@@ -103,7 +109,7 @@ function statusNote(
 export const useTransferStore = create<TransferStore>()((set, get) => ({
   items: [],
 
-  enqueueFiles: async (files, hasLiveSession) => {
+  enqueueFiles: async (files) => {
     const entries: { id: string; file: File }[] = files.map((file) => ({
       id: crypto.randomUUID(),
       file,
@@ -151,21 +157,6 @@ export const useTransferStore = create<TransferStore>()((set, get) => ({
             }));
             return;
           }
-          if (!hasLiveSession) {
-            set((state) => ({
-              items: state.items.map((item) =>
-                item.id === id
-                  ? {
-                      ...item,
-                      sha256,
-                      status: "error",
-                      note: "Connect a paired device before sending files",
-                    }
-                  : item,
-              ),
-            }));
-            return;
-          }
           set((state) => ({
             items: state.items.map((item) =>
               item.id === id
@@ -173,7 +164,7 @@ export const useTransferStore = create<TransferStore>()((set, get) => ({
                     ...item,
                     sha256,
                     status: "queued",
-                    note: "Starting encrypted transfer…",
+                    note: "Queued for encrypted transfer…",
                   }
                 : item,
             ),
@@ -184,18 +175,8 @@ export const useTransferStore = create<TransferStore>()((set, get) => ({
             dataBase64: arrayBufferToBase64(buffer),
             sha256,
           });
-          set((state) => ({
-            items: state.items.map((item) =>
-              item.id === id && item.status !== "cancelled"
-                ? {
-                    ...item,
-                    transferred: item.size,
-                    status: "completed",
-                    note: "Sent · SHA-256 verified",
-                  }
-                : item,
-            ),
-          }));
+          // The runtime queues offline and streams progress/completion through
+          // transfer:update events; the resolved call only confirms enqueueing.
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           set((state) => ({
@@ -253,10 +234,32 @@ export const useTransferStore = create<TransferStore>()((set, get) => ({
       return { items: [next, ...state.items].slice(0, 8) };
     }),
 
+  pauseTransfer: (id) => {
+    const item = get().items.find((entry) => entry.id === id);
+    if (!item || (item.status !== "queued" && item.status !== "transferring")) return;
+    void invoke("pause_file_transfer", { transferId: id }).catch(() => {});
+    set((state) => ({
+      items: state.items.map((entry) =>
+        entry.id === id ? { ...entry, status: "paused", note: "Paused" } : entry,
+      ),
+    }));
+  },
+
+  resumeTransfer: (id) => {
+    const item = get().items.find((entry) => entry.id === id);
+    if (!item || item.status !== "paused") return;
+    void invoke("resume_file_transfer", { transferId: id }).catch(() => {});
+    set((state) => ({
+      items: state.items.map((entry) =>
+        entry.id === id ? { ...entry, status: "queued", note: "Queued" } : entry,
+      ),
+    }));
+  },
+
   cancelTransfer: (id) => {
     const item = get().items.find((entry) => entry.id === id);
     if (!item) return;
-    if (item.status === "hashing" || item.status === "queued" || item.status === "transferring") {
+    if (item.status === "hashing" || item.status === "queued" || item.status === "transferring" || item.status === "paused") {
       void invoke("cancel_file_transfer", { transferId: id }).catch(() => {
         // The transfer may already have completed before cancel arrived.
       });
@@ -278,7 +281,11 @@ export const useTransferStore = create<TransferStore>()((set, get) => ({
   clearCompleted: () =>
     set((state) => ({
       items: state.items.filter(
-        (item) => item.status === "hashing" || item.status === "queued" || item.status === "transferring",
+        (item) =>
+          item.status === "hashing" ||
+          item.status === "queued" ||
+          item.status === "transferring" ||
+          item.status === "paused",
       ),
     })),
 }));

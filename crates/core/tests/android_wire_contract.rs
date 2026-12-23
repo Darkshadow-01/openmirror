@@ -302,6 +302,88 @@ fn usb_audio_parity_markers_are_wired() {
     );
 }
 
+/// #82: Android LAN channel 3 must accept control events only after the
+/// session is authorized and CAPABILITY_CONTROL was negotiated, then forward
+/// bounded Touch/Key/Scroll commands through the shell-UID InjectorBridge.
+#[test]
+fn android_lan_control_dispatch_is_authorized_and_bounded() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap();
+    let read = |p: &str| fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let server =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/QuicLanServer.kt");
+    let lan_control =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/LanControl.kt");
+    let protocol =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/InjectorProtocol.kt");
+
+    let dispatch = server
+        .split("private fun dispatch(")
+        .nth(1)
+        .and_then(|s| s.split("private fun handleFileFrame(").next())
+        .expect("QuicLanServer: dispatch function missing");
+    let auth = dispatch
+        .find("if (!session.isAuthorized()) return")
+        .expect("LAN dispatch missing authorization gate");
+    let parse = dispatch
+        .find("parseControlWire(")
+        .expect("LAN dispatch missing envelope parse");
+    let capability = dispatch
+        .find("if (!session.canUse(channel)) return")
+        .expect("LAN dispatch missing capability gate");
+    let replay = dispatch
+        .find("if (session.isReplay(channel, wire.seq)) return")
+        .expect("LAN dispatch missing replay gate");
+    let decrypt = dispatch
+        .find("openLanPayload(")
+        .expect("LAN dispatch missing AEAD decrypt");
+    let commit = dispatch
+        .find("session.commitSeq(channel, wire.seq)")
+        .expect("LAN dispatch missing post-AEAD sequence commit");
+    let control = dispatch
+        .find("LanChannel.CONTROL ->")
+        .expect("LAN dispatch missing CONTROL arm");
+    let gate = dispatch
+        .find("parseLanControlCommand(")
+        .expect("LAN CONTROL arm missing bounded gate");
+    let send = dispatch
+        .find("InjectorBridge.send(command)")
+        .expect("LAN CONTROL arm missing shell-injector forward");
+    assert!(
+        auth < parse
+            && capability < decrypt
+            && replay < decrypt
+            && decrypt < commit
+            && commit < control
+            && control < gate
+            && gate < send,
+        "LAN control gates must run before decrypt and the injector forward"
+    );
+    for needle in [
+        "if (!authorized) return",
+        "if (epoch != 0) return",
+        "if (capabilities and CAPABILITY_CONTROL == 0) return",
+        "if (frameType != FRAME_TYPE_CONTROL_EVENT) return",
+    ] {
+        assert!(
+            lan_control.contains(needle),
+            "LanControl.kt: missing fail-closed gate `{needle}`"
+        );
+    }
+    for needle in [
+        "if (data.size != 32) return null",
+        "if (data.size !in 25..29) return null",
+        "if (data.size != 20) return null",
+    ] {
+        assert!(
+            protocol.contains(needle),
+            "InjectorProtocol.kt: missing exact control-event bound `{needle}`"
+        );
+    }
+}
+
 /// Canonical vectors have synced copies (Rust source of truth + APK test
 /// resources) — only `cargo test` runs in CI, so a stale copy must fail HERE
 /// instead of drifting silently. Byte-for-byte equality, not semantic.

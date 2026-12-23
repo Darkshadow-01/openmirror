@@ -33,6 +33,7 @@ pub fn run() {
     let builder = Builder::<tauri::Wry>::new()
         .commands(collect_commands![
             list_devices,
+            pair_wireless_device,
             forward_port,
             establish_forward,
             get_app_info,
@@ -49,6 +50,8 @@ pub fn run() {
             send_notification_reply,
             send_file,
             cancel_file_transfer,
+            pause_file_transfer,
+            resume_file_transfer,
             start_raw_session,
             stop_session,
             verify_fingerprint,
@@ -258,6 +261,7 @@ mod tests {
         let builder = Builder::<tauri::Wry>::new()
             .commands(collect_commands![
                 list_devices,
+                pair_wireless_device,
                 forward_port,
                 establish_forward,
                 get_app_info,
@@ -274,6 +278,8 @@ mod tests {
                 send_notification_reply,
                 send_file,
                 cancel_file_transfer,
+                pause_file_transfer,
+                resume_file_transfer,
                 start_raw_session,
                 stop_session,
                 verify_fingerprint,

@@ -18,7 +18,7 @@ use openmirror_core::discovery::pairing::PairingSession;
 use openmirror_core::discovery::{LanEndpoint, Platform};
 use openmirror_core::protocol::continuity::NotificationMessage;
 use openmirror_core::protocol::continuity::{
-    FileChunk, FileHashHeader, FileTransferHeader, QuickReply, FRAME_TYPE_FILE_CHUNK,
+    FileChunk, FileHashHeader, FileResume, FileTransferHeader, QuickReply, FRAME_TYPE_FILE_CHUNK,
     FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_NOTIFICATION_REPLY,
     STREAM_ID_CLIPBOARD, STREAM_ID_FILE_TRANSFER, STREAM_ID_NOTIFICATIONS,
 };
@@ -34,10 +34,11 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::commands::{
-    cancel_file_transfer_command, list_audio_output_devices_for, read_app_settings,
-    send_file_command, sync_clipboard_command, write_app_setting, CapabilitiesPayload,
-    ContinuityState, DatabaseState, LanEvent, DESKTOP_LAN_CAPABILITIES, EVENT_CLIPBOARD_REMOTE,
-    EVENT_NOTIFICATION_RECEIVED, EVENT_TRANSFER_UPDATE, EVENT_TRANSPORT_HANDOFF,
+    cancel_file_transfer_command, list_audio_output_devices_for, pause_file_transfer_command,
+    read_app_settings, resume_file_transfer_command, send_file_command, sync_clipboard_command,
+    write_app_setting, CapabilitiesPayload, ContinuityState, DatabaseState, LanEvent,
+    DESKTOP_LAN_CAPABILITIES, EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED,
+    EVENT_TRANSFER_UPDATE, EVENT_TRANSPORT_HANDOFF,
 };
 
 #[derive(Default)]
@@ -199,7 +200,24 @@ async fn run_device(
         tokio::select! {
             frame = transport.recv() => {
                 match frame {
-                    Ok(frame) => record_frame(&recorder, &frame),
+                    Ok(frame) => {
+                        let resume = if frame.stream_id == STREAM_ID_FILE_TRANSFER
+                            && frame.frame_type == FRAME_TYPE_FILE_TRANSFER_HEADER
+                        {
+                            FileTransferHeader::decode(&frame.payload).ok().map(|header| {
+                                FileResume {
+                                    transfer_id: header.transfer_id,
+                                    next_offset: header.resume_offset,
+                                }
+                            })
+                        } else {
+                            None
+                        };
+                        record_frame(&recorder, &frame);
+                        if let Some(resume) = resume {
+                            let _ = transport.send_file_resume(&resume).await;
+                        }
+                    }
                     Err(_) => break,
                 }
             }
@@ -523,6 +541,16 @@ async fn invoke_command(state: &BridgeState, cmd: &str, args: Value) -> Result<V
         "cancel_file_transfer" => {
             let transfer_id = field("transferId")?;
             cancel_file_transfer_command(&state.continuity, transfer_id.to_string())?;
+            Ok(Value::Null)
+        }
+        "pause_file_transfer" => {
+            let transfer_id = field("transferId")?;
+            pause_file_transfer_command(&state.continuity, transfer_id.to_string()).await?;
+            Ok(Value::Null)
+        }
+        "resume_file_transfer" => {
+            let transfer_id = field("transferId")?;
+            resume_file_transfer_command(&state.continuity, transfer_id.to_string()).await?;
             Ok(Value::Null)
         }
         "forward_port" | "establish_forward" | "start_raw_session" | "stop_session"
