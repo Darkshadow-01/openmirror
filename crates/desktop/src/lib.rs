@@ -73,6 +73,8 @@ pub fn run() {
             send_keycode,
             send_scroll,
             send_device_control,
+            send_input_mode,
+            send_relative_mouse,
             send_rotate,
             take_screenshot,
         ])
@@ -331,6 +333,8 @@ mod tests {
                 send_keycode,
                 send_scroll,
                 send_device_control,
+                send_input_mode,
+                send_relative_mouse,
                 send_rotate,
                 take_screenshot,
             ])

@@ -235,6 +235,7 @@ class SocketServer(
                         clientSocket = null
                         currentPeerPubKey = null
                         controlAuthorized = false
+                        InjectorBridge.resetInputMode()
                         continue
                     }
 
@@ -255,9 +256,13 @@ class SocketServer(
                     sendCapabilities()
                     onConnected?.invoke(sas, authorized)
                     handleClientInput(socket)
+                    // Trusted session ended: destroy any UHID device/restore injection.
+                    InjectorBridge.resetInputMode()
                     Log.i(TAG, "Client handler exiting")
                 } catch (e: IOException) {
                     Log.e(TAG, "Socket error: ${e.message}")
+                    // Trusted session ended abruptly: restore injected input.
+                    InjectorBridge.resetInputMode()
                     if (running.get()) {
                         onError?.invoke(e)
                     }
@@ -289,6 +294,7 @@ class SocketServer(
                 sharedSecret = null
                 currentPeerPubKey = null
                 controlAuthorized = false
+                InjectorBridge.resetInputMode()
                 onDisconnected?.invoke()
                 return
             }
@@ -309,6 +315,7 @@ class SocketServer(
                 sharedSecret = null
                 currentPeerPubKey = null
                 controlAuthorized = false
+                InjectorBridge.resetInputMode()
                 onDisconnected?.invoke()
                 return
             }
@@ -508,8 +515,8 @@ class SocketServer(
      * Dispatch a deserialized control event to the input injector.
      * Bincode format: [4B variant tag] + variant data
      * 0=Touch, 1=Key, 2=Scroll, 3=Rotate, 4=Rekey, 5=Clipboard, 6=Text,
-     * 7=MultiTouch, 8=DeviceControl (Rust ControlEvent order; 0..=4 bytes
-     * frozen, later variants appended).
+     * 7=MultiTouch, 8=DeviceControl, 9=InputMode, 10=RelativeMouse (Rust
+     * ControlEvent order; 0..=4 bytes frozen, later variants appended).
      */
     /** True only for a trusted desktop whose persisted switch allows [capability]. */
     internal fun inboundAllows(capability: Int): Boolean =
@@ -526,7 +533,7 @@ class SocketServer(
         val variant = ByteBuffer.wrap(data, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
 
         when (variant) {
-            0, 1, 2, 3, 6, 7, 8 -> { // Touch / Key / Scroll / Rotate / Text / MultiTouch / DeviceControl — validated then forwarded to the shell-UID injector
+            0, 1, 2, 3, 6, 7, 8, 9, 10 -> { // Touch / Key / Scroll / Rotate / Text / MultiTouch / DeviceControl / InputMode / RelativeMouse — validated then forwarded to the shell-UID injector
                 if (!inboundAllows(CAPABILITY_CONTROL)) {
                     if (variant == 3) {
                         Log.w(TAG, "Rotate refused: control disabled for this desktop")
@@ -915,6 +922,7 @@ class SocketServer(
         sharedSecret = null
         currentPeerPubKey = null
         controlAuthorized = false
+        InjectorBridge.resetInputMode()
         pendingSessionName = null
         Log.i(TAG, "stop() called, frames sent=$frameCount")
         onDisconnected?.invoke()

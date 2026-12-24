@@ -68,7 +68,7 @@ class RotationContractTest {
             socket.indexOf("private fun dispatchControlEvent("),
             socket.indexOf("private fun handleRekey("),
         )
-        assertTrue(dispatch.contains("0, 1, 2, 3, 6, 7, 8 ->"))
+        assertTrue(dispatch.contains("0, 1, 2, 3, 6, 7, 8, 9, 10 ->"))
         assertTrue(dispatch.contains("InjectorBridge.send(command)"))
         assertFalse(dispatch.contains("not implemented"))
         assertFalse(dispatch.contains("not handled on device"))

@@ -26,7 +26,8 @@ internal class LanReplayWindow {
  * (TOFU/SAS), CAPABILITY_CONTROL was negotiated, the envelope used epoch 0
  * and ControlEvent frame type, and the payload is a bounded Touch, Key
  * (including raw keycodes and text characters/modifiers), Scroll, Rotate,
- * Text, MultiTouch (variant 7), or DeviceControl (variant 8) event.
+ * Text, MultiTouch (variant 7), DeviceControl (variant 8), InputMode
+ * (variant 9), or RelativeMouse (variant 10) event.
  */
 internal fun parseLanControlCommand(
     authorized: Boolean,

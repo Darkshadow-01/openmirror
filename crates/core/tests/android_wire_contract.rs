@@ -129,9 +129,8 @@ fn phase2a_kotlin_mirror_and_dispatch_match_rust_contract() {
     }
 
     assert!(
-        server
-            .contains("0, 1, 2, 3, 6, 7, 8 -> { // Touch / Key / Scroll / Rotate / Text / MultiTouch / DeviceControl"),
-        "USB dispatch must forward Rotate variant 3, Text variant 6, MultiTouch variant 7, and DeviceControl variant 8 to the shell-UID injector"
+        server.contains("0, 1, 2, 3, 6, 7, 8, 9, 10 -> { // Touch / Key / Scroll / Rotate / Text / MultiTouch / DeviceControl / InputMode / RelativeMouse"),
+        "USB dispatch must forward Rotate variant 3, Text/MultiTouch/DeviceControl variants 6-8, and InputMode/RelativeMouse variants 9-10 to the shell-UID injector"
     );
 
     // Clipboard is dispatched inside the P1 trust gate and parsed fail-closed.
@@ -443,8 +442,8 @@ fn android_and_swift_multi_touch_contract_matches_rust() {
     .unwrap();
 
     assert!(
-        server.contains("0, 1, 2, 3, 6, 7, 8 ->"),
-        "SocketServer: Rotate variant 3, MultiTouch variant 7, and DeviceControl variant 8 must share the authorized injection arm"
+        server.contains("0, 1, 2, 3, 6, 7, 8, 9, 10 ->"),
+        "SocketServer: Rotate variant 3, MultiTouch/DeviceControl variants 7-8, and InputMode/RelativeMouse variants 9-10 must share the authorized injection arm"
     );
     assert!(
         injector_main.contains("is InjectionCommand.MultiTouch ->")
@@ -565,5 +564,84 @@ fn wire_constant_copies_stay_byte_identical() {
             canonical, bytes,
             "{path} is stale — re-sync it from crates/core/tests/wire-constants.json"
         );
+    }
+}
+
+/// #104: optional physical HID mode must stay behind the helper token auth,
+/// trusted-session dispatch, and destroy devices on disable/disconnect.
+#[test]
+fn android_uhid_input_contract_matches_rust() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap();
+    let read = |p: &str| fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let server =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/SocketServer.kt");
+    let protocol =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/InjectorProtocol.kt");
+    let injector_main =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/InjectorMain.kt");
+    let bridge =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/InjectorBridge.kt");
+    let uhid = read("android-server/server-apk/src/main/java/com/openmirror/server/UhidInput.kt");
+    let lan =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/QuicLanServer.kt");
+
+    for needle in [
+        "private const val TYPE_INPUT_MODE = 7",
+        "private const val TYPE_RELATIVE_MOUSE = 8",
+        "data class InputMode(val mode: Int)",
+        "data class RelativeMouse(val dx: Int, val dy: Int, val buttons: Int)",
+        "9 -> { // InputMode",
+        "10 -> { // RelativeMouse",
+        "internal const val INPUT_MODE_UHID = 1",
+        "internal const val INPUT_MODE_INJECTED = 0",
+    ] {
+        assert!(
+            protocol.contains(needle),
+            "InjectorProtocol.kt: missing `{needle}`"
+        );
+    }
+    assert!(
+        injector_main.contains("is InjectionCommand.InputMode ->")
+            && injector_main.contains("is InjectionCommand.RelativeMouse ->")
+            && injector_main.contains("UhidInput.setMode(command.mode)")
+            && injector_main.contains("UhidInput.mouse(command.dx, command.dy, command.buttons)")
+            && injector_main.contains("UhidInput.disable()"),
+        "InjectorMain: UHID/IPC dispatch and disconnect cleanup missing"
+    );
+    assert!(
+        injector_main.contains("if (!UhidInput.key(command.keycode, command.action))"),
+        "InjectorMain: UHID key fallback to injected input missing"
+    );
+    assert!(
+        bridge.contains("fun resetInputMode()")
+            && bridge.contains("syncedInputMode != desiredInputMode")
+            && bridge.contains("InjectionCommand.InputMode(desiredInputMode)"),
+        "InjectorBridge: UHID restore/reset path missing"
+    );
+    assert!(
+        server.contains("InjectorBridge.resetInputMode()"),
+        "SocketServer: trusted-session loss must reset UHID"
+    );
+    assert!(
+        lan.contains("InjectorBridge.resetInputMode()"),
+        "QuicLanServer: LAN session close must reset UHID"
+    );
+    for needle in [
+        "/dev/uhid",
+        "internal const val UHID_DESTROY = 1",
+        "internal const val UHID_CREATE2 = 11",
+        "internal const val UHID_INPUT2 = 12",
+        "internal class UhidController",
+        "fun enable(): Boolean",
+        "fun disable()",
+        "fun key(keycode: Int, action: Int): Boolean",
+        "fun mouse(dx: Int, dy: Int, buttons: Int): Boolean",
+        "internal fun hidKeyUsage(keycode: Int): Int?",
+        "internal fun hidModifierBit(keycode: Int): Int",
+    ] {
+        assert!(uhid.contains(needle), "UhidInput.kt: missing `{needle}`");
     }
 }

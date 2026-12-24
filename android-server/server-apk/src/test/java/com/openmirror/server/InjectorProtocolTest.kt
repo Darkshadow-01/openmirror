@@ -36,6 +36,8 @@ class InjectorProtocolTest {
             InjectionCommand.DeviceControl(DEVICE_CONTROL_VOLUME_DOWN),
             InjectionCommand.Rotate(rotation = 1),
             InjectionCommand.Rotate(rotation = 3),
+            InjectionCommand.InputMode(INPUT_MODE_UHID),
+            InjectionCommand.RelativeMouse(dx = -12, dy = 34, buttons = 0x15),
         )
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).use { out ->
@@ -117,6 +119,24 @@ class InjectorProtocolTest {
         })
         assertRejected("negative device control action", ipc {
             writeByte(5); writeInt(-1)
+        })
+        assertRejected("invalid input mode", ipc {
+            writeByte(7); writeInt(INPUT_MODE_UHID + 1)
+        })
+        assertRejected("negative input mode", ipc {
+            writeByte(7); writeInt(-1)
+        })
+        assertRejected("relative mouse dx overflow", ipc {
+            writeByte(8); writeInt(Short.MAX_VALUE + 1); writeInt(0); writeInt(0)
+        })
+        assertRejected("relative mouse dy overflow", ipc {
+            writeByte(8); writeInt(0); writeInt(Short.MIN_VALUE - 1); writeInt(0)
+        })
+        assertRejected("relative mouse buttons overflow", ipc {
+            writeByte(8); writeInt(0); writeInt(0); writeInt(256)
+        })
+        assertRejected("negative relative mouse buttons", ipc {
+            writeByte(8); writeInt(0); writeInt(0); writeInt(-1)
         })
 
         val valid = ipc { writeByte(3); writeInt(1); write("a".toByteArray()) }
@@ -208,6 +228,22 @@ class InjectorProtocolTest {
                 parseInjectionCommand(deviceControlPayload(wire)),
             )
         }
+
+        // InputMode variant 9: [variant][mode][timestamp] = 16 bytes.
+        assertEquals(
+            InjectionCommand.InputMode(INPUT_MODE_INJECTED),
+            parseInjectionCommand(inputModePayload(INPUT_MODE_INJECTED)),
+        )
+        assertEquals(
+            InjectionCommand.InputMode(INPUT_MODE_UHID),
+            parseInjectionCommand(inputModePayload(INPUT_MODE_UHID)),
+        )
+
+        // RelativeMouse variant 10: [variant][dx i16][dy i16][buttons u8][timestamp u64] = 17 bytes.
+        assertEquals(
+            InjectionCommand.RelativeMouse(dx = -32768, dy = 32767, buttons = 0b0001_0101),
+            parseInjectionCommand(relativeMousePayload(-32768, 32767, 0b0001_0101)),
+        )
     }
 
     @Test
@@ -223,6 +259,8 @@ class InjectorProtocolTest {
         assertNull(parseInjectionCommand(ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(5).array()))
         assertNull("short text", parseInjectionCommand(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(6).array()))
         assertNull("short device control", parseInjectionCommand(ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).putInt(8).array()))
+        assertNull("short input mode", parseInjectionCommand(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(9).array()))
+        assertNull("short relative mouse", parseInjectionCommand(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(10).array()))
     }
 
     @Test
@@ -316,6 +354,16 @@ class InjectorProtocolTest {
         assertNull("invalid device control action", parseInjectionCommand(deviceControlPayload(DEVICE_CONTROL_ACTION_COUNT)))
         assertNull("negative device control action", parseInjectionCommand(deviceControlPayload(-1)))
 
+        assertNotNull(parseInjectionCommand(inputModePayload(INPUT_MODE_UHID)))
+        assertNull("truncated input mode", parseInjectionCommand(inputModePayload(INPUT_MODE_UHID).copyOf(15)))
+        assertNull("trailing input mode", parseInjectionCommand(inputModePayload(INPUT_MODE_UHID) + 0))
+        assertNull("invalid input mode", parseInjectionCommand(inputModePayload(2)))
+        assertNull("negative input mode", parseInjectionCommand(inputModePayload(-1)))
+
+        assertNotNull(parseInjectionCommand(relativeMousePayload(1, -1, 1)))
+        assertNull("truncated relative mouse", parseInjectionCommand(relativeMousePayload(1, -1, 1).copyOf(16)))
+        assertNull("trailing relative mouse", parseInjectionCommand(relativeMousePayload(1, -1, 1) + 0))
+
         assertEquals(26, deviceControlKeycode(DEVICE_CONTROL_POWER))
         assertEquals(24, deviceControlKeycode(DEVICE_CONTROL_VOLUME_UP))
         assertEquals(25, deviceControlKeycode(DEVICE_CONTROL_VOLUME_DOWN))
@@ -343,6 +391,15 @@ class InjectorProtocolTest {
     private fun deviceControlPayload(action: Int): ByteArray =
         ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
             .putInt(8).putInt(action).putLong(5L).array()
+
+    private fun inputModePayload(mode: Int): ByteArray =
+        ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(9).putInt(mode).putLong(5L).array()
+
+    private fun relativeMousePayload(dx: Int, dy: Int, buttons: Int): ByteArray =
+        ByteBuffer.allocate(17).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(10).putShort(dx.toShort()).putShort(dy.toShort())
+            .put(buttons.toByte()).putLong(5L).array()
 
     private fun rawTextPayload(length: Long): ByteArray =
         ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)

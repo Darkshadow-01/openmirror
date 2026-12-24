@@ -6,9 +6,10 @@
 use std::sync::Arc;
 
 use openmirror_core::protocol::control::{
-    validate_multi_touch_event, ControlEvent, DeviceControlAction, DeviceControlEvent, KeyAction,
-    KeyEvent, MultiTouchEvent, RotateEvent, ScrollEvent, TextEvent, TouchAction, TouchEvent,
-    TouchPointer, MULTI_TOUCH_MAX_POINTERS, MULTI_TOUCH_MAX_POINTER_ID, TEXT_INPUT_MAX_BYTES,
+    validate_multi_touch_event, ControlEvent, DeviceControlAction, DeviceControlEvent, InputMode,
+    InputModeEvent, KeyAction, KeyEvent, MultiTouchEvent, RelativeMouseEvent, RotateEvent,
+    ScrollEvent, TextEvent, TouchAction, TouchEvent, TouchPointer, MULTI_TOUCH_MAX_POINTERS,
+    MULTI_TOUCH_MAX_POINTER_ID, TEXT_INPUT_MAX_BYTES,
 };
 use serde::Deserialize;
 use specta::Type;
@@ -637,6 +638,87 @@ pub(crate) async fn send_rotate_command(
     .await
 }
 
+/// Select injected input (default) or the helper's physical UHID mode.
+pub(crate) async fn send_input_mode_command(
+    mode: String,
+    state: &SessionState,
+    continuity: &ContinuityState,
+) -> Result<(), String> {
+    require_sas_verified(state).await?;
+
+    let mode = InputMode::parse(&mode).ok_or_else(|| format!("invalid input mode: {mode}"))?;
+
+    send_control_events(
+        state,
+        continuity,
+        &[ControlEvent::InputMode(InputModeEvent {
+            mode,
+            timestamp_us: now_us(),
+        })],
+    )
+    .await
+}
+
+/// Toggle physical HID keyboard/mouse mode on the shell helper.
+#[tauri::command]
+#[specta::specta]
+pub async fn send_input_mode(
+    _serial: String,
+    mode: String,
+    state: State<'_, SessionState>,
+    continuity: State<'_, Arc<ContinuityState>>,
+) -> Result<(), String> {
+    send_input_mode_command(mode, state.inner(), continuity.inner()).await
+}
+
+/// Validate relative mouse deltas/buttons against the HID wire bounds.
+fn validate_relative_mouse(dx: i32, dy: i32, buttons: i32) -> Result<(i16, i16, u8), String> {
+    let dx = i16::try_from(dx).map_err(|_| "relative mouse dx out of range".to_string())?;
+    let dy = i16::try_from(dy).map_err(|_| "relative mouse dy out of range".to_string())?;
+    let buttons =
+        u8::try_from(buttons).map_err(|_| "relative mouse buttons out of range".to_string())?;
+    Ok((dx, dy, buttons))
+}
+
+/// Shared command body: send bounded relative mouse movement/buttons.
+pub(crate) async fn send_relative_mouse_command(
+    dx: i32,
+    dy: i32,
+    buttons: i32,
+    state: &SessionState,
+    continuity: &ContinuityState,
+) -> Result<(), String> {
+    require_sas_verified(state).await?;
+
+    let (dx, dy, buttons) = validate_relative_mouse(dx, dy, buttons)?;
+
+    send_control_events(
+        state,
+        continuity,
+        &[ControlEvent::RelativeMouse(RelativeMouseEvent {
+            dx,
+            dy,
+            buttons,
+            timestamp_us: now_us(),
+        })],
+    )
+    .await
+}
+
+/// Relative mouse movement/buttons for the UHID mouse device.
+#[tauri::command]
+#[specta::specta]
+pub async fn send_relative_mouse(
+    _serial: String,
+    dx: i32,
+    dy: i32,
+    buttons: i32,
+    state: State<'_, SessionState>,
+    continuity: State<'_, Arc<ContinuityState>>,
+) -> Result<(), String> {
+    send_relative_mouse_command(dx, dy, buttons, state.inner(), continuity.inner()).await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn send_rotate(
@@ -672,7 +754,8 @@ pub async fn take_screenshot(
 mod tests {
     use super::{
         is_valid_raw_keycode, parse_key_character, require_sas_verified,
-        send_device_control_command, SessionState,
+        send_device_control_command, send_input_mode_command, send_relative_mouse_command,
+        SessionState,
     };
     use crate::commands::continuity::ContinuityState;
 
@@ -705,6 +788,48 @@ mod tests {
         assert_eq!(parse_key_character(Some("🚀".into())).unwrap(), Some('🚀'));
         assert!(parse_key_character(Some(String::new())).is_err());
         assert!(parse_key_character(Some("ab".into())).is_err());
+    }
+
+    #[tokio::test]
+    async fn input_mode_and_relative_mouse_validate_and_require_sas() {
+        let continuity = ContinuityState::new();
+        let state = SessionState::new();
+        assert!(send_input_mode_command("uhid".into(), &state, &continuity)
+            .await
+            .is_err());
+        assert!(send_relative_mouse_command(1, 2, 1, &state, &continuity)
+            .await
+            .is_err());
+
+        *state.sas_verified.lock().await = true;
+        assert!(send_input_mode_command("bogus".into(), &state, &continuity)
+            .await
+            .is_err());
+        assert!(
+            send_relative_mouse_command(32768, 0, 0, &state, &continuity)
+                .await
+                .is_err()
+        );
+        assert!(
+            send_relative_mouse_command(0, -32769, 0, &state, &continuity)
+                .await
+                .is_err()
+        );
+        assert!(send_relative_mouse_command(0, 0, 256, &state, &continuity)
+            .await
+            .is_err());
+        assert!(send_relative_mouse_command(0, 0, -1, &state, &continuity)
+            .await
+            .is_err());
+        // Valid input reaches the transport layer, which fails here without a session.
+        assert!(send_input_mode_command("uhid".into(), &state, &continuity)
+            .await
+            .is_err());
+        assert!(
+            send_relative_mouse_command(-32768, 32767, 255, &state, &continuity)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

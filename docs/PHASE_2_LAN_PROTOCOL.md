@@ -260,7 +260,7 @@ validating both messages.
 
 `ControlEvent` bincode variants remain append-only: `0 = Touch`, `1 = Key`,
 `2 = Scroll`, `3 = Rotate`, `4 = Rekey`, `5 = Clipboard`, `6 = Text`, `7 = MultiTouch`,
-`8 = DeviceControl`. Clipboard payloads are a length-prefixed strict UTF-8 string of
+`8 = DeviceControl`, `9 = InputMode`, `10 = RelativeMouse`. Clipboard payloads are a length-prefixed strict UTF-8 string of
 1..=262144 bytes (inclusive; invalid UTF-8, empty, oversized, truncated, and
 trailing-byte inputs fail closed). Text input payloads are the same layout capped
 at 1..=4096 UTF-8 bytes (`TEXT_INPUT_MAX_BYTES`); both parse fail-closed without
@@ -271,11 +271,17 @@ before allocation and the exact `20 + 20 × N` byte length is required.
 DeviceControl (`#102`, variant 8) is a kind-only 16-byte payload: `action: u8`
 (0=screen_off, 1=stay_awake_on, 2=stay_awake_off, 3=power, 4=volume_up,
 5=volume_down) plus `timestamp_us: u64`; actions outside `0..=5`, wrong lengths,
-or trailing bytes fail closed and no action content is logged. Key `modifiers`
+or trailing bytes fail closed and no action content is logged. InputMode
+(`#104`, variant 9) is a 16-byte payload (`mode` 0=injected, 1=optional physical
+UHID via the helper, plus `timestamp_us`); RelativeMouse (variant 10) is a
+17-byte payload (`dx`/`dy` i16 LE, 8-bit button bitmap, `timestamp_us`). Both
+are validated behind the same trust/capability/epoch gates; relative mouse is
+dropped unless UHID mode is active. Key `modifiers`
 carry Android `KeyEvent` meta-state bits (mask `0x7770FF`); character/text Down
 events inject Unicode via `ACTION_MULTIPLE`/`KEYCODE_UNKNOWN` and repeat counts
 are derived from consecutive same-keycode Down events. The Android server
-dispatch arms for variants 5, 6 (Text), 7 (MultiTouch), and 8 (DeviceControl)
+dispatch arms for variants 5, 6 (Text), 7 (MultiTouch), 8 (DeviceControl),
+9 (InputMode), and 10 (RelativeMouse)
 sit inside the `controlAuthorized` trust gate; variant 7 drives multi-pointer
 MotionEvents (single-touch variant 0 is unchanged).
 
@@ -362,9 +368,10 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
 - **Input control (stream `3`):** authorized sessions with negotiated
   `CAPABILITY_CONTROL` decrypt epoch-0 `ControlEvent` frames (`0x03`) and dispatch
   bounded variants `0` Touch, `1` Key (including raw keycodes, character, and
-  meta-state modifiers), `2` Scroll, `6` Text (1..=4096 UTF-8 bytes), and `7`
-  MultiTouch (1..=10 unique pointer samples), and `8` DeviceControl (screen off,
-  stay awake on/off, power, volume up/down) to the existing shell-UID injector
+  meta-state modifiers), `2` Scroll, `6` Text (1..=4096 UTF-8 bytes), `7`
+  MultiTouch (1..=10 unique pointer samples), `8` DeviceControl (screen off,
+  stay awake on/off, power, volume up/down), `9` InputMode (injected vs optional
+  physical UHID), and `10` RelativeMouse to the existing shell-UID injector
   through `InjectorBridge` (same helper/token as USB).
   Pre-trust, unnegotiated, replayed, malformed, truncated/trailing, out-of-range,
   and non-injection variants (`3`/`4`/`5`) fail closed; variant `7` drives

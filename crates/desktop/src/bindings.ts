@@ -421,6 +421,28 @@ async sendDeviceControl(serial: string, action: string) : Promise<Result<null, s
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Toggle physical HID keyboard/mouse mode on the shell helper.
+ */
+async sendInputMode(serial: string, mode: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("send_input_mode", { serial, mode }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Relative mouse movement/buttons for the UHID mouse device.
+ */
+async sendRelativeMouse(serial: string, dx: number, dy: number, buttons: number) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("send_relative_mouse", { serial, dx, dy, buttons }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async sendRotate(serial: string, rotation: number) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("send_rotate", { serial, rotation }) };

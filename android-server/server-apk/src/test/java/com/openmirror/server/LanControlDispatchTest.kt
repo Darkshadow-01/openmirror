@@ -117,6 +117,45 @@ class LanControlDispatchTest {
     }
 
     @Test
+    fun authorizedSessionDecodesInputModeAndRelativeMouseBehindGates() {
+        val caps = CAPABILITY_CONTROL
+        val mode = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(9).putInt(INPUT_MODE_UHID).putLong(1L).array()
+        val mouse = ByteBuffer.allocate(17).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(10).putShort(-12).putShort(34).put(0x15.toByte()).putLong(1L).array()
+        assertEquals(
+            InjectionCommand.InputMode(INPUT_MODE_UHID),
+            parseLanControlCommand(true, caps, 0, FRAME_TYPE_CONTROL_EVENT, mode),
+        )
+        assertEquals(
+            InjectionCommand.RelativeMouse(-12, 34, 0x15),
+            parseLanControlCommand(true, caps, 0, FRAME_TYPE_CONTROL_EVENT, mouse),
+        )
+        assertNull(parseLanControlCommand(false, caps, 0, FRAME_TYPE_CONTROL_EVENT, mode))
+        assertNull(
+            parseLanControlCommand(
+                true,
+                CAPABILITY_VIDEO,
+                0,
+                FRAME_TYPE_CONTROL_EVENT,
+                mouse,
+            ),
+        )
+        assertNull(
+            parseLanControlCommand(true, caps, 1, FRAME_TYPE_CONTROL_EVENT, mode),
+        )
+        assertNull(
+            parseLanControlCommand(
+                true,
+                caps,
+                0,
+                FRAME_TYPE_CONTROL_EVENT,
+                mode.copyOf(mode.size - 1),
+            ),
+        )
+    }
+
+    @Test
     fun preTrustUnnegotiatedWrongEnvelopeAndMalformedAreRejected() {
         val caps = CAPABILITY_CONTROL
         val touch = touchPayload()

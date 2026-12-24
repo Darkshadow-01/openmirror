@@ -125,6 +125,7 @@ export interface TauriMockApi {
   keys: any[];
   texts: string[];
   scrolls: any[];
+  relativeMice: any[];
   listeners: Record<string, { id: number; handler: number }[]>;
   settingsState: Record<string, string>;
   emit(event: string, payload: unknown): void;
@@ -191,6 +192,7 @@ export async function installTauriMock(
       keys: [],
       texts: [],
       scrolls: [],
+      relativeMice: [],
       listeners: {},
       frameFetches: 0,
       startCalls: 0,
@@ -463,6 +465,9 @@ export async function installTauriMock(
             return Promise.resolve();
           case "send_scroll":
             mock.scrolls.push(args);
+            return Promise.resolve();
+          case "send_relative_mouse":
+            mock.relativeMice.push(args);
             return Promise.resolve();
           case "start_raw_session": {
             // CR r4 🟡2: a test can pin the handshake phase by holding the

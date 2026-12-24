@@ -88,6 +88,13 @@ type ArgsMap = {
   send_keycode: { serial: string; keycode: number; action: string };
   send_scroll: { serial: string; hscroll: number; vscroll: number };
   send_device_control: { serial: string; action: string };
+  send_input_mode: { serial: string; mode: string };
+  send_relative_mouse: {
+    serial: string;
+    dx: number;
+    dy: number;
+    buttons: number;
+  };
   send_rotate: { serial: string; rotation: number };
   take_screenshot: { serial: string };
   create_lan_pairing_qr: { host: string; port: number; ttlMs?: number | null };
