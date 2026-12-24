@@ -4,7 +4,7 @@
 use crate::cli::Shell;
 
 const COMMANDS: &str = "connect disconnect status trust input screenshot completions help version";
-const INPUT_ACTIONS: &str = "tap key scroll";
+const INPUT_ACTIONS: &str = "tap key scroll device";
 const TRANSPORTS: &str = "usb wifi";
 
 pub fn script(shell: Shell) -> String {
@@ -61,7 +61,7 @@ _openmirror() {{
         'disconnect:end the active session'
         'status:show session status'
         'trust:confirm the session SAS'
-        'input:send input (tap|key|scroll)'
+        'input:send input (tap|key|scroll|device)'
         'screenshot:save a PNG screenshot'
         'completions:print shell completions'
         'help:show help'
@@ -121,6 +121,7 @@ mod tests {
             "tap",
             "key",
             "scroll",
+            "device",
             "screenshot",
             "completions",
             "--json",

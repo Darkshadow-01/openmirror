@@ -13,8 +13,9 @@ use openmirror_core::protocol::continuity::{
     STREAM_ID_INPUT_CONTROL, STREAM_ID_VIDEO,
 };
 use openmirror_core::protocol::control::{
-    clipboard_text_sha256_hex, parse_clipboard_event, ControlEvent, KeyAction, KeyEvent,
-    ScrollEvent, TextEvent, TouchAction, TouchEvent, TEXT_INPUT_MAX_BYTES,
+    clipboard_text_sha256_hex, parse_clipboard_event, ControlEvent, DeviceControlAction,
+    DeviceControlEvent, KeyAction, KeyEvent, ScrollEvent, TextEvent, TouchAction, TouchEvent,
+    TEXT_INPUT_MAX_BYTES,
 };
 use openmirror_core::protocol::frame::FrameType;
 use openmirror_core::transport::file_transfer::{file_sha256, FileTransferSender};
@@ -30,8 +31,8 @@ use super::lan_session::DISPLAY_NAME;
 use super::*;
 use crate::audio::AudioSink;
 use crate::commands::input::{
-    send_key_command, send_key_with_meta_command, send_keycode_command, send_scroll_command,
-    send_text_command, send_touch_command, TouchInput,
+    send_device_control_command, send_key_command, send_key_with_meta_command,
+    send_keycode_command, send_scroll_command, send_text_command, send_touch_command, TouchInput,
 };
 use crate::commands::SessionState;
 use crate::controls::input::{map_keycode, map_touch_coords};
@@ -2210,6 +2211,25 @@ async fn verified_lan_session_sends_touch_key_scroll_and_keycode_end_to_end() {
         other => panic!("unexpected control event: {other:?}"),
     }
 
+    for (name, expected) in [
+        ("screen_off", DeviceControlAction::ScreenOff),
+        ("stay_awake_on", DeviceControlAction::StayAwakeOn),
+        ("stay_awake_off", DeviceControlAction::StayAwakeOff),
+        ("power", DeviceControlAction::Power),
+        ("volume_up", DeviceControlAction::VolumeUp),
+        ("volume_down", DeviceControlAction::VolumeDown),
+    ] {
+        send_device_control_command(name.into(), &state, &continuity)
+            .await
+            .unwrap_or_else(|e| panic!("device control {name}: {e}"));
+        match recv_control(&mut device.transport).await {
+            ControlEvent::DeviceControl(DeviceControlEvent { action, .. }) => {
+                assert_eq!(action, expected, "device control {name}");
+            }
+            other => panic!("unexpected control event: {other:?}"),
+        }
+    }
+
     // Invalid inputs fail closed before anything reaches the LAN channel.
     assert!(
         send_keycode_command(122, "down".into(), &state, &continuity)
@@ -2224,6 +2244,11 @@ async fn verified_lan_session_sends_touch_key_scroll_and_keycode_end_to_end() {
     assert!(send_scroll_command(f32::NAN, 0.0, &state, &continuity)
         .await
         .is_err());
+    assert!(
+        send_device_control_command("unknown".into(), &state, &continuity)
+            .await
+            .is_err()
+    );
     assert!(send_touch_command(
         "device".into(),
         touch_input("down", 1.0, 1.0, -1),
@@ -2534,6 +2559,11 @@ async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
     assert!(send_text_command("no session".into(), &state, &continuity)
         .await
         .is_err());
+    assert!(
+        send_device_control_command("screen_off".into(), &state, &continuity)
+            .await
+            .is_err()
+    );
 
     // Active LAN session, but SAS not verified for this session.
     let (client, mut device) = loopback().await;
@@ -2578,6 +2608,11 @@ async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
     .await
     .is_err());
     assert!(
+        send_device_control_command("power".into(), &unverified, &continuity)
+            .await
+            .is_err()
+    );
+    assert!(
         tokio::time::timeout(
             Duration::from_millis(200),
             next_data_frame(&mut device.transport)
@@ -2602,4 +2637,9 @@ async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
     )
     .await
     .is_err());
+    assert!(
+        send_device_control_command("volume_up".into(), &state, &continuity)
+            .await
+            .is_err()
+    );
 }

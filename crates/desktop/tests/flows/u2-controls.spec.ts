@@ -151,6 +151,77 @@ test.describe("U2 — Android nav cluster", () => {
 
 });
 
+test.describe("U2 — trusted device controls", () => {
+  const deviceCalls = (page: Page): Promise<string[]> =>
+    page.evaluate(() =>
+      window.__TAURI_MOCK__.calls
+        .filter((c) => c.cmd === "send_device_control")
+        .map((c) => c.args.action as string),
+    );
+
+  const rows = [
+    { key: "device-screen-off", action: "screen_off" },
+    { key: "device-stay-awake", action: "stay_awake_on" },
+    { key: "device-power", action: "power" },
+    { key: "device-volume-up", action: "volume_up" },
+    { key: "device-volume-down", action: "volume_down" },
+  ] as const;
+
+  test("menu rows send kind-only device controls; stay-awake toggles locally", async ({
+    page,
+  }) => {
+    const pageErrors = await openMirrorSession(page, "fit");
+    await feedFrame(page, FRAME_W, FRAME_H);
+    await waitForFrameSettle(page);
+    await openSessionMenu(page);
+
+    for (const row of rows) {
+      await expect(page.locator(`[data-key="${row.key}"]`)).not.toHaveAttribute(
+        "aria-disabled",
+        "true",
+      );
+    }
+    for (const row of rows) {
+      await page.locator(`[data-key="${row.key}"]`).click();
+    }
+    expect(await deviceCalls(page)).toEqual(rows.map((r) => r.action));
+
+    const stayAwake = page.locator('[data-key="device-stay-awake"]');
+    await expect(stayAwake).toHaveAccessibleName("Allow device to sleep");
+    await expect(stayAwake).toContainText("On");
+    await stayAwake.click();
+    await expect(stayAwake).toHaveAccessibleName("Keep device awake");
+    await expect(stayAwake).not.toContainText("On");
+    expect(await deviceCalls(page)).toEqual([
+      ...rows.map((r) => r.action),
+      "stay_awake_off",
+    ]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("control capability off honestly disables device control rows and drops clicks", async ({
+    page,
+  }) => {
+    const pageErrors = await openMirrorSession(page, "fit", {
+      capabilities: { control: false },
+    });
+    await feedFrame(page, FRAME_W, FRAME_H);
+    await waitForFrameSettle(page);
+    await openSessionMenu(page);
+
+    for (const row of rows) {
+      const btn = page.locator(`[data-key="${row.key}"]`);
+      await expect(btn).toHaveAttribute("aria-disabled", "true");
+      await expect(btn).toHaveAccessibleName(
+        /Input control is not available in this build/i,
+      );
+      await btn.click({ force: true });
+    }
+    expect(await deviceCalls(page)).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+});
+
 test.describe("U2 — keyboard Home modifier guard", () => {
   test("bare Home goes raw (keycode 3); a held modifier keeps send_key('Home')", async ({
     page,

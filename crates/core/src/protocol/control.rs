@@ -1,6 +1,7 @@
-// Input event types: Touch, Key, Scroll, Rotate, Rekey, Clipboard, Text, MultiTouch.
+// Input event types: Touch, Key, Scroll, Rotate, Rekey, Clipboard, Text,
+// MultiTouch, DeviceControl.
 // Variant tags are the bincode declaration index and MUST NOT be renumbered
-// (post-G0 no-renumbering rule): 0..=7 are append-only on the wire.
+// (post-G0 no-renumbering rule): 0..=8 are append-only on the wire.
 
 use crate::error::ProtocolError;
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,8 @@ pub const CLIPBOARD_TEXT_MAX_BYTES: usize = 262_144;
 pub const TEXT_INPUT_MAX_BYTES: usize = 4096;
 /// Append-only ControlEvent::MultiTouch variant tag (bincode u32).
 pub const MULTI_TOUCH_VARIANT: u32 = 7;
+/// Append-only ControlEvent::DeviceControl variant tag (bincode u32).
+pub const DEVICE_CONTROL_VARIANT: u32 = 8;
 /// Maximum pointers carried by one MultiTouch event (Android touchscreen cap).
 pub const MULTI_TOUCH_MAX_POINTERS: usize = 10;
 /// Inclusive pointer-id bound (Android MotionEvent pointer ids are 0..=31).
@@ -99,6 +102,38 @@ pub struct MultiTouchEvent {
     pub timestamp_us: u64,
 }
 
+/// Trusted device hardware controls (append-only variant 8). Actions are
+/// kind-only; no user content travels with them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeviceControlAction {
+    ScreenOff = 0,
+    StayAwakeOn = 1,
+    StayAwakeOff = 2,
+    Power = 3,
+    VolumeUp = 4,
+    VolumeDown = 5,
+}
+
+impl DeviceControlAction {
+    pub fn parse(action: &str) -> Option<Self> {
+        match action {
+            "screen_off" => Some(Self::ScreenOff),
+            "stay_awake_on" => Some(Self::StayAwakeOn),
+            "stay_awake_off" => Some(Self::StayAwakeOff),
+            "power" => Some(Self::Power),
+            "volume_up" => Some(Self::VolumeUp),
+            "volume_down" => Some(Self::VolumeDown),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceControlEvent {
+    pub action: DeviceControlAction,
+    pub timestamp_us: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ControlEvent {
     Touch(TouchEvent),
@@ -109,6 +144,7 @@ pub enum ControlEvent {
     Clipboard(ClipboardEvent),
     Text(TextEvent),
     MultiTouch(MultiTouchEvent),
+    DeviceControl(DeviceControlEvent),
 }
 
 /// Fail-closed multi-touch validation: 1..=10 pointers, unique pointer ids in
@@ -399,6 +435,17 @@ pub(crate) fn preflight_control_event(bytes: &[u8]) -> Result<usize, ProtocolErr
 
             total
         }
+        8 => {
+            // DeviceControl: action enum u32, timestamp u64 = 16 bytes.
+            need(16, bytes.len())?;
+            let action = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+            if action > 5 {
+                return Err(ProtocolError::InvalidFrame(
+                    "invalid DeviceControlAction".into(),
+                ));
+            }
+            16
+        }
         _ => {
             return Err(ProtocolError::InvalidFrame(
                 "unknown ControlEvent variant".into(),
@@ -472,5 +519,29 @@ mod tests {
         assert!(preflight_control_event(&bad_utf8).is_err());
 
         assert!(preflight_control_event(&valid[..valid.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn device_control_variant_is_index_eight_and_bounded() {
+        let event = ControlEvent::DeviceControl(DeviceControlEvent {
+            action: DeviceControlAction::ScreenOff,
+            timestamp_us: 42,
+        });
+        let bytes = bincode::serialize(&event).unwrap();
+        assert_eq!(DEVICE_CONTROL_VARIANT, 8);
+        assert_eq!(&bytes[..4], &8u32.to_le_bytes());
+        assert_eq!(bytes.len(), 16);
+        assert_eq!(preflight_control_event(&bytes).unwrap(), 16);
+        assert_eq!(bincode::deserialize::<ControlEvent>(&bytes).unwrap(), event);
+
+        let mut bad_action = bytes.clone();
+        bad_action[4..8].copy_from_slice(&6u32.to_le_bytes());
+        assert!(preflight_control_event(&bad_action).is_err());
+        assert!(preflight_control_event(&bytes[..15]).is_err());
+        assert_eq!(
+            DeviceControlAction::parse("screen_off"),
+            Some(DeviceControlAction::ScreenOff)
+        );
+        assert_eq!(DeviceControlAction::parse("bogus"), None);
     }
 }

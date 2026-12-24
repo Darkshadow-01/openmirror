@@ -40,12 +40,49 @@ impl TransportKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceControlAction {
+    ScreenOff,
+    StayAwakeOn,
+    StayAwakeOff,
+    Power,
+    VolumeUp,
+    VolumeDown,
+}
+
+impl DeviceControlAction {
+    pub fn parse_cli(raw: &str) -> Option<Self> {
+        match raw {
+            "screen-off" | "screen_off" => Some(Self::ScreenOff),
+            "stay-awake-on" | "stay_awake_on" => Some(Self::StayAwakeOn),
+            "stay-awake-off" | "stay_awake_off" => Some(Self::StayAwakeOff),
+            "power" => Some(Self::Power),
+            "volume-up" | "volume_up" => Some(Self::VolumeUp),
+            "volume-down" | "volume_down" => Some(Self::VolumeDown),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ScreenOff => "screen_off",
+            Self::StayAwakeOn => "stay_awake_on",
+            Self::StayAwakeOff => "stay_awake_off",
+            Self::Power => "power",
+            Self::VolumeUp => "volume_up",
+            Self::VolumeDown => "volume_down",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum InputCommand {
     Tap { x: f32, y: f32 },
     Key { keycode: u32 },
     Scroll { hscroll: f32, vscroll: f32 },
+    DeviceControl { control: DeviceControlAction },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +142,8 @@ COMMANDS:
     input tap <x> <y>                                        Send a tap at device pixels
     input key <keycode>                                      Send an Android keycode (down+up)
     input scroll <hscroll> <vscroll>                         Send a scroll event
+    input device <screen-off|stay-awake-on|stay-awake-off|power|volume-up|volume-down>
+                                                             Send a trusted device control
     screenshot [--output <path>]                             Save a PNG screenshot
     completions <bash|zsh|fish>                              Print shell completions
     help                                                     Show this help
@@ -322,7 +361,7 @@ pub fn parse(args: Vec<String>) -> Result<Cli, AppError> {
 fn parse_input(rest: Vec<String>) -> Result<Command, AppError> {
     let Some(action) = rest.first() else {
         return Err(AppError::usage(
-            "input requires a subcommand: tap, key, or scroll",
+            "input requires a subcommand: tap, key, scroll, or device",
         ));
     };
     let args = &rest[1..];
@@ -354,9 +393,23 @@ fn parse_input(rest: Vec<String>) -> Result<Command, AppError> {
                 vscroll: parse_finite(&args[1], "vscroll")?,
             }
         }
+        "device" => {
+            if args.len() != 1 {
+                return Err(AppError::usage(
+                    "input device requires <screen-off|stay-awake-on|stay-awake-off|power|volume-up|volume-down>",
+                ));
+            }
+            let control = DeviceControlAction::parse_cli(&args[0]).ok_or_else(|| {
+                AppError::usage(format!(
+                    "invalid device control '{}' (expected screen-off, stay-awake-on, stay-awake-off, power, volume-up, or volume-down)",
+                    args[0]
+                ))
+            })?;
+            InputCommand::DeviceControl { control }
+        }
         other => {
             return Err(AppError::usage(format!(
-                "unknown input subcommand '{other}' (expected tap, key, or scroll)"
+                "unknown input subcommand '{other}' (expected tap, key, scroll, or device)"
             )))
         }
     };
@@ -539,6 +592,18 @@ mod tests {
                 vscroll: 25.5
             })
         );
+        assert_eq!(
+            parse_ok(&["input", "device", "screen-off"]).command,
+            Command::Input(InputCommand::DeviceControl {
+                control: DeviceControlAction::ScreenOff
+            })
+        );
+        assert_eq!(
+            parse_ok(&["input", "device", "volume_up"]).command,
+            Command::Input(InputCommand::DeviceControl {
+                control: DeviceControlAction::VolumeUp
+            })
+        );
 
         assert!(parse_err(&["input"]).usage);
         assert!(parse_err(&["input", "tap", "1"]).usage);
@@ -547,6 +612,9 @@ mod tests {
         assert!(parse_err(&["input", "key", "home"]).usage);
         assert!(parse_err(&["input", "swipe", "1", "2", "3", "4"]).usage);
         assert!(parse_err(&["input", "scroll", "inf", "0"]).usage);
+        assert!(parse_err(&["input", "device"]).usage);
+        assert!(parse_err(&["input", "device", "bogus"]).usage);
+        assert!(parse_err(&["input", "device", "power", "extra"]).usage);
     }
 
     #[test]

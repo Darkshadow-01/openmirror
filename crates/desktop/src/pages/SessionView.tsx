@@ -15,6 +15,7 @@ import {
   publishChip,
   resetControls,
   useControlsStore,
+  type DeviceControlAction,
 } from "@/surface/controlsStore";
 import type { TouchInput } from "@/types/device";
 
@@ -153,10 +154,6 @@ export default function SessionView() {
     toggleSecurityPanel,
   } = useSessionStore();
   const settings = useSettingsStore();
-  // View-only platforms (iOS Year 1) and backends without CAPABILITY_CONTROL
-  // refuse all input locally and again in the backend.
-  const controlEnabled =
-    settings.capabilities.control && activeSession?.platform !== "ios";
   // D3: one scale-mode shape — the persisted settings-store value wins; the old
   // local fit/1x/2x state (dead, wrong names) is gone.
   const scaleMode = settings.defaultScaleMode;
@@ -198,6 +195,8 @@ export default function SessionView() {
   const [sessionEpoch, setSessionEpoch] = useState(0);
 
   const session = activeSession;
+  const viewOnly = session?.platform === "ios";
+  const controlEnabled = settings.capabilities.control && !viewOnly;
 
   const serial = session?.deviceSerial;
   const cancelledRef = useRef(false);
@@ -223,6 +222,7 @@ export default function SessionView() {
   const frameSeenRef = useRef(false);
   useEffect(() => {
     frameSeenRef.current = false;
+    useControlsStore.setState({ stayAwake: false });
   }, [serial]);
 
   useEffect(() => {
@@ -690,9 +690,11 @@ export default function SessionView() {
     [],
   );
 
-  const navReason = controlEnabled
-    ? undefined
-    : "Input control is not available in this build";
+  const controlReason = viewOnly
+    ? "iPhone mirroring is view-only"
+    : !settings.capabilities.control
+      ? "Input control is not available in this build"
+      : undefined;
   const rotateReason = "device-side rotation is not implemented yet";
   const shotReason = captureEnabled
     ? undefined
@@ -700,18 +702,47 @@ export default function SessionView() {
   const fitReason =
     frameSize.w > 0 && frameSize.h > 0 ? undefined : "Waiting for a live frame";
 
+  // Trusted device controls are kind-only wire events behind the same SAS /
+  // live-session gates as other input. Unsupported device APIs are reported
+  // by the Android helper's logs; the desktop disables the whole group when
+  // the platform is view-only or the control capability is off.
+  const handleDeviceControl = useCallback(
+    (action: DeviceControlAction) => {
+      if (!session || !controlEnabled) return;
+      void (async () => {
+        try {
+          await invoke("send_device_control", {
+            serial: session.deviceSerial,
+            action,
+          });
+          if (action === "stay_awake_on") {
+            useControlsStore.setState({ stayAwake: true });
+          } else if (action === "stay_awake_off") {
+            useControlsStore.setState({ stayAwake: false });
+          }
+        } catch (err) {
+          console.error(`device control ${action}:`, err);
+          toast.error("Couldn't send device control");
+        }
+      })();
+    },
+    [session, controlEnabled],
+  );
+
   useEffect(() => {
     useControlsStore.setState({
       screenshot: handleScreenshot,
       navBack,
       navHome,
       navRecents,
+      deviceControl: handleDeviceControl,
       rotate: handleRotate,
       scale: handleScale,
       windowPreset: handleWindowPreset,
       disconnect: openDisconnect,
       screenshotDisabledReason: shotReason,
-      navDisabledReason: navReason,
+      navDisabledReason: controlReason,
+      deviceControlDisabledReason: controlReason,
       rotateDisabledReason: rotateReason,
       windowFitDisabledReason: fitReason,
     });
@@ -720,12 +751,13 @@ export default function SessionView() {
     navBack,
     navHome,
     navRecents,
+    handleDeviceControl,
     handleRotate,
     handleScale,
     handleWindowPreset,
     openDisconnect,
     shotReason,
-    navReason,
+    controlReason,
     rotateReason,
     fitReason,
   ]);

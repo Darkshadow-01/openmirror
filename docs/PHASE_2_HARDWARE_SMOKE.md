@@ -11,9 +11,10 @@ off with the host/device/date/evidence noted in the PR or release runbook.
 | Area | Automated coverage | Hardware still required for |
 |---|---|---|
 | Loopback QUIC fake device | `crates/core/tests/quic_transport.rs`, `crates/core/tests/handoff.rs`, `crates/core/tests/fault_injection.rs` (UDP relay packet loss, abrupt close/unplug, hostile/oversized frames, bad file hash, resume ordering) | Real Wi-Fi loss, mDNS across hosts, Android `kwik` ↔ desktop `quinn` interoperability |
-| Desktop LAN runtime | `crates/desktop/src/commands/continuity/tests.rs` unit tests (loopback QUIC clipboard/notification/quick-reply/file send+receive, encrypted LAN video to a render sink at true aspect ratio, malformed/misrouted/oversized video rejection, capability gating, duplicate clipboard/echo guard, tampered hash cleanup, oversized header/chunk rejection, first-pairing SAS lock, saved pinned endpoint reconnect, USB unplug fallback, failed USB promotion returning to live LAN, successful promotion rekey, and idle on LAN loss) | OS keychain pins, real pairing SAS UI, actual OS clipboard/notification permissions, real Android↔desktop LAN H.264 decode/render, real USB replug/promotion |
+| Desktop LAN runtime | `crates/desktop/src/commands/continuity/tests.rs` unit tests (loopback QUIC clipboard/notification/quick-reply/file send+receive, encrypted LAN video to a render sink at true aspect ratio, malformed/misrouted/oversized video rejection, capability gating, duplicate clipboard/echo guard, tampered hash cleanup, oversized header/chunk rejection, first-pairing SAS lock, saved pinned endpoint reconnect, USB unplug fallback, failed USB promotion returning to live LAN, successful promotion rekey, idle on LAN loss, and authorized Touch/Key/Scroll/raw-keycode/DeviceControl sends with unverified/stopped/missing-session rejection) | OS keychain pins, real pairing SAS UI, actual OS clipboard/notification permissions, real Android↔desktop LAN H.264 decode/render, real USB replug/promotion, real power/volume/stay-awake behavior |
 | Frontend system flows | `crates/desktop/tests/flows/continuity-flows.spec.ts`, `lan-continuity.spec.ts` (including truthful `transport:handoff` UI transport badge and drawer states), and `real-backend.spec.ts` (real desktop backend via feature-gated `openmirror-test-bridge`: SQLite settings, loopback QUIC device events, clipboard, quick reply, drag-drop file, unplug failure) | Real Tauri window/WebView, native Notification permission, OS clipboard focus rules, real USB promotion prompt |
-| Android JVM | `android-server/server-apk/src/test/java/com/openmirror/server/` (`DesktopTrustTest`, `PermissionDeniedContractTest`, `FileTransferTest`, `HandoffTest`, `ClipboardEchoGuardTest`, `InjectorProtocolTest`, `KeyInjectionTest`, `LanControlDispatchTest`, `VideoEncodingTest`, `VideoCapabilitiesWireTest`, …) | Android runtime permissions, MediaProjection consent, notification listener access, real capture/Opus/notification relay, real focused-app carriage of modifier chords/repeat/Unicode text, real MediaCodec H.264/H.265 probe, live bitrate/FPS/resolution apply and hardware fallback |
+| Android JVM | `android-server/server-apk/src/test/java/com/openmirror/server/` (`DesktopTrustTest`, `PermissionDeniedContractTest`, `FileTransferTest`, `HandoffTest`, `ClipboardEchoGuardTest`, `InjectorProtocolTest`, `KeyInjectionTest`, `LanControlDispatchTest`, `VideoEncodingTest`, `VideoCapabilitiesWireTest`, …) | Android runtime permissions, MediaProjection consent, notification listener access, real capture/Opus/notification relay, real focused-app carriage of modifier chords/repeat/Unicode text, real MediaCodec H.264/H.265 probe, live bitrate/FPS/resolution apply and hardware fallback, OEM/API support for screen-off, stay-awake, power and volume controls |
+| Desktop device-control paths | `send_device_control` SAS/unverified/unknown-action/missing-session tests in `commands/input.rs`; Playwright `u2-controls.spec.ts` covers device-control menu rows, stay-awake toggle, capability-off honest-disable and forced-click drop; CLI parser/JSON/completion tests cover `input device` | Real device/OEM behavior, user-visible power/volume key effects, and unsupported-path reporting/log evidence on hardware |
 
 Reproduce automated suites locally:
 
@@ -99,8 +100,9 @@ OEM, and whether the device is stock/unrooted.
 | A6 | LAN audio (Phase 3 gate) | Observe audio state | Audio forwarding remains honestly disabled in this build | PENDING hardware |
 | A7 | Reconnect / unplug | Drop Wi-Fi, restore; unplug USB during mirror | Runtime reports loss/fallback promptly; no stalled ghost session | PENDING hardware |
 | A8 | Keyboard, modifiers, repeat, Unicode | Focus a text field; type shifted/ctrl chords, hold a key for repeat, send non-ASCII/Unicode text (e.g. `héllo 🚀`) and IME composition over USB and LAN control; press Ctrl+W/F11 and alt-tab/refocus while holding a key | Modifier chords and repeat reach the focused app; Unicode text inserts correctly; desktop shortcuts never reach the device; held keys release on focus loss; no text content appears in helper logs | PENDING hardware |
-| A9 | Video codec/quality settings | Query reported video capabilities; request H.264 720p/30 fps/4 Mbps, then H.265 where hardware supports it, then lower bitrate live and a FPS/resolution change | Capabilities match hardware (H.265 only if hardware exists); frames report actual codec; live bitrate changes apply without restart; resolution/FPS changes restart and resize; unsupported settings fall back honestly or are rejected unchanged | PENDING hardware |
-| A10 | USB audio parity | Play audio on Android 11+ with RECORD_AUDIO granted; toggle mute/volume/output device; then deny RECORD_AUDIO or use API <29 | Audio plays over USB with existing controls; denied/unsupported session shows audio honestly disabled (not silent) | PENDING hardware |
+| A9 | Trusted device controls | In the desktop session menu, send Turn screen off, toggle Keep device awake / Allow device to sleep, then Power, Volume up, and Volume down; repeat over USB and LAN control | Screen power follows where the OEM/API supports it and mirroring remains controllable; stay-awake toggle changes device sleep behavior; power/volume keys take effect; unsupported OEM/API paths log and no-op without crashing or claiming success in the UI; no payload/content logging; verify controls are denied before SAS verification | PENDING hardware |
+| A10 | Video codec/quality settings | Query reported video capabilities; request H.264 720p/30 fps/4 Mbps, then H.265 where hardware supports it, then lower bitrate live and a FPS/resolution change | Capabilities match hardware (H.265 only if hardware exists); frames report actual codec; live bitrate changes apply without restart; resolution/FPS changes restart and resize; unsupported settings fall back honestly or are rejected unchanged | PENDING hardware |
+| A11 | USB audio parity | Play audio on Android 11+ with RECORD_AUDIO granted; toggle mute/volume/output device; then deny RECORD_AUDIO or use API <29 | Audio plays over USB with existing controls; denied/unsupported session shows audio honestly disabled (not silent) | PENDING hardware |
 
 ### Android 11–12 (pre-13 notification permission)
 
@@ -110,13 +112,15 @@ OEM, and whether the device is stock/unrooted.
 | P2 | Trust receiver | First LAN pairing | Trust notification/receiver path works on pre-33 | PENDING hardware |
 | P3 | Clipboard/notifications/files | Same as A3–A5 | Same expected results | PENDING hardware |
 | P4 | Keyboard/modifiers/Unicode | Same as A8 | Same expected results | PENDING hardware |
-| P5 | Video codec/quality settings | Same as A9 | Same expected results | PENDING hardware |
+| P5 | Trusted device controls | Same as A9 | Same expected results; record OEM/API support for screen-off and `svc power stayon` | PENDING hardware |
+| P6 | Video codec/quality settings | Same as A10 | Same expected results | PENDING hardware |
+| P7 | USB audio parity | Same as A11 | Same expected results | PENDING hardware |
 
 ### iOS
 
 | # | Check | Steps | Expected | Status |
 |---|---|---|---|---|
-| I1 | Scope honesty | Open desktop with iOS peer context | iOS remains Year-2 read-only skeleton; iOS LAN pairing/capture not claimed by this build | PENDING hardware (out of Phase 2 scope) |
+| I1 | Scope honesty | Open desktop with iOS peer context | iOS remains Year-2 read-only skeleton; iOS LAN pairing/capture not claimed by this build; trusted device controls are honest-disabled as "iPhone mirroring is view-only" with forced clicks dropped | PENDING hardware (out of Phase 2 scope) |
 
 ## Known hardware-only gaps to close after this run
 
@@ -133,3 +137,6 @@ OEM, and whether the device is stock/unrooted.
   live bitrate apply, and resolution/FPS restart/resize behaviour.
 - Wi-Fi drop/unplug timing on physical hardware and large-file transfer on real
   flash storage/network.
+- Physical Android screen-off/stay-awake/power/volume behavior across OEMs and
+  API levels (helper logs/no-ops unsupported paths; desktop cannot detect
+  per-OEM support without a protocol response).

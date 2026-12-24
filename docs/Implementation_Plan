@@ -432,7 +432,7 @@ Added after comparing OpenMirror with NectarLink and scrcpy. Existing phase numb
 - Multi-touch, pinch, and two-finger gestures (append-only multi-pointer protocol extension + Android multi-pointer injection + desktop handlers).
 - Full keyboard mapping, modifiers, key repeat, and Unicode text input.
 - Video quality and codec selection (H.264/H.265, max size, FPS, bitrate, hardware fallback, per-device preferences).
-- Device screen/power controls (screen off while mirroring, stay awake, power/volume keys).
+- Device screen/power controls (screen off while mirroring, stay awake, power/volume keys) — implemented #102 over the SAS-gated encrypted control path (desktop session menu + CLI `input device`); hardware/OEM verification pending; session-pause gating and `control_events` audit rows are absent in this tree and must be re-audited if those subsystems return.
 - Wireless ADB bootstrap via Android 11+ wireless debugging pairing (cable-free first setup).
 - Physical HID keyboard/mouse mode (UHID) with injection fallback.
 

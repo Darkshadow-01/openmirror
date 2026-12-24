@@ -21,8 +21,8 @@ Shipped today:
 - USB deploy and launch of the Android server APK over ADB
 - Encrypted video streaming (X25519 + ChaCha20-Poly1305)
 - SAS fingerprint verification and rejection in the desktop UI
-- Touch, key, keycode, scroll, and screenshot controls (device-side rotate is not implemented yet)
-- Headless `openmirror` CLI v0 ([docs/CLI.md](docs/CLI.md)): connect/disconnect/status, SAS-gated input tap/key/scroll, screenshot, stable `--json`, and shell completions
+- Touch, key, keycode, scroll, and screenshot controls, plus trusted device controls (screen off while mirroring, stay awake, power/volume keys) where the Android helper/OEM supports them; device-side rotate is not implemented yet
+- Headless `openmirror` CLI v0 ([docs/CLI.md](docs/CLI.md)): connect/disconnect/status, SAS-gated input tap/key/scroll/device (over USB), screenshot, stable `--json`, and shell completions
 - Local desktop database (`app.db`) initialized with `app_settings` schema, exposed via validated `get_app_settings` / `set_app_setting` IPC commands
 - Backend capability flags (`get_capabilities`) gating unimplemented features honestly (`video` only on ffmpeg builds, `control` with the LAN input path; `ios_control` and `rotate` stay off)
 - Device-frame mirror view (true aspect, rounded bezel, theme backdrop)

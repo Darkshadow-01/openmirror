@@ -9,8 +9,12 @@ import {
   ShieldCheck,
   LogOut,
   Volume2,
+  Volume1,
   VolumeX,
   Clipboard,
+  Moon,
+  Sun,
+  Power,
 } from "lucide-react";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -127,14 +131,17 @@ export function SessionMenu({ onSecurity, onClose }: SessionMenuProps) {
     navBack,
     navHome,
     navRecents,
+    deviceControl,
     rotate,
     scale,
     windowPreset,
     disconnect,
     navDisabledReason,
+    deviceControlDisabledReason,
     rotateDisabledReason,
     windowFitDisabledReason,
   } = useControlsStore();
+  const stayAwake = useControlsStore((s) => s.stayAwake);
 
   const popRef = useRef<HTMLDivElement>(null);
   // Anchored to the Connect pill (which IS the session-menu pill while
@@ -305,6 +312,49 @@ export function SessionMenu({ onSecurity, onClose }: SessionMenuProps) {
           })}
         </span>
       </div>
+
+      <div className="dock-rule mx-2 my-1 h-px w-auto" aria-hidden="true" />
+
+      {/* Trusted device controls — Android only; honest-disabled when control
+          is unavailable or the session is iOS view-only. */}
+      <MenuRow
+        data-key="device-screen-off"
+        icon={<Moon className="h-4 w-4" />}
+        label="Turn screen off"
+        reason={deviceControlDisabledReason}
+        onClick={() => deviceControl?.("screen_off")}
+      />
+      <MenuRow
+        data-key="device-stay-awake"
+        icon={<Sun className="h-4 w-4" />}
+        label={stayAwake ? "Allow device to sleep" : "Keep device awake"}
+        reason={deviceControlDisabledReason}
+        badge={stayAwake ? "On" : undefined}
+        onClick={() =>
+          deviceControl?.(stayAwake ? "stay_awake_off" : "stay_awake_on")
+        }
+      />
+      <MenuRow
+        data-key="device-power"
+        icon={<Power className="h-4 w-4" />}
+        label="Power button"
+        reason={deviceControlDisabledReason}
+        onClick={() => deviceControl?.("power")}
+      />
+      <MenuRow
+        data-key="device-volume-up"
+        icon={<Volume2 className="h-4 w-4" />}
+        label="Volume up"
+        reason={deviceControlDisabledReason}
+        onClick={() => deviceControl?.("volume_up")}
+      />
+      <MenuRow
+        data-key="device-volume-down"
+        icon={<Volume1 className="h-4 w-4" />}
+        label="Volume down"
+        reason={deviceControlDisabledReason}
+        onClick={() => deviceControl?.("volume_down")}
+      />
 
       <div className="dock-rule mx-2 my-1 h-px w-auto" aria-hidden="true" />
 

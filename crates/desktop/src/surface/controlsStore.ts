@@ -13,6 +13,13 @@ export interface ChipPayload {
 }
 
 export type WindowPreset = "720p" | "1080p" | "fit";
+export type DeviceControlAction =
+  | "screen_off"
+  | "stay_awake_on"
+  | "stay_awake_off"
+  | "power"
+  | "volume_up"
+  | "volume_down";
 
 interface ControlsStore {
   chip: ChipPayload;
@@ -20,6 +27,10 @@ interface ControlsStore {
   screenshotDisabledReason?: string;
   /** §3.2 why the nav cluster is disabled. */
   navDisabledReason?: string;
+  /** Why trusted device controls are unavailable (capability off / iOS view-only). */
+  deviceControlDisabledReason?: string;
+  /** Last stay-awake action accepted this session (optimistic local state). */
+  stayAwake: boolean;
   /** §3.2 why Rotate is disabled. */
   rotateDisabledReason?: string;
   /** §3.2 why window "Fit to device" is disabled (no live frame). */
@@ -28,6 +39,7 @@ interface ControlsStore {
   navBack?: () => void;
   navHome?: () => void;
   navRecents?: () => void;
+  deviceControl?: (action: DeviceControlAction) => void;
   rotate?: () => void;
   scale?: () => void;
   windowPreset?: (preset: WindowPreset) => void;
@@ -47,12 +59,15 @@ const initialState: ControlsStore = {
   chip: initialChip,
   screenshotDisabledReason: undefined,
   navDisabledReason: undefined,
+  deviceControlDisabledReason: undefined,
+  stayAwake: false,
   rotateDisabledReason: undefined,
   windowFitDisabledReason: undefined,
   screenshot: undefined,
   navBack: undefined,
   navHome: undefined,
   navRecents: undefined,
+  deviceControl: undefined,
   rotate: undefined,
   scale: undefined,
   windowPreset: undefined,

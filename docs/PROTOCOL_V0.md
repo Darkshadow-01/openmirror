@@ -263,6 +263,7 @@ Raw envelope `frame_type` values are append-only.
 | `5` | `Clipboard` | `text: String`; strict UTF-8, 1..=262,144 bytes inclusive; invalid/empty/oversized/truncated/trailing input fails closed. |
 | `6` | `Text` | `text: String`; strict UTF-8, 1..=4,096 bytes inclusive; invalid/empty/oversized/truncated/trailing input fails closed. |
 | `7` | `MultiTouch` | `pointers: Vec<TouchPointer>` (1..=10; each `pointer_id: i32` 0..=31 unique, `action: u8` 0=Down/1=Up/2=Move/3=Cancel, `x: f32`, `y: f32` finite and ≥ 0, `pressure: f32` finite 0..=1), `timestamp_us: u64`. Bincode layout: `[4B variant=7][8B LE count][count × 20B pointer][8B LE timestamp_us]` = `20 + 20 × count` bytes (40..=220 B); count is checked before allocation and exact length is required. |
+| `8` | `DeviceControl` | `action: u8` (0=screen_off, 1=stay_awake_on, 2=stay_awake_off, 3=power, 4=volume_up, 5=volume_down), `timestamp_us: u64`. Kind-only payload (16 B canonical, action 0..=5); no content or user data. |
 
 Android key injection: the helper derives `repeatCount` from consecutive
 `Key` Down events for the same keycode (Up or a different key resets), passes
@@ -277,17 +278,19 @@ events only after the control stream is authorized (SAS verified/trusted).
 
 On Android LAN channel `3`, `ControlEvent` variants `0` (Touch), `1` (Key,
 including raw keycodes and character/modifier fields), `2` (Scroll), `6`
-(Text), and `7` (MultiTouch) reach the shell-UID injector only after the session
-is authorized (TOFU/SAS), `CAPABILITY_CONTROL` was negotiated, the envelope is
-epoch `0` with frame type `0x03`, and the per-channel replay window accepts the
-sequence. The Android dispatcher validates exact canonical lengths (Touch 32 B,
-Key 25..=29 B with strict UTF-8 `Option<char>`, Scroll 20 B, Text 12 +
-1..=4,096 B, MultiTouch `20 + 20 × N` B for `N = 1..=10`), enum action ranges,
-modifier mask `0x7770FF`, unique pointer ids in `0..=31`, non-negative finite
-touch coordinates, `pressure` in `0..=1`, finite scroll values, positive
-keycodes, and bounded strict UTF-8 text; malformed, truncated, trailing-byte,
-pre-trust, unnegotiated, replayed, and non-injection variants (`3`/`4`/`5`) fail
-closed. MultiTouch variant `7` drives multi-pointer Android `MotionEvent`s
+(Text), `7` (MultiTouch), and `8` (DeviceControl: screen off, stay awake
+on/off, power, volume up/down) reach the shell-UID injector only after the
+session is authorized (TOFU/SAS), `CAPABILITY_CONTROL` was negotiated, the
+envelope is epoch `0` with frame type `0x03`, and the per-channel replay window
+accepts the sequence. The Android dispatcher validates exact canonical lengths
+(Touch 32 B, Key 25..=29 B with strict UTF-8 `Option<char>`, Scroll 20 B, Text
+12 + 1..=4,096 B, MultiTouch `20 + 20 × N` B for `N = 1..=10`, DeviceControl
+16 B with action `0..=5`), enum action ranges, modifier mask `0x7770FF`, unique
+pointer ids in `0..=31`, non-negative finite touch coordinates, `pressure` in
+`0..=1`, finite scroll values, positive keycodes, and bounded strict UTF-8
+text; malformed, truncated, trailing-byte, pre-trust, unnegotiated, replayed,
+and non-injection variants (`3`/`4`/`5`) fail closed. MultiTouch variant `7`
+drives multi-pointer Android `MotionEvent`s
 (`ACTION_DOWN`/`ACTION_POINTER_DOWN`/`ACTION_MOVE`/`ACTION_POINTER_UP`/
 `ACTION_UP`/`ACTION_CANCEL`) for pinch/zoom and two-finger gestures; the
 existing single-touch variant `0` path is unchanged.
@@ -404,7 +407,7 @@ pending.
 | Session-info / negotiation display name | 1..=64 UTF-8 bytes, non-blank, no controls |
 | Clipboard text | 1..=262,144 UTF-8 bytes |
 | Text input (`ControlEvent::Text`) | 1..=4,096 UTF-8 bytes (`TEXT_INPUT_MAX_BYTES`) |
-| Control event (Android LAN injector) | Touch 32 B; Key 25..=29 B; Scroll 20 B; Text 12 B + 1..=4,096 B; MultiTouch variant `7` 40..=220 B (`20 + 20 × N`, `N = 1..=10`, unique pointer ids 0..=31); exact length, valid action/keycode ranges, modifier mask `0x7770FF`, finite touch coordinates (non-negative) and scroll values, pressure 0..=1, strict UTF-8 |
+| Control event (Android LAN injector) | Touch 32 B; Key 25..=29 B; Scroll 20 B; Text 12 B + 1..=4,096 B; MultiTouch variant `7` 40..=220 B (`20 + 20 × N`, `N = 1..=10`, unique pointer ids 0..=31); DeviceControl variant `8` 16 B with action `0..=5`; exact length, valid action/keycode ranges, modifier mask `0x7770FF`, finite touch coordinates (non-negative) and scroll values, pressure 0..=1, strict UTF-8 |
 | Audio Opus payload | 1..=8,192 bytes; 48 kHz; 1..=2 channels |
 | Notification app/title/body/icon | 1..=128 / 0..=256 / 0..=4096 / 1..=65,536 bytes |
 | Quick reply text | 1..=4096 bytes |
@@ -452,13 +455,22 @@ pending.
   SAS/TOFU authorization, negotiated `CAPABILITY_VIDEO` and capability/sink
   gating; malformed, oversized, tampered, replayed and unauthenticated frames
   fail closed before render. Android LAN control receive/dispatch (#82/#96) accepts
-  authorized `Touch`/`Key`/`Scroll`/`Text`/`MultiTouch` (variant 7) events on
-  channel `3` behind TOFU/SAS, capability, epoch-0, and replay gates; desktop
+  authorized `Touch`/`Key`/`Scroll`/`Text`/`MultiTouch` (variant 7) and
+  `DeviceControl` (variant 8) events on channel `3` behind TOFU/SAS, capability,
+  epoch-0, and replay gates; desktop
   multi-touch gesture handlers and UI wiring remain tracked separately (#97). Desktop LAN input send (#83) routes
   touch/key/scroll/raw keycodes over authorized channel `3` (loopback-tested).
   LAN ABR feedback (#84) drives a dedicated Android LAN encoder clamped to
   1–25 Mbps and the persisted ceiling without touching the separate USB
-  encoder. Hardware cross-language verification remains pending.
+  encoder. Trusted device controls (#102) add append-only `ControlEvent`
+  variant `8` and desktop `send_device_control` (screen off, stay awake on/off,
+  power, volume up/down) over the same authorized control path; the session
+  menu honest-disables them when `control` is false or the session is iOS
+  view-only, and the Android helper logs/no-ops unsupported OEM/API paths. The
+  CLI exposes `input device` on its existing USB-only input path. Hardware
+  cross-language verification remains pending; no session-pause runtime or
+  `control_events` audit table exists in this tree, so pause gating and
+  kind-only audit rows must be re-audited if those subsystems return.
   `get_capabilities` reports `video` only on ffmpeg builds and `control` true,
   and keeps `rotate` and `ios_control` off; LAN video negotiation is also gated
   on the decoder
