@@ -276,16 +276,20 @@ coordinates, `pressure` in `0..=1`, finite scroll values, positive keycodes,
 and bounded strict UTF-8 text; malformed, truncated, trailing-byte, pre-trust,
 unnegotiated, replayed, and non-injection variants (`3`/`4`/`5`) fail closed.
 
-On the desktop side, `send_touch`, `send_key`, `send_scroll`, and `send_keycode`
-route over the active LAN session's channel `3` when one is installed. The desktop
-LAN send path still requires SAS verification, rejects sends (no silent USB
-fallback) when the LAN leg's `CAPABILITY_CONTROL` channel is unauthorized, keeps
+On the desktop side, `send_touch`, `send_key`, `send_scroll`, `send_keycode`,
+and `send_text` route over the active LAN session's channel `3` when one is
+installed. `send_key` validates the meta-state mask and accepts an optional
+single-Unicode-scalar character; unmapped keys with a printable character send
+`ControlEvent::Text` on Down with a paired no-op Up, and `send_text` enforces
+the 1..=4,096 UTF-8 byte cap (IME composition commits). The desktop LAN send
+path still requires SAS verification, rejects sends (no silent USB fallback)
+when the LAN leg's `CAPABILITY_CONTROL` channel is unauthorized, keeps
 canvas→device coordinate and key mappings single-source (`map_touch_coords`,
 `map_keycode`), and accepts raw keycodes only from the `{3, 4, 187}` whitelist.
-Without a LAN session the same commands retain their USB behavior. Loopback tests
-cover verified Touch/Key/Scroll/raw-keycode sends end-to-end and unverified,
-stopped, and missing-session rejection; hardware cross-language verification
-remains pending.
+Without a LAN session the same commands retain their USB behavior. Loopback
+tests cover verified Touch/Key/Scroll/raw-keycode/Text sends end-to-end plus
+modifiers, characters, repeats, and unverified/stopped/missing-session
+rejection; hardware cross-language verification remains pending.
 
 ## 6. Streams
 

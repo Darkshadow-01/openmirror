@@ -98,7 +98,7 @@ OEM, and whether the device is stock/unrooted.
 | A5 | File transfer receive/send | Send >256 KiB file both ways | Phone writes verified file; desktop receives verified file; cancel leaves no `.part` | PENDING hardware |
 | A6 | LAN audio (Phase 3 gate) | Observe audio state | Audio forwarding remains honestly disabled in this build | PENDING hardware |
 | A7 | Reconnect / unplug | Drop Wi-Fi, restore; unplug USB during mirror | Runtime reports loss/fallback promptly; no stalled ghost session | PENDING hardware |
-| A8 | Keyboard, modifiers, repeat, Unicode | Focus a text field; type shifted/ctrl chords, hold a key for repeat, then send non-ASCII/Unicode text (e.g. `héllo 🚀`) over USB and LAN control | Modifier chords and repeat reach the focused app; Unicode text inserts correctly; no text content appears in helper logs | PENDING hardware |
+| A8 | Keyboard, modifiers, repeat, Unicode | Focus a text field; type shifted/ctrl chords, hold a key for repeat, send non-ASCII/Unicode text (e.g. `héllo 🚀`) and IME composition over USB and LAN control; press Ctrl+W/F11 and alt-tab/refocus while holding a key | Modifier chords and repeat reach the focused app; Unicode text inserts correctly; desktop shortcuts never reach the device; held keys release on focus loss; no text content appears in helper logs | PENDING hardware |
 
 ### Android 11–12 (pre-13 notification permission)
 
