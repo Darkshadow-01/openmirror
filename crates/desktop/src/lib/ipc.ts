@@ -84,6 +84,10 @@ type ArgsMap = {
     bitrateKbps: number;
     codec: string;
   };
+  set_paired_device_permissions: {
+    fingerprint: string;
+    permissions: import("../bindings").PairedDevicePermissionsPayload;
+  };
   forget_paired_device: { fingerprint: string };
   list_session_history: { limit?: number | null };
   sync_clipboard: { text: string; sha256: string };

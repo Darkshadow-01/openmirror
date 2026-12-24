@@ -29,6 +29,7 @@ impl Database {
         for migration in [
             include_str!("../../migrations/001_init.sql"),
             include_str!("../../migrations/002_paired_devices.sql"),
+            include_str!("../../migrations/003_device_permissions.sql"),
         ] {
             conn.execute_batch(migration)?;
         }

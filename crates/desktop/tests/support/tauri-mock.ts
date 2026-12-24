@@ -241,6 +241,14 @@ export async function installTauriMock(
     mock.settingsState = settingsState;
     // Paired-device registry + session history (#91): in-memory SQLite-like
     // state seeded per test, mutated by the new commands.
+    const defaultPermissions = {
+      clipboard: false,
+      notifications: false,
+      file_transfer: false,
+      control: true,
+      audio: false,
+      screen: true,
+    };
     const pairedDevices: any[] = (s.pairedDevices ?? []).map((device) => ({
       fingerprint: device.fingerprint,
       nickname: device.nickname,
@@ -249,6 +257,7 @@ export async function installTauriMock(
       preferred_resolution: "auto",
       preferred_bitrate_kbps: 0,
       preferred_codec: "h264",
+      permissions: { ...defaultPermissions, ...((device as any).permissions ?? {}) },
     }));
     const sessionHistory: any[] = (s.sessionHistory ?? []).map((entry, index) => ({
       id: entry.id ?? index + 1,
@@ -339,6 +348,17 @@ export async function installTauriMock(
             device.preferred_resolution = args.resolution;
             device.preferred_bitrate_kbps = args.bitrateKbps;
             device.preferred_codec = args.codec;
+            return Promise.resolve({ ...device });
+          }
+          case "set_paired_device_permissions": {
+            const device = pairedDevices.find(
+              (d) => d.fingerprint === args.fingerprint,
+            );
+            if (!device) return Promise.reject(new Error("mock: device not found"));
+            device.permissions = {
+              ...device.permissions,
+              ...(args.permissions ?? {}),
+            };
             return Promise.resolve({ ...device });
           }
           case "forget_paired_device": {

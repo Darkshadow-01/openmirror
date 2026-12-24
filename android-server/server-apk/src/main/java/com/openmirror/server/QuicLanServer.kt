@@ -400,6 +400,7 @@ internal class QuicLanServer(
         if (wire.streamId != channel) return
         if (wire.epoch != 0) return
         if (!session.canUse(channel)) return
+        if (!session.inboundAllowed(channel)) return
         val key = session.inboundKey() ?: return
         if (session.isReplay(channel, wire.seq)) return
         val plaintext = openLanPayload(
@@ -548,6 +549,18 @@ internal class QuicLanServer(
                 else -> return false
             }
             return capabilities and bit != 0
+        }
+
+        /** Inbound channels also require this paired desktop's local switch. */
+        fun inboundAllowed(channel: Int): Boolean {
+            val capability = when (channel) {
+                LanChannel.CONTROL -> CAPABILITY_CONTROL
+                LanChannel.CLIPBOARD -> CAPABILITY_CLIPBOARD
+                LanChannel.NOTIFICATIONS -> CAPABILITY_NOTIFICATIONS
+                LanChannel.FILE_TRANSFER -> CAPABILITY_FILE_TRANSFER
+                else -> return false
+            }
+            return authorized && trust?.allows(peerPubKey, capability) == true
         }
 
         fun isReplay(channel: Int, seq: Long): Boolean = replayWindow.isReplay(channel, seq)

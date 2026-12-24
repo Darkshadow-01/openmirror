@@ -395,6 +395,9 @@ pub(super) async fn handle_incoming_file_frame(
     continuity: &ContinuityState,
     event_tx: &mpsc::Sender<LanEvent>,
 ) {
+    if !continuity.allows(openmirror_core::protocol::continuity::CAPABILITY_FILE_TRANSFER) {
+        return;
+    }
     match frame.frame_type {
         FRAME_TYPE_FILE_TRANSFER_HEADER => {
             let Ok(header) = FileTransferHeader::decode(&frame.payload) else {

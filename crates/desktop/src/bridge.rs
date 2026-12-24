@@ -37,7 +37,8 @@ use crate::commands::{
     cancel_file_transfer_command, list_audio_output_devices_for, pause_file_transfer_command,
     read_app_settings, resume_file_transfer_command, revoke_paired_device, send_file_command,
     sync_clipboard_command, write_app_setting, CapabilitiesPayload, ContinuityState, DatabaseState,
-    LanEvent, PairedDevicePayload, SessionHistoryPayload, DESKTOP_LAN_CAPABILITIES,
+    LanEvent, PairedDevicePayload, PairedDevicePermissionsPayload, SessionHistoryPayload,
+    DESKTOP_LAN_CAPABILITIES,
     EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED, EVENT_TRANSFER_UPDATE,
     EVENT_TRANSPORT_HANDOFF,
 };
@@ -136,8 +137,15 @@ pub async fn run() -> Result<(), String> {
     .map_err(|e| e.to_string())?;
 
     let (event_tx, mut event_rx) = mpsc::channel(64);
+    let permissions = {
+        let guard = db_state.db.lock().await;
+        guard
+            .as_ref()
+            .and_then(|db| db.get_paired_device_permissions(seeded_fp).ok())
+            .unwrap_or(openmirror_core::storage::paired_devices::DEFAULT_DEVICE_PERMISSIONS)
+    };
     continuity
-        .install_lan(client, pairing, true, "fake-phone".into(), event_tx)
+        .install_lan_with_permissions(client, pairing, true, seeded_fp.into(), permissions, event_tx)
         .await;
 
     let events: Arc<StdMutex<Vec<Value>>> = Arc::default();
@@ -592,6 +600,24 @@ async fn invoke_command(state: &BridgeState, cmd: &str, args: Value) -> Result<V
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(PairedDevicePayload::from(device)).map_err(|e| e.to_string())
         }
+        "set_paired_device_permissions" => {
+            let fingerprint = field("fingerprint")?.to_string();
+            let permissions: PairedDevicePermissionsPayload =
+                serde_json::from_value(args.get("permissions").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| format!("invalid permissions: {e}"))?;
+            let mask = permissions.to_mask();
+            let guard = state.db.db.lock().await;
+            let db = guard
+                .as_ref()
+                .ok_or_else(|| "settings database is not initialized".to_string())?;
+            let device = db
+                .set_paired_device_permissions(&fingerprint, mask)
+                .map_err(|e| e.to_string())?;
+            state
+                .continuity
+                .apply_device_permissions(&fingerprint, mask);
+            serde_json::to_value(PairedDevicePayload::from(device)).map_err(|e| e.to_string())
+        }
         "forget_paired_device" => {
             let fingerprint = field("fingerprint")?.to_string();
             let db = {
@@ -601,11 +627,18 @@ async fn invoke_command(state: &BridgeState, cmd: &str, args: Value) -> Result<V
                     .cloned()
                     .ok_or_else(|| "settings database is not initialized".to_string())?
             };
+            let fp = fingerprint.clone();
             let deleted = tokio::task::spawn_blocking(move || {
-                revoke_paired_device(&db, &KeychainPeerPins::new(), &fingerprint)
+                revoke_paired_device(&db, &KeychainPeerPins::new(), &fp)
             })
             .await
             .map_err(|e| format!("revoke task failed: {e}"))??;
+            if deleted {
+                state.continuity.apply_device_permissions(
+                    &fingerprint,
+                    openmirror_core::storage::paired_devices::DEFAULT_DEVICE_PERMISSIONS,
+                );
+            }
             Ok(json!(deleted))
         }
         "list_session_history" => {

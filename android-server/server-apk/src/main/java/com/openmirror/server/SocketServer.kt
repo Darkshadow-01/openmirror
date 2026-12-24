@@ -510,6 +510,10 @@ class SocketServer(
      * 0=Touch, 1=Key, 2=Scroll, 3=Rotate, 4=Rekey, 5=Clipboard, 6=Text,
      * 7=MultiTouch (Rust ControlEvent order; 0..=4 bytes frozen, later variants appended).
      */
+    /** True only for a trusted desktop whose persisted switch allows [capability]. */
+    internal fun inboundAllows(capability: Int): Boolean =
+        controlAuthorized && trust?.allows(currentPeerPubKey, capability) == true
+
     private fun dispatchControlEvent(data: ByteArray) {
         // P1 gate: refuse ALL control events (incl. rekey) from an unauthorized
         // peer. Requires a matching TOFU pin plus on-device confirmation.
@@ -522,6 +526,10 @@ class SocketServer(
 
         when (variant) {
             0, 1, 2, 6, 7 -> { // Touch / Key / Scroll / Text / MultiTouch — validated then forwarded to the shell-UID injector
+                if (!inboundAllows(CAPABILITY_CONTROL)) {
+                    Log.w(TAG, "Control event refused: control disabled for this desktop")
+                    return
+                }
                 val command = parseInjectionCommand(data) ?: run {
                     Log.w(TAG, "Malformed control event dropped: variant=$variant size=${data.size}")
                     return
@@ -538,6 +546,10 @@ class SocketServer(
                 handleRekey(newEpoch)
             }
             5 -> { // Clipboard — fail-closed parse; content is never logged
+                if (!inboundAllows(CAPABILITY_CLIPBOARD)) {
+                    Log.w(TAG, "Clipboard event refused: clipboard disabled for this desktop")
+                    return
+                }
                 val text = parseClipboardEvent(data) ?: run {
                     Log.w(TAG, "Malformed clipboard event dropped")
                     return

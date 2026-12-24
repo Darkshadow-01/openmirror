@@ -5,15 +5,69 @@
 use std::sync::Arc;
 
 use openmirror_core::discovery::pairing::{KeychainPeerPins, PeerPinStore};
-use openmirror_core::storage::paired_devices::{PairedDevice, SessionHistoryEntry};
+use openmirror_core::protocol::continuity::{
+    CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD, CAPABILITY_CONTROL, CAPABILITY_FILE_TRANSFER,
+    CAPABILITY_NOTIFICATIONS, CAPABILITY_VIDEO,
+};
+use openmirror_core::storage::paired_devices::{
+    PairedDevice, SessionHistoryEntry, DEFAULT_DEVICE_PERMISSIONS,
+};
 use openmirror_core::storage::Database;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
 
-use super::DatabaseState;
+use super::{ContinuityState, DatabaseState};
 
 const DEFAULT_HISTORY_LIMIT: u32 = 50;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PairedDevicePermissionsPayload {
+    pub clipboard: bool,
+    pub notifications: bool,
+    pub file_transfer: bool,
+    pub control: bool,
+    pub audio: bool,
+    pub screen: bool,
+}
+
+impl PairedDevicePermissionsPayload {
+    pub fn to_mask(&self) -> u32 {
+        let mut mask = 0;
+        if self.clipboard {
+            mask |= CAPABILITY_CLIPBOARD;
+        }
+        if self.notifications {
+            mask |= CAPABILITY_NOTIFICATIONS;
+        }
+        if self.file_transfer {
+            mask |= CAPABILITY_FILE_TRANSFER;
+        }
+        if self.control {
+            mask |= CAPABILITY_CONTROL;
+        }
+        if self.audio {
+            mask |= CAPABILITY_AUDIO;
+        }
+        if self.screen {
+            mask |= CAPABILITY_VIDEO;
+        }
+        mask
+    }
+}
+
+impl From<u32> for PairedDevicePermissionsPayload {
+    fn from(mask: u32) -> Self {
+        Self {
+            clipboard: mask & CAPABILITY_CLIPBOARD != 0,
+            notifications: mask & CAPABILITY_NOTIFICATIONS != 0,
+            file_transfer: mask & CAPABILITY_FILE_TRANSFER != 0,
+            control: mask & CAPABILITY_CONTROL != 0,
+            audio: mask & CAPABILITY_AUDIO != 0,
+            screen: mask & CAPABILITY_VIDEO != 0,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PairedDevicePayload {
@@ -24,6 +78,7 @@ pub struct PairedDevicePayload {
     pub preferred_resolution: String,
     pub preferred_bitrate_kbps: u32,
     pub preferred_codec: String,
+    pub permissions: PairedDevicePermissionsPayload,
 }
 
 impl From<PairedDevice> for PairedDevicePayload {
@@ -36,6 +91,7 @@ impl From<PairedDevice> for PairedDevicePayload {
             preferred_resolution: device.preferred_resolution,
             preferred_bitrate_kbps: device.preferred_bitrate_kbps,
             preferred_codec: device.preferred_codec,
+            permissions: PairedDevicePermissionsPayload::from(device.permissions_mask),
         }
     }
 }
@@ -133,12 +189,34 @@ pub async fn set_paired_device_prefs(
     .await
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn set_paired_device_permissions(
+    fingerprint: String,
+    permissions: PairedDevicePermissionsPayload,
+    db_state: State<'_, Arc<DatabaseState>>,
+    continuity: State<'_, Arc<ContinuityState>>,
+) -> Result<PairedDevicePayload, String> {
+    let mask = permissions.to_mask();
+    let updated = with_db(&db_state, |db| {
+        db.set_paired_device_permissions(&fingerprint, mask)
+            .map(Into::into)
+            .map_err(|e| e.to_string())
+    })
+    .await?;
+    continuity
+        .inner()
+        .apply_device_permissions(&fingerprint, mask);
+    Ok(updated)
+}
+
 /// Forget a paired device and revoke its OS-keychain trust pin.
 #[tauri::command]
 #[specta::specta]
 pub async fn forget_paired_device(
     fingerprint: String,
     db_state: State<'_, Arc<DatabaseState>>,
+    continuity: State<'_, Arc<ContinuityState>>,
 ) -> Result<bool, String> {
     let db = {
         let guard = db_state.db.lock().await;
@@ -147,11 +225,18 @@ pub async fn forget_paired_device(
             .cloned()
             .ok_or_else(|| "settings database is not initialized".to_string())?
     };
-    tokio::task::spawn_blocking(move || {
-        revoke_paired_device(&db, &KeychainPeerPins::new(), &fingerprint)
+    let fp = fingerprint.clone();
+    let deleted = tokio::task::spawn_blocking(move || {
+        revoke_paired_device(&db, &KeychainPeerPins::new(), &fp)
     })
     .await
-    .map_err(|e| format!("revoke task failed: {e}"))?
+    .map_err(|e| format!("revoke task failed: {e}"))??;
+    if deleted {
+        continuity
+            .inner()
+            .apply_device_permissions(&fingerprint, DEFAULT_DEVICE_PERMISSIONS);
+    }
+    Ok(deleted)
 }
 
 #[tauri::command]
@@ -277,6 +362,24 @@ mod tests {
         assert_eq!(payload.nickname, "Phone");
         assert_eq!(payload.platform, "android");
         assert!(payload.last_seen_at > 0);
+        assert!(payload.permissions.screen);
+        assert!(payload.permissions.control);
+        assert!(!payload.permissions.clipboard);
+        assert!(!payload.permissions.notifications);
+        assert!(!payload.permissions.file_transfer);
+        assert!(!payload.permissions.audio);
+        let all = PairedDevicePermissionsPayload {
+            clipboard: true,
+            notifications: true,
+            file_transfer: true,
+            control: true,
+            audio: true,
+            screen: true,
+        };
+        assert_eq!(
+            PairedDevicePermissionsPayload::from(all.to_mask()),
+            all
+        );
 
         db.record_session_start(FP, "lan").unwrap();
         let entry = db.list_session_history(1).unwrap().remove(0);

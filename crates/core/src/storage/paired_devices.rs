@@ -6,6 +6,9 @@
 use super::Database;
 use crate::discovery::{is_discovery_fingerprint, Platform};
 use crate::error::StorageError;
+use crate::protocol::continuity::{
+    CAPABILITY_CONTROL, CAPABILITY_VIDEO, KNOWN_CAPABILITIES,
+};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +17,9 @@ pub const ALLOWED_RESOLUTIONS: &[&str] = &["auto", "1080p", "720p", "480p"];
 pub const ALLOWED_CODECS: &[&str] = &["h264", "h265"];
 pub const ALLOWED_TRANSPORTS: &[&str] = &["usb", "lan"];
 pub const MAX_SESSION_HISTORY: usize = 500;
+/// Screen + control stay on for a new pairing; clipboard, notifications, file
+/// transfer and audio are sensitive and default off (#92).
+pub const DEFAULT_DEVICE_PERMISSIONS: u32 = CAPABILITY_VIDEO | CAPABILITY_CONTROL;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct PairedDevice {
@@ -25,6 +31,7 @@ pub struct PairedDevice {
     pub preferred_resolution: String,
     pub preferred_bitrate_kbps: u32,
     pub preferred_codec: String,
+    pub permissions_mask: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -98,6 +105,15 @@ fn validate_fingerprint(fingerprint_hex: &str) -> Result<(), StorageError> {
     Ok(())
 }
 
+pub fn validate_permissions(mask: u32) -> Result<(), StorageError> {
+    if mask & !KNOWN_CAPABILITIES != 0 {
+        return Err(StorageError::InvalidData(
+            "unknown capability in permissions mask".into(),
+        ));
+    }
+    Ok(())
+}
+
 struct RawRow {
     fingerprint_hex: String,
     nickname: String,
@@ -107,6 +123,7 @@ struct RawRow {
     preferred_resolution: String,
     preferred_bitrate_kbps: i64,
     preferred_codec: String,
+    permissions_mask: i64,
 }
 
 impl RawRow {
@@ -116,6 +133,9 @@ impl RawRow {
         let bitrate = u32::try_from(self.preferred_bitrate_kbps)
             .map_err(|_| StorageError::InvalidData("bitrate out of range".into()))?;
         validate_prefs(&self.preferred_resolution, bitrate, &self.preferred_codec)?;
+        let permissions_mask = u32::try_from(self.permissions_mask)
+            .map_err(|_| StorageError::InvalidData("permissions out of range".into()))?;
+        validate_permissions(permissions_mask)?;
         Ok(PairedDevice {
             fingerprint_hex: self.fingerprint_hex,
             nickname,
@@ -125,6 +145,7 @@ impl RawRow {
             preferred_resolution: self.preferred_resolution,
             preferred_bitrate_kbps: bitrate,
             preferred_codec: self.preferred_codec,
+            permissions_mask,
         })
     }
 }
@@ -139,12 +160,14 @@ fn row_to_raw(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawRow> {
         preferred_resolution: row.get(5)?,
         preferred_bitrate_kbps: row.get(6)?,
         preferred_codec: row.get(7)?,
+        permissions_mask: row.get(8)?,
     })
 }
 
-const SELECT_DEVICE: &str = "SELECT fingerprint_hex, nickname, platform, created_at, \
-    last_seen_at, preferred_resolution, preferred_bitrate_kbps, preferred_codec \
-    FROM paired_devices";
+const SELECT_DEVICE: &str = "SELECT p.fingerprint_hex, p.nickname, p.platform, p.created_at, \
+    p.last_seen_at, p.preferred_resolution, p.preferred_bitrate_kbps, p.preferred_codec, \
+    COALESCE(d.permissions_mask, 5) FROM paired_devices p \
+    LEFT JOIN device_permissions d ON d.fingerprint_hex = p.fingerprint_hex";
 
 fn row_to_history(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionHistoryEntry> {
     Ok(SessionHistoryEntry {
@@ -182,7 +205,7 @@ impl Database {
         )?;
         let row = conn
             .query_row(
-                &format!("{SELECT_DEVICE} WHERE fingerprint_hex = ?1"),
+                &format!("{SELECT_DEVICE} WHERE p.fingerprint_hex = ?1"),
                 params![fingerprint_hex],
                 row_to_raw,
             )
@@ -221,7 +244,7 @@ impl Database {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let row = conn
             .query_row(
-                &format!("{SELECT_DEVICE} WHERE fingerprint_hex = ?1"),
+                &format!("{SELECT_DEVICE} WHERE p.fingerprint_hex = ?1"),
                 params![fingerprint_hex],
                 row_to_raw,
             )
@@ -277,6 +300,65 @@ impl Database {
             .ok_or_else(|| StorageError::NotFound(fingerprint_hex.to_string()))
     }
 
+    /// Current permissions mask for a device; an unpaired/default device gets
+    /// the safe defaults (sensitive capabilities off).
+    pub fn get_paired_device_permissions(
+        &self,
+        fingerprint_hex: &str,
+    ) -> Result<u32, StorageError> {
+        validate_fingerprint(fingerprint_hex)?;
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let stored: Option<i64> = conn
+            .query_row(
+                "SELECT permissions_mask FROM device_permissions WHERE fingerprint_hex = ?1",
+                params![fingerprint_hex],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match stored {
+            Some(raw) => {
+                let mask = u32::try_from(raw)
+                    .map_err(|_| StorageError::InvalidData("permissions out of range".into()))?;
+                validate_permissions(mask)?;
+                Ok(mask)
+            }
+            None => Ok(DEFAULT_DEVICE_PERMISSIONS),
+        }
+    }
+
+    /// Replace a paired device's feature switches. Unknown fingerprints are
+    /// `NotFound`; unknown capability bits fail closed.
+    pub fn set_paired_device_permissions(
+        &self,
+        fingerprint_hex: &str,
+        permissions_mask: u32,
+    ) -> Result<PairedDevice, StorageError> {
+        validate_fingerprint(fingerprint_hex)?;
+        validate_permissions(permissions_mask)?;
+        {
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let exists = conn
+                .query_row(
+                    "SELECT 1 FROM paired_devices WHERE fingerprint_hex = ?1",
+                    params![fingerprint_hex],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if !exists {
+                return Err(StorageError::NotFound(fingerprint_hex.to_string()));
+            }
+            conn.execute(
+                "INSERT INTO device_permissions (fingerprint_hex, permissions_mask) \
+                 VALUES (?1, ?2) ON CONFLICT(fingerprint_hex) DO UPDATE SET \
+                 permissions_mask = excluded.permissions_mask",
+                params![fingerprint_hex, permissions_mask],
+            )?;
+        }
+        self.get_paired_device(fingerprint_hex)?
+            .ok_or_else(|| StorageError::NotFound(fingerprint_hex.to_string()))
+    }
+
     /// Forget a paired device (metadata only — trust pins are revoked by the
     /// caller in the OS keychain). Session history is retained.
     pub fn delete_paired_device(&self, fingerprint_hex: &str) -> Result<bool, StorageError> {
@@ -284,6 +366,10 @@ impl Database {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let deleted = conn.execute(
             "DELETE FROM paired_devices WHERE fingerprint_hex = ?1",
+            params![fingerprint_hex],
+        )?;
+        conn.execute(
+            "DELETE FROM device_permissions WHERE fingerprint_hex = ?1",
             params![fingerprint_hex],
         )?;
         Ok(deleted > 0)
@@ -368,6 +454,9 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::continuity::{
+        CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD, CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS,
+    };
 
     const FP: &str = "0011223344556677";
     const FP2: &str = "8899aabbccddeeff";
@@ -386,6 +475,13 @@ mod tests {
             assert_eq!(device.preferred_resolution, "auto");
             assert_eq!(device.preferred_bitrate_kbps, 0);
             assert_eq!(device.preferred_codec, "h264");
+            assert_eq!(device.permissions_mask, DEFAULT_DEVICE_PERMISSIONS);
+            assert_eq!(device.permissions_mask & CAPABILITY_VIDEO, CAPABILITY_VIDEO);
+            assert_eq!(device.permissions_mask & CAPABILITY_CONTROL, CAPABILITY_CONTROL);
+            assert_eq!(device.permissions_mask & CAPABILITY_CLIPBOARD, 0);
+            assert_eq!(device.permissions_mask & CAPABILITY_NOTIFICATIONS, 0);
+            assert_eq!(device.permissions_mask & CAPABILITY_FILE_TRANSFER, 0);
+            assert_eq!(device.permissions_mask & CAPABILITY_AUDIO, 0);
             assert!(device.created_at > 0);
             assert_eq!(device.created_at, device.last_seen_at);
             db.set_paired_device_prefs(FP, "720p", 8_000, "h265")
@@ -601,6 +697,74 @@ mod tests {
     }
 
     #[test]
+    fn device_permissions_persist_change_and_reset_on_forget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("permissions.db");
+        {
+            let db = Database::new(&path).unwrap();
+            db.upsert_paired_device(FP, "Phone", "android").unwrap();
+            assert_eq!(
+                db.get_paired_device_permissions(FP).unwrap(),
+                DEFAULT_DEVICE_PERMISSIONS
+            );
+            let mask = KNOWN_CAPABILITIES & !CAPABILITY_AUDIO;
+            let updated = db.set_paired_device_permissions(FP, mask).unwrap();
+            assert_eq!(updated.permissions_mask, mask);
+            assert!(matches!(
+                db.set_paired_device_permissions(FP2, mask).unwrap_err(),
+                StorageError::NotFound(_)
+            ));
+            assert!(db
+                .set_paired_device_permissions(FP, 1 << 30)
+                .is_err());
+            assert_eq!(
+                db.get_paired_device_permissions(FP).unwrap(),
+                mask,
+                "rejected write must not overwrite stored permissions"
+            );
+        }
+        let db = Database::new(&path).unwrap();
+        assert_eq!(
+            db.get_paired_device(FP).unwrap().unwrap().permissions_mask,
+            KNOWN_CAPABILITIES & !CAPABILITY_AUDIO
+        );
+        assert!(db.delete_paired_device(FP).unwrap());
+        assert_eq!(
+            db.get_paired_device_permissions(FP).unwrap(),
+            DEFAULT_DEVICE_PERMISSIONS
+        );
+        let re_paired = db.upsert_paired_device(FP, "Phone", "android").unwrap();
+        assert_eq!(re_paired.permissions_mask, DEFAULT_DEVICE_PERMISSIONS);
+        let conn = db.conn.lock().unwrap();
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM device_permissions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn corrupt_permission_rows_are_skipped_on_list_and_error_on_get() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(dir.path().join("bad-permissions.db")).unwrap();
+        db.upsert_paired_device(FP, "Good Phone", "android").unwrap();
+        db.upsert_paired_device(FP2, "Bad Phone", "android").unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO device_permissions (fingerprint_hex, permissions_mask) \
+                 VALUES (?1, 1073741824)",
+                params![FP2],
+            )
+            .unwrap();
+        }
+        let list = db.list_paired_devices().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].fingerprint_hex, FP);
+        assert!(db.get_paired_device(FP2).is_err());
+        assert!(db.get_paired_device_permissions(FP2).is_err());
+    }
+
+    #[test]
     fn schema_stores_no_secret_columns() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::new(dir.path().join("schema.db")).unwrap();
@@ -640,7 +804,13 @@ mod tests {
                 "disconnect_reason",
             ]
         );
-        for column in paired.iter().chain(history.iter()) {
+        let permissions = columns("device_permissions");
+        assert_eq!(permissions, vec!["fingerprint_hex", "permissions_mask"]);
+        for column in paired
+            .iter()
+            .chain(history.iter())
+            .chain(permissions.iter())
+        {
             let lower = column.to_ascii_lowercase();
             for banned in ["key", "secret", "clipboard", "token", "pin", "text"] {
                 assert!(

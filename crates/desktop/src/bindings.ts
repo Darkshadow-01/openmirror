@@ -175,6 +175,14 @@ async setPairedDevicePrefs(fingerprint: string, resolution: string, bitrateKbps:
     else return { status: "error", error: e  as any };
 }
 },
+async setPairedDevicePermissions(fingerprint: string, permissions: PairedDevicePermissionsPayload) : Promise<Result<PairedDevicePayload, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_paired_device_permissions", { fingerprint, permissions }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Forget a paired device and revoke its OS-keychain trust pin.
  */
@@ -423,7 +431,8 @@ export type LanPairingQrPayload = {
  */
 uri: string; host: string; port: number; expiresAtMs: number }
 export type NotificationReceivedPayload = { id: number; appName: string; title: string; body: string; timestamp: number; supportsQuickReply: boolean }
-export type PairedDevicePayload = { fingerprint: string; nickname: string; platform: string; last_seen_at: number; preferred_resolution: string; preferred_bitrate_kbps: number; preferred_codec: string }
+export type PairedDevicePayload = { fingerprint: string; nickname: string; platform: string; last_seen_at: number; preferred_resolution: string; preferred_bitrate_kbps: number; preferred_codec: string; permissions: PairedDevicePermissionsPayload }
+export type PairedDevicePermissionsPayload = { clipboard: boolean; notifications: boolean; file_transfer: boolean; control: boolean; audio: boolean; screen: boolean }
 export type SessionHistoryPayload = { id: number; device_id: string; transport: string; started_at: number; ended_at: number | null; disconnect_reason: string | null }
 /**
  * Touch input payload for `send_touch`.

@@ -6,7 +6,9 @@ use std::time::Duration;
 use tauri::Emitter;
 use tauri::State;
 
-use openmirror_core::protocol::continuity::{CapabilityNegotiation, CAPABILITY_AUDIO};
+use openmirror_core::protocol::continuity::{
+    CapabilityNegotiation, CAPABILITY_AUDIO, CAPABILITY_VIDEO,
+};
 use openmirror_core::transport::adb;
 use openmirror_core::transport::encrypted_stream::{ControlWriter, UsbIncoming};
 
@@ -28,10 +30,15 @@ struct SessionCapabilitiesPayload {
     audio: bool,
 }
 
-fn emit_session_capabilities(app: &tauri::AppHandle, serial: &str, caps: &CapabilityNegotiation) {
+fn emit_session_capabilities(
+    app: &tauri::AppHandle,
+    serial: &str,
+    caps: &CapabilityNegotiation,
+    audio_allowed: bool,
+) {
     let payload = SessionCapabilitiesPayload {
         serial: serial.to_string(),
-        audio: caps.capabilities & CAPABILITY_AUDIO != 0,
+        audio: audio_allowed && caps.capabilities & CAPABILITY_AUDIO != 0,
     };
     let _ = app.emit("session:capabilities", payload);
 }
@@ -199,10 +206,19 @@ pub async fn start_raw_session(
             loop {
                 match reader.read_incoming().await? {
                     UsbIncoming::Video(video) => {
+                        if !continuity.usb_allows(CAPABILITY_VIDEO) {
+                            tracing::debug!("[session] USB video dropped: screen disabled");
+                            continue;
+                        }
                         return Ok::<_, openmirror_core::error::TransportError>(video)
                     }
                     UsbIncoming::Capabilities(caps) => {
-                        emit_session_capabilities(&app, &serial, &caps);
+                        emit_session_capabilities(
+                            &app,
+                            &serial,
+                            &caps,
+                            continuity.usb_allows(CAPABILITY_AUDIO),
+                        );
                     }
                     UsbIncoming::Audio(_) => {
                         tracing::debug!("[audio] USB audio arrived before the first video frame");
@@ -253,6 +269,7 @@ pub async fn start_raw_session(
                 let app_handle = app.clone();
                 let app_caps = app.clone();
                 let continuity_audio = continuity.inner().clone();
+                let reader_permissions = continuity.inner().clone();
                 let reader_handle = tokio::spawn(async move {
                     let writer = _keep_writer_alive;
                     let runtime = continuity_audio.audio();
@@ -275,6 +292,9 @@ pub async fn start_raw_session(
                                 _is_keyframe,
                                 data,
                             )))) => {
+                                if !reader_permissions.usb_allows(CAPABILITY_VIDEO) {
+                                    continue;
+                                }
                                 frame_count += 1;
                                 if frame_count <= 5 || frame_count.is_multiple_of(60) {
                                     tracing::info!(
@@ -288,12 +308,20 @@ pub async fn start_raw_session(
                                 }
                             }
                             Some(Ok(UsbIncoming::Audio(payload))) => {
+                                if !reader_permissions.usb_allows(CAPABILITY_AUDIO) {
+                                    continue;
+                                }
                                 if audio.accept_frame(&payload, runtime) && audio.wants_feedback() {
                                     send_usb_audio_feedback(&writer, &mut audio, runtime).await;
                                 }
                             }
                             Some(Ok(UsbIncoming::Capabilities(caps))) => {
-                                emit_session_capabilities(&app_caps, &caps_serial, &caps);
+                                emit_session_capabilities(
+                                    &app_caps,
+                                    &caps_serial,
+                                    &caps,
+                                    reader_permissions.usb_allows(CAPABILITY_AUDIO),
+                                );
                             }
                             Some(Err(e)) => {
                                 tracing::error!("[diag] raw video read error: {e}");
