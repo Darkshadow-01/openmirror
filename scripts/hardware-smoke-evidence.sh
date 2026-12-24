@@ -20,16 +20,16 @@ skipped=()
 run_step() {
   local name="$1"
   shift
-  printf '\n== %s ==\n' "$name"
+  printf '\n== %s ==\n' "$name" | tee -a "$log"
   local start=$SECONDS
   local status=0
   "$@" 2>&1 | tee -a "$log" || status=$?
   local elapsed=$((SECONDS - start))
   if [[ $status -eq 0 ]]; then
-    printf '[PASS] %s (%ss)\n' "$name" "$elapsed"
+    printf '[PASS] %s (%ss)\n' "$name" "$elapsed" | tee -a "$log"
     passed+=("$name")
   else
-    printf '[FAIL] %s (%ss, exit %d)\n' "$name" "$elapsed" "$status"
+    printf '[FAIL] %s (%ss, exit %d)\n' "$name" "$elapsed" "$status" | tee -a "$log"
     failed+=("$name")
   fi
 }

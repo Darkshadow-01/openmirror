@@ -42,9 +42,10 @@ continuity stack and Phase 3 desktop audio:
 path; desktop LAN video receive/render, desktop LAN input send over authorized
 channel 3, and Android LAN control receive/dispatch are implemented.
 Pending/deferred: hardware smoke verification (including real USB unplug/replug
-promotion/fallback), the iOS read-only companion (Swift modules only, no Xcode
-project), the rest of the Phase 9 CLI surface (gRPC, devices/sessions/diagnose),
-and the Year-2 relay.
+promotion/fallback; host-only 2026-12-24 evidence is recorded in
+[PHASE_2_HARDWARE_SMOKE_RESULTS.md](PHASE_2_HARDWARE_SMOKE_RESULTS.md)), the iOS
+read-only companion (Swift modules only, no Xcode project), the rest of the
+Phase 9 CLI surface (gRPC, devices/sessions/diagnose), and the Year-2 relay.
 Features described in the source-of-truth
 documents beyond this scope are plans, not shipped behavior.
 
@@ -57,6 +58,7 @@ documents beyond this scope are plans, not shipped behavior.
 | [Build Progress.md](Build%20Progress.md) | Running log of completed work, technical debt, current blockers |
 | [security-model.md](security-model.md) | Threat model / security model: adversary-to-mitigation table per trust boundary, per-OS key storage, Linux caveat, helper token, files, planned relay |
 | [PHASE_2_HARDWARE_SMOKE.md](PHASE_2_HARDWARE_SMOKE.md) | Phase 2 per-OS / per-device hardware smoke checklist (all rows pending hardware) |
+| [PHASE_2_HARDWARE_SMOKE_RESULTS.md](PHASE_2_HARDWARE_SMOKE_RESULTS.md) | Completed host-only verification record for the hardware checklist: environment/device availability, automated suites, measured host latency/transfer results, row-by-row pending prerequisites |
 | [PHASE_2_LAN_PROTOCOL.md](PHASE_2_LAN_PROTOCOL.md) | Phase 2 LAN wire specification: mDNS/QUIC contract, handoff, codecs, and per-phase status |
 | [PHASE_3_DESKTOP_PACKAGING.md](PHASE_3_DESKTOP_PACKAGING.md) | Phase 3 desktop packaging matrix, release scripts, and target-OS verification steps |
 | [PHASE_4_MACOS_IOS.md](PHASE_4_MACOS_IOS.md) | Phase 4 macOS/iOS companion design (Swift modules; Xcode signing and device builds run on macOS) |

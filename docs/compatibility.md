@@ -60,7 +60,7 @@
 
 ## Latency (M10 stage measurements)
 
-Per-stage host-side measurements for the Mirror View pipeline (Mirror_View_Plan U3), compared against the Phase 10 latency budget in `Implementation_Plan` ("Latency Budget (Target for v1.0)"). The **Target** column in the budget table holds Phase 10 values — targets, never measurements. Status markers used below:
+Per-stage host-side measurements for the Mirror View pipeline (Mirror_View_Plan U3), compared against the Phase 10 latency budget in `Implementation_Plan` ("Latency Budget (Target for v1.0)"). The **Target** column in the budget table holds Phase 10 values — targets, never measurements. The 2026-12-24 host-only hardware-smoke verification record (including the full command/evidence results and pending row statuses) is in [PHASE_2_HARDWARE_SMOKE_RESULTS.md](PHASE_2_HARDWARE_SMOKE_RESULTS.md). Status markers used below:
 
 - **measured** — real `cargo bench` output from the two tables below, on this host only
 - **pending device** — the real-path number requires a device run
@@ -125,28 +125,48 @@ Run under concurrent build load (`loadavg 24.65`), see environment note below; t
 - `rgba_base64_encode` was **removed from the bench in #88**: Track C's frame pull (`frame:` scheme + `frame://` slot fetch) removed the per-frame base64/JSON emit, so that former 6.5 ms unbudgeted host leg no longer exists in the shipped pipeline. The remaining default-fallback host legs are NV12→RGBA conversion + WebView `frame:` fetch/`putImageData` (the latter still not measured — needs a live display).
 - `frame_queue_push_pop` prints ~0.001–0.002 ms — sub-microsecond handle moves (no pixel copy).
 
+### 2026-12-24 host-only verification re-run (#89)
+
+Full mode on the same host (Fedora Linux 45, AMD Ryzen 5 3550H, NVIDIA GeForce GTX 1650 Vulkan, AC; core loadavg `14.62 18.41 18.72`, desktop loadavg `15.94 17.88 18.27`):
+
+| Stage (measured) | Payload | n | min (ms) | P50 (ms) | P95 (ms) | max (ms) |
+|---|---|---:|---:|---:|---:|---:|
+| wire_decode_pframe | P-frame 32 KiB | 2000 | 0.045 | 0.074 | 0.090 | 0.134 |
+| wire_decode_keyframe | keyframe 256 KiB | 2000 | 0.292 | 0.428 | 0.640 | 1.184 |
+| video_decrypt_pframe | P-frame 32 KiB | 2000 | 0.022 | 0.026 | 0.035 | 0.187 |
+| video_decrypt_keyframe | keyframe 256 KiB | 2000 | 0.181 | 0.220 | 0.322 | 0.884 |
+| receive_path_pframe | P-frame 32 KiB | 2000 | 0.085 | 0.097 | 0.128 | 0.407 |
+| receive_path_keyframe | keyframe 256 KiB | 2000 | 0.820 | 1.338 | 1.783 | 2.773 |
+| tcp_loopback_one_way | P-frame 32 KiB on 127.0.0.1 | 500 | 0.025 | 0.033 | 0.047 | 0.473 |
+| gpu_convert_nv12_to_rgba | 1080p NV12 → RGBA8 + readback | 200 | 4.742 | 6.621 | 8.968 | 12.781 |
+| surface_composite_nv12 | 1080p NV12 upload → GPU composite → GPU wait (offscreen) | 200 | 1.252 | 1.784 | 2.746 | 3.300 |
+| cpu_convert_nv12_to_rgba | 1080p NV12 → RGBA8 (std threads, no GPU) | 2000 | 3.869 | 7.427 | 10.531 | 19.223 |
+| frame_queue_push_pop | 1080p frame handle (no pixel copy) | 2000 | 0.000 | 0.000 | 0.000 | 0.001 |
+
+Composed cross-check P50: P-frame decode 0.071 + decrypt 0.027 = 0.098 vs total 0.097 ms; keyframe 0.626 + 0.708 = 1.333 vs total 1.338 ms. Desktop bench process RSS after stages: VmRSS 120,696 kB, VmHWM 461,500 kB (harness only, not full Tauri/WebView app). Present/display latency, WebView `putImageData`, capture/encode, device decode, and real USB/Wi-Fi transport remain **pending device/display**. No end-to-end figure is claimed.
+
 ### Stage budget status (Phase 10 targets vs. measurement)
 
 | Stage | Target (Phase 10) | Status |
 |---|---|---|
 | Capture → Encode | 5 ms | **pending device** — Android MediaCodec, needs device run |
 | Encode → Transport write | 2 ms | **pending device** |
-| Transport (USB) | 1 ms | **measured (host lower bound)**: TCP loopback P50 0.026 ms — real USB path **pending device** |
-| Decrypt + decode | 4 ms | decrypt **measured** (P50 0.022 ms P-frame / 0.179 ms keyframe); H.264 decode **pending** — real bitstream/device (software fallback tested via ffmpeg feature on hosts whose FFmpeg build includes H.264; this host's Flatpak SDK build has `--disable-decoder=h264`) |
-| GPU upload + render | 3 ms | native offscreen composite **measured**: P50 2.8–6.6 ms under concurrent build load; default fallback convert **measured**: GPU P50 10–12 ms incl. readback / CPU fallback P50 16–19 ms — over the 3 ms budget on this box (see above); WebView `frame:` fetch + `putImageData` **not measured** (needs a live display) |
+| Transport (USB) | 1 ms | **measured (host lower bound)**: TCP loopback P50 0.026–0.033 ms — real USB path **pending device** |
+| Decrypt + decode | 4 ms | decrypt **measured** (P50 0.022–0.026 ms P-frame / 0.179–0.220 ms keyframe); H.264 decode **pending** — real bitstream/device (software fallback tested via ffmpeg feature on hosts whose FFmpeg build includes H.264; this host's Flatpak SDK build has `--disable-decoder=h264`) |
+| GPU upload + render | 3 ms | native offscreen composite **measured**: P50 1.8–6.6 ms across runs (2026-12-24: 1.784 ms at loadavg 15.9; earlier loaded runs 2.6–6.6 ms); default fallback convert **measured**: GPU P50 6.6–12.2 ms incl. readback (15.763 ms on 2026-10-08) / CPU fallback P50 7.4–19.0 ms — over the 3 ms budget on this box (see above); WebView `frame:` fetch + `putImageData` **not measured** (needs a live display) |
 | Total P50 | USB ≤ 15 ms | **pending device smoke run** — not claimed |
 
-**Host-leg arithmetic (finding, not regression):** with base64/JSON emit removed by Track C, the remaining measured default-`frame://` host leg is `gpu_convert` P50 ~10–12 ms (2026-12-23 loaded runs; 15.763 ms 2026-10-08) — by itself ~2/3–4/5 of the ≤ 15 ms USB Total P50, before capture → encode → transport → decrypt → WebView draw (still **pending device/display**) are counted. The opt-in native surface replaces that host leg with offscreen NV12→GPU composite P50 ~2.8–6.6 ms (no readback) when `OPENMIRROR_NATIVE_SURFACE=1`.
+**Host-leg arithmetic (finding, not regression):** with base64/JSON emit removed by Track C, the remaining measured default-`frame://` host leg is `gpu_convert` P50 6.6–12.2 ms across 2026-12-23/24 runs (15.763 ms 2026-10-08) — by itself ~2/5–4/5 of the ≤ 15 ms USB Total P50, before capture → encode → transport → decrypt → WebView draw (still **pending device/display**) are counted. The opt-in native surface replaces that host leg with offscreen NV12→GPU composite P50 1.8–6.6 ms (no readback) when `OPENMIRROR_NATIVE_SURFACE=1`.
 
 ### Native GPU surface (#71/#88) — measured host stages vs pending device
 
 `crates/desktop/benches/latency.rs` times the Phase 4 native path stage: NV12 plane upload → wgpu surface compositor (bezel/scale) → GPU wait, **offscreen, no present**, against the `GPU upload + render` 3 ms budget. When the native surface is active it replaces the default `frame://` fallback legs (`gpu_convert` readback + WebView canvas pull); no base64/JSON emit exists on either path since Track C.
 
-Bench output for this host (full mode, 200 GPU samples, 2026-12-23): NV12 upload → GPU composite → GPU wait P50 **6.567 ms** (min 2.181, P95 17.257, max 25.579) under concurrent build load (`loadavg 24.65`); a same-session run at `loadavg 27.37` read P50 **2.838 ms** (min 1.804, P95 6.266, max 10.590); earlier 2026-12-20 run at `loadavg 25.55` read P50 **2.617 ms** (min 1.962, P95 5.086, max 12.793). Present/display latency is **not** in this number (offscreen target only).
+Bench output for this host (full mode, 200 GPU samples): 2026-12-24 run at `loadavg 15.94 17.88 18.27` read NV12 upload → GPU composite → GPU wait P50 **1.784 ms** (min 1.252, P95 2.746, max 3.300; gpu_convert P50 6.621 ms, cpu_convert P50 7.427 ms); 2026-12-23 run at `loadavg 24.65` read P50 **6.567 ms** (min 2.181, P95 17.257, max 25.579); a same-session run at `loadavg 27.37` read P50 **2.838 ms** (min 1.804, P95 6.266, max 10.590); earlier 2026-12-20 run at `loadavg 25.55` read P50 **2.617 ms** (min 1.962, P95 5.086, max 12.793). Present/display latency is **not** in this number (offscreen target only).
 
 | Target | Goal | Measurement status on this host |
 |---|---|---|
-| Native surface composite stage | ≤ 3 ms (GPU upload + render) | **measured (offscreen)**: P50 2.6–6.6 ms under load on NVIDIA GeForce GTX 1650 (Vulkan); present/display latency **pending display** |
+| Native surface composite stage | ≤ 3 ms (GPU upload + render) | **measured (offscreen)**: P50 1.8–6.6 ms across runs on NVIDIA GeForce GTX 1650 (Vulkan); present/display latency **pending display** |
 | End-to-end P50 — USB | ≤ 15 ms | **pending device** — capture/encode/USB transport/decrypt/HW decode not measured |
 | End-to-end P50 — LAN | ≤ 55 ms | **pending device** — QUIC/WiFi hardware run not measured |
 | Active RAM @1080p60 | ≤ 120 MB | **partial / not yet demonstrated**: bench process VmRSS 22,676–33,184 kB after full stages, VmHWM 454,436–459,828 kB peak; harness only — full Tauri/WebView app RSS is **pending display** |
