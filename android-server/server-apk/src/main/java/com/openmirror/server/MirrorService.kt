@@ -25,6 +25,7 @@ import java.io.File
 class MirrorService : Service() {
 
     private var encoder: H264Encoder? = null
+    private var lanEncoder: H264Encoder? = null
     private var capture: ScreenCapture? = null
     private var socket: SocketServer? = null
     // Phase 2e LAN runtime (API 26+): QUIC server + mDNS + audio capture.
@@ -102,17 +103,27 @@ class MirrorService : Service() {
         val densityDpi = intent.getIntExtra(EXTRA_DENSITY, 320)
         Log.i(TAG, "onStartCommand: display ${width}x${height} dpi=$densityDpi (from Activity)")
 
-        val enc = H264Encoder(width, height)
+        val usbEnc = H264Encoder(width, height)
+        val lanEnc = H264Encoder(width, height, bitrateKbps = ABR_START_KBPS)
         val trustStore = DesktopTrust(DesktopTrust.PrefsTrustStore(this))
         val sock = SocketServer(port = 7100, trust = trustStore)
-        val cap = ScreenCapture(application as Application, mediaProjection, enc, width, height, densityDpi) {
+        val cap = ScreenCapture(
+            application as Application,
+            mediaProjection,
+            listOf(usbEnc, lanEnc),
+            width,
+            height,
+            densityDpi,
+        ) {
             // Projection ended externally (system UI) — tear the pipeline down with it.
             stopSelf()
         }
 
-        enc.onEncodedFrame = { seq, ts, w, h, keyframe, data ->
+        usbEnc.onEncodedFrame = { seq, ts, w, h, keyframe, data ->
             Log.d(TAG, "onEncodedFrame: seq=$seq, ts=$ts, ${w}x${h}, keyframe=$keyframe, size=${data.size}")
             sock.sendFrame(seq, ts, w, h, keyframe, data)
+        }
+        lanEnc.onEncodedFrame = { seq, ts, w, h, keyframe, data ->
             lan?.offerVideo(
                 QuicVideoFrame(
                     seq = seq,
@@ -125,8 +136,11 @@ class MirrorService : Service() {
                 )
             )
         }
-        enc.onEncoderError = { e ->
+        usbEnc.onEncoderError = { e ->
             Log.e(TAG, "encoder error", e)
+        }
+        lanEnc.onEncoderError = { e ->
+            Log.e(TAG, "LAN encoder error", e)
         }
         sock.onError = { e ->
             Log.e(TAG, "socket error", e)
@@ -136,7 +150,7 @@ class MirrorService : Service() {
             sasFingerprint = fingerprint
             desktopTrusted = trusted
             updateNotificationWithSAS(fingerprint, trusted)
-            enc.requestKeyFrame()
+            usbEnc.requestKeyFrame()
         }
         sock.onSessionInfo = { name ->
             // G1: post-TOFU only (SocketServer gates the callback).
@@ -152,7 +166,7 @@ class MirrorService : Service() {
             desktopTrusted = false
             getSystemService(NotificationManager::class.java)
                 .notify(NOTIFICATION_ID, buildNotification())
-            enc.requestKeyFrame()
+            usbEnc.requestKeyFrame()
         }
 
         Log.i(TAG, "onStartCommand: starting SocketServer")
@@ -188,10 +202,9 @@ class MirrorService : Service() {
                 }
             }
             lanServer.onCapabilities = { mask -> Log.i(TAG, "LAN capabilities negotiated: 0x${mask.toString(16)}") }
-            // LAN ABR targets are validated/tracked by QuicLanServer but
-            // intentionally not applied to the shared USB H264Encoder: LAN
-            // audio feedback must not throttle USB streaming (LAN ABR actuator
-            // is still pending).
+            // LAN ABR drives only the dedicated LAN encoder; the USB encoder
+            // stays independent so LAN feedback never throttles USB streaming.
+            lanServer.onBitrateTarget = { kbps -> lanEnc.updateBitrateKbps(kbps) }
             lanServer.onNotificationReply = { reply ->
                 NotificationRelay.replyTo(reply.notificationId, reply.text)
             }
@@ -226,13 +239,15 @@ class MirrorService : Service() {
         }
 
         // Trust receiver is registered once in onCreate (G1④) — not here.
-        Log.i(TAG, "onStartCommand: SocketServer started, starting encoder")
-        enc.start()
-        Log.i(TAG, "onStartCommand: encoder started, starting capture")
+        Log.i(TAG, "onStartCommand: SocketServer started, starting encoders")
+        usbEnc.start()
+        lanEnc.start()
+        Log.i(TAG, "onStartCommand: encoders started, starting capture")
         cap.start()
         Log.i(TAG, "onStartCommand: all components started")
 
-        encoder = enc
+        encoder = usbEnc
+        lanEncoder = lanEnc
         socket = sock
         capture = cap
 
@@ -251,6 +266,7 @@ class MirrorService : Service() {
         audio = null
         capture?.stop()
         encoder?.stop()
+        lanEncoder?.stop()
         socket?.stop()
         super.onDestroy()
     }

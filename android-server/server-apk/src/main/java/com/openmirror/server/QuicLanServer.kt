@@ -71,10 +71,9 @@ internal class QuicLanServer(
     var onNotificationReply: ((QuickReply) -> Unit)? = null
     var onHandoffAck: ((HandoffAck) -> Unit)? = null
     var onError: ((Exception) -> Unit)? = null
-    // shortcut: LAN ABR target has no actuator yet; never wire it to the
-    // shared USB encoder because LAN audio feedback must not throttle USB
-    // streaming (LAN ABR actuator is a separate ticket).
-    internal val abr = AbrRateController()
+    /** LAN video encoder bitrate actuator; the USB encoder is never wired here. */
+    var onBitrateTarget: ((Int) -> Unit)? = null
+    internal val abr = AbrRateController { kbps -> onBitrateTarget?.invoke(kbps) }
 
     fun start(): Boolean {
         if (Build.VERSION.SDK_INT < 26) {
