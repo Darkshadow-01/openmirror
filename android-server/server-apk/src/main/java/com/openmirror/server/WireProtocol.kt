@@ -20,6 +20,7 @@ import java.nio.charset.CodingErrorAction
 internal const val SESSION_INFO_FRAME_TYPE: Int = 0x05
 internal const val SESSION_INFO_MAX_BYTES: Int = 64
 internal const val CLIPBOARD_TEXT_MAX_BYTES: Int = 262_144
+internal const val TEXT_INPUT_MAX_BYTES: Int = 4096
 
 // Append-only raw envelope frame types after existing 0x02/0x03/0x05.
 internal const val FRAME_TYPE_AUDIO: Int = 0x06
@@ -32,6 +33,8 @@ internal const val FRAME_TYPE_FILE_HASH: Int = 0x0C
 internal const val FRAME_TYPE_CAPABILITY_NEGOTIATION: Int = 0x0D
 internal const val FRAME_TYPE_HEARTBEAT: Int = 0x0E
 internal const val FRAME_TYPE_ABR_FEEDBACK: Int = 0x0F
+internal const val FRAME_TYPE_PAIRING_PROOF: Int = 0x11
+internal const val FRAME_TYPE_PAIRING_ACK: Int = 0x12
 
 internal const val AUDIO_OPUS_SAMPLE_RATE_HZ: Int = 48_000
 internal const val AUDIO_OPUS_FRAME_DURATION_MS: Int = 20
@@ -113,7 +116,7 @@ private class WireFormatException : Exception()
 
 private fun failFormat(): Nothing = throw WireFormatException()
 
-private fun strictUtf8(data: ByteArray, offset: Int, length: Int): String? = try {
+internal fun strictUtf8(data: ByteArray, offset: Int, length: Int): String? = try {
     val buf = ByteBuffer.wrap(data, offset, length).slice()
     Charsets.UTF_8.newDecoder()
         .onMalformedInput(CodingErrorAction.REPORT)

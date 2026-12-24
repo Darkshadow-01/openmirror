@@ -122,7 +122,13 @@ pub(crate) async fn send_touch_command(
             send_control_events(
                 state,
                 continuity,
-                &[touch_event(input.pointer_id, TouchAction::Down, dev_x, dev_y, 1.0)],
+                &[touch_event(
+                    input.pointer_id,
+                    TouchAction::Down,
+                    dev_x,
+                    dev_y,
+                    1.0,
+                )],
             )
             .await
         }
@@ -137,7 +143,13 @@ pub(crate) async fn send_touch_command(
                 send_control_events(
                     state,
                     continuity,
-                    &[touch_event(input.pointer_id, TouchAction::Up, dev_x, dev_y, 0.0)],
+                    &[touch_event(
+                        input.pointer_id,
+                        TouchAction::Up,
+                        dev_x,
+                        dev_y,
+                        0.0,
+                    )],
                 )
                 .await
             } else {
@@ -157,7 +169,13 @@ pub(crate) async fn send_touch_command(
             send_control_events(
                 state,
                 continuity,
-                &[touch_event(input.pointer_id, TouchAction::Move, dev_x, dev_y, 1.0)],
+                &[touch_event(
+                    input.pointer_id,
+                    TouchAction::Move,
+                    dev_x,
+                    dev_y,
+                    1.0,
+                )],
             )
             .await
         }

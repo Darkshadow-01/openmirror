@@ -49,6 +49,7 @@ export const DEFAULT_SETTINGS_STATE: Record<SettingKey, string> = Object.fromEnt
 export const BACKEND_CAPABILITIES_WIRE: CapabilitiesPayload = {
   lan: true,
   audio: true,
+  video: true,
   clipboard_sync: true,
   notifications: true,
   file_transfer: true,
@@ -60,6 +61,7 @@ export const BACKEND_CAPABILITIES_WIRE: CapabilitiesPayload = {
 export const SAFE_CAPABILITIES: BackendCapabilities = {
   lan: false,
   audio: false,
+  video: false,
   clipboardSync: false,
   notifications: false,
   fileTransfer: false,
@@ -180,6 +182,7 @@ export function parseWireCapabilities(
   return {
     lan: !!raw.lan,
     audio: !!raw.audio,
+    video: !!raw.video,
     clipboardSync: !!raw.clipboard_sync,
     notifications: !!raw.notifications,
     fileTransfer: !!raw.file_transfer,

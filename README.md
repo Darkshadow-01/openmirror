@@ -9,12 +9,12 @@ Open-source, end-to-end encrypted screen mirroring and control for Android over 
 ## Status
 
 The current tree ships the Android-over-USB mirroring core plus the Phase 2 LAN
-continuity stack and Phase 3 desktop audio. Mirroring itself is still USB-only:
-the LAN session carries clipboard, notifications, file transfer, audio, and
+continuity stack, Phase 3 desktop audio, and a headless CLI v0. Mirroring
+itself is still USB-only: the LAN session carries clipboard, notifications, file
+transfer, audio, Android encrypted video sending with desktop receive/render, and
 end-to-end authorized input control (desktop send over channel 3, Android receive
-to the shell injector). Video over LAN, automatic USB↔LAN switchover, hardware
-cross-language verification, and the iOS companion, CLI, and relay server remain
-pending or deferred.
+to the shell injector). Automatic USB↔LAN switchover, hardware cross-language
+verification, the iOS companion, and the relay server remain pending or deferred.
 
 Shipped today:
 
@@ -22,19 +22,21 @@ Shipped today:
 - Encrypted video streaming (X25519 + ChaCha20-Poly1305)
 - SAS fingerprint verification and rejection in the desktop UI
 - Touch, key, keycode, scroll, and screenshot controls (device-side rotate is not implemented yet)
+- Headless `openmirror` CLI v0 ([docs/CLI.md](docs/CLI.md)): connect/disconnect/status, SAS-gated input tap/key/scroll, screenshot, stable `--json`, and shell completions
 - Local desktop database (`app.db`) initialized with `app_settings` schema, exposed via validated `get_app_settings` / `set_app_setting` IPC commands
-- Backend capability flags (`get_capabilities`) gating unimplemented features honestly (`control` on with the LAN input path; `ios_control` and `rotate` stay off)
+- Backend capability flags (`get_capabilities`) gating unimplemented features honestly (`video` only on ffmpeg builds, `control` with the LAN input path; `ios_control` and `rotate` stay off)
 - Device-frame mirror view (true aspect, rounded bezel, theme backdrop)
 - LAN transport: desktop QUIC peer, Android LAN server, mDNS discovery, TOFU pairing with OS-keychain pins, and the USB↔LAN handoff state machine
 - Continuity: desktop→phone clipboard send, notification mirroring with quick reply, resumable SHA-256 file transfer, and desktop→Android LAN input control (touch, key, scroll, raw keycodes; loopback-tested, hardware verification pending)
 - Audio: Opus 48 kHz desktop playback with jitter buffer, volume/mute, output-device selection, and closed-loop ABR feedback (48 kHz-only output; no resampling)
+- LAN video: Android encrypted QUIC stream-1 sender and desktop receive/render through the existing decoder/Canvas2D-or-native pipeline with strict fail-closed validation and truthful capability gating (USB mirroring unchanged)
 
 Pending / deferred:
 
-- Video over LAN (mirroring video still runs over USB; input control works over authorized LAN channel 3 and over USB)
+- End-to-end LAN video and input control: Android sends encrypted video over QUIC stream 1 for desktop receive/render, desktop sends touch/key/scroll/raw keycodes over authorized channel 3, and Android receives/dispatches authorized control events; USB mirroring is unchanged
 - Automatic USB↔LAN switchover (the handoff machine is wired; LAN sessions are user-paired)
 - Hardware smoke verification across the OS/device matrix (`docs/PHASE_2_HARDWARE_SMOKE.md`, all rows pending)
-- iOS read-only companion (Swift modules only, no Xcode project yet), CLI, and the Year-2 relay server
+- iOS read-only companion (Swift modules only, no Xcode project yet) and the Year-2 relay server
 
 ## Mirror view
 
@@ -148,6 +150,7 @@ vulnerabilities per [SECURITY.md](SECURITY.md).
 |------|---------|
 | `crates/core` | Shared Rust library: crypto, protocol, transport, local settings store |
 | `crates/desktop` | Tauri desktop app (video render + input injection) |
+| `crates/cli` | Headless `openmirror` CLI v0 (encrypted session, JSON output) |
 | `android-server/` | Kotlin server APK (capture + encode + stream) |
 
 Wire contract: [`docs/PROTOCOL_V0.md`](docs/PROTOCOL_V0.md) · documentation index: [`docs/README.md`](docs/README.md)

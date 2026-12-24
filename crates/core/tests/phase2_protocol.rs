@@ -469,6 +469,9 @@ fn frame_decoder_round_trips_all_control_variants() {
         ControlEvent::Clipboard(ClipboardEvent {
             text: "frame clipboard".into(),
         }),
+        ControlEvent::Text(openmirror_core::protocol::control::TextEvent {
+            text: "frame text 🚀".into(),
+        }),
     ];
 
     for (i, event) in events.into_iter().enumerate() {

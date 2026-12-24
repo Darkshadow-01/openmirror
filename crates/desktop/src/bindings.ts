@@ -139,6 +139,19 @@ async deleteSavedLanEndpoint(fingerprint: string) : Promise<Result<boolean, stri
 }
 },
 /**
+ * Generate the desktop-side QR pairing offer: the desktop identity key,
+ * target LAN endpoint, a single-use 128-bit secret and absolute expiry.
+ * The caller renders the returned URI as a QR code for the Android app.
+ */
+async createLanPairingQr(host: string, port: number, ttlMs: number | null) : Promise<Result<LanPairingQrPayload, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("create_lan_pairing_qr", { host, port, ttlMs }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Pair and connect to a LAN device over encrypted QUIC (PHASE_2 §1/§5).
  * Returns the 6-word SAS; a first pairing stays locked until
  * `verify_fingerprint` confirms it.
@@ -146,6 +159,18 @@ async deleteSavedLanEndpoint(fingerprint: string) : Promise<Result<boolean, stri
 async pairLanDevice(host: string, port: number, label: string | null) : Promise<Result<LanPairingPayload, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("pair_lan_device", { host, port, label }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * QR pairing: the Android device scans/pastes the desktop URI, bounds the
+ * HMAC proof to both identities, and both sides pin the peer key.
+ */
+async pairLanDeviceQr(uri: string, label: string | null) : Promise<Result<LanPairingPayload, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("pair_lan_device_qr", { uri, label }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -336,7 +361,7 @@ async takeScreenshot(serial: string) : Promise<Result<number[], string>> {
 export type AppInfo = { version: string; platform: string }
 export type AppSettingsValues = { theme_preference: string; auto_connect_usb: boolean; default_scale_mode: string; auto_connect_lan: boolean; usb_fallback_to_lan: boolean; clipboard_sync: boolean; clipboard_paused: boolean; notification_mirroring: boolean; drag_drop_transfer: boolean; audio_forwarding: boolean; audio_muted: boolean; audio_volume: number; audio_output_device: string; max_bitrate_kbps: number }
 export type AudioOutputDevice = { name: string; is_default: boolean }
-export type CapabilitiesPayload = { lan: boolean; audio: boolean; clipboard_sync: boolean; notifications: boolean; file_transfer: boolean; control: boolean; ios_control: boolean; rotate: boolean }
+export type CapabilitiesPayload = { lan: boolean; audio: boolean; video: boolean; clipboard_sync: boolean; notifications: boolean; file_transfer: boolean; control: boolean; ios_control: boolean; rotate: boolean }
 export type ClipboardRemotePayload = { text: string }
 export type DeviceInfo = { serial: string; state: string }
 export type LanEndpointPayload = { fingerprint: string; label: string; platform: string; capabilities: number; host: string; port: number }
@@ -349,6 +374,11 @@ sas: string;
  * True when the peer key was already pinned (silent reconnect).
  */
 trusted: boolean }
+export type LanPairingQrPayload = { 
+/**
+ * `openmirror://pair?...` URI to display as a QR code.
+ */
+uri: string; host: string; port: number; expiresAtMs: number }
 export type NotificationReceivedPayload = { id: number; appName: string; title: string; body: string; timestamp: number; supportsQuickReply: boolean }
 /**
  * Touch input payload for `send_touch`.

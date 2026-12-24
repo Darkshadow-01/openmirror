@@ -81,6 +81,33 @@ pub enum DiscoveryError {
     Keychain(String),
 }
 
+#[derive(Error, Clone, Debug, PartialEq, Eq)]
+pub enum PairingError {
+    #[error("invalid pairing URI: {0}")]
+    InvalidUri(String),
+
+    #[error("invalid pairing TTL")]
+    InvalidTtl,
+
+    #[error("pairing mode is not active")]
+    Inactive,
+
+    #[error("pairing offer expired")]
+    Expired,
+
+    #[error("peer identity does not match the pairing offer")]
+    IdentityMismatch,
+
+    #[error("invalid pairing proof: {0}")]
+    InvalidProof(String),
+
+    #[error("pairing proof rejected")]
+    ProofMismatch,
+
+    #[error("too many failed pairing attempts")]
+    TooManyAttempts,
+}
+
 #[derive(Error, Debug)]
 pub enum StorageError {
     #[error("database error: {0}")]

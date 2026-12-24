@@ -16,8 +16,9 @@ fn android_wire_format_matches_rust_contract() {
     )
     .expect("read server-apk SocketServer.kt");
 
-    // Rust sends ControlEvent variants 0..=4 (Touch, Key, Scroll, Rotate,
-    // Rekey — Rekey = 4). The stale arm at 5 silently dropped every rekey.
+    // Rust ControlEvent variants are append-only (Touch=0, Key=1, Scroll=2,
+    // Rotate=3, Rekey=4, Clipboard=5, Text=6). The stale arm at 5 once
+    // silently dropped every rekey.
     assert!(
         server.contains("4 -> { // Rekey"),
         "server-apk: missing Rekey arm at variant 4"
@@ -127,6 +128,11 @@ fn phase2a_kotlin_mirror_and_dispatch_match_rust_contract() {
         );
     }
 
+    assert!(
+        server.contains("0, 1, 2, 6 -> { // Touch / Key / Scroll / Text"),
+        "USB dispatch must forward Text variant 6 to the shell-UID injector"
+    );
+
     // Clipboard is dispatched inside the P1 trust gate and parsed fail-closed.
     let gate = server
         .find("if (!controlAuthorized)")
@@ -199,6 +205,25 @@ fn stock_injection_uses_shell_uid_helper_with_token_gate() {
     );
     let adb = read("crates/core/src/transport/adb.rs");
 
+    assert!(
+        key_fn.contains("repeatCount"),
+        "injectKey must pass derived repeatCount"
+    );
+    assert!(
+        key_fn.contains("modifiers, // metaState"),
+        "injectKey must pass wire modifiers as KeyEvent metaState"
+    );
+    assert!(
+        injector.contains("fun injectText(")
+            && injector.contains("android.view.KeyEvent(now, text, 0, 0)"),
+        "InputInjector must inject bounded Unicode text via ACTION_MULTIPLE"
+    );
+    assert!(
+        main.contains("command.character")
+            && main.contains("command.modifiers")
+            && main.contains("InputInjector.injectText("),
+        "InjectorMain must forward Key character/modifiers and Text commands"
+    );
     assert!(
         !server.contains("InputInjector."),
         "app process cannot inject on stock devices; only the shell-UID helper may call InputInjector"
@@ -319,6 +344,9 @@ fn android_lan_control_dispatch_is_authorized_and_bounded() {
         "if (data.size != 32) return null",
         "if (data.size !in 25..29) return null",
         "if (data.size != 20) return null",
+        "if (data.size < 12) return null",
+        "if (len <= 0 || len > TEXT_INPUT_MAX_BYTES.toLong()) return null",
+        "if (!isValidKeyModifierState(modifiers)) return null",
     ] {
         assert!(
             protocol.contains(needle),

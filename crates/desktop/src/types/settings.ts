@@ -23,6 +23,7 @@ export interface AppSettings {
 export interface BackendCapabilities {
   lan: boolean;
   audio: boolean;
+  video: boolean;
   clipboardSync: boolean;
   notifications: boolean;
   fileTransfer: boolean;

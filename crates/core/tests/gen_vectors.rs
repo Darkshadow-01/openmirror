@@ -10,6 +10,9 @@ use openmirror_core::crypto::kdf::{derive_session_keys, EncryptionKey};
 use openmirror_core::crypto::kex::compute_shared_secret;
 use openmirror_core::crypto::keypair::KeyPair;
 use openmirror_core::crypto::sas::fingerprint_to_sas_string;
+use openmirror_core::discovery::qr_pairing::{
+    pairing_ack_payload, QrPairingOffer, QrPairingProof, QR_PAIRING_SECRET_BYTES,
+};
 use openmirror_core::protocol::continuity::{
     AbrFeedback, AudioFrame, CapabilityNegotiation, FileChunk, FileHashHeader, FileResume,
     FileTransferHeader, Heartbeat, NotificationMessage, QuickReply as QuickReplyFrame,
@@ -72,6 +75,12 @@ struct CryptoVector {
     capability_negotiation_hex: String,
     heartbeat_hex: String,
     abr_feedback_hex: String,
+    /// QR LAN pairing URI (openmirror://pair?...) for deterministic identities.
+    qr_pairing_uri: String,
+    /// Stream-0 pairing proof payload `[1B version=1][32B HMAC-SHA256]` as hex.
+    qr_pairing_proof_hex: String,
+    /// Stream-0 pairing ack payload `[1B version=1]` as hex.
+    qr_pairing_ack_hex: String,
 }
 
 fn make_deterministic_keypair(seed: &[u8; 32]) -> KeyPair {
@@ -260,7 +269,7 @@ fn canonical_phase2_vectors() -> Phase2Vectors {
 /// mirror is checked against values instead of Kotlin source text.
 fn canonical_wire_constants() -> serde_json::Value {
     use openmirror_core::protocol::continuity::*;
-    use openmirror_core::protocol::control::CLIPBOARD_TEXT_MAX_BYTES;
+    use openmirror_core::protocol::control::{CLIPBOARD_TEXT_MAX_BYTES, TEXT_INPUT_MAX_BYTES};
     use openmirror_core::protocol::frame::{SESSION_INFO_FRAME_TYPE, SESSION_INFO_MAX_BYTES};
     use openmirror_core::transport::adb::INJECTOR_TOKEN_BYTES;
 
@@ -268,6 +277,7 @@ fn canonical_wire_constants() -> serde_json::Value {
         "SESSION_INFO_FRAME_TYPE": SESSION_INFO_FRAME_TYPE,
         "SESSION_INFO_MAX_BYTES": SESSION_INFO_MAX_BYTES,
         "CLIPBOARD_TEXT_MAX_BYTES": CLIPBOARD_TEXT_MAX_BYTES,
+        "TEXT_INPUT_MAX_BYTES": TEXT_INPUT_MAX_BYTES,
         "FRAME_TYPE_AUDIO": FRAME_TYPE_AUDIO,
         "FRAME_TYPE_NOTIFICATION": FRAME_TYPE_NOTIFICATION,
         "FRAME_TYPE_NOTIFICATION_REPLY": FRAME_TYPE_NOTIFICATION_REPLY,
@@ -279,6 +289,8 @@ fn canonical_wire_constants() -> serde_json::Value {
         "FRAME_TYPE_HEARTBEAT": FRAME_TYPE_HEARTBEAT,
         "FRAME_TYPE_ABR_FEEDBACK": FRAME_TYPE_ABR_FEEDBACK,
         "FRAME_TYPE_HANDOFF_ACK": FRAME_TYPE_HANDOFF_ACK,
+        "FRAME_TYPE_PAIRING_PROOF": FRAME_TYPE_PAIRING_PROOF,
+        "FRAME_TYPE_PAIRING_ACK": FRAME_TYPE_PAIRING_ACK,
         "HANDOFF_ACK_VERSION": HANDOFF_ACK_VERSION,
         "HANDOFF_ACK_BYTES": HANDOFF_ACK_BYTES,
         "AUDIO_OPUS_SAMPLE_RATE_HZ": AUDIO_OPUS_SAMPLE_RATE_HZ,
@@ -311,6 +323,14 @@ fn canonical_wire_constants() -> serde_json::Value {
         "ABR_MAX_RTT_US": ABR_MAX_RTT_US,
         "ABR_MAX_DECODE_P50_US": ABR_MAX_DECODE_P50_US,
         "INJECTOR_TOKEN_BYTES": INJECTOR_TOKEN_BYTES,
+        "QR_PAIRING_URI_VERSION": openmirror_core::discovery::qr_pairing::QR_PAIRING_URI_VERSION,
+        "QR_PAIRING_SECRET_BYTES": openmirror_core::discovery::qr_pairing::QR_PAIRING_SECRET_BYTES,
+        "QR_PAIRING_PROOF_VERSION": openmirror_core::discovery::qr_pairing::QR_PAIRING_PROOF_VERSION,
+        "QR_PAIRING_PROOF_BYTES": openmirror_core::discovery::qr_pairing::QR_PAIRING_PROOF_BYTES,
+        "QR_PAIRING_ACK_BYTES": openmirror_core::discovery::qr_pairing::QR_PAIRING_ACK_BYTES,
+        "QR_PAIRING_DEFAULT_TTL_MS": openmirror_core::discovery::qr_pairing::QR_PAIRING_DEFAULT_TTL_MS,
+        "QR_PAIRING_MAX_TTL_MS": openmirror_core::discovery::qr_pairing::QR_PAIRING_MAX_TTL_MS,
+        "QR_PAIRING_MAX_FAILED_ATTEMPTS": openmirror_core::discovery::qr_pairing::QR_PAIRING_MAX_FAILED_ATTEMPTS,
     })
 }
 
@@ -392,6 +412,16 @@ fn generate_vectors() {
     let (control_wire, control_plaintext) = canonical_control_wire(&d2s);
     let (session_info_wire, session_info_plaintext) = canonical_session_info_wire(&d2s);
     let phase2 = canonical_phase2_vectors();
+    let qr_offer = QrPairingOffer::new(
+        alice.public(),
+        "192.168.1.20",
+        7200,
+        [0x22; QR_PAIRING_SECRET_BYTES],
+        1_700_000_000_000,
+    )
+    .unwrap();
+    let qr_pairing_uri = qr_offer.encode_uri();
+    let qr_pairing_proof = qr_offer.proof_for(&bob.public());
 
     let vector = CryptoVector {
         alice_private_hex: hex::encode(alice_seed),
@@ -433,6 +463,9 @@ fn generate_vectors() {
         capability_negotiation_hex: hex::encode(&phase2.capability_negotiation_hex),
         heartbeat_hex: hex::encode(&phase2.heartbeat_hex),
         abr_feedback_hex: hex::encode(&phase2.abr_feedback_hex),
+        qr_pairing_uri,
+        qr_pairing_proof_hex: hex::encode(qr_pairing_proof.encode()),
+        qr_pairing_ack_hex: hex::encode(pairing_ack_payload()),
     };
 
     let json = serde_json::to_string_pretty(&vector).unwrap();
@@ -695,5 +728,28 @@ fn verify_vectors() {
             decode_p50_us: 8_000,
             target_bitrate_kbps: 12_000
         }
+    );
+
+    // QR LAN pairing: URI round-trip + HMAC proof vector + ack payload.
+    let qr_offer = QrPairingOffer::parse_uri(&vector.qr_pairing_uri).unwrap();
+    assert_eq!(
+        qr_offer.desktop_public(),
+        alice.public(),
+        "QR desktop public key mismatch"
+    );
+    assert_eq!(qr_offer.host(), "192.168.1.20");
+    assert_eq!(qr_offer.port(), 7200);
+    assert_eq!(qr_offer.secret(), &[0x22; QR_PAIRING_SECRET_BYTES]);
+    assert_eq!(qr_offer.expires_at_ms(), 1_700_000_000_000);
+    assert_eq!(qr_offer.encode_uri(), vector.qr_pairing_uri);
+    let proof = qr_offer.proof_for(&bob.public());
+    assert_eq!(hex::encode(proof.encode()), vector.qr_pairing_proof_hex);
+    assert_eq!(
+        QrPairingProof::decode(&hex::decode(&vector.qr_pairing_proof_hex).unwrap()).unwrap(),
+        proof
+    );
+    assert_eq!(
+        hex::encode(pairing_ack_payload()),
+        vector.qr_pairing_ack_hex
     );
 }

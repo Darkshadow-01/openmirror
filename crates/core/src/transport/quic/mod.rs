@@ -16,7 +16,7 @@ pub mod handshake;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use quinn::{Connection, Endpoint, RecvStream, SendStream};
@@ -25,6 +25,9 @@ use tokio::sync::{mpsc, Mutex, Notify};
 use tokio::time::timeout;
 
 use crate::crypto::keypair::{KeyPair, PublicKey};
+use crate::discovery::qr_pairing::{
+    now_ms, pairing_ack_payload, pairing_ack_valid, QrPairingMode, QrPairingProof,
+};
 use crate::error::{ProtocolError, TransportError};
 use crate::protocol::continuity::{
     negotiate_capabilities, AbrFeedback, AudioFrame, CapabilityNegotiation, FileChunk,
@@ -34,19 +37,20 @@ use crate::protocol::continuity::{
     FRAME_TYPE_ABR_FEEDBACK, FRAME_TYPE_AUDIO, FRAME_TYPE_CAPABILITY_NEGOTIATION,
     FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_RESUME,
     FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_HEARTBEAT,
-    FRAME_TYPE_NOTIFICATION, FRAME_TYPE_NOTIFICATION_REPLY, KNOWN_CAPABILITIES, PROTOCOL_VERSION,
-    STREAM_ID_AUDIO, STREAM_ID_CLIPBOARD, STREAM_ID_FILE_TRANSFER, STREAM_ID_HANDSHAKE,
-    STREAM_ID_INPUT_CONTROL, STREAM_ID_NOTIFICATIONS, STREAM_ID_VIDEO,
+    FRAME_TYPE_NOTIFICATION, FRAME_TYPE_NOTIFICATION_REPLY, FRAME_TYPE_PAIRING_ACK,
+    FRAME_TYPE_PAIRING_PROOF, KNOWN_CAPABILITIES, PROTOCOL_VERSION, STREAM_ID_AUDIO,
+    STREAM_ID_CLIPBOARD, STREAM_ID_FILE_TRANSFER, STREAM_ID_HANDSHAKE, STREAM_ID_INPUT_CONTROL,
+    STREAM_ID_NOTIFICATIONS, STREAM_ID_VIDEO,
 };
 use crate::protocol::control::{validate_clipboard_text, ClipboardEvent, ControlEvent};
 use crate::protocol::frame::FrameType;
 use crate::protocol::replay_guard::ReplayGuard;
 use crate::transport::{BitrateHint, Transport, VideoFrameData};
-use framing::{open_frame, seal_frame, EnvelopeDecoder, PlainFrameDecoder};
+use framing::{open_frame, seal_frame, EnvelopeDecoder, PlainFrameDecoder, MAX_ENVELOPE_BYTES};
 use handshake::{
-    derive_keys, read_capability_frame, read_pubkey_frame, sas_for, verify_peer_identity,
-    write_capability_frame, write_plain_frame, write_pubkey_frame, HandshakeState, QuicKeys,
-    PUBKEY_BYTES,
+    derive_keys, read_capability_frame, read_plain_frame, read_pubkey_frame, sas_for,
+    verify_peer_identity, write_capability_frame, write_plain_frame, write_pubkey_frame,
+    HandshakeState, QuicKeys, PUBKEY_BYTES,
 };
 
 const ALPN: &[u8] = b"openmirror/2";
@@ -69,6 +73,10 @@ pub struct QuicConfig {
     pub capabilities: u32,
     /// Display name announced in the handshake (1..=64 displayable bytes).
     pub display_name: String,
+    /// Optional QR pairing mode. Client role verifies the device's proof;
+    /// server role issues the proof and waits for the ack. `None` keeps the
+    /// existing SAS/TOFU handshake unchanged.
+    pub pairing: Option<Arc<StdMutex<QrPairingMode>>>,
 }
 
 impl QuicConfig {
@@ -78,6 +86,7 @@ impl QuicConfig {
             expected_peer: None,
             capabilities: KNOWN_CAPABILITIES,
             display_name: display_name.into(),
+            pairing: None,
         }
     }
 }
@@ -93,6 +102,17 @@ pub struct IncomingFrame {
     pub payload: Vec<u8>,
 }
 
+/// H.264 video codec id carried in `QuicVideoFrame::codec`.
+pub const VIDEO_CODEC_H264: u8 = 0;
+/// Fixed bincode header bytes before `data`: seq, timestamp_us, codec,
+/// is_keyframe, width, height and data length.
+pub const LAN_VIDEO_FIXED_BYTES: usize = 34;
+/// Largest encrypted video payload that still fits the 4 MiB LAN envelope
+/// (24 B envelope header + 16 B AEAD tag overhead).
+pub const LAN_VIDEO_MAX_PAYLOAD_BYTES: usize = MAX_ENVELOPE_BYTES - 40;
+/// Largest `data` NAL payload in one video frame.
+pub const LAN_VIDEO_MAX_DATA_BYTES: usize = LAN_VIDEO_MAX_PAYLOAD_BYTES - LAN_VIDEO_FIXED_BYTES;
+
 /// Video payload for a QUIC video stream frame.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuicVideoFrame {
@@ -103,6 +123,102 @@ pub struct QuicVideoFrame {
     pub width: u32,
     pub height: u32,
     pub data: Vec<u8>,
+}
+
+impl QuicVideoFrame {
+    /// Fail-closed field and size validation shared by encode and decode.
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        if self.codec != VIDEO_CODEC_H264 {
+            return Err(ProtocolError::InvalidFrame(
+                "unsupported LAN video codec".into(),
+            ));
+        }
+        if self.width == 0 || self.height == 0 {
+            return Err(ProtocolError::InvalidFrame(
+                "LAN video dimensions must be non-zero".into(),
+            ));
+        }
+        if self.data.is_empty() || self.data.len() > LAN_VIDEO_MAX_DATA_BYTES {
+            return Err(ProtocolError::InvalidFrame(
+                "LAN video data length out of bounds".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Encode the byte-exact Android `LanVideo.kt` bincode layout.
+    pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
+        self.validate()?;
+        let mut out = Vec::with_capacity(LAN_VIDEO_FIXED_BYTES + self.data.len());
+        out.extend_from_slice(&self.seq.to_le_bytes());
+        out.extend_from_slice(&self.timestamp_us.to_le_bytes());
+        out.push(self.codec);
+        out.push(u8::from(self.is_keyframe));
+        out.extend_from_slice(&self.width.to_le_bytes());
+        out.extend_from_slice(&self.height.to_le_bytes());
+        out.extend_from_slice(&(self.data.len() as u64).to_le_bytes());
+        out.extend_from_slice(&self.data);
+        Ok(out)
+    }
+
+    /// Strictly decode one payload without trusting length prefixes before
+    /// bounds checks; rejects truncation, trailing bytes and invalid fields.
+    pub fn decode(payload: &[u8]) -> Result<Self, ProtocolError> {
+        if payload.len() < LAN_VIDEO_FIXED_BYTES + 1 {
+            return Err(ProtocolError::InvalidFrame(
+                "truncated LAN video payload".into(),
+            ));
+        }
+        if payload.len() > LAN_VIDEO_MAX_PAYLOAD_BYTES {
+            return Err(ProtocolError::FrameTooLarge(payload.len()));
+        }
+        let mut cursor = 0usize;
+        let read_u64 = |cursor: &mut usize| -> u64 {
+            let value = u64::from_le_bytes(payload[*cursor..*cursor + 8].try_into().unwrap());
+            *cursor += 8;
+            value
+        };
+        let seq = read_u64(&mut cursor);
+        let timestamp_us = read_u64(&mut cursor);
+        let codec = payload[cursor];
+        cursor += 1;
+        let is_keyframe = match payload[cursor] {
+            0 => false,
+            1 => true,
+            _ => {
+                return Err(ProtocolError::InvalidFrame(
+                    "invalid LAN video keyframe flag".into(),
+                ))
+            }
+        };
+        cursor += 1;
+        let width = u32::from_le_bytes(payload[cursor..cursor + 4].try_into().unwrap());
+        cursor += 4;
+        let height = u32::from_le_bytes(payload[cursor..cursor + 4].try_into().unwrap());
+        cursor += 4;
+        let data_len = read_u64(&mut cursor);
+        if data_len == 0 || data_len > LAN_VIDEO_MAX_DATA_BYTES as u64 {
+            return Err(ProtocolError::InvalidFrame(
+                "LAN video data length out of bounds".into(),
+            ));
+        }
+        if data_len != (payload.len() - LAN_VIDEO_FIXED_BYTES) as u64 {
+            return Err(ProtocolError::InvalidFrame(
+                "LAN video data length mismatch".into(),
+            ));
+        }
+        let video = Self {
+            seq,
+            timestamp_us,
+            codec,
+            is_keyframe,
+            width,
+            height,
+            data: payload[LAN_VIDEO_FIXED_BYTES..].to_vec(),
+        };
+        video.validate()?;
+        Ok(video)
+    }
 }
 
 /// RFC 9218-style stream urgency: lower is sent first. Control/input are
@@ -279,20 +395,30 @@ impl QuicTransport {
     /// Receive the next decrypted frame (or plaintext stream-0 frame) from
     /// any stream.
     pub async fn recv(&mut self) -> Result<IncomingFrame, TransportError> {
-        if let Ok(frame) = self.inbound.try_recv() {
-            return Ok(frame);
-        }
-        // `inbound_tx` is stored on `self`, so the channel never closes on its
-        // own; watch the QUIC connection so a peer unplug fails `recv()` now
-        // instead of waiting for a frame or the idle timeout.
-        tokio::select! {
-            frame = self.inbound.recv() => {
-                frame.ok_or_else(|| TransportError::Connection("QUIC connection closed".into()))
+        let frame = if let Ok(frame) = self.inbound.try_recv() {
+            frame
+        } else {
+            // `inbound_tx` is stored on `self`, so the channel never closes on its
+            // own; watch the QUIC connection so a peer unplug fails `recv()` now
+            // instead of waiting for a frame or the idle timeout.
+            tokio::select! {
+                frame = self.inbound.recv() => {
+                    frame.ok_or_else(|| TransportError::Connection("QUIC connection closed".into()))?
+                }
+                _ = self.conn.closed() => {
+                    return Err(TransportError::Connection("QUIC connection closed".into()));
+                }
             }
-            _ = self.conn.closed() => {
-                Err(TransportError::Connection("QUIC connection closed".into()))
-            }
+        };
+        if matches!(
+            frame.frame_type,
+            FRAME_TYPE_PAIRING_PROOF | FRAME_TYPE_PAIRING_ACK
+        ) {
+            return Err(TransportError::Protocol(ProtocolError::InvalidFrame(
+                "pairing frame outside pairing mode".into(),
+            )));
         }
+        Ok(frame)
     }
 
     async fn ensure_channel(&self, channel: u32) -> Result<ChannelHandle, TransportError> {
@@ -393,8 +519,7 @@ impl QuicTransport {
     }
 
     pub async fn send_video(&self, frame: &QuicVideoFrame) -> Result<(), TransportError> {
-        let payload = bincode::serialize(frame)
-            .map_err(|e| TransportError::Protocol(ProtocolError::InvalidFrame(e.to_string())))?;
+        let payload = frame.encode().map_err(TransportError::Protocol)?;
         self.send_frame(FrameType::VideoFrame as u32, STREAM_ID_VIDEO, &payload)
             .await
     }
@@ -565,9 +690,7 @@ impl Transport for QuicTransport {
             {
                 continue;
             }
-            let video: QuicVideoFrame = bincode::deserialize(&frame.payload).map_err(|e| {
-                TransportError::Protocol(ProtocolError::InvalidFrame(e.to_string()))
-            })?;
+            let video = QuicVideoFrame::decode(&frame.payload).map_err(TransportError::Protocol)?;
             return Ok((
                 video.seq,
                 video.timestamp_us,
@@ -632,6 +755,7 @@ pub struct QuicServer {
     expected_peer: Option<[u8; PUBKEY_BYTES]>,
     capabilities: u32,
     display_name: String,
+    pairing: Option<Arc<StdMutex<QrPairingMode>>>,
 }
 
 impl QuicServer {
@@ -645,6 +769,7 @@ impl QuicServer {
             expected_peer: config.expected_peer,
             capabilities: config.capabilities,
             display_name: config.display_name,
+            pairing: config.pairing,
         })
     }
 
@@ -672,6 +797,7 @@ impl QuicServer {
                 self.expected_peer,
                 self.capabilities,
                 self.display_name.clone(),
+                self.pairing.clone(),
             ),
         )
         .await
@@ -839,7 +965,8 @@ async fn client_handshake(
 
     let peer_pubkey = read_pubkey_frame(&mut recv).await?;
     let peer_key = PublicKey::from_slice(&peer_pubkey).map_err(TransportError::Crypto)?;
-    let first_pairing = verify_peer_identity(config.expected_peer, &peer_key)?;
+    let mut first_pairing = verify_peer_identity(config.expected_peer, &peer_key)?;
+    let pairing = config.pairing.clone();
 
     let mut state = HandshakeState::new();
     state.mark_pubkey_sent()?;
@@ -860,6 +987,23 @@ async fn client_handshake(
     let capabilities = negotiate_capabilities(&local_negotiation, &remote_negotiation)
         .map_err(TransportError::Protocol)?;
     state.mark_negotiated()?;
+
+    if let Some(mode) = pairing {
+        let (frame_type, payload) = read_plain_frame(&mut recv).await?;
+        if frame_type != FRAME_TYPE_PAIRING_PROOF {
+            return Err(TransportError::Connection(
+                "expected QR pairing proof frame".into(),
+            ));
+        }
+        let proof = QrPairingProof::decode(&payload)
+            .map_err(|e| TransportError::Connection(format!("invalid QR pairing proof: {e}")))?;
+        mode.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .verify_proof(now_ms(), &peer_key, &proof)
+            .map_err(|e| TransportError::Connection(format!("QR pairing rejected: {e}")))?;
+        write_plain_frame(&mut send, FRAME_TYPE_PAIRING_ACK, &pairing_ack_payload()).await?;
+        first_pairing = false;
+    }
 
     let sas = sas_for(&config.identity.public(), &peer_key);
     let transport = build_transport(BuildArgs {
@@ -889,6 +1033,7 @@ async fn server_handshake(
     expected_peer: Option<[u8; PUBKEY_BYTES]>,
     capabilities: u32,
     display_name: String,
+    pairing: Option<Arc<StdMutex<QrPairingMode>>>,
 ) -> Result<QuicTransport, TransportError> {
     let (mut send, mut recv) = conn
         .accept_bi()
@@ -908,7 +1053,7 @@ async fn server_handshake(
 
     let peer_pubkey = read_pubkey_frame(&mut recv).await?;
     let peer_key = PublicKey::from_slice(&peer_pubkey).map_err(TransportError::Crypto)?;
-    let first_pairing = verify_peer_identity(expected_peer, &peer_key)?;
+    let mut first_pairing = verify_peer_identity(expected_peer, &peer_key)?;
 
     let local_pubkey = identity.public().0;
     write_pubkey_frame(&mut send, &local_pubkey).await?;
@@ -932,6 +1077,32 @@ async fn server_handshake(
         .map_err(TransportError::Protocol)?;
     write_capability_frame(&mut send, &local_negotiation).await?;
     state.mark_negotiated()?;
+
+    if let Some(mode) = pairing {
+        let proof = mode
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .issue_proof(now_ms(), &peer_key, &identity.public())
+            .map_err(|e| TransportError::Connection(format!("QR pairing rejected: {e}")))?;
+        write_plain_frame(&mut send, FRAME_TYPE_PAIRING_PROOF, &proof.encode()).await?;
+        let accepted = match read_plain_frame(&mut recv).await {
+            Ok((frame_type, payload)) => {
+                frame_type == FRAME_TYPE_PAIRING_ACK && pairing_ack_valid(&payload)
+            }
+            Err(_) => false,
+        };
+        if !accepted {
+            let _ = mode
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record_failed_attempt();
+            return Err(TransportError::Connection("QR pairing ack rejected".into()));
+        }
+        mode.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .complete_issuer();
+        first_pairing = false;
+    }
 
     let sas = sas_for(&identity.public(), &peer_key);
     Ok(build_transport(BuildArgs {

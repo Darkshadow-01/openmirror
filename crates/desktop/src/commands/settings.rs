@@ -14,6 +14,7 @@ use super::DatabaseState;
 pub struct CapabilitiesPayload {
     pub lan: bool,
     pub audio: bool,
+    pub video: bool,
     pub clipboard_sync: bool,
     pub notifications: bool,
     pub file_transfer: bool,
@@ -25,13 +26,15 @@ pub struct CapabilitiesPayload {
 impl CapabilitiesPayload {
     // Phase 2d (#66) LAN discovery/pairing/handoff, Phase 2f (#68) clipboard,
     // notifications and file transfer, Phase 3 (#70) desktop audio + ABR, and
-    // LAN input control (#83) are wired end-to-end, so their flags are
+    // LAN input control (#83), and Phase 2 desktop LAN video receive/render
+    // (#81, ffmpeg builds only) are wired end-to-end, so their flags are
     // truthfully on. iOS control is read-only Year 1; rotate is still a no-op
     // on device.
     pub const fn current() -> Self {
         Self {
             lan: true,
             audio: true,
+            video: cfg!(feature = "ffmpeg"),
             clipboard_sync: true,
             notifications: true,
             file_transfer: true,
@@ -109,6 +112,7 @@ mod tests {
         let caps = get_capabilities();
         assert!(caps.lan);
         assert!(caps.audio);
+        assert_eq!(caps.video, cfg!(feature = "ffmpeg"));
         assert!(caps.clipboard_sync);
         assert!(caps.notifications);
         assert!(caps.file_transfer);

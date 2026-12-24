@@ -32,6 +32,8 @@ pub const FRAME_TYPE_CAPABILITY_NEGOTIATION: u32 = 0x0D;
 pub const FRAME_TYPE_HEARTBEAT: u32 = 0x0E;
 pub const FRAME_TYPE_ABR_FEEDBACK: u32 = 0x0F;
 pub const FRAME_TYPE_HANDOFF_ACK: u32 = 0x10;
+pub const FRAME_TYPE_PAIRING_PROOF: u32 = 0x11;
+pub const FRAME_TYPE_PAIRING_ACK: u32 = 0x12;
 
 // Handoff acknowledgement (`[1B version=1][1B transport][1B accepted]
 // [8B LE session_id]`, 11 bytes) carried plaintext on stream 0.

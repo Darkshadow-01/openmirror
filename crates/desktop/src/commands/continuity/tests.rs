@@ -7,9 +7,10 @@ use openmirror_core::discovery::{LanEndpoint, Platform};
 use openmirror_core::protocol::continuity::{
     AbrFeedback, AudioFrame, CapabilityNegotiation, FileChunk, FileHashHeader, FileResume,
     FileTransferHeader, HandoffAck, HandoffTransport, Heartbeat, NotificationMessage, QuickReply,
-    ABR_MAX_RTT_US, FRAME_TYPE_ABR_FEEDBACK, FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH,
-    FRAME_TYPE_FILE_RESUME, FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_HANDOFF_ACK,
-    FRAME_TYPE_HEARTBEAT, PROTOCOL_VERSION, STREAM_ID_FILE_TRANSFER, STREAM_ID_INPUT_CONTROL,
+    ABR_MAX_RTT_US, CAPABILITY_VIDEO, FRAME_TYPE_ABR_FEEDBACK, FRAME_TYPE_FILE_CHUNK,
+    FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_RESUME, FRAME_TYPE_FILE_TRANSFER_HEADER,
+    FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_HEARTBEAT, PROTOCOL_VERSION, STREAM_ID_FILE_TRANSFER,
+    STREAM_ID_INPUT_CONTROL, STREAM_ID_VIDEO,
 };
 use openmirror_core::protocol::control::{
     clipboard_text_sha256_hex, parse_clipboard_event, ControlEvent, KeyAction, KeyEvent,
@@ -19,7 +20,8 @@ use openmirror_core::protocol::frame::FrameType;
 use openmirror_core::transport::file_transfer::{file_sha256, FileTransferSender};
 use openmirror_core::transport::handoff::HandoffMachine;
 use openmirror_core::transport::quic::{
-    connect, IncomingFrame, QuicConfig, QuicServer, QuicTransport,
+    connect, IncomingFrame, QuicConfig, QuicServer, QuicTransport, QuicVideoFrame,
+    LAN_VIDEO_MAX_DATA_BYTES, LAN_VIDEO_MAX_PAYLOAD_BYTES, VIDEO_CODEC_H264,
 };
 use openmirror_core::transport::Transport;
 use tokio::sync::mpsc;
@@ -32,6 +34,7 @@ use crate::commands::input::{
 };
 use crate::commands::SessionState;
 use crate::controls::input::{map_keycode, map_touch_coords};
+use crate::render::{compute_render_rect, VideoSink};
 
 fn handoff_machine_promoting() -> StdMutex<HandoffMachine> {
     let mut machine = HandoffMachine::new(42);
@@ -345,15 +348,20 @@ struct Device {
 }
 
 async fn loopback() -> (QuicTransport, Device) {
+    loopback_with_capabilities(DESKTOP_LAN_CAPABILITIES).await
+}
+
+async fn loopback_with_capabilities(capabilities: u32) -> (QuicTransport, Device) {
     let device_identity = KeyPair::generate();
     let client_identity = KeyPair::generate();
     let mut device_config = QuicConfig::new(device_identity.clone(), "phone");
     device_config.expected_peer = Some(client_identity.public().0);
+    device_config.capabilities = capabilities;
     let server = QuicServer::bind("127.0.0.1:0".parse().unwrap(), device_config).unwrap();
     let addr = server.local_addr().unwrap();
     let mut client_config = QuicConfig::new(client_identity, "desktop");
     client_config.expected_peer = Some(device_identity.public().0);
-    client_config.capabilities = DESKTOP_LAN_CAPABILITIES;
+    client_config.capabilities = capabilities;
     let accept = tokio::spawn(async move { server.accept().await });
     let client = tokio::time::timeout(Duration::from_secs(5), connect(addr, client_config))
         .await
@@ -539,9 +547,11 @@ async fn first_pairing_stays_locked_until_sas_is_confirmed() {
     // Control is transport-gated too, even if the UI SAS flag were bypassed.
     let state = SessionState::new();
     *state.sas_verified.lock().await = true;
-    assert!(send_key_command("KeyA".into(), "down".into(), &state, &continuity)
-        .await
-        .is_err());
+    assert!(
+        send_key_command("KeyA".into(), "down".into(), &state, &continuity)
+            .await
+            .is_err()
+    );
     // File sends queue while locked but nothing leaves until SAS is confirmed.
     let digest = file_sha256(b"blocked");
     continuity
@@ -592,24 +602,29 @@ async fn negotiated_capabilities_are_the_desktop_intersection() {
         DESKTOP_LAN_CAPABILITIES & !openmirror_core::protocol::continuity::KNOWN_CAPABILITIES,
         0
     );
+    assert_eq!(
+        DESKTOP_LAN_CAPABILITIES & CAPABILITY_VIDEO != 0,
+        cfg!(feature = "ffmpeg")
+    );
     let negotiation = CapabilityNegotiation {
         protocol_version: PROTOCOL_VERSION,
         capabilities: DESKTOP_LAN_CAPABILITIES,
         display_name: DISPLAY_NAME.into(),
     };
     assert!(negotiation.validate().is_ok());
-    let (client, _device) = loopback().await;
-    assert_eq!(client.capabilities(), DESKTOP_LAN_CAPABILITIES);
-    assert_ne!(
-        client.capabilities() & openmirror_core::protocol::continuity::CAPABILITY_CONTROL,
-        0
-    );
-    // Video is not negotiated, so sending it fails closed.
+
+    // Video is not advertised until a decode/render sink is attached.
+    let continuity = ContinuityState::new();
+    let without_video = DESKTOP_LAN_CAPABILITIES & !CAPABILITY_VIDEO;
+    assert_eq!(continuity.lan_capabilities(), without_video);
+    let (client, _device) = loopback_with_capabilities(without_video).await;
+    assert_eq!(client.capabilities(), without_video);
+    assert_ne!(without_video & CAPABILITY_CONTROL, 0);
     let error = client
-        .send_video(&openmirror_core::transport::quic::QuicVideoFrame {
+        .send_video(&QuicVideoFrame {
             seq: 0,
             timestamp_us: 0,
-            codec: 0,
+            codec: VIDEO_CODEC_H264,
             is_keyframe: true,
             width: 2,
             height: 2,
@@ -1653,6 +1668,178 @@ async fn incoming_header_reuse_for_a_different_file_fails_closed() {
     continuity.stop_lan().await;
 }
 
+type RecordedVideoFrame = (Vec<u8>, u32, u32, u64);
+
+#[derive(Default)]
+struct RecordingVideoSink {
+    frames: StdMutex<Vec<RecordedVideoFrame>>,
+}
+
+impl VideoSink for RecordingVideoSink {
+    fn feed_video(
+        &self,
+        nal: &[u8],
+        width: u32,
+        height: u32,
+        timestamp_us: u64,
+    ) -> Result<(), String> {
+        self.frames.lock().unwrap_or_else(|e| e.into_inner()).push((
+            nal.to_vec(),
+            width,
+            height,
+            timestamp_us,
+        ));
+        Ok(())
+    }
+}
+
+fn valid_video_frame() -> QuicVideoFrame {
+    QuicVideoFrame {
+        seq: 7,
+        timestamp_us: 42,
+        codec: VIDEO_CODEC_H264,
+        is_keyframe: true,
+        width: 1080,
+        height: 2400,
+        data: vec![1, 2, 3, 4],
+    }
+}
+
+#[tokio::test]
+async fn loopback_lan_video_reaches_render_sink_at_true_aspect_ratio() {
+    let capabilities = DESKTOP_LAN_CAPABILITIES | CAPABILITY_VIDEO;
+    let (client, device) = loopback_with_capabilities(capabilities).await;
+    let sink = Arc::new(RecordingVideoSink::default());
+    let continuity = Arc::new(ContinuityState::new());
+    continuity.set_video_sink(sink.clone());
+    assert_ne!(continuity.lan_capabilities() & CAPABILITY_VIDEO, 0);
+
+    let pairing = pair_session(&client);
+    let (event_tx, _event_rx) = mpsc::channel(16);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+
+    let frame = valid_video_frame();
+    device
+        .transport
+        .send_video(&frame)
+        .await
+        .expect("send encrypted LAN video");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        if sink.frames.lock().unwrap().len() == 1 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "video never rendered"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    {
+        let frames = sink.frames.lock().unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(
+            frames[0],
+            (
+                frame.data.clone(),
+                frame.width,
+                frame.height,
+                frame.timestamp_us
+            )
+        );
+    }
+
+    // The renderer fits the received 9:20 frame inside a 1600x900 viewport
+    // without stretching it.
+    let (x, y, w, h) = compute_render_rect(1600, 900, frame.width, frame.height);
+    assert_eq!((x, y, w, h), (597, 0, 405, 900));
+
+    continuity.stop_lan().await;
+}
+
+#[test]
+fn hostile_or_misrouted_video_payloads_fail_closed_before_render() {
+    let sink = Arc::new(RecordingVideoSink::default());
+    let continuity = ContinuityState::new();
+    continuity.set_video_sink(sink.clone());
+    let valid = valid_video_frame().encode().expect("encode");
+    let wrong_type = FrameType::ControlEvent as u32;
+    let malformed = vec![0u8; 12];
+    let mut bad_codec = valid.clone();
+    bad_codec[16] = 1;
+    let mut bad_dims_payload = valid.clone();
+    bad_dims_payload[18..22].copy_from_slice(&0u32.to_le_bytes());
+    let oversized = vec![0u8; LAN_VIDEO_MAX_PAYLOAD_BYTES + 1];
+
+    for payload in [malformed, bad_codec, bad_dims_payload, oversized] {
+        let frame = IncomingFrame {
+            stream_id: STREAM_ID_VIDEO,
+            frame_type: FrameType::VideoFrame as u32,
+            seq: 0,
+            payload,
+        };
+        dispatch_video_frame(&frame, &continuity);
+    }
+    for frame in [
+        IncomingFrame {
+            stream_id: STREAM_ID_CLIPBOARD,
+            frame_type: FrameType::VideoFrame as u32,
+            seq: 0,
+            payload: valid.clone(),
+        },
+        IncomingFrame {
+            stream_id: STREAM_ID_VIDEO,
+            frame_type: wrong_type,
+            seq: 0,
+            payload: valid,
+        },
+    ] {
+        dispatch_video_frame(&frame, &continuity);
+    }
+    assert!(
+        sink.frames.lock().unwrap().is_empty(),
+        "hostile video must never reach the renderer"
+    );
+}
+
+#[tokio::test]
+async fn unnegotiated_and_oversized_video_frames_fail_closed() {
+    // No negotiated video capability: sender refuses to emit frames.
+    let caps_without_video = DESKTOP_LAN_CAPABILITIES & !CAPABILITY_VIDEO;
+    let (client, device) = loopback_with_capabilities(caps_without_video).await;
+    let sink = Arc::new(RecordingVideoSink::default());
+    let continuity = Arc::new(ContinuityState::new());
+    continuity.set_video_sink(sink.clone());
+    let pairing = pair_session(&client);
+    let (event_tx, _event_rx) = mpsc::channel(16);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+    assert!(device
+        .transport
+        .send_video(&valid_video_frame())
+        .await
+        .is_err());
+
+    // Negotiated video, but oversized frames are rejected before framing.
+    let (client, device) = loopback_with_capabilities(caps_without_video | CAPABILITY_VIDEO).await;
+    let pairing = pair_session(&client);
+    let (event_tx, _event_rx) = mpsc::channel(16);
+    continuity.stop_lan().await;
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+    let oversized = QuicVideoFrame {
+        data: vec![0u8; LAN_VIDEO_MAX_DATA_BYTES + 1],
+        ..valid_video_frame()
+    };
+    assert!(device.transport.send_video(&oversized).await.is_err());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(sink.frames.lock().unwrap().is_empty());
+    continuity.stop_lan().await;
+}
 
 async fn recv_control(transport: &mut QuicTransport) -> ControlEvent {
     let frame = next_data_frame(transport).await;
@@ -1737,9 +1924,7 @@ async fn verified_lan_session_sends_touch_key_scroll_and_keycode_end_to_end() {
         .expect("scroll");
     match recv_control(&mut device.transport).await {
         ControlEvent::Scroll(ScrollEvent {
-            hscroll,
-            vscroll,
-            ..
+            hscroll, vscroll, ..
         }) => {
             assert_eq!(hscroll, 0.0);
             assert_eq!(vscroll, -120.0);
@@ -1760,12 +1945,16 @@ async fn verified_lan_session_sends_touch_key_scroll_and_keycode_end_to_end() {
     }
 
     // Invalid inputs fail closed before anything reaches the LAN channel.
-    assert!(send_keycode_command(122, "down".into(), &state, &continuity)
-        .await
-        .is_err());
-    assert!(send_key_command("NotAKey".into(), "down".into(), &state, &continuity)
-        .await
-        .is_err());
+    assert!(
+        send_keycode_command(122, "down".into(), &state, &continuity)
+            .await
+            .is_err()
+    );
+    assert!(
+        send_key_command("NotAKey".into(), "down".into(), &state, &continuity)
+            .await
+            .is_err()
+    );
     assert!(send_scroll_command(f32::NAN, 0.0, &state, &continuity)
         .await
         .is_err());
@@ -1897,9 +2086,11 @@ async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
     )
     .await
     .is_err());
-    assert!(send_key_command("KeyA".into(), "down".into(), &state, &continuity)
-        .await
-        .is_err());
+    assert!(
+        send_key_command("KeyA".into(), "down".into(), &state, &continuity)
+            .await
+            .is_err()
+    );
     assert!(send_keycode_command(3, "down".into(), &state, &continuity)
         .await
         .is_err());
@@ -1915,12 +2106,16 @@ async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
         .install_lan(client, pairing, true, "fp".into(), event_tx)
         .await;
     let unverified = SessionState::new();
-    assert!(send_key_command("KeyA".into(), "down".into(), &unverified, &continuity)
-        .await
-        .is_err());
-    assert!(send_keycode_command(3, "down".into(), &unverified, &continuity)
-        .await
-        .is_err());
+    assert!(
+        send_key_command("KeyA".into(), "down".into(), &unverified, &continuity)
+            .await
+            .is_err()
+    );
+    assert!(
+        send_keycode_command(3, "down".into(), &unverified, &continuity)
+            .await
+            .is_err()
+    );
     assert!(send_scroll_command(0.0, 1.0, &unverified, &continuity)
         .await
         .is_err());
@@ -1944,9 +2139,11 @@ async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
 
     // Stopped session: LAN handle is gone and no USB sender exists.
     continuity.stop_lan().await;
-    assert!(send_key_command("KeyA".into(), "down".into(), &state, &continuity)
-        .await
-        .is_err());
+    assert!(
+        send_key_command("KeyA".into(), "down".into(), &state, &continuity)
+            .await
+            .is_err()
+    );
     assert!(send_touch_command(
         "device".into(),
         touch_input("down", 1.0, 1.0, 1),

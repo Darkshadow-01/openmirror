@@ -3,11 +3,16 @@
 // Measures what the desktop render path pays per frame off the queue, using
 // the real product functions:
 //   - `GpuConvert::convert`      — wgpu NV12→RGBA compute + readback
-//                                  (budget row "GPU upload + render", 3 ms)
-//   - base64 RGBA encode         — the exact per-frame expression in
-//                                  `Renderer::render_frame` before the Tauri
-//                                  event (frame-pipeline base64 debt)
+//                                  (budget row "GPU upload + render", 3 ms);
+//                                  the default `frame://` fallback host leg
+//   - `GpuConvert::cpu_convert`  — software NV12→RGBA fallback (used when no
+//                                  wgpu adapter is available)
+//   - `SurfaceCompositor`        — native NV12→surface composite (offscreen)
 //   - `FrameQueue` push/pop       — queue overhead of the ffmpeg feed path
+//
+// Track C removed the base64/JSON `render:frame` payload: the event is now a
+// dims-only ping and the WebView pulls the RGBA bytes from the in-memory slot
+// over the `frame:` scheme, so there is no base64 row to measure.
 //
 // NOT measured here: H.264 decode (ffmpeg feature + real bitstream), the
 // Tauri emit and WebView canvas draw (needs a live display), and every
@@ -22,8 +27,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
-use openmirror_desktop::gpu_convert::GpuConvert;
+use openmirror_desktop::gpu_convert::{self, GpuConvert};
 use openmirror_desktop::surface::{self, ScaleMode, SurfaceCompositor};
 use openmirror_desktop::{DecodedFrame, FrameQueue};
 
@@ -278,17 +282,16 @@ fn main() {
         }
     }
 
-    // --- base64 RGBA encode (per-frame Tauri event payload) ---------------
-    let rgba: Vec<u8> = vec![0x40u8; (WIDTH * HEIGHT * 4) as usize];
+    // --- software NV12→RGBA fallback (no wgpu adapter) ---------------------
     let samples = run_sync(n_sync, warmup, || {
         let t = Instant::now();
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&rgba);
-        std::hint::black_box(&b64);
+        let rgba = gpu_convert::cpu_convert(&nv12, WIDTH, HEIGHT).expect("cpu convert");
+        std::hint::black_box(&rgba);
         t.elapsed()
     });
     rows.push(Row {
-        stage: "rgba_base64_encode",
-        payload: "1080p RGBA 8.3 MB → 11.1 MB",
+        stage: "cpu_convert_nv12_to_rgba",
+        payload: "1080p NV12 → RGBA8 (std threads, no GPU)",
         stats: stats(&samples),
     });
 
