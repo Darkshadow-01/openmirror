@@ -133,6 +133,7 @@ Limitations: the pairing code dialog must stay open while pairing and codes chan
 - **"phone unreachable"**: verify both devices are on the same non-isolated Wi-Fi and the pairing dialog is still open; check the IP address and pairing port.
 - **"could not connect"**: use the **IP address & Port** from the main Wireless debugging screen as the connect port (it differs from the pairing port), and make sure Wireless debugging stays enabled.
 - **"ADB is not installed"**: install Android Platform Tools and ensure `adb` is on PATH, then retry.
+- **"does not support `adb pair`"**: update Android SDK Platform Tools (the `adb` bundled with current Android Studio); older builds lack `adb pair`.
 - A failed pair or connect stores no OpenMirror trust state; fix the input and retry.
 
 ## Security

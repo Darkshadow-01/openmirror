@@ -35,6 +35,8 @@ export interface MockSeed {
   /** Make forward_port (USB connect) reject — HF 2 first-attempt-
    *  failure tests (auto-connect must attempt once and stop). */
   failPortForward?: boolean;
+  /** Make pair_wireless_device reject with an actionable pairing error. */
+  failWirelessPair?: boolean;
   /** Seed settings.autoConnectUsb (default: true). false = no first-sighting
    *  auto-connect — the device card waits for a manual click (HF 2). */
   autoConnectUsb?: boolean;
@@ -296,8 +298,8 @@ export async function installTauriMock(
         mock.calls.push({ cmd, args });
         switch (cmd) {
           case "pair_wireless_device":
-            return failPortForward
-              ? Promise.reject(new Error("mock: pair_wireless_device failed"))
+            return (s.failWirelessPair ?? failPortForward)
+              ? Promise.reject(new Error("mock: pairing code was rejected. Reopen Pair device with pairing code and retry."))
               : Promise.resolve(`${args.host}:${args.connectPort}`);
           case "forward_port":
             return failPortForward
