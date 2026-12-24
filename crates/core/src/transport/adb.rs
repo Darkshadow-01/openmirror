@@ -9,7 +9,7 @@ use tokio::process::Command;
 use crate::protocol::frame::Frame;
 use crate::protocol::frame_codec::FrameDecoder;
 
-const ADB_SERVER_PORT: u16 = 5037;
+pub const ADB_SERVER_PORT: u16 = 5037;
 /// Loopback port for the on-device app ↔ shell-UID injector IPC.
 pub const INJECTOR_PORT: u16 = 7101;
 pub const INJECTOR_TOKEN_BYTES: usize = 32;

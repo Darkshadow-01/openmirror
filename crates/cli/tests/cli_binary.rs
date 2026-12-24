@@ -60,6 +60,56 @@ fn input_without_session_errors_with_stable_json_and_exit_one() {
 }
 
 #[test]
+fn diagnose_without_session_is_redacted_json_and_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(&["diagnose", "--json"], dir.path());
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value = json_stdout(&out);
+    assert_eq!(value["ok"], Value::from(true));
+    assert_eq!(value["version"], Value::from(1));
+    assert_eq!(
+        value["session"],
+        serde_json::json!({
+            "connected": false,
+            "transport": null,
+            "port": null,
+            "route": null,
+            "key_epoch": null,
+            "sas_verified": null,
+            "rtt_ms": null,
+            "abr_bitrate_kbps": null,
+            "last_error": null,
+        })
+    );
+    let checks = value["checks"].as_array().expect("checks array");
+    for id in [
+        "adb",
+        "keychain",
+        "mdns",
+        "lan_reachability",
+        "listening_port",
+        "firewall",
+        "trust_pin",
+    ] {
+        assert!(
+            checks.iter().any(|check| check["id"] == id),
+            "missing diagnostic check {id}"
+        );
+    }
+    for check in checks {
+        assert!(check["status"].is_string());
+        assert!(check["summary"].is_string());
+        assert!(check.get("id").is_some());
+        assert!(!check.to_string().contains("/home/"));
+        assert!(!check.to_string().contains("/root/"));
+    }
+}
+
+#[test]
 fn usage_errors_exit_two_and_use_json_when_requested() {
     let dir = tempfile::tempdir().unwrap();
     let out = run(&["--json", "frobnicate"], dir.path());

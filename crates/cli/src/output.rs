@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use crate::cli::InputCommand;
 use crate::error::AppError;
 use crate::ipc::SessionStatus;
+use openmirror_core::diagnostics::{CheckStatus, DiagnosticsReport};
 
 pub fn error_json(error: &AppError) -> Value {
     json!({
@@ -66,6 +67,70 @@ impl ScreenshotOutput {
             bytes,
         }
     }
+}
+
+#[derive(Debug, Serialize)]
+pub struct DiagnosticsOutput {
+    pub ok: bool,
+    #[serde(flatten)]
+    pub report: DiagnosticsReport,
+}
+
+pub fn print_diagnostics(json_mode: bool, report: &DiagnosticsReport) -> Result<(), AppError> {
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::to_string(&DiagnosticsOutput {
+                ok: true,
+                report: report.clone(),
+            })
+            .map_err(|e| AppError::runtime("internal", e.to_string()))?
+        );
+    } else {
+        if report.session.connected {
+            let mut details = Vec::new();
+            if let Some(transport) = &report.session.transport {
+                details.push(format!("transport {transport}"));
+            }
+            if let Some(port) = report.session.port {
+                details.push(format!("port {port}"));
+            }
+            if let Some(route) = &report.session.route {
+                details.push(format!("route {route}"));
+            }
+            if let Some(epoch) = report.session.key_epoch {
+                details.push(format!("key epoch {epoch}"));
+            }
+            if let Some(verified) = report.session.sas_verified {
+                details.push(format!("sas verified: {}", if verified { "yes" } else { "no" }));
+            }
+            if let Some(rtt) = report.session.rtt_ms {
+                details.push(format!("rtt {rtt}ms"));
+            }
+            if let Some(bitrate) = report.session.abr_bitrate_kbps {
+                details.push(format!("abr {bitrate} kbps"));
+            }
+            if let Some(error) = &report.session.last_error {
+                details.push(format!("last error {error}"));
+            }
+            println!("session: connected ({})", details.join(", "));
+        } else {
+            println!("session: not connected");
+        }
+        for item in &report.checks {
+            let status = match item.status {
+                CheckStatus::Ok => "ok",
+                CheckStatus::Warn => "warn",
+                CheckStatus::Error => "error",
+                CheckStatus::Unavailable => "unavailable",
+            };
+            println!("[{status}] {}: {}", item.id, item.summary);
+            if let Some(hint) = &item.hint {
+                println!("  hint: {hint}");
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn print_status(json_mode: bool, status: &SessionStatus) -> Result<(), AppError> {
@@ -214,6 +279,49 @@ mod tests {
         assert_eq!(
             value,
             json!({"ok": true, "output": "shot.png", "bytes": 42})
+        );
+    }
+
+    #[test]
+    fn diagnostics_json_shape_is_stable() {
+        let report = DiagnosticsReport {
+            version: openmirror_core::diagnostics::DIAGNOSTICS_VERSION,
+            session: openmirror_core::diagnostics::SessionDiagnostics::default(),
+            checks: vec![openmirror_core::diagnostics::DiagnosticCheck {
+                id: "adb".into(),
+                status: CheckStatus::Ok,
+                summary: "ADB is ready".into(),
+                hint: None,
+            }],
+        };
+        let value = serde_json::to_value(DiagnosticsOutput {
+            ok: true,
+            report,
+        })
+        .unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "ok": true,
+                "version": 1,
+                "session": {
+                    "connected": false,
+                    "transport": null,
+                    "port": null,
+                    "route": null,
+                    "key_epoch": null,
+                    "sas_verified": null,
+                    "rtt_ms": null,
+                    "abr_bitrate_kbps": null,
+                    "last_error": null,
+                },
+                "checks": [{
+                    "id": "adb",
+                    "status": "ok",
+                    "summary": "ADB is ready",
+                    "hint": null,
+                }],
+            })
         );
     }
 }

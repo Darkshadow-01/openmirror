@@ -105,6 +105,43 @@ async fn run(cli: Cli) -> Result<(), AppError> {
                 Err(error) => Err(error),
             }
         }
+        Command::Diagnose => {
+            let state_dir = ipc::state_dir();
+            let status = match ipc::request(&state_dir, RpcCommand::Status).await {
+                Ok(response) => response.status.filter(|status| status.connected),
+                Err(error) if error.code == "not_connected" => {
+                    ipc::remove_state_file(&ipc::state_file_path(&state_dir));
+                    None
+                }
+                Err(error) => return Err(error),
+            };
+            let mut request = openmirror_core::diagnostics::DiagnosticsRequest::default();
+            if let Some(status) = status {
+                request.live = openmirror_core::diagnostics::SessionDiagnostics {
+                    connected: true,
+                    transport: status.transport.clone(),
+                    port: status.port,
+                    sas_verified: Some(status.sas_verified),
+                    ..Default::default()
+                };
+                request.transport = status.transport.clone();
+                if matches!(
+                    status.transport.as_deref(),
+                    Some("wifi" | "lan" | "wlan")
+                ) {
+                    request.lan_host = status.serial;
+                    request.lan_port = status.port;
+                } else {
+                    request.local_port = status.port;
+                }
+            }
+            let report = openmirror_core::diagnostics::diagnose(
+                &openmirror_core::diagnostics::SystemProbe,
+                &request,
+            )
+            .await;
+            output::print_diagnostics(cli.json, &report)
+        }
         Command::Trust { sas } => {
             let response = ipc::request(&ipc::state_dir(), RpcCommand::Trust { sas }).await?;
             let status = response.status.unwrap_or_else(SessionStatus::not_connected);
