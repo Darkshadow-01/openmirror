@@ -414,7 +414,7 @@ Added after comparing OpenMirror with NectarLink and scrcpy. Existing phase numb
 - LAN video end-to-end: Android sender over encrypted QUIC and desktop receiver/render, with truthful capability.
 - LAN input control end-to-end: Android receive/inject path and desktop send path, with truthful capability.
 - Closed-loop ABR applied to the LAN video encoder within the persisted ceiling.
-- Automatic USB↔LAN handoff wired into live sessions (fallback, promotion, fresh key epoch).
+- Automatic USB↔LAN handoff wired into live sessions (implemented #85: live/saved pinned LAN fallback, USB promotion, failed-promotion return to LAN, fresh key epoch; hardware verification pending).
 - Resumable, queued file transfers in the desktop runtime (implemented #86: resume offsets across reconnects, pause/resume/cancel, offline queue, per-transfer progress).
 - USB audio forwarding parity with the existing Opus/jitter/ABR/volume stack.
 

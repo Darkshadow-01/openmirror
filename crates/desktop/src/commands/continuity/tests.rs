@@ -1345,7 +1345,7 @@ fn failed_promotion_after_lan_loss_surfaces_idle_not_fake_fallback() {
 }
 
 #[tokio::test]
-async fn loopback_saved_trusted_endpoint_reconnect_then_usb_loss_falls_back() {
+async fn loopback_saved_trusted_endpoint_connect_then_usb_loss_falls_back() {
     let device_identity = KeyPair::generate();
     let client_identity = KeyPair::generate();
     let mut device_config = QuicConfig::new(device_identity.clone(), "phone");

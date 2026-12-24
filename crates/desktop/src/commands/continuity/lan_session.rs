@@ -633,9 +633,17 @@ pub(crate) async fn reconnect_saved_lan(
         {
             Ok((mut transport, peer_key)) => {
                 let fingerprint = discovery_fingerprint(&peer_key);
-                let pairing = PairingSession::begin(endpoint, identity.public(), peer_key)
-                    .map_err(|e| e.to_string())?;
-                transport.confirm_sas().await.map_err(|e| e.to_string())?;
+                let pairing = match PairingSession::begin(endpoint, identity.public(), peer_key) {
+                    Ok(pairing) => pairing,
+                    Err(error) => {
+                        last_error = error.to_string();
+                        continue;
+                    }
+                };
+                if let Err(error) = transport.confirm_sas().await {
+                    last_error = error.to_string();
+                    continue;
+                }
                 let app_settings = {
                     let guard = db_state.db.lock().await;
                     guard

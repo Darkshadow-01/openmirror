@@ -26,7 +26,7 @@ Shipped today:
 - Local desktop database (`app.db`) initialized with `app_settings` schema, exposed via validated `get_app_settings` / `set_app_setting` IPC commands
 - Backend capability flags (`get_capabilities`) gating unimplemented features honestly (`video` only on ffmpeg builds, `control` with the LAN input path; `ios_control` and `rotate` stay off)
 - Device-frame mirror view (true aspect, rounded bezel, theme backdrop)
-- LAN transport: desktop QUIC peer, Android LAN server, mDNS discovery, TOFU pairing with OS-keychain pins, and the USB↔LAN handoff state machine
+- LAN transport: desktop QUIC peer, Android LAN server, mDNS discovery, TOFU pairing with OS-keychain pins, and live automatic USB↔LAN handoff (USB unplug falls back to a live or saved pinned LAN leg without dropping the session; USB reconnect attempts promotion; failed promotion returns to LAN; successful promotion re-keys; hardware smoke pending)
 - Continuity: desktop→phone clipboard send, notification mirroring with quick reply, resumable SHA-256 file transfer, and desktop→Android LAN input control (touch, key, scroll, raw keycodes; loopback-tested, hardware verification pending)
 - Audio: Opus 48 kHz desktop playback with jitter buffer, volume/mute, output-device selection, and closed-loop ABR feedback (48 kHz-only output; no resampling)
 - LAN video: Android encrypted QUIC stream-1 sender from a dedicated LAN encoder with closed-loop ABR applied only to that encoder (#84), and desktop receive/render through the existing decoder/Canvas2D-or-native pipeline with strict fail-closed validation and truthful capability gating (USB mirroring unchanged)
@@ -34,8 +34,7 @@ Shipped today:
 Pending / deferred:
 
 - Hardware verification of end-to-end LAN video and input control (Android sends encrypted video over QUIC stream 1 for desktop receive/render, desktop sends touch/key/scroll/raw keycodes over authorized channel 3, and Android receives/dispatches authorized control events; USB mirroring is unchanged)
-- Automatic USB↔LAN switchover (the handoff machine is wired; LAN sessions are user-paired)
-- Hardware smoke verification across the OS/device matrix (`docs/PHASE_2_HARDWARE_SMOKE.md`, all rows pending)
+- Hardware smoke verification across the OS/device matrix (`docs/PHASE_2_HARDWARE_SMOKE.md`, all rows pending), including real USB unplug/replug promotion/fallback
 - iOS read-only companion (Swift modules only, no Xcode project yet) and the Year-2 relay server
 
 ## Mirror view

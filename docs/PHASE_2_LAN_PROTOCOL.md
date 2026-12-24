@@ -9,8 +9,8 @@ discovery/pairing/persistence, Phase 2d desktop continuity runtime (#66), Phase 
 Android LAN runtime, Phase 2f desktop clipboard/notifications/file-transfer wiring
 (#68), Phase 2g integration/fault-injection/system tests + hardware smoke checklist
 (#69), Phase 3 desktop audio playback + closed-loop ABR (#70), Android LAN video
-sending (#80), desktop LAN video receive/render (#81), and the Android LAN ABR
-actuator (#84) implemented.** The
+sending (#80), desktop LAN video receive/render (#81), the Android LAN ABR
+actuator (#84), and live automatic USB↔LAN handoff (#85) implemented.** The
 append-only wire types, strict bounded codecs, Kotlin mirror, and cross-language
 golden vectors in §3.1 exist in the tree today.
 `crates/core/src/transport/quic` implements the desktop `quinn` peer (§3.3) against the
@@ -149,6 +149,22 @@ idle ──► usb_active ──(USB unplugged + LAN reachable)──► lan_fal
   `HandoffAck` frames drive the same event. Clipboard/notification payloads are
   volatile in RAM only (no SQLite writes) and clipboard echoes matching the
   last-sent SHA-256 are dropped.
+
+  **Live session wiring (#85):** `start_raw_session` calls `usb_promoting`
+  before probing USB while a LAN leg is active and emits `usb_active` only
+  after the first frame; timeout, connect, resolution, or first-frame failure
+  calls `usb_promotion_failed` and returns to the still-live LAN leg (or emits
+  `idle` + `session:ended` if LAN also dropped). The USB reader task clears the
+  control sender on USB loss and either falls back to the live LAN leg or
+  reconnects the newest saved trusted pinned endpoint with a bounded connect
+  timeout; no reachable LAN leg emits `idle` + `session:ended`. Every
+  transition emits a structured `session handoff audit` tracing line
+  (`session_id`, `key_epoch`, `rekey`, `serial`, `transport`, `handoff`). The
+  frontend listener updates the active session transport from
+  `transport:handoff` (and marks it disconnected on `idle`), and a fresh USB
+  sighting during a LAN session attempts promotion via `forward_port` +
+  `start_raw_session`. This tree has no persisted session-history table; the
+  audit record is the structured tracing line.
 
 ## 3. Dedicated QUIC Streams (Zero Head-of-Line Blocking)
 
@@ -478,8 +494,9 @@ missing. Hardware-only checks are enumerated per OS/device in
   web-preview shim mirrors the desktop capability payload (no native audio playback).
 
 **Still pending:** hardware cross-language verification
-(including desktop↔Android LAN control and video smoke, cpal output on
-Windows/macOS, and on-device Android audio and live ABR), and
+(including desktop↔Android LAN control and video smoke, real USB unplug/replug
+promotion/fallback, cpal output on Windows/macOS, and on-device Android audio
+and live ABR), and
 the known file-transfer limit that base64 still crosses IPC (files are held in RAM
 while queued or in flight; nothing is persisted across app restarts).
 
@@ -494,7 +511,7 @@ while queued or in flight; nothing is persisted across app restarts).
 
 | Event | Direction | Payload |
 |---|---|---|
-| `transport:handoff` | Rust → UI | `{ serial, transport: "usb" \| "lan", handoff, rttMs? }` (implemented #66) |
+| `transport:handoff` | Rust → UI | `{ serial, transport: "usb" \| "lan", handoff: "idle" \| "usb_active" \| "lan_fallback" \| "promoting_usb", rttMs? }` (implemented #66/#85; updates active session transport and drawer state) |
 | `clipboard:remote` | Rust → UI | `{ text }` (implemented #66, emitted only when clipboard capability is active) |
 | `notification:received` | Rust → UI | `{ id, appName, title, body, timestamp, supportsQuickReply }` (implemented #66) |
 | `create_lan_pairing_qr` | UI → Rust | `{ host, port, ttlMs? }` → `{ uri, host, port, expiresAtMs }` (implemented #90) |

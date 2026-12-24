@@ -19,7 +19,10 @@ continuity stack and Phase 3 desktop audio:
   touch/key/keycode/scroll/screenshot, SAS verify/reject, the single-surface desktop
   UI, and the local SQLite `app_settings` schema.
 - **LAN continuity:** desktop `quinn` peer and Android `kwik` server, mDNS discovery,
-  TOFU pairing with OS-keychain pins, the USB↔LAN handoff state machine, desktop→phone
+  TOFU pairing with OS-keychain pins, live automatic USB↔LAN handoff (USB unplug
+  falls back to a live or saved pinned LAN leg without dropping the session, USB
+  reconnect attempts promotion, failed promotion returns to LAN, successful
+  promotion re-keys, and `transport:handoff` updates UI/audit state), desktop→phone
   clipboard send, notification mirroring with quick reply, resumable SHA-256 file
   transfer, and end-to-end LAN input control (desktop send over channel 3 plus
   Android receive/dispatch to the shell-UID injector).
@@ -38,9 +41,10 @@ continuity stack and Phase 3 desktop audio:
 `ios_control` and `rotate` false. USB mirroring remains the active desktop
 path; desktop LAN video receive/render, desktop LAN input send over authorized
 channel 3, and Android LAN control receive/dispatch are implemented.
-Pending/deferred: automatic USB↔LAN switchover, hardware smoke verification, the
-iOS read-only companion (Swift modules only, no Xcode project), the rest of the
-Phase 9 CLI surface (gRPC, devices/sessions/diagnose), and the Year-2 relay.
+Pending/deferred: hardware smoke verification (including real USB unplug/replug
+promotion/fallback), the iOS read-only companion (Swift modules only, no Xcode
+project), the rest of the Phase 9 CLI surface (gRPC, devices/sessions/diagnose),
+and the Year-2 relay.
 Features described in the source-of-truth
 documents beyond this scope are plans, not shipped behavior.
 

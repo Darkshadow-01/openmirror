@@ -3,6 +3,14 @@
 ## Objective
 End-to-end video streaming: Android device → desktop wgpu canvas. Phase 1–5 alignment.
 
+## Live automatic USB↔LAN handoff (#85, 2026-12-24)
+
+- **State-machine wiring (`crates/desktop/src/commands/continuity/handoff.rs`, `session.rs`):** `usb_promoting` enters `promoting_usb` before a USB probe while a LAN leg is live; `usb_promotion_failed` returns to the live LAN leg without dropping the session; successful promotion re-keys into `usb_active`. A failed promotion with no live LAN leg surfaces `idle` + `session:ended` instead of a fake fallback. Every transition logs a structured `session handoff audit` tracing entry (`session_id`, `key_epoch`, `rekey`, `serial`, `transport`, `handoff`); this tree has no persisted session-history table, so the audit record is the structured tracing line.
+- **Live fallback/reconnect (`crates/desktop/src/commands/continuity/lan_session.rs`, `session.rs`):** USB reader loss checks the live trusted LAN task (`has_live_lan`) and otherwise reconnects the newest saved trusted pinned LAN endpoint with a 3 s connect timeout (`reconnect_saved_lan`), then emits `lan_fallback` or `idle` + `session:ended` when neither is reachable. LAN task loss emits `idle` promptly through `conn.closed()`/runtime teardown.
+- **UI (`useContinuityEvents.ts`, `Surface.tsx`):** `transport:handoff` updates the active session transport (`usb`/`lan`) and marks the session disconnected on `idle`; a fresh USB sighting during a LAN session attempts promotion through `forward_port` + `start_raw_session`. The Continuity drawer already renders `usb_active`, `lan_fallback`, `promoting_usb`, and `idle` truthfully; Playwright coverage pins the menu badge and drawer transition labels.
+- **Tests/docs:** Rust loopback/unit tests cover saved pinned endpoint reconnect, USB unplug fallback, failed promotion keeping LAN, successful promotion re-keying with a fresh epoch, and prompt idle on LAN loss. `PROTOCOL_V0.md`, `PHASE_2_LAN_PROTOCOL.md`, `PHASE_2_HARDWARE_SMOKE.md`, README/docs index, `Implementation_Plan`, and `CHANGELOG.md` updated.
+- **Pending:** hardware cross-language verification of real USB unplug/replug promotion/fallback and Wi-Fi loss across the OS/device matrix; no persisted session-history table exists in this tree.
+
 ## Android LAN ABR actuator (#84, 2026-12-24)
 
 - **Actuator (`AbrController.kt`, `QuicLanServer.kt`):** `AbrRateController` validates feedback (monotonic seq, RTT/decode-P50 bounds, 1–15,000 ms range) and invokes an injected apply callback with the target clamped to 1–25 Mbps and the persisted ceiling. Invalid or replayed feedback leaves the current target and encoder untouched. `setMaxKbps` clamps the ceiling and resyncs the encoder; `reset()` restores the ceiling-clamped start target on the authorization false→true edge. `QuicLanServer.onBitrateTarget` is a transport-level callback; `QuicLanServer` contains no `MediaCodec` or encoder references.
