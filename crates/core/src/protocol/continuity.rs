@@ -34,6 +34,8 @@ pub const FRAME_TYPE_ABR_FEEDBACK: u32 = 0x0F;
 pub const FRAME_TYPE_HANDOFF_ACK: u32 = 0x10;
 pub const FRAME_TYPE_PAIRING_PROOF: u32 = 0x11;
 pub const FRAME_TYPE_PAIRING_ACK: u32 = 0x12;
+pub const FRAME_TYPE_VIDEO_CAPABILITIES: u32 = 0x13;
+pub const FRAME_TYPE_VIDEO_SETTINGS: u32 = 0x14;
 
 // Handoff acknowledgement (`[1B version=1][1B transport][1B accepted]
 // [8B LE session_id]`, 11 bytes) carried plaintext on stream 0.
@@ -69,6 +71,14 @@ pub const ABR_MIN_BITRATE_KBPS: u32 = 1_000;
 pub const ABR_MAX_BITRATE_KBPS: u32 = 25_000;
 pub const ABR_MAX_RTT_US: u32 = 60_000_000;
 pub const ABR_MAX_DECODE_P50_US: u32 = 60_000_000;
+
+// Video codecs and quality bounds (#100). Codec ids are append-only.
+pub const VIDEO_CODEC_H264: u8 = 0;
+pub const VIDEO_CODEC_H265: u8 = 1;
+pub const VIDEO_CAPABILITIES_MAX_CODECS: usize = 2;
+pub const VIDEO_MAX_DIMENSION: u32 = 8_192;
+pub const VIDEO_MIN_MAX_SIZE: u32 = 64;
+pub const VIDEO_MAX_FPS: u16 = 120;
 
 fn invalid(message: impl Into<String>) -> ProtocolError {
     ProtocolError::InvalidFrame(message.into())
@@ -634,6 +644,160 @@ impl AbrFeedback {
     }
 }
 
+/// Per-codec hardware encoder capability reported by the device during the
+/// stream-0 handshake (`FRAME_TYPE_VIDEO_CAPABILITIES`, 0x13).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoCodecSupport {
+    pub codec: u8,
+    pub max_width: u32,
+    pub max_height: u32,
+    pub max_fps: u16,
+    pub min_bitrate_kbps: u32,
+    pub max_bitrate_kbps: u32,
+}
+
+impl Validate for VideoCodecSupport {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        if self.codec != VIDEO_CODEC_H264 && self.codec != VIDEO_CODEC_H265 {
+            return Err(invalid("unsupported video codec"));
+        }
+        if self.max_width == 0
+            || self.max_height == 0
+            || self.max_width > VIDEO_MAX_DIMENSION
+            || self.max_height > VIDEO_MAX_DIMENSION
+        {
+            return Err(invalid("video dimensions out of bounds"));
+        }
+        if self.max_fps == 0 || self.max_fps > VIDEO_MAX_FPS {
+            return Err(invalid("video max_fps out of bounds"));
+        }
+        if self.min_bitrate_kbps < ABR_MIN_BITRATE_KBPS
+            || self.max_bitrate_kbps > ABR_MAX_BITRATE_KBPS
+            || self.min_bitrate_kbps > self.max_bitrate_kbps
+        {
+            return Err(invalid("video bitrate range out of bounds"));
+        }
+        Ok(())
+    }
+}
+
+impl VideoCodecSupport {
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        Validate::validate(self)
+    }
+}
+
+/// Device video codec/quality support, exchanged on stream 0 after
+/// capability negotiation when `CAPABILITY_VIDEO` is negotiated.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoCapabilities {
+    pub codecs: Vec<VideoCodecSupport>,
+}
+
+impl Validate for VideoCapabilities {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        if self.codecs.len() > VIDEO_CAPABILITIES_MAX_CODECS {
+            return Err(invalid("too many video codecs"));
+        }
+        let mut seen = [false; 2];
+        for support in &self.codecs {
+            support.validate()?;
+            let index = support.codec as usize;
+            if index >= seen.len() || seen[index] {
+                return Err(invalid("duplicate video codec"));
+            }
+            seen[index] = true;
+        }
+        Ok(())
+    }
+}
+
+impl VideoCapabilities {
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        Validate::validate(self)
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
+        encode(self)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        let mut r = WireReader::new(bytes);
+        let count = r.u64()?;
+        if count > VIDEO_CAPABILITIES_MAX_CODECS as u64 {
+            return Err(invalid("too many video codecs"));
+        }
+        let mut codecs = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            codecs.push(VideoCodecSupport {
+                codec: r.u8()?,
+                max_width: r.u32()?,
+                max_height: r.u32()?,
+                max_fps: r.u16()?,
+                min_bitrate_kbps: r.u32()?,
+                max_bitrate_kbps: r.u32()?,
+            });
+        }
+        r.finish()?;
+        let capabilities = Self { codecs };
+        capabilities.validate()?;
+        Ok(capabilities)
+    }
+}
+
+/// Desktop→device live video quality selection (`FRAME_TYPE_VIDEO_SETTINGS`,
+/// 0x14). `max_size` is the longest edge cap; 0 means no scaling.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoSettings {
+    pub codec: u8,
+    pub max_size: u32,
+    pub max_fps: u16,
+    pub bitrate_kbps: u32,
+}
+
+impl Validate for VideoSettings {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        if self.codec != VIDEO_CODEC_H264 && self.codec != VIDEO_CODEC_H265 {
+            return Err(invalid("unsupported video codec"));
+        }
+        if self.max_size != 0
+            && (self.max_size < VIDEO_MIN_MAX_SIZE || self.max_size > VIDEO_MAX_DIMENSION)
+        {
+            return Err(invalid("video max_size out of bounds"));
+        }
+        if self.max_fps == 0 || self.max_fps > VIDEO_MAX_FPS {
+            return Err(invalid("video max_fps out of bounds"));
+        }
+        if self.bitrate_kbps < ABR_MIN_BITRATE_KBPS || self.bitrate_kbps > ABR_MAX_BITRATE_KBPS {
+            return Err(invalid("video bitrate out of bounds"));
+        }
+        Ok(())
+    }
+}
+
+impl VideoSettings {
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        Validate::validate(self)
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
+        encode(self)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        let mut r = WireReader::new(bytes);
+        let settings = Self {
+            codec: r.u8()?,
+            max_size: r.u32()?,
+            max_fps: r.u16()?,
+            bitrate_kbps: r.u32()?,
+        };
+        r.finish()?;
+        settings.validate()?;
+        Ok(settings)
+    }
+}
+
 /// Handoff transport selector byte (`0 = USB`, `1 = LAN`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandoffTransport {
@@ -761,5 +925,125 @@ mod tests {
             accepted: true,
         };
         assert!(negative.encode().is_err());
+    }
+
+    #[test]
+    fn video_capabilities_match_bincode_layout_and_validate() {
+        let caps = VideoCapabilities {
+            codecs: vec![
+                VideoCodecSupport {
+                    codec: VIDEO_CODEC_H264,
+                    max_width: 1920,
+                    max_height: 1080,
+                    max_fps: 60,
+                    min_bitrate_kbps: 1_000,
+                    max_bitrate_kbps: 25_000,
+                },
+                VideoCodecSupport {
+                    codec: VIDEO_CODEC_H265,
+                    max_width: 3840,
+                    max_height: 2160,
+                    max_fps: 60,
+                    min_bitrate_kbps: 1_000,
+                    max_bitrate_kbps: 25_000,
+                },
+            ],
+        };
+        let bytes = caps.encode().unwrap();
+        assert_eq!(bytes.len(), 8 + 2 * 19);
+        assert_eq!(VideoCapabilities::decode(&bytes).unwrap(), caps);
+
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert!(VideoCapabilities::decode(&trailing).is_err());
+        assert!(VideoCapabilities::decode(&bytes[..bytes.len() - 1]).is_err());
+        let mut absurd = [0u8; 8];
+        absurd.copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(VideoCapabilities::decode(&absurd).is_err());
+
+        let mut bad = caps.clone();
+        bad.codecs[0].codec = 2;
+        assert!(bad.encode().is_err() && bad.validate().is_err());
+        let mut duplicate = caps.clone();
+        duplicate.codecs[1].codec = VIDEO_CODEC_H264;
+        assert!(duplicate.encode().is_err());
+        let mut too_many = caps.clone();
+        too_many.codecs.push(caps.codecs[0].clone());
+        assert!(too_many.encode().is_err());
+        let mut bad_dims = caps.clone();
+        bad_dims.codecs[0].max_width = 0;
+        assert!(bad_dims.encode().is_err());
+        let mut bad_fps = caps.clone();
+        bad_fps.codecs[0].max_fps = VIDEO_MAX_FPS + 1;
+        assert!(bad_fps.encode().is_err());
+        let mut bad_bitrate = caps.clone();
+        bad_bitrate.codecs[0].min_bitrate_kbps = 0;
+        assert!(bad_bitrate.encode().is_err());
+    }
+
+    #[test]
+    fn video_settings_match_bincode_layout_and_fail_closed() {
+        let settings = VideoSettings {
+            codec: VIDEO_CODEC_H265,
+            max_size: 1920,
+            max_fps: 60,
+            bitrate_kbps: 12_000,
+        };
+        let bytes = settings.encode().unwrap();
+        assert_eq!(bytes.len(), 11);
+        assert_eq!(
+            bytes,
+            [1, 0x80, 0x07, 0x00, 0x00, 60, 0, 0xE0, 0x2E, 0x00, 0x00]
+        );
+        assert_eq!(VideoSettings::decode(&bytes).unwrap(), settings);
+        assert!(VideoSettings::decode(&bytes[..10]).is_err());
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert!(VideoSettings::decode(&trailing).is_err());
+
+        for bad in [
+            VideoSettings {
+                codec: 2,
+                ..settings.clone()
+            },
+            VideoSettings {
+                max_size: 1,
+                ..settings.clone()
+            },
+            VideoSettings {
+                max_size: VIDEO_MAX_DIMENSION + 1,
+                ..settings.clone()
+            },
+            VideoSettings {
+                max_fps: 0,
+                ..settings.clone()
+            },
+            VideoSettings {
+                max_fps: VIDEO_MAX_FPS + 1,
+                ..settings.clone()
+            },
+            VideoSettings {
+                bitrate_kbps: 999,
+                ..settings.clone()
+            },
+            VideoSettings {
+                bitrate_kbps: 25_001,
+                ..settings.clone()
+            },
+        ] {
+            assert!(
+                bad.validate().is_err(),
+                "accepted invalid settings: {bad:?}"
+            );
+            assert!(bad.encode().is_err());
+        }
+        let native = VideoSettings {
+            max_size: 0,
+            ..settings
+        };
+        assert_eq!(
+            VideoSettings::decode(&native.encode().unwrap()).unwrap(),
+            native
+        );
     }
 }

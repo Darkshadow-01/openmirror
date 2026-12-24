@@ -16,9 +16,10 @@ use openmirror_core::discovery::qr_pairing::{
 use openmirror_core::protocol::continuity::{
     AbrFeedback, AudioFrame, CapabilityNegotiation, FileChunk, FileHashHeader, FileResume,
     FileTransferHeader, Heartbeat, NotificationMessage, QuickReply as QuickReplyFrame,
-    AUDIO_OPUS_SAMPLE_RATE_HZ, CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD, CAPABILITY_CONTROL,
-    CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, CAPABILITY_VIDEO, FILE_CHUNK_DEFAULT_BYTES,
-    FILE_SHA256_LEN, PROTOCOL_VERSION,
+    VideoCapabilities, VideoCodecSupport, VideoSettings, AUDIO_OPUS_SAMPLE_RATE_HZ,
+    CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD, CAPABILITY_CONTROL, CAPABILITY_FILE_TRANSFER,
+    CAPABILITY_NOTIFICATIONS, CAPABILITY_VIDEO, FILE_CHUNK_DEFAULT_BYTES, FILE_SHA256_LEN,
+    PROTOCOL_VERSION, VIDEO_CODEC_H264, VIDEO_CODEC_H265,
 };
 use openmirror_core::protocol::control::{
     parse_multi_touch_event, validate_multi_touch_event, ClipboardEvent, ControlEvent,
@@ -80,6 +81,9 @@ struct CryptoVector {
     capability_negotiation_hex: String,
     heartbeat_hex: String,
     abr_feedback_hex: String,
+    /// #100 video capability/settings payloads (bincode bytes from Rust writers).
+    video_capabilities_hex: String,
+    video_settings_hex: String,
     /// QR LAN pairing URI (openmirror://pair?...) for deterministic identities.
     qr_pairing_uri: String,
     /// Stream-0 pairing proof payload `[1B version=1][32B HMAC-SHA256]` as hex.
@@ -166,6 +170,8 @@ struct Phase2Vectors {
     capability_negotiation_hex: Vec<u8>,
     heartbeat_hex: Vec<u8>,
     abr_feedback_hex: Vec<u8>,
+    video_capabilities_hex: Vec<u8>,
+    video_settings_hex: Vec<u8>,
 }
 
 fn canonical_audio_frame() -> AudioFrame {
@@ -295,6 +301,36 @@ fn canonical_phase2_vectors() -> Phase2Vectors {
         }
         .encode()
         .expect("encode ABR feedback"),
+        video_capabilities_hex: VideoCapabilities {
+            codecs: vec![
+                VideoCodecSupport {
+                    codec: VIDEO_CODEC_H264,
+                    max_width: 1920,
+                    max_height: 1080,
+                    max_fps: 60,
+                    min_bitrate_kbps: 1_000,
+                    max_bitrate_kbps: 25_000,
+                },
+                VideoCodecSupport {
+                    codec: VIDEO_CODEC_H265,
+                    max_width: 3840,
+                    max_height: 2160,
+                    max_fps: 60,
+                    min_bitrate_kbps: 1_000,
+                    max_bitrate_kbps: 25_000,
+                },
+            ],
+        }
+        .encode()
+        .expect("encode video capabilities"),
+        video_settings_hex: VideoSettings {
+            codec: VIDEO_CODEC_H265,
+            max_size: 1920,
+            max_fps: 60,
+            bitrate_kbps: 12_000,
+        }
+        .encode()
+        .expect("encode video settings"),
     }
 }
 
@@ -330,6 +366,14 @@ fn canonical_wire_constants() -> serde_json::Value {
         "FRAME_TYPE_HANDOFF_ACK": FRAME_TYPE_HANDOFF_ACK,
         "FRAME_TYPE_PAIRING_PROOF": FRAME_TYPE_PAIRING_PROOF,
         "FRAME_TYPE_PAIRING_ACK": FRAME_TYPE_PAIRING_ACK,
+        "FRAME_TYPE_VIDEO_CAPABILITIES": FRAME_TYPE_VIDEO_CAPABILITIES,
+        "FRAME_TYPE_VIDEO_SETTINGS": FRAME_TYPE_VIDEO_SETTINGS,
+        "VIDEO_CODEC_H264": VIDEO_CODEC_H264,
+        "VIDEO_CODEC_H265": VIDEO_CODEC_H265,
+        "VIDEO_CAPABILITIES_MAX_CODECS": VIDEO_CAPABILITIES_MAX_CODECS,
+        "VIDEO_MAX_DIMENSION": VIDEO_MAX_DIMENSION,
+        "VIDEO_MIN_MAX_SIZE": VIDEO_MIN_MAX_SIZE,
+        "VIDEO_MAX_FPS": VIDEO_MAX_FPS,
         "HANDOFF_ACK_VERSION": HANDOFF_ACK_VERSION,
         "HANDOFF_ACK_BYTES": HANDOFF_ACK_BYTES,
         "AUDIO_OPUS_SAMPLE_RATE_HZ": AUDIO_OPUS_SAMPLE_RATE_HZ,
@@ -504,6 +548,8 @@ fn generate_vectors() {
         capability_negotiation_hex: hex::encode(&phase2.capability_negotiation_hex),
         heartbeat_hex: hex::encode(&phase2.heartbeat_hex),
         abr_feedback_hex: hex::encode(&phase2.abr_feedback_hex),
+        video_capabilities_hex: hex::encode(&phase2.video_capabilities_hex),
+        video_settings_hex: hex::encode(&phase2.video_settings_hex),
         qr_pairing_uri,
         qr_pairing_proof_hex: hex::encode(qr_pairing_proof.encode()),
         qr_pairing_ack_hex: hex::encode(pairing_ack_payload()),
@@ -779,6 +825,40 @@ fn verify_vectors() {
             rtt_us: 15_000,
             decode_p50_us: 8_000,
             target_bitrate_kbps: 12_000
+        }
+    );
+    check_phase2!(
+        video_capabilities_hex,
+        VideoCapabilities,
+        VideoCapabilities {
+            codecs: vec![
+                VideoCodecSupport {
+                    codec: VIDEO_CODEC_H264,
+                    max_width: 1920,
+                    max_height: 1080,
+                    max_fps: 60,
+                    min_bitrate_kbps: 1_000,
+                    max_bitrate_kbps: 25_000,
+                },
+                VideoCodecSupport {
+                    codec: VIDEO_CODEC_H265,
+                    max_width: 3840,
+                    max_height: 2160,
+                    max_fps: 60,
+                    min_bitrate_kbps: 1_000,
+                    max_bitrate_kbps: 25_000,
+                },
+            ],
+        }
+    );
+    check_phase2!(
+        video_settings_hex,
+        VideoSettings,
+        VideoSettings {
+            codec: VIDEO_CODEC_H265,
+            max_size: 1920,
+            max_fps: 60,
+            bitrate_kbps: 12_000,
         }
     );
 

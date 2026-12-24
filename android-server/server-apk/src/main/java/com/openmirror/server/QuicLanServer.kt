@@ -54,6 +54,7 @@ internal class QuicLanServer(
     private val trust: DesktopTrust? = null,
     private val displayName: String = "Android",
     private val fileStore: ((FileTransferHeader) -> FileSink?)? = null,
+    private val videoCapabilities: VideoCapabilities = VideoCapabilities(emptyList()),
 ) {
     private val running = AtomicBoolean(false)
     @Volatile private var connector: ServerConnector? = null
@@ -73,6 +74,8 @@ internal class QuicLanServer(
     var onError: ((Exception) -> Unit)? = null
     /** LAN video encoder bitrate actuator; the USB encoder is never wired here. */
     var onBitrateTarget: ((Int) -> Unit)? = null
+    /** Apply authenticated desktop video settings; false rejects without changing encoders. */
+    var onVideoSettings: ((VideoSettings) -> Boolean)? = null
     internal val abr = AbrRateController { kbps -> onBitrateTarget?.invoke(kbps) }
 
     fun start(): Boolean {
@@ -297,7 +300,11 @@ internal class QuicLanServer(
         if (capabilityType != FRAME_TYPE_CAPABILITY_NEGOTIATION) return
         val remote = decodeCapabilityNegotiation(capabilityFrame.copyOfRange(4, capabilityFrame.size))
             ?: return
-        val local = androidCapabilityNegotiation(displayName, Build.VERSION.SDK_INT) ?: return
+        val local = androidCapabilityNegotiation(
+            displayName,
+            Build.VERSION.SDK_INT,
+            videoSupported = videoCapabilities.codecs.isNotEmpty(),
+        ) ?: return
         val negotiated = negotiateCapabilities(local, remote) ?: return
         session.setCapabilities(negotiated)
         val encodedLocal = encodeCapabilityNegotiation(local) ?: return
@@ -310,6 +317,11 @@ internal class QuicLanServer(
         onCapabilities?.invoke(negotiated)
         val offer = qrOffer
         if (offer != null && !handleQrPairing(session, stream, input, offer, peerPub, ourPub, sas)) {
+            return
+        }
+        // QR proof/ack (or capability negotiation when no QR) completes first;
+        // then report the probed codec/quality bounds on plaintext stream 0.
+        if ((negotiated and CAPABILITY_VIDEO) != 0 && !sendVideoCapabilities(session)) {
             return
         }
         if (session.isAuthorized()) onSessionInfo?.invoke(remote.displayName)
@@ -343,9 +355,25 @@ internal class QuicLanServer(
                     val feedback = decodeAbrFeedback(payload) ?: continue
                     abr.applyFeedback(feedback)
                 }
+                FRAME_TYPE_VIDEO_SETTINGS -> {
+                    applyVideoSettings(session, payload)
+                }
                 else -> Unit
             }
         }
+    }
+
+    internal fun sendVideoCapabilities(session: Session): Boolean {
+        if (session.negotiatedCapabilities() and CAPABILITY_VIDEO == 0) return false
+        val payload = encodeVideoCapabilities(videoCapabilities) ?: return false
+        return session.writeHandshake(FRAME_TYPE_VIDEO_CAPABILITIES, payload)
+    }
+
+    internal fun applyVideoSettings(session: Session, payload: ByteArray): Boolean {
+        if (!session.isAuthorized()) return false
+        if (session.negotiatedCapabilities() and CAPABILITY_VIDEO == 0) return false
+        val settings = decodeVideoSettings(payload) ?: return false
+        return onVideoSettings?.invoke(settings) == true
     }
 
     private fun handleQrPairing(

@@ -32,13 +32,14 @@ use crate::error::{ProtocolError, TransportError};
 use crate::protocol::continuity::{
     negotiate_capabilities, AbrFeedback, AudioFrame, CapabilityNegotiation, FileChunk,
     FileHashHeader, FileResume, FileTransferHeader, HandoffAck, Heartbeat, NotificationMessage,
-    QuickReply, ABR_MAX_BITRATE_KBPS, ABR_MIN_BITRATE_KBPS, CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD,
-    CAPABILITY_CONTROL, CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, CAPABILITY_VIDEO,
-    FRAME_TYPE_ABR_FEEDBACK, FRAME_TYPE_AUDIO, FRAME_TYPE_CAPABILITY_NEGOTIATION,
-    FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_RESUME,
-    FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_HEARTBEAT,
-    FRAME_TYPE_NOTIFICATION, FRAME_TYPE_NOTIFICATION_REPLY, FRAME_TYPE_PAIRING_ACK,
-    FRAME_TYPE_PAIRING_PROOF, KNOWN_CAPABILITIES, PROTOCOL_VERSION, STREAM_ID_AUDIO,
+    QuickReply, VideoCapabilities, VideoSettings, ABR_MAX_BITRATE_KBPS, ABR_MIN_BITRATE_KBPS,
+    CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD, CAPABILITY_CONTROL, CAPABILITY_FILE_TRANSFER,
+    CAPABILITY_NOTIFICATIONS, CAPABILITY_VIDEO, FRAME_TYPE_ABR_FEEDBACK, FRAME_TYPE_AUDIO,
+    FRAME_TYPE_CAPABILITY_NEGOTIATION, FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH,
+    FRAME_TYPE_FILE_RESUME, FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_HANDOFF_ACK,
+    FRAME_TYPE_HEARTBEAT, FRAME_TYPE_NOTIFICATION, FRAME_TYPE_NOTIFICATION_REPLY,
+    FRAME_TYPE_PAIRING_ACK, FRAME_TYPE_PAIRING_PROOF, FRAME_TYPE_VIDEO_CAPABILITIES,
+    FRAME_TYPE_VIDEO_SETTINGS, KNOWN_CAPABILITIES, PROTOCOL_VERSION, STREAM_ID_AUDIO,
     STREAM_ID_CLIPBOARD, STREAM_ID_FILE_TRANSFER, STREAM_ID_HANDSHAKE, STREAM_ID_INPUT_CONTROL,
     STREAM_ID_NOTIFICATIONS, STREAM_ID_VIDEO,
 };
@@ -102,8 +103,8 @@ pub struct IncomingFrame {
     pub payload: Vec<u8>,
 }
 
-/// H.264 video codec id carried in `QuicVideoFrame::codec`.
-pub const VIDEO_CODEC_H264: u8 = 0;
+/// Video codec ids carried in `QuicVideoFrame::codec` (append-only).
+pub use crate::protocol::continuity::{VIDEO_CODEC_H264, VIDEO_CODEC_H265};
 /// Fixed bincode header bytes before `data`: seq, timestamp_us, codec,
 /// is_keyframe, width, height and data length.
 pub const LAN_VIDEO_FIXED_BYTES: usize = 34;
@@ -128,7 +129,7 @@ pub struct QuicVideoFrame {
 impl QuicVideoFrame {
     /// Fail-closed field and size validation shared by encode and decode.
     pub fn validate(&self) -> Result<(), ProtocolError> {
-        if self.codec != VIDEO_CODEC_H264 {
+        if self.codec != VIDEO_CODEC_H264 && self.codec != VIDEO_CODEC_H265 {
             return Err(ProtocolError::InvalidFrame(
                 "unsupported LAN video codec".into(),
             ));
@@ -667,6 +668,25 @@ impl QuicTransport {
             &feedback.encode().map_err(TransportError::Protocol)?,
         )
         .await
+    }
+
+    /// Advertise video codec/quality support on stream 0 during/after the handshake.
+    pub async fn send_video_capabilities(
+        &self,
+        capabilities: &VideoCapabilities,
+    ) -> Result<(), TransportError> {
+        let payload = capabilities.encode().map_err(TransportError::Protocol)?;
+        self.send_plain(FRAME_TYPE_VIDEO_CAPABILITIES, &payload)
+            .await
+    }
+
+    /// Apply validated live video quality settings over the plaintext stream-0 path.
+    pub async fn send_video_settings(
+        &self,
+        settings: &VideoSettings,
+    ) -> Result<(), TransportError> {
+        let payload = settings.encode().map_err(TransportError::Protocol)?;
+        self.send_plain(FRAME_TYPE_VIDEO_SETTINGS, &payload).await
     }
 
     pub async fn send_handoff_ack(&self, ack: &HandoffAck) -> Result<(), TransportError> {

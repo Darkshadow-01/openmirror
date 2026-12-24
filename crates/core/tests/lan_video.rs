@@ -5,14 +5,17 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use openmirror_core::crypto::keypair::KeyPair;
-use openmirror_core::protocol::continuity::{CAPABILITY_VIDEO, STREAM_ID_VIDEO};
+use openmirror_core::protocol::continuity::{
+    VideoCapabilities, VideoCodecSupport, VideoSettings, CAPABILITY_VIDEO,
+    FRAME_TYPE_VIDEO_CAPABILITIES, FRAME_TYPE_VIDEO_SETTINGS, STREAM_ID_HANDSHAKE, STREAM_ID_VIDEO,
+};
 use openmirror_core::protocol::frame::FrameType;
 use openmirror_core::protocol::replay_guard::ReplayGuard;
 use openmirror_core::transport::quic::framing::{open_frame, parse_envelope, seal_frame};
 use openmirror_core::transport::quic::handshake::derive_keys;
 use openmirror_core::transport::quic::{
     connect, QuicConfig, QuicServer, QuicTransport, QuicVideoFrame, LAN_VIDEO_FIXED_BYTES,
-    LAN_VIDEO_MAX_DATA_BYTES, LAN_VIDEO_MAX_PAYLOAD_BYTES, VIDEO_CODEC_H264,
+    LAN_VIDEO_MAX_DATA_BYTES, LAN_VIDEO_MAX_PAYLOAD_BYTES, VIDEO_CODEC_H264, VIDEO_CODEC_H265,
 };
 use openmirror_core::transport::Transport;
 use tokio::time::timeout;
@@ -81,6 +84,17 @@ fn video_encode_matches_android_bincode_layout_and_roundtrips() {
     expected.extend_from_slice(&[1, 2, 3, 4]);
     assert_eq!(encoded, expected);
     assert_eq!(QuicVideoFrame::decode(&encoded).expect("decode"), frame);
+
+    let h265 = QuicVideoFrame {
+        codec: VIDEO_CODEC_H265,
+        ..frame.clone()
+    };
+    let encoded_h265 = h265.encode().expect("encode h265");
+    assert_eq!(encoded_h265[16], VIDEO_CODEC_H265);
+    assert_eq!(
+        QuicVideoFrame::decode(&encoded_h265).expect("decode h265"),
+        h265
+    );
 }
 
 #[test]
@@ -88,7 +102,11 @@ fn video_decode_and_encode_fail_closed_on_hostile_fields_and_bounds() {
     let base = valid_frame();
     for bad in [
         QuicVideoFrame {
-            codec: 1,
+            codec: 2,
+            ..base.clone()
+        },
+        QuicVideoFrame {
+            codec: 255,
             ..base.clone()
         },
         QuicVideoFrame {
@@ -161,7 +179,7 @@ async fn loopback_video_roundtrips_and_rejects_invalid_or_unnegotiated_sends() {
     // Oversized / malformed sends are rejected before framing.
     for bad in [
         QuicVideoFrame {
-            codec: 1,
+            codec: 2,
             ..frame.clone()
         },
         QuicVideoFrame {
@@ -202,6 +220,69 @@ async fn loopback_video_roundtrips_and_rejects_invalid_or_unnegotiated_sends() {
         .await
         .expect("video timeout")
         .expect("video after SAS");
+}
+
+#[tokio::test]
+async fn video_capabilities_and_settings_exchange_on_stream_zero() {
+    let (mut desktop, mut device) = pair_with_caps(CAPABILITY_VIDEO, CAPABILITY_VIDEO, true).await;
+    let capabilities = VideoCapabilities {
+        codecs: vec![
+            VideoCodecSupport {
+                codec: VIDEO_CODEC_H264,
+                max_width: 1920,
+                max_height: 1080,
+                max_fps: 60,
+                min_bitrate_kbps: 1_000,
+                max_bitrate_kbps: 25_000,
+            },
+            VideoCodecSupport {
+                codec: VIDEO_CODEC_H265,
+                max_width: 3840,
+                max_height: 2160,
+                max_fps: 60,
+                min_bitrate_kbps: 1_000,
+                max_bitrate_kbps: 25_000,
+            },
+        ],
+    };
+    device
+        .send_video_capabilities(&capabilities)
+        .await
+        .expect("send video capabilities");
+    let frame = timeout(WAIT, desktop.recv())
+        .await
+        .expect("capabilities timeout")
+        .expect("capabilities frame");
+    assert_eq!(frame.stream_id, STREAM_ID_HANDSHAKE);
+    assert_eq!(frame.frame_type, FRAME_TYPE_VIDEO_CAPABILITIES);
+    assert_eq!(
+        VideoCapabilities::decode(&frame.payload).unwrap(),
+        capabilities
+    );
+
+    let settings = VideoSettings {
+        codec: VIDEO_CODEC_H265,
+        max_size: 1920,
+        max_fps: 60,
+        bitrate_kbps: 12_000,
+    };
+    desktop
+        .send_video_settings(&settings)
+        .await
+        .expect("send video settings");
+    let frame = timeout(WAIT, device.recv())
+        .await
+        .expect("settings timeout")
+        .expect("settings frame");
+    assert_eq!(frame.stream_id, STREAM_ID_HANDSHAKE);
+    assert_eq!(frame.frame_type, FRAME_TYPE_VIDEO_SETTINGS);
+    assert_eq!(VideoSettings::decode(&frame.payload).unwrap(), settings);
+
+    let bad = VideoSettings {
+        codec: 2,
+        ..settings
+    };
+    assert!(desktop.send_video_settings(&bad).await.is_err());
 }
 
 #[tokio::test]

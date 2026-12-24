@@ -13,7 +13,7 @@ off with the host/device/date/evidence noted in the PR or release runbook.
 | Loopback QUIC fake device | `crates/core/tests/quic_transport.rs`, `crates/core/tests/handoff.rs`, `crates/core/tests/fault_injection.rs` (UDP relay packet loss, abrupt close/unplug, hostile/oversized frames, bad file hash, resume ordering) | Real Wi-Fi loss, mDNS across hosts, Android `kwik` ↔ desktop `quinn` interoperability |
 | Desktop LAN runtime | `crates/desktop/src/commands/continuity/tests.rs` unit tests (loopback QUIC clipboard/notification/quick-reply/file send+receive, encrypted LAN video to a render sink at true aspect ratio, malformed/misrouted/oversized video rejection, capability gating, duplicate clipboard/echo guard, tampered hash cleanup, oversized header/chunk rejection, first-pairing SAS lock, unplug fallback + idle event) | OS keychain pins, real pairing SAS UI, actual OS clipboard/notification permissions, real Android↔desktop LAN H.264 decode/render |
 | Frontend system flows | `crates/desktop/tests/flows/continuity-flows.spec.ts`, `lan-continuity.spec.ts`, and `real-backend.spec.ts` (real desktop backend via feature-gated `openmirror-test-bridge`: SQLite settings, loopback QUIC device events, clipboard, quick reply, drag-drop file, unplug failure) | Real Tauri window/WebView, native Notification permission, OS clipboard focus rules |
-| Android JVM | `android-server/server-apk/src/test/java/com/openmirror/server/` (`DesktopTrustTest`, `PermissionDeniedContractTest`, `FileTransferTest`, `HandoffTest`, `ClipboardEchoGuardTest`, `InjectorProtocolTest`, `KeyInjectionTest`, `LanControlDispatchTest`, …) | Android runtime permissions, MediaProjection consent, notification listener access, real capture/Opus/notification relay, real focused-app carriage of modifier chords/repeat/Unicode text |
+| Android JVM | `android-server/server-apk/src/test/java/com/openmirror/server/` (`DesktopTrustTest`, `PermissionDeniedContractTest`, `FileTransferTest`, `HandoffTest`, `ClipboardEchoGuardTest`, `InjectorProtocolTest`, `KeyInjectionTest`, `LanControlDispatchTest`, `VideoEncodingTest`, `VideoCapabilitiesWireTest`, …) | Android runtime permissions, MediaProjection consent, notification listener access, real capture/Opus/notification relay, real focused-app carriage of modifier chords/repeat/Unicode text, real MediaCodec H.264/H.265 probe, live bitrate/FPS/resolution apply and hardware fallback |
 
 Reproduce automated suites locally:
 
@@ -99,7 +99,8 @@ OEM, and whether the device is stock/unrooted.
 | A6 | LAN audio (Phase 3 gate) | Observe audio state | Audio forwarding remains honestly disabled in this build | PENDING hardware |
 | A7 | Reconnect / unplug | Drop Wi-Fi, restore; unplug USB during mirror | Runtime reports loss/fallback promptly; no stalled ghost session | PENDING hardware |
 | A8 | Keyboard, modifiers, repeat, Unicode | Focus a text field; type shifted/ctrl chords, hold a key for repeat, then send non-ASCII/Unicode text (e.g. `héllo 🚀`) over USB and LAN control | Modifier chords and repeat reach the focused app; Unicode text inserts correctly; no text content appears in helper logs | PENDING hardware |
-| A9 | USB audio parity | Play audio on Android 11+ with RECORD_AUDIO granted; toggle mute/volume/output device; then deny RECORD_AUDIO or use API <29 | Audio plays over USB with existing controls; denied/unsupported session shows audio honestly disabled (not silent) | PENDING hardware |
+| A9 | Video codec/quality settings | Query reported video capabilities; request H.264 720p/30 fps/4 Mbps, then H.265 where hardware supports it, then lower bitrate live and a FPS/resolution change | Capabilities match hardware (H.265 only if hardware exists); frames report actual codec; live bitrate changes apply without restart; resolution/FPS changes restart and resize; unsupported settings fall back honestly or are rejected unchanged | PENDING hardware |
+| A10 | USB audio parity | Play audio on Android 11+ with RECORD_AUDIO granted; toggle mute/volume/output device; then deny RECORD_AUDIO or use API <29 | Audio plays over USB with existing controls; denied/unsupported session shows audio honestly disabled (not silent) | PENDING hardware |
 
 ### Android 11–12 (pre-13 notification permission)
 
@@ -109,6 +110,7 @@ OEM, and whether the device is stock/unrooted.
 | P2 | Trust receiver | First LAN pairing | Trust notification/receiver path works on pre-33 | PENDING hardware |
 | P3 | Clipboard/notifications/files | Same as A3–A5 | Same expected results | PENDING hardware |
 | P4 | Keyboard/modifiers/Unicode | Same as A8 | Same expected results | PENDING hardware |
+| P5 | Video codec/quality settings | Same as A9 | Same expected results | PENDING hardware |
 
 ### iOS
 
@@ -127,5 +129,7 @@ OEM, and whether the device is stock/unrooted.
   stubs for those two APIs).
 - Android runtime permissions (POST_NOTIFICATIONS, RECORD_AUDIO, MediaProjection,
   notification-listener access) and real Opus capture/playback.
+- Real Android MediaCodec H.264/H.265 probe, hardware vs software fallback,
+  live bitrate apply, and resolution/FPS restart/resize behaviour.
 - Wi-Fi drop/unplug timing on physical hardware and large-file transfer on real
   flash storage/network.

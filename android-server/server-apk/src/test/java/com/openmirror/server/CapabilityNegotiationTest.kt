@@ -55,6 +55,17 @@ class CapabilityNegotiationTest {
     }
 
     @Test
+    fun androidCapabilitiesOmitVideoWhenProbeFindsNoEncoder() {
+        val noVideo = androidCapabilities(33, videoSupported = false)
+        assertEquals(0, noVideo and CAPABILITY_VIDEO)
+        assertEquals(CAPABILITY_CONTROL, noVideo and CAPABILITY_CONTROL)
+        assertEquals(
+            0,
+            androidCapabilityNegotiation("Android", 33, videoSupported = false)!!.capabilities and CAPABILITY_VIDEO,
+        )
+    }
+
+    @Test
     fun androidAdvertisedNegotiationIsValid() {
         val local = androidCapabilityNegotiation("Android", 33)
         assertNotNull(local)

@@ -6,10 +6,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Source contract for the #80 wiring: the shared H264Encoder stays USB-only
- * and untouched, MirrorService fans frames out to the existing USB socket
- * first and the non-blocking LAN pump second, and the QUIC sender remains
- * authorization-gated.
+ * Source contract for the #80/#100 wiring: MirrorService fans frames out to
+ * the USB socket first and the non-blocking LAN pump second, each carrying the
+ * encoder's actual negotiated codec, and the QUIC sender stays decoupled from
+ * MediaCodec and authorization-gated.
  */
 class LanVideoContractTest {
 
@@ -25,7 +25,7 @@ class LanVideoContractTest {
 
     @Test
     fun mirrorServiceKeepsUsbPathAndOffersFramesToLan() {
-        val usbCall = "sock.sendFrame(seq, ts, w, h, keyframe, data)"
+        val usbCall = "sock.sendFrame(seq, ts, w, h, keyframe, data, codec)"
         val lanCall = "lan?.offerVideo("
         val usbAt = mirrorService.indexOf(usbCall)
         val lanAt = mirrorService.indexOf(lanCall)
@@ -33,20 +33,31 @@ class LanVideoContractTest {
         assertTrue("LAN offerVideo call missing", lanAt >= 0)
         assertTrue("USB path must be enqueued before the LAN pump offer", usbAt < lanAt)
         assertTrue(
-            "LAN funnels the shared encoder output as an H.264 QuicVideoFrame",
+            "LAN frames carry the emitting codec (H.264/H.265)",
             mirrorService.contains("QuicVideoFrame(") &&
-                mirrorService.contains("codec = VIDEO_CODEC_H264"),
+                mirrorService.contains("codec = codec") &&
+                !mirrorService.contains("codec = lanEnc.codec") &&
+                !mirrorService.contains("usbEnc.codec)"),
         )
     }
 
     @Test
     fun sharedEncoderHasNoLanCoupling() {
         assertTrue(
-            "shared encoder still invokes the existing frame callback",
-            encoder.contains("onEncodedFrame?.invoke(seq, ts, width, height, isKeyframe, finalData)"),
+            "shared encoder reports the emitting codec on the frame callback",
+            encoder.contains("onEncodedFrame?.invoke(") &&
+                encoder.contains("candidate.codec"),
         )
         assertFalse("encoder must not know about LAN", encoder.contains("QuicLanServer"))
         assertFalse("encoder must not know about LAN video payloads", encoder.contains("LanVideo"))
+        assertTrue(
+            "bitrate changes apply live through MediaCodec parameters",
+            encoder.contains("MediaCodec.PARAMETER_KEY_VIDEO_BITRATE"),
+        )
+        assertTrue(
+            "live bitrate/settings validation uses the probed encoder bounds",
+            encoder.contains("planVideoSettings(sourceWidth, sourceHeight, settings, effectiveProfiles)"),
+        )
         assertFalse("QuicLanServer must not couple to the shared USB encoder", quic.contains("H264Encoder"))
     }
 
@@ -86,6 +97,18 @@ class LanVideoContractTest {
         assertEquals(ABR_MIN_BITRATE_KBPS, encoder.updateBitrateKbps(ABR_MIN_BITRATE_KBPS - 1))
         assertEquals(ABR_MAX_BITRATE_KBPS, encoder.updateBitrateKbps(ABR_MAX_BITRATE_KBPS + 1))
         assertEquals(8_000, encoder.updateBitrateKbps(8_000))
+    }
+
+    @Test
+    fun handshakeReportsVideoCapabilitiesAfterQrProofAckAndNegotiation() {
+        val handshake = quic.substringAfter("val offer = qrOffer")
+        val qrCall = handshake.indexOf("handleQrPairing(")
+        val capsCall = handshake.indexOf("sendVideoCapabilities(session)")
+        val sessionInfo = handshake.indexOf("onSessionInfo?.invoke(remote.displayName)")
+        assertTrue("QR pairing call missing from handshake", qrCall >= 0)
+        assertTrue("video capabilities report missing from handshake", capsCall >= 0)
+        assertTrue("video capabilities must wait for QR proof/ack", qrCall < capsCall)
+        assertTrue("video capabilities must precede session-info callback", capsCall < sessionInfo)
     }
 
     @Test

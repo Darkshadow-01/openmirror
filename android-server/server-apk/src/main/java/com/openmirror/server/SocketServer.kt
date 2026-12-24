@@ -659,13 +659,17 @@ class SocketServer(
         return buf
     }
 
-    fun sendFrame(seq: Long, ts: Long, w: Int, h: Int, keyframe: Boolean, nalData: ByteArray) {
+    fun sendFrame(
+        seq: Long, ts: Long, w: Int, h: Int, keyframe: Boolean, nalData: ByteArray,
+        codec: Int = VIDEO_CODEC_H264,
+    ) {
         if (clientSocket == null) return
+        if (!validVideoCodec(codec)) return
         if (awaitingKeyframe && !keyframe) return
         if (keyframe) awaitingKeyframe = false
 
         val encryptedData = encryptIfNeeded(nalData, seq) ?: return
-        val wire = buildVideoWireFrame(seq, ts, w, h, keyframe, encryptedData)
+        val wire = buildVideoWireFrame(seq, ts, w, h, keyframe, encryptedData, codec)
 
         if (!writeQueue.offer(wire)) {
             Log.w(TAG, "sendFrame: write queue full, dropping frame seq=$seq")
@@ -780,9 +784,11 @@ class SocketServer(
      * the Rust-generated vector in crypto-vectors.json.
      */
     internal fun buildVideoWireFrame(
-        seq: Long, ts: Long, w: Int, h: Int, keyframe: Boolean, encryptedData: ByteArray
+        seq: Long, ts: Long, w: Int, h: Int, keyframe: Boolean, encryptedData: ByteArray,
+        codec: Int = VIDEO_CODEC_H264,
     ): ByteArray {
-        val payload = buildVideoFramePayload(seq, ts, w, h, keyframe, encryptedData)
+        require(validVideoCodec(codec)) { "unsupported video codec" }
+        val payload = buildVideoFramePayload(seq, ts, w, h, keyframe, encryptedData, codec)
 
         // bincode Frame header: frame_type u32, seq u64, timestamp_us u64, stream_id u32
         val frameBuf = ByteBuffer.allocate(24 + payload.size).order(ByteOrder.LITTLE_ENDIAN)
@@ -806,11 +812,12 @@ class SocketServer(
      * (FramePayload::Video is declared first → 0) and Vec<u8> lengths as u64.
      *
      * Layout: [4B variant_tag=0][VideoFrame struct]
-     * VideoFrame: [8B seq][8B timestamp_us][1B codec=0][1B keyframe][4B width][4B height]
+     * VideoFrame: [8B seq][8B timestamp_us][1B codec][1B keyframe][4B width][4B height]
      *             [8B data_len][data][16B tag]
      */
     private fun buildVideoFramePayload(
-        seq: Long, ts: Long, w: Int, h: Int, keyframe: Boolean, encryptedData: ByteArray
+        seq: Long, ts: Long, w: Int, h: Int, keyframe: Boolean, encryptedData: ByteArray,
+        codec: Int,
     ): ByteArray {
         // encryptedData is ciphertext + 16-byte tag appended by encryptIfNeeded
         val ciphertext = encryptedData.copyOfRange(0, encryptedData.size - 16)
@@ -821,7 +828,7 @@ class SocketServer(
         buf.putInt(FRAME_PAYLOAD_VIDEO_VARIANT)   // bincode u32 variant (Video = 0)
         buf.putLong(seq)                          // VideoFrame.seq
         buf.putLong(ts)                           // VideoFrame.timestamp_us
-        buf.put(CODEC_H264)                       // VideoFrame.codec = 0
+        buf.put(codec.toByte())                   // VideoFrame.codec
         buf.put(if (keyframe) 1.toByte() else 0)  // VideoFrame.is_keyframe
         buf.putInt(w)                             // VideoFrame.width
         buf.putInt(h)                             // VideoFrame.height
@@ -939,8 +946,6 @@ class SocketServer(
         private const val FRAME_TYPE_VIDEO: Int = 0
         private const val FRAME_PAYLOAD_VIDEO_VARIANT: Int = 0
         private const val STREAM_ID_VIDEO: Int = 1
-        private const val CODEC_H264: Byte = 0
-
         // Ticket #87 bincode declaration indices: FrameType::AudioFrame = 3,
         // FrameType::CapabilityNegotiation = 10; FramePayload::Audio = 2,
         // FramePayload::Capabilities = 3.
