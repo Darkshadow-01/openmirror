@@ -91,8 +91,9 @@ class LanVideoTest {
 
         assertNull(encodeLanVideoFrame(frame(seq = -1)))
         assertNull(encodeLanVideoFrame(frame(ts = -1)))
-        assertNull(encodeLanVideoFrame(frame().copy(codec = 1)))
+        assertNull(encodeLanVideoFrame(frame().copy(codec = 2)))
         assertNull(encodeLanVideoFrame(frame().copy(codec = 255)))
+        assertNotNull(encodeLanVideoFrame(frame().copy(codec = VIDEO_CODEC_H265)))
         assertNull(encodeLanVideoFrame(frame(width = 0)))
         assertNull(encodeLanVideoFrame(frame(height = 0)))
         assertNull(encodeLanVideoFrame(frame(width = -1)))

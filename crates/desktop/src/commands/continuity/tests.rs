@@ -1735,7 +1735,7 @@ fn hostile_or_misrouted_video_payloads_fail_closed_before_render() {
     let wrong_type = FrameType::ControlEvent as u32;
     let malformed = vec![0u8; 12];
     let mut bad_codec = valid.clone();
-    bad_codec[16] = 1;
+    bad_codec[16] = 2;
     let mut bad_dims_payload = valid.clone();
     bad_dims_payload[18..22].copy_from_slice(&0u32.to_le_bytes());
     let oversized = vec![0u8; LAN_VIDEO_MAX_PAYLOAD_BYTES + 1];

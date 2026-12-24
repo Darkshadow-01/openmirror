@@ -12,7 +12,6 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Pure JVM so bounds/framing are unit-tested against an independent receiver.
  */
 internal const val FRAME_TYPE_VIDEO: Int = 0x02
-internal const val VIDEO_CODEC_H264: Int = 0
 
 // bincode QuicVideoFrame header: seq, timestamp_us, codec, is_keyframe,
 // width, height, data length = 34 bytes before the NAL payload.
@@ -38,7 +37,7 @@ internal data class QuicVideoFrame(
 internal fun validLanVideoFrame(frame: QuicVideoFrame): Boolean =
     frame.seq >= 0 &&
         frame.timestampUs >= 0 &&
-        frame.codec == VIDEO_CODEC_H264 &&
+        validVideoCodec(frame.codec) &&
         frame.width > 0 &&
         frame.height > 0 &&
         frame.data.isNotEmpty() &&

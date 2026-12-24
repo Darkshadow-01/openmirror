@@ -35,6 +35,8 @@ internal const val FRAME_TYPE_HEARTBEAT: Int = 0x0E
 internal const val FRAME_TYPE_ABR_FEEDBACK: Int = 0x0F
 internal const val FRAME_TYPE_PAIRING_PROOF: Int = 0x11
 internal const val FRAME_TYPE_PAIRING_ACK: Int = 0x12
+internal const val FRAME_TYPE_VIDEO_CAPABILITIES: Int = 0x13
+internal const val FRAME_TYPE_VIDEO_SETTINGS: Int = 0x14
 
 internal const val AUDIO_OPUS_SAMPLE_RATE_HZ: Int = 48_000
 internal const val AUDIO_OPUS_FRAME_DURATION_MS: Int = 20
@@ -61,6 +63,14 @@ internal const val ABR_MIN_BITRATE_KBPS: Int = 1_000
 internal const val ABR_MAX_BITRATE_KBPS: Int = 25_000
 internal const val ABR_MAX_RTT_US: Int = 60_000_000
 internal const val ABR_MAX_DECODE_P50_US: Int = 60_000_000
+
+// Video codec ids are append-only (Rust protocol::continuity #100).
+internal const val VIDEO_CODEC_H264: Int = 0
+internal const val VIDEO_CODEC_H265: Int = 1
+internal const val VIDEO_CAPABILITIES_MAX_CODECS: Int = 2
+internal const val VIDEO_MAX_DIMENSION: Int = 8_192
+internal const val VIDEO_MIN_MAX_SIZE: Int = 64
+internal const val VIDEO_MAX_FPS: Int = 120
 
 internal data class AudioFrame(
     val seq: Long,
@@ -110,6 +120,24 @@ internal data class AbrFeedback(
     val rttUs: Int,
     val decodeP50Us: Int,
     val targetBitrateKbps: Int,
+)
+
+internal data class VideoCodecSupport(
+    val codec: Int,
+    val maxWidth: Int,
+    val maxHeight: Int,
+    val maxFps: Int,
+    val minBitrateKbps: Int,
+    val maxBitrateKbps: Int,
+)
+
+internal data class VideoCapabilities(val codecs: List<VideoCodecSupport>)
+
+internal data class VideoSettings(
+    val codec: Int,
+    val maxSize: Int,
+    val maxFps: Int,
+    val bitrateKbps: Int,
 )
 
 private class WireFormatException : Exception()
@@ -545,6 +573,96 @@ internal fun decodeAbrFeedback(data: ByteArray): AbrFeedback? = try {
     else if (f.decodeP50Us !in 0..ABR_MAX_DECODE_P50_US) null
     else if (f.targetBitrateKbps !in ABR_MIN_BITRATE_KBPS..ABR_MAX_BITRATE_KBPS) null
     else f
+} catch (_: WireFormatException) {
+    null
+}
+
+internal fun validVideoCodec(codec: Int): Boolean =
+    codec == VIDEO_CODEC_H264 || codec == VIDEO_CODEC_H265
+
+internal fun validVideoCodecSupport(s: VideoCodecSupport): Boolean =
+    validVideoCodec(s.codec) &&
+        s.maxWidth in 1..VIDEO_MAX_DIMENSION &&
+        s.maxHeight in 1..VIDEO_MAX_DIMENSION &&
+        s.maxFps in 1..VIDEO_MAX_FPS &&
+        s.minBitrateKbps in ABR_MIN_BITRATE_KBPS..ABR_MAX_BITRATE_KBPS &&
+        s.maxBitrateKbps in ABR_MIN_BITRATE_KBPS..ABR_MAX_BITRATE_KBPS &&
+        s.minBitrateKbps <= s.maxBitrateKbps
+
+internal fun validVideoCapabilities(c: VideoCapabilities): Boolean {
+    if (c.codecs.size > VIDEO_CAPABILITIES_MAX_CODECS) return false
+    val seen = HashSet<Int>()
+    for (support in c.codecs) {
+        if (!validVideoCodecSupport(support)) return false
+        if (!seen.add(support.codec)) return false
+    }
+    return true
+}
+
+internal fun validVideoSettings(s: VideoSettings): Boolean =
+    validVideoCodec(s.codec) &&
+        (s.maxSize == 0 || s.maxSize in VIDEO_MIN_MAX_SIZE..VIDEO_MAX_DIMENSION) &&
+        s.maxFps in 1..VIDEO_MAX_FPS &&
+        s.bitrateKbps in ABR_MIN_BITRATE_KBPS..ABR_MAX_BITRATE_KBPS
+
+internal fun encodeVideoCapabilities(c: VideoCapabilities): ByteArray? {
+    if (!validVideoCapabilities(c)) return null
+    return WireWriter().apply {
+        u64(c.codecs.size.toLong())
+        for (support in c.codecs) {
+            u8(support.codec)
+            u32(support.maxWidth)
+            u32(support.maxHeight)
+            u16(support.maxFps)
+            u32(support.minBitrateKbps)
+            u32(support.maxBitrateKbps)
+        }
+    }.toByteArray()
+}
+
+internal fun decodeVideoCapabilities(data: ByteArray): VideoCapabilities? = try {
+    val r = WireReader(data)
+    val count = r.u64()
+    if (count < 0 || count > VIDEO_CAPABILITIES_MAX_CODECS.toLong()) null
+    else {
+        val codecs = ArrayList<VideoCodecSupport>(count.toInt())
+        for (i in 0 until count.toInt()) {
+            codecs += VideoCodecSupport(
+                codec = r.u8(),
+                maxWidth = r.u32(),
+                maxHeight = r.u32(),
+                maxFps = r.u16(),
+                minBitrateKbps = r.u32(),
+                maxBitrateKbps = r.u32(),
+            )
+        }
+        r.finish()
+        VideoCapabilities(codecs).takeIf { validVideoCapabilities(it) }
+    }
+} catch (_: WireFormatException) {
+    null
+}
+
+internal fun encodeVideoSettings(s: VideoSettings): ByteArray? {
+    if (!validVideoSettings(s)) return null
+    return WireWriter().apply {
+        u8(s.codec)
+        u32(s.maxSize)
+        u16(s.maxFps)
+        u32(s.bitrateKbps)
+    }.toByteArray()
+}
+
+internal fun decodeVideoSettings(data: ByteArray): VideoSettings? = try {
+    val r = WireReader(data)
+    val settings = VideoSettings(
+        codec = r.u8(),
+        maxSize = r.u32(),
+        maxFps = r.u16(),
+        bitrateKbps = r.u32(),
+    )
+    r.finish()
+    settings.takeIf { validVideoSettings(it) }
 } catch (_: WireFormatException) {
     null
 }
