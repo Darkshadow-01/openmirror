@@ -106,13 +106,34 @@ export function Surface() {
     setConnectError(null);
   }, []);
 
+  const promotingRef = useRef(false);
+  const handlePromoteUsb = useCallback(async (serial: string) => {
+    if (promotingRef.current) return;
+    promotingRef.current = true;
+    try {
+      await invoke("forward_port", { serial, port: 7100 });
+      await invoke("start_raw_session", { serial, port: 7100 });
+    } catch (e) {
+      // The backend keeps the live LAN leg and emits lan_fallback on failure.
+      console.error("USB promotion failed:", e);
+    } finally {
+      promotingRef.current = false;
+    }
+  }, []);
+
   const handleAutoConnect = useCallback(
     (device: AutoConnectCandidate) => {
       const live = activeSessionRef.current;
-      if (live && live.state !== "disconnected") return;
+      if (live && live.state !== "disconnected") {
+        // A fresh USB sighting while mirroring over LAN attempts promotion.
+        if (live.transport === "lan" && live.deviceSerial === device.serial) {
+          void handlePromoteUsb(device.serial);
+        }
+        return;
+      }
       void handleConnect(device.serial);
     },
-    [handleConnect],
+    [handleConnect, handlePromoteUsb],
   );
 
   useDeviceDiscovery(handleAutoConnect);

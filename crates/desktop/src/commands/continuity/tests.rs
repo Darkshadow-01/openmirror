@@ -303,6 +303,54 @@ fn usb_events_preserve_session_and_rekey() {
     assert_eq!(machine.key_epoch(), epoch + 1);
 }
 
+#[test]
+fn usb_promotion_rekeys_and_returns_to_lan_on_failure() {
+    let continuity = ContinuityState::new();
+    let fallback = continuity.establish_lan("fp").expect("lan_fallback");
+    assert_eq!(fallback.handoff, "lan_fallback");
+    assert_eq!(fallback.transport, "lan");
+    let session = continuity.handoff.lock().unwrap().session_id();
+    let epoch_lan = continuity.handoff.lock().unwrap().key_epoch();
+
+    let promoting = continuity.usb_promoting("MOCKUSB1");
+    assert_eq!(promoting.len(), 1);
+    assert_eq!(promoting[0].handoff, "promoting_usb");
+    assert_eq!(promoting[0].transport, "lan");
+    assert_eq!(promoting[0].serial, "MOCKUSB1");
+    let epoch_promoting = continuity.handoff.lock().unwrap().key_epoch();
+    assert_eq!(epoch_promoting, epoch_lan + 1);
+
+    // A failed USB promotion keeps the still-live LAN leg without a rekey.
+    let failed = continuity.usb_promotion_failed("MOCKUSB1");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].handoff, "lan_fallback");
+    assert_eq!(failed[0].transport, "lan");
+    assert_eq!(failed[0].serial, "MOCKUSB1");
+    assert_eq!(
+        continuity.handoff.lock().unwrap().state(),
+        openmirror_core::transport::handoff::HandoffState::LanFallback
+    );
+    assert_eq!(
+        continuity.handoff.lock().unwrap().key_epoch(),
+        epoch_promoting
+    );
+
+    // Retry: promoting opens a fresh USB probe leg and success rekeys again.
+    let retry = continuity.usb_promoting("MOCKUSB1");
+    assert_eq!(retry[0].handoff, "promoting_usb");
+    let epoch_retry = continuity.handoff.lock().unwrap().key_epoch();
+    assert_eq!(epoch_retry, epoch_promoting + 1);
+    let promoted = continuity.usb_connected("MOCKUSB1");
+    assert_eq!(promoted.len(), 1);
+    assert_eq!(promoted[0].handoff, "usb_active");
+    assert_eq!(promoted[0].transport, "usb");
+    assert_eq!(
+        continuity.handoff.lock().unwrap().key_epoch(),
+        epoch_retry + 1
+    );
+    assert_eq!(continuity.handoff.lock().unwrap().session_id(), session);
+}
+
 #[tokio::test]
 async fn no_lan_session_rejects_clipboard_and_notification_reply() {
     let continuity = ContinuityState::new();
@@ -1274,6 +1322,189 @@ async fn loopback_unplug_during_mirror_falls_back_to_lan_then_reports_idle() {
         }
         other => panic!("unexpected event: {other:?}"),
     }
+}
+
+#[test]
+fn failed_promotion_after_lan_loss_surfaces_idle_not_fake_fallback() {
+    let continuity = ContinuityState::new();
+    let session = continuity.handoff.lock().unwrap().session_id();
+    continuity.establish_lan("fp").expect("lan_fallback");
+    assert_eq!(
+        continuity.usb_promoting("MOCKUSB1")[0].handoff,
+        "promoting_usb"
+    );
+    let failed = continuity.usb_promotion_failed("MOCKUSB1");
+    assert_eq!(failed[0].handoff, "lan_fallback");
+    // The LAN leg died while the USB probe was in flight; the caller checks
+    // liveness (here simulated false) and drops to idle promptly.
+    let idle = continuity.lan_lost("MOCKUSB1");
+    assert_eq!(idle.len(), 1);
+    assert_eq!(idle[0].handoff, "idle");
+    assert_eq!(idle[0].transport, "lan");
+    assert_eq!(continuity.handoff.lock().unwrap().session_id(), session);
+}
+
+#[tokio::test]
+async fn loopback_saved_trusted_endpoint_reconnect_then_usb_loss_falls_back() {
+    let device_identity = KeyPair::generate();
+    let client_identity = KeyPair::generate();
+    let mut device_config = QuicConfig::new(device_identity.clone(), "phone");
+    device_config.expected_peer = Some(client_identity.public().0);
+    device_config.capabilities = DESKTOP_LAN_CAPABILITIES;
+    let server = QuicServer::bind("127.0.0.1:0".parse().unwrap(), device_config).unwrap();
+    let addr = server.local_addr().unwrap();
+    let accept = tokio::spawn(async move { server.accept().await });
+    let fingerprint = openmirror_core::discovery::discovery_fingerprint(&device_identity.public());
+    let endpoint = LanEndpoint {
+        fingerprint_hex: fingerprint.clone(),
+        label: "phone".into(),
+        platform: Platform::Android,
+        capabilities: DESKTOP_LAN_CAPABILITIES,
+        host: "127.0.0.1".into(),
+        port: addr.port(),
+    };
+
+    let (client, peer_key) = super::lan_session::connect_saved_endpoint(
+        &client_identity,
+        &endpoint,
+        device_identity.public().0,
+        DESKTOP_LAN_CAPABILITIES,
+    )
+    .await
+    .expect("trusted saved endpoint connects");
+    let mut device_transport = tokio::time::timeout(Duration::from_secs(5), accept)
+        .await
+        .expect("accept timeout")
+        .expect("accept task")
+        .expect("device accept");
+    assert_eq!(
+        openmirror_core::discovery::discovery_fingerprint(&peer_key),
+        endpoint.fingerprint_hex
+    );
+
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, mut event_rx) = mpsc::channel(16);
+    continuity
+        .install_lan(client, pairing, true, fingerprint, event_tx)
+        .await;
+    assert_eq!(
+        continuity.usb_connected("MOCKUSB1")[0].handoff,
+        "usb_active"
+    );
+    let epoch_usb = continuity.handoff.lock().unwrap().key_epoch();
+
+    // USB unplug reconnects the saved LAN leg without dropping the session.
+    let down = continuity.usb_lost("MOCKUSB1", continuity.has_live_lan().await);
+    assert_eq!(down[0].handoff, "lan_fallback");
+    assert_eq!(down[0].transport, "lan");
+    assert_eq!(
+        continuity.handoff.lock().unwrap().key_epoch(),
+        epoch_usb + 1
+    );
+    continuity
+        .send_clipboard("reconnected LAN".into())
+        .await
+        .expect("fallback LAN leg carries clipboard");
+    let frame = next_data_frame(&mut device_transport).await;
+    assert_eq!(
+        parse_clipboard_event(&frame.payload).unwrap(),
+        "reconnected LAN"
+    );
+
+    device_transport.disconnect();
+    let idle = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let LanEvent::Handoff(payload) = event_rx.recv().await.expect("event") {
+                if payload.handoff == "idle" {
+                    return payload;
+                }
+            }
+        }
+    })
+    .await
+    .expect("LAN loss surfaces promptly");
+    assert_eq!(idle.transport, "lan");
+}
+
+#[tokio::test]
+async fn loopback_failed_usb_promotion_keeps_lan_and_rekeys_after_success() {
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, mut event_rx) = mpsc::channel(16);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+    assert!(continuity.has_live_lan().await);
+    let established = continuity.establish_lan("fp").expect("lan_fallback");
+    assert_eq!(established.handoff, "lan_fallback");
+    let session = continuity.handoff.lock().unwrap().session_id();
+
+    // USB reconnect attempts promotion; failure returns to the live LAN leg.
+    assert_eq!(
+        continuity.usb_promoting("MOCKUSB1")[0].handoff,
+        "promoting_usb"
+    );
+    let failed = continuity.usb_promotion_failed("MOCKUSB1");
+    assert_eq!(failed[0].handoff, "lan_fallback");
+    assert_eq!(failed[0].transport, "lan");
+    assert!(continuity.has_live_lan().await);
+    continuity
+        .send_clipboard("lan survives failed promotion".into())
+        .await
+        .expect("LAN remains live after failed promotion");
+    let frame = next_data_frame(&mut device.transport).await;
+    assert_eq!(
+        parse_clipboard_event(&frame.payload).unwrap(),
+        "lan survives failed promotion"
+    );
+
+    // Successful retry rekeys with a fresh epoch into usb_active, then a USB
+    // unplug falls back to the still-live LAN leg with another fresh epoch.
+    let epoch_before = continuity.handoff.lock().unwrap().key_epoch();
+    assert_eq!(
+        continuity.usb_promoting("MOCKUSB1")[0].handoff,
+        "promoting_usb"
+    );
+    let promoted = continuity.usb_connected("MOCKUSB1");
+    assert_eq!(promoted[0].handoff, "usb_active");
+    assert_eq!(promoted[0].transport, "usb");
+    let epoch_usb = continuity.handoff.lock().unwrap().key_epoch();
+    assert!(epoch_usb > epoch_before + 1);
+    assert_eq!(continuity.handoff.lock().unwrap().session_id(), session);
+
+    let down = continuity.usb_lost("MOCKUSB1", true);
+    assert_eq!(down[0].handoff, "lan_fallback");
+    assert_eq!(down[0].transport, "lan");
+    assert_eq!(
+        continuity.handoff.lock().unwrap().key_epoch(),
+        epoch_usb + 1
+    );
+    continuity
+        .send_clipboard("still mirroring over LAN".into())
+        .await
+        .expect("unplug fallback keeps the live LAN leg");
+    let frame = next_data_frame(&mut device.transport).await;
+    assert_eq!(
+        parse_clipboard_event(&frame.payload).unwrap(),
+        "still mirroring over LAN"
+    );
+
+    // LAN failure surfaces promptly as handoff idle and clears liveness.
+    device.transport.disconnect();
+    let event = tokio::time::timeout(Duration::from_secs(2), event_rx.recv())
+        .await
+        .expect("LAN loss must surface promptly")
+        .expect("event");
+    match event {
+        LanEvent::Handoff(payload) => {
+            assert_eq!(payload.handoff, "idle");
+            assert_eq!(payload.transport, "lan");
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+    assert!(!continuity.has_live_lan().await);
 }
 
 #[tokio::test]

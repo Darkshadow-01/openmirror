@@ -3,6 +3,7 @@
 import { test, expect } from "@playwright/test";
 import {
   openMirrorSession,
+  openSessionMenu,
   openSettingsSheet,
   readPersistedSettings,
   waitForSessionPage,
@@ -224,6 +225,58 @@ test.describe("LAN continuity capabilities (#66/#68/#70)", () => {
       notification: 0,
       transfer: 0,
     });
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("handoff events update the session transport badge and continuity state truthfully", async ({
+    page,
+  }) => {
+    const pageErrors = await openMirrorSession(page, "fit");
+    await page.waitForFunction(
+      () => (window.__TAURI_MOCK__.listeners["transport:handoff"]?.length ?? 0) === 1,
+    );
+    await openSessionMenu(page);
+    const menu = page.getByRole("dialog", { name: "Session menu" });
+    await expect(menu.getByText("USB", { exact: true })).toBeVisible();
+
+    // USB reconnect while on LAN: probing USB keeps LAN as the live carrier.
+    await page.evaluate(() =>
+      window.__TAURI_MOCK__.emit("transport:handoff", {
+        serial: "MOCKUSB1",
+        transport: "lan",
+        handoff: "promoting_usb",
+      }),
+    );
+    await expect(menu.getByText("LAN", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await page.locator('[data-key="continuity"]').click();
+    const hub = page.getByRole("dialog", { name: "Continuity hub" });
+    await hub.getByRole("tab", { name: "LAN & Audio" }).click();
+    await expect(hub.getByText("Promoting to USB…")).toBeVisible();
+
+    // Failed promotion returns to the still-live LAN leg.
+    await page.evaluate(() =>
+      window.__TAURI_MOCK__.emit("transport:handoff", {
+        serial: "MOCKUSB1",
+        transport: "lan",
+        handoff: "lan_fallback",
+      }),
+    );
+    await expect(hub.getByText("Wi-Fi LAN fallback active")).toBeVisible();
+
+    // Successful promotion reports USB truthfully in both UI surfaces.
+    await page.evaluate(() =>
+      window.__TAURI_MOCK__.emit("transport:handoff", {
+        serial: "MOCKUSB1",
+        transport: "usb",
+        handoff: "usb_active",
+      }),
+    );
+    await expect(hub.getByText("USB active (low latency)")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await openSessionMenu(page);
+    await expect(menu.getByText("USB", { exact: true })).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
 

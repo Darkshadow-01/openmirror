@@ -42,6 +42,7 @@ mod lan_session;
 mod transfers;
 
 pub use clipboard::validate_clipboard_sync;
+pub(crate) use lan_session::reconnect_saved_lan;
 pub use lan_session::{create_lan_pairing_qr, pair_lan_device, pair_lan_device_qr};
 
 use handoff::fresh_session_id;

@@ -2,15 +2,35 @@
 
 use std::sync::Arc;
 
-use tauri::Emitter;
 use tauri::State;
+use tauri::{Emitter, Manager};
 
 use openmirror_core::transport::adb;
 
 use crate::render::Renderer;
 
-use super::continuity::{ContinuityState, EVENT_TRANSPORT_HANDOFF};
-use super::{ControlSender, SessionState, ACTIVE_SERIALS};
+use super::continuity::{reconnect_saved_lan, ContinuityState, EVENT_TRANSPORT_HANDOFF};
+use super::{ControlSender, DatabaseState, SessionState, ACTIVE_SERIALS};
+
+async fn emit_usb_promotion_failed(
+    app: &tauri::AppHandle,
+    continuity: &ContinuityState,
+    serial: &str,
+) {
+    let mut failed_promotion = false;
+    for payload in continuity.usb_promotion_failed(serial) {
+        failed_promotion = true;
+        let _ = app.emit(EVENT_TRANSPORT_HANDOFF, payload);
+    }
+    // Promotion failed while the LAN leg had already dropped too: surface the
+    // idle state and session end instead of claiming a dead LAN fallback.
+    if failed_promotion && !continuity.has_live_lan().await {
+        for payload in continuity.lan_lost(serial) {
+            let _ = app.emit(EVENT_TRANSPORT_HANDOFF, payload);
+        }
+        let _ = app.emit("session:ended", serial);
+    }
+}
 
 /// Stop an active mirroring session.
 #[tauri::command]
@@ -92,6 +112,10 @@ pub async fn start_raw_session(
         tracing::debug!("[diag] start_raw_session: serial {serial} already active");
         return Ok(());
     }
+    let continuity_arc = continuity.inner().clone();
+    for payload in continuity_arc.usb_promoting(&serial) {
+        let _ = app.emit(EVENT_TRANSPORT_HANDOFF, payload);
+    }
     renderer.clear_frame();
     macro_rules! release_guard {
         () => {
@@ -131,6 +155,7 @@ pub async fn start_raw_session(
                 tracing::warn!("[diag] attempt {attempt}: TCP connect failed: {e}");
                 if tokio::time::Instant::now() >= deadline {
                     release_guard!();
+                    emit_usb_promotion_failed(&app, &continuity_arc, &serial).await;
                     return Err(format!(
                         "timed out waiting for video stream (120s), last error: {e}"
                     ));
@@ -153,11 +178,12 @@ pub async fn start_raw_session(
                     seq,
                     ts
                 );
-                r.feed_nal(&data, width, height, ts).map_err(|e| {
+                if let Err(e) = r.feed_nal(&data, width, height, ts) {
                     tracing::warn!("[diag] first-frame feed_nal failed: {e}");
                     release_guard!();
-                    format!("feed_nal: {e}")
-                })?;
+                    emit_usb_promotion_failed(&app, &continuity_arc, &serial).await;
+                    return Err(format!("feed_nal: {e}"));
+                }
                 *state.control_sender.lock().await = Some(ControlSender::Usb(writer.clone()));
                 let _keep_writer_alive = writer;
 
@@ -179,12 +205,14 @@ pub async fn start_raw_session(
                         tracing::warn!("[diag] failed to query device resolution: {e}");
                         *state.control_sender.lock().await = None;
                         release_guard!();
+                        emit_usb_promotion_failed(&app, &continuity_arc, &serial).await;
                         return Err(format!("failed to query device resolution: {e}"));
                     }
                 }
 
                 let serial_clone = serial.clone();
                 let app_handle = app.clone();
+                let continuity_task = continuity_arc.clone();
                 let reader_handle = tokio::spawn(async move {
                     let _keep_writer = _keep_writer_alive;
                     tracing::info!("[diag] reader task started");
@@ -211,14 +239,42 @@ pub async fn start_raw_session(
                         }
                     }
                     tracing::warn!("[diag] reader task ended after {frame_count} frames");
-                    let _ = app_handle.emit("session:ended", &serial_clone);
                     ACTIVE_SERIALS
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&serial_clone);
+                    let session_state = app_handle.state::<SessionState>();
+                    *session_state.control_sender.lock().await = None;
+                    let mut lan_live = continuity_task.has_live_lan().await;
+                    if !lan_live {
+                        let db_state = app_handle.state::<Arc<DatabaseState>>().inner().clone();
+                        match reconnect_saved_lan(&continuity_task, &db_state, &app_handle).await {
+                            Ok(fingerprint) => {
+                                tracing::info!(
+                                    "[session] USB lost for {serial_clone}; reconnected saved LAN endpoint {fingerprint}"
+                                );
+                                lan_live = true;
+                            }
+                            Err(error) => {
+                                tracing::info!(
+                                    "[session] USB lost for {serial_clone}; no LAN fallback: {error}"
+                                );
+                            }
+                        }
+                    }
+                    for payload in continuity_task.usb_lost(&serial_clone, lan_live) {
+                        let _ = app_handle.emit(EVENT_TRANSPORT_HANDOFF, payload);
+                    }
+                    if lan_live {
+                        tracing::info!(
+                            "[session] USB lost for {serial_clone}; continuing on live LAN leg"
+                        );
+                    } else {
+                        let _ = app_handle.emit("session:ended", &serial_clone);
+                    }
                 });
                 *state.reader_task.lock().await = Some(reader_handle);
-                for payload in continuity.usb_connected(&serial) {
+                for payload in continuity_arc.usb_connected(&serial) {
                     let _ = app.emit(EVENT_TRANSPORT_HANDOFF, payload);
                 }
                 return Ok(());
@@ -236,6 +292,7 @@ pub async fn start_raw_session(
         if tokio::time::Instant::now() >= deadline {
             tracing::error!("[diag] timed out after {attempt} attempts");
             release_guard!();
+            emit_usb_promotion_failed(&app, &continuity_arc, &serial).await;
             return Err("timed out waiting for video stream (120s)".into());
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
