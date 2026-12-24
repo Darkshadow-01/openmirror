@@ -18,12 +18,14 @@ import { verifyFingerprint, rejectFingerprint } from "@/lib/fingerprint";
 import { SETTINGS_SHEET_ID } from "@/surface/overlayIds";
 import { DESKTOP_PROFILES, detectHostOsGroup } from "@/lib/platform";
 import { IosSetupModal } from "@/components/IosSetupModal";
+import { PairedDevicesPanel } from "@/components/PairedDevicesPanel";
 import clsx from "clsx";
 
 /** §4 — Settings is a modal sheet (S10). */
 const sections = [
   { id: "general", label: "General" },
   { id: "continuity", label: "Continuity" },
+  { id: "devices", label: "Devices" },
   { id: "platforms", label: "Platforms" },
   { id: "security", label: "Security" },
 ] as const;
@@ -281,6 +283,10 @@ export function SettingsSheet({
                     <Switch.Thumb className="block h-4 w-4 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-[18px]" />
                   </Switch.Root>
                 </SettingRow>
+              </Tabs.Content>
+
+              <Tabs.Content value="devices" className="space-y-4">
+                <PairedDevicesPanel />
               </Tabs.Content>
 
               <Tabs.Content value="platforms" className="space-y-4">

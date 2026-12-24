@@ -46,6 +46,11 @@ pub fn run() {
             save_lan_endpoint,
             delete_saved_lan_endpoint,
             create_lan_pairing_qr,
+            list_paired_devices,
+            rename_paired_device,
+            set_paired_device_prefs,
+            forget_paired_device,
+            list_session_history,
             pair_lan_device,
             pair_lan_device_qr,
             sync_clipboard,
@@ -71,7 +76,9 @@ pub fn run() {
         .typ::<TransferUpdatePayload>()
         .typ::<LanPairingPayload>()
         .typ::<LanPairingQrPayload>()
-        .typ::<AudioOutputDevice>();
+        .typ::<AudioOutputDevice>()
+        .typ::<PairedDevicePayload>()
+        .typ::<SessionHistoryPayload>();
 
     // H2/M1: `crates/desktop/src/bindings.ts` is the single tracked copy of
     // this artifact (inside the frontend tsconfig `include`, so `tsc`
@@ -290,6 +297,11 @@ mod tests {
                 save_lan_endpoint,
                 delete_saved_lan_endpoint,
                 create_lan_pairing_qr,
+                list_paired_devices,
+                rename_paired_device,
+                set_paired_device_prefs,
+                forget_paired_device,
+                list_session_history,
                 pair_lan_device,
                 pair_lan_device_qr,
                 sync_clipboard,
@@ -315,7 +327,9 @@ mod tests {
             .typ::<TransferUpdatePayload>()
             .typ::<LanPairingPayload>()
             .typ::<LanPairingQrPayload>()
-            .typ::<AudioOutputDevice>();
+            .typ::<AudioOutputDevice>()
+            .typ::<PairedDevicePayload>()
+            .typ::<SessionHistoryPayload>();
 
         // H2/M1: `crates/desktop/src/bindings.ts` is the single tracked copy
         // (inside the frontend tsconfig `include`, so `tsc` typechecks it and

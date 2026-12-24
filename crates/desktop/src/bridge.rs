@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use base64::Engine;
 use openmirror_core::crypto::keypair::{KeyPair, PublicKey};
-use openmirror_core::discovery::pairing::PairingSession;
+use openmirror_core::discovery::pairing::{KeychainPeerPins, PairingSession};
 use openmirror_core::discovery::{LanEndpoint, Platform};
 use openmirror_core::protocol::continuity::NotificationMessage;
 use openmirror_core::protocol::continuity::{
@@ -35,10 +35,11 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::commands::{
     cancel_file_transfer_command, list_audio_output_devices_for, pause_file_transfer_command,
-    read_app_settings, resume_file_transfer_command, send_file_command, sync_clipboard_command,
-    write_app_setting, CapabilitiesPayload, ContinuityState, DatabaseState, LanEvent,
-    DESKTOP_LAN_CAPABILITIES, EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED,
-    EVENT_TRANSFER_UPDATE, EVENT_TRANSPORT_HANDOFF,
+    read_app_settings, resume_file_transfer_command, revoke_paired_device, send_file_command,
+    sync_clipboard_command, write_app_setting, CapabilitiesPayload, ContinuityState, DatabaseState,
+    LanEvent, PairedDevicePayload, SessionHistoryPayload, DESKTOP_LAN_CAPABILITIES,
+    EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED, EVENT_TRANSFER_UPDATE,
+    EVENT_TRANSPORT_HANDOFF,
 };
 
 #[derive(Default)]
@@ -83,6 +84,15 @@ pub async fn run() -> Result<(), String> {
         .unwrap_or_else(|_| std::env::temp_dir().join(format!("openmirror-bridge-{pid}.db")));
     let _ = std::fs::remove_file(&db_path);
     let db = Database::new(&db_path).map_err(|e| e.to_string())?;
+    // Seed the paired-device registry and one session-history row so the
+    // real-backend Playwright spec can exercise the registry UI over SQLite.
+    let seeded_fp = "0011223344556677";
+    db.upsert_paired_device(seeded_fp, "Fake Phone", "android")
+        .map_err(|e| e.to_string())?;
+    db.record_session_start(seeded_fp, "lan")
+        .map_err(|e| e.to_string())?;
+    db.close_open_session(seeded_fp, "user_stop")
+        .map_err(|e| e.to_string())?;
     let db_state = Arc::new(DatabaseState::new());
     *db_state.db.lock().await = Some(db);
 
@@ -542,6 +552,71 @@ async fn invoke_command(state: &BridgeState, cmd: &str, args: Value) -> Result<V
             let transfer_id = field("transferId")?;
             cancel_file_transfer_command(&state.continuity, transfer_id.to_string())?;
             Ok(Value::Null)
+        }
+        "list_paired_devices" => {
+            let guard = state.db.db.lock().await;
+            let db = guard
+                .as_ref()
+                .ok_or_else(|| "settings database is not initialized".to_string())?;
+            let list = db.list_paired_devices().map_err(|e| e.to_string())?;
+            let payloads: Vec<PairedDevicePayload> = list.into_iter().map(Into::into).collect();
+            serde_json::to_value(payloads).map_err(|e| e.to_string())
+        }
+        "rename_paired_device" => {
+            let fingerprint = field("fingerprint")?;
+            let nickname = field("nickname")?;
+            let guard = state.db.db.lock().await;
+            let db = guard
+                .as_ref()
+                .ok_or_else(|| "settings database is not initialized".to_string())?;
+            let device = db
+                .rename_paired_device(fingerprint, nickname)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(PairedDevicePayload::from(device)).map_err(|e| e.to_string())
+        }
+        "set_paired_device_prefs" => {
+            let fingerprint = field("fingerprint")?;
+            let resolution = field("resolution")?;
+            let bitrate_kbps = args
+                .get("bitrateKbps")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "missing argument bitrateKbps".to_string())?
+                as u32;
+            let codec = field("codec")?;
+            let guard = state.db.db.lock().await;
+            let db = guard
+                .as_ref()
+                .ok_or_else(|| "settings database is not initialized".to_string())?;
+            let device = db
+                .set_paired_device_prefs(fingerprint, resolution, bitrate_kbps, codec)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(PairedDevicePayload::from(device)).map_err(|e| e.to_string())
+        }
+        "forget_paired_device" => {
+            let fingerprint = field("fingerprint")?.to_string();
+            let db = {
+                let guard = state.db.db.lock().await;
+                guard
+                    .as_ref()
+                    .cloned()
+                    .ok_or_else(|| "settings database is not initialized".to_string())?
+            };
+            let deleted = tokio::task::spawn_blocking(move || {
+                revoke_paired_device(&db, &KeychainPeerPins::new(), &fingerprint)
+            })
+            .await
+            .map_err(|e| format!("revoke task failed: {e}"))??;
+            Ok(json!(deleted))
+        }
+        "list_session_history" => {
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
+            let guard = state.db.db.lock().await;
+            let db = guard
+                .as_ref()
+                .ok_or_else(|| "settings database is not initialized".to_string())?;
+            let list = db.list_session_history(limit).map_err(|e| e.to_string())?;
+            let payloads: Vec<SessionHistoryPayload> = list.into_iter().map(Into::into).collect();
+            serde_json::to_value(payloads).map_err(|e| e.to_string())
         }
         "pause_file_transfer" => {
             let transfer_id = field("transferId")?;

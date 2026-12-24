@@ -96,6 +96,11 @@ transport/runtime composition is the handoff ticket (#66).
 - **Persistence:** SQLite `lan_endpoints` stores `fingerprint_hex`, `label`, `platform`,
   `capabilities`, `host`, `port`, `last_seen_at` only — no keys, secrets, or tokens.
   Writes validate and fail closed; corrupt rows are skipped on list and error on get.
+  #91 adds `paired_devices` (nickname, platform, `last_seen_at`, connection
+  preferences — metadata only) and `session_history` (`device_id`, `transport`,
+  timestamps, disconnect reason); peer keys remain keychain-only, and forgetting
+  a device unpins its keychain entry before deleting the row so the next
+  connection must verify SAS again.
 - **Desktop commands:** `discover_lan_devices` (timeout clamped to 500..=10000 ms),
   `list_saved_lan_endpoints`, `save_lan_endpoint`, `delete_saved_lan_endpoint`.
 - **Phase 2d desktop runtime (#66):** `commands::continuity` owns one active
@@ -530,3 +535,8 @@ while queued or in flight; nothing is persisted across app restarts).
 | `save_lan_endpoint` | UI → Rust | `{ fingerprint, label, platform, capabilities, host, port }` (implemented #65) |
 | `delete_saved_lan_endpoint` | UI → Rust | `{ fingerprint }` → `bool` (implemented #65) |
 | `list_audio_output_devices` | UI → Rust | `[]` → `[{ name, is_default }]` (implemented #70) |
+| `list_paired_devices` | UI → Rust | `[]` → `[{ fingerprint, nickname, platform, last_seen_at, preferred_resolution, preferred_bitrate_kbps, preferred_codec }]` (implemented #91) |
+| `rename_paired_device` | UI → Rust | `{ fingerprint, nickname }` → paired device (implemented #91) |
+| `set_paired_device_prefs` | UI → Rust | `{ fingerprint, resolution, bitrateKbps, codec }` → paired device (implemented #91) |
+| `forget_paired_device` | UI → Rust | `{ fingerprint }` → `bool`; removes the OS-keychain trust pin first, then the registry row (implemented #91) |
+| `list_session_history` | UI → Rust | `{ limit? }` → `[{ id, device_id, transport, started_at, ended_at, disconnect_reason }]` (implemented #91) |

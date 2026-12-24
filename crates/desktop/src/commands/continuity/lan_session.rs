@@ -78,12 +78,13 @@ pub(super) struct LanHandle {
 
 impl ContinuityState {
     /// Confirm the SAS of a pending first pairing: pins the peer key in the
-    /// OS keychain and unlocks the LAN data channels. No-op when no LAN
-    /// session exists (USB-only `verify_fingerprint`).
-    pub async fn confirm_sas(&self) -> Result<(), String> {
+    /// OS keychain and unlocks the LAN data channels. Returns the paired
+    /// endpoint so the caller can register it; `None` when no LAN session
+    /// exists (USB-only `verify_fingerprint`).
+    pub async fn confirm_sas(&self) -> Result<Option<LanEndpoint>, String> {
         let mut guard = self.inner.lock().await;
         let Some(handle) = guard.as_mut() else {
-            return Ok(());
+            return Ok(None);
         };
         if !handle.trusted {
             let pairing = handle.pairing.clone();
@@ -93,6 +94,7 @@ impl ContinuityState {
                 .map_err(|e| e.to_string())?;
             handle.trusted = true;
         }
+        let endpoint = handle.pairing.endpoint().clone();
         let (tx, rx) = oneshot::channel();
         handle
             .cmd_tx
@@ -105,7 +107,8 @@ impl ContinuityState {
             self.set_unlocked(true);
             self.pump_lan().await;
         }
-        result
+        result?;
+        Ok(Some(endpoint))
     }
 
     /// Install the single active LAN leg: spawns its runtime task and stores
@@ -666,13 +669,14 @@ async fn pair_lan_device_inner(
         .filter(|l| !l.is_empty())
         .or_else(|| saved.as_ref().map(|e| e.label.clone()))
         .unwrap_or_else(|| format!("LAN device {fingerprint}"));
+    let platform = saved
+        .as_ref()
+        .map(|e| e.platform)
+        .unwrap_or(Platform::Android);
     let endpoint = LanEndpoint {
         fingerprint_hex: fingerprint.clone(),
         label: label.clone(),
-        platform: saved
-            .as_ref()
-            .map(|e| e.platform)
-            .unwrap_or(Platform::Android),
+        platform,
         capabilities: transport.capabilities(),
         host,
         port,
@@ -718,6 +722,23 @@ async fn pair_lan_device_inner(
 
     if let Some(payload) = continuity.establish_lan(&fingerprint) {
         let _ = event_tx.send(LanEvent::Handoff(payload)).await;
+    }
+
+    {
+        let guard = db_state.db.lock().await;
+        if let Some(db) = guard.as_ref() {
+            if trusted {
+                if let Err(e) = db.upsert_paired_device(&fingerprint, &label, platform.as_str()) {
+                    tracing::warn!("[db] failed to register paired device: {e}");
+                }
+            }
+            if let Err(e) = db.close_all_open_sessions("replaced") {
+                tracing::warn!("[db] failed to close previous session history: {e}");
+            }
+            if let Err(e) = db.record_session_start(&fingerprint, "lan") {
+                tracing::warn!("[db] failed to record session history: {e}");
+            }
+        }
     }
 
     Ok(LanPairingPayload {
