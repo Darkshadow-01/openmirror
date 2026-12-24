@@ -1069,20 +1069,15 @@ export default function SessionView() {
 
   const handleKeyUp = useCallback(
     (e: React.KeyboardEvent) => {
-      if (!session || !controlEnabled) return;
-      // A tracked down is always paired with its up, even if the modifiers
-      // changed since (e.g. Ctrl pressed while a key was already held).
+      // Only releases for downs we actually forwarded (or consumed as
+      // composition/dead-key placeholders) are forwarded, using the metadata
+      // captured at keydown. An orphan keyup after blur/chord flush is ignored.
       const tracked = forwardedDownRef.current.get(e.code);
-      if (tracked) {
-        forwardedDownRef.current.delete(e.code);
-        e.preventDefault();
-        forwardKey(session.deviceSerial, e.code, "up", tracked);
-        return;
-      }
-      if (e.key === "Tab" || e.key === "Escape") return;
-      if (isUiShortcut(e.nativeEvent)) return; // HF 6: mirror of the keydown guard
+      if (!tracked) return;
+      forwardedDownRef.current.delete(e.code);
+      if (!session || !controlEnabled) return;
       e.preventDefault();
-      forwardKey(session.deviceSerial, e.code, "up", keyEntry(e.nativeEvent));
+      forwardKey(session.deviceSerial, e.code, "up", tracked);
     },
     [session, controlEnabled],
   );

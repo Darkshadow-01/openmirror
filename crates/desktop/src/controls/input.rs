@@ -326,6 +326,60 @@ mod tests {
     }
 
     #[test]
+    fn test_keycode_all_printable_keys_map_to_android_keycodes() {
+        for (i, letter) in (b'A'..=b'Z').enumerate() {
+            assert_eq!(
+                map_keycode(&format!("Key{}", letter as char)),
+                Some(29 + i as u32)
+            );
+        }
+        for digit in 0..=9u32 {
+            assert_eq!(
+                map_keycode(&format!("Digit{digit}")),
+                Some(7 + digit)
+            );
+        }
+        let punctuation = [
+            ("Enter", 66),
+            ("Backspace", 67),
+            ("Space", 62),
+            ("Delete", 112),
+            ("Insert", 124),
+            ("Tab", 61),
+            ("Comma", 55),
+            ("Period", 56),
+            ("Minus", 69),
+            ("Equal", 70),
+            ("Slash", 76),
+            ("Semicolon", 74),
+            ("Quote", 75),
+            ("BracketLeft", 71),
+            ("BracketRight", 72),
+            ("Backslash", 73),
+            ("Backquote", 68),
+            ("IntlBackslash", 73),
+            ("IntlRo", 217),
+            ("IntlYen", 216),
+            ("NumpadDecimal", 158),
+            ("NumpadComma", 159),
+            ("NumpadEqual", 161),
+            ("NumpadDivide", 154),
+            ("NumpadMultiply", 155),
+            ("NumpadSubtract", 156),
+            ("NumpadAdd", 157),
+        ];
+        for (code, keycode) in punctuation {
+            assert_eq!(map_keycode(code), Some(keycode), "{code}");
+        }
+        for digit in 0..=9u32 {
+            assert_eq!(
+                map_keycode(&format!("Numpad{digit}")),
+                Some(144 + digit)
+            );
+        }
+    }
+
+    #[test]
     fn test_keycode_home_is_text_cursor_not_system_nav() {
         // U2 modifier guard: DOM "Home" keeps KEYCODE_MOVE_HOME (122 — cursor
         // to line start, Shift+Home selection). System Home (3) rides the

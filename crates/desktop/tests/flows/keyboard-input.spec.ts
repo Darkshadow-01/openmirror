@@ -205,12 +205,112 @@ test.describe("#99 — keyboard mapping, modifiers, repeats, and text", () => {
     ]);
 
     // Release the physical keys after the blur; already-flushed entries must
-    // not emit a second flush from tracking.
+    // not emit a second orphan up.
     await page.keyboard.up("Shift");
     await page.keyboard.up("KeyA");
-    expect((await keyEvents(page)).filter((k) => k.code === "KeyA")).toHaveLength(
-      2, // the single flush up + the untracked keyup fallback
+    expect(await keyEvents(page)).toEqual([
+      { code: "KeyA", action: "up", modifiers: 0, character: "a" },
+      { code: "ShiftLeft", action: "up", modifiers: 0x1, character: null },
+    ]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("consumed UI shortcut chords never leak and flush held keys", async ({
+    page,
+  }) => {
+    const pageErrors = await openMirrorSession(page, "fit");
+    await focusCanvas(page);
+
+    const expectChordFlushed = async () => {
+      const recorded = await keyEvents(page);
+      for (const code of ["KeyW", "KeyK", "Comma", "KeyS", "F11"]) {
+        expect(recorded.filter((k) => k.code === code)).toEqual([]);
+      }
+      expect(
+        recorded.filter((k) => k.code === "KeyA").map((k) => k.action),
+      ).toEqual(["down", "up"]);
+      expect(
+        recorded.filter((k) => k.code === "ControlLeft").map((k) => k.action),
+      ).toEqual(["down", "up"]);
+    };
+
+    const pressWithHeldKey = async (
+      chordKey: string,
+      check: () => Promise<void>,
+      holdShift = false,
+    ) => {
+      await clearRecorded(page);
+      await page.keyboard.down("KeyA");
+      await page.keyboard.down("Control");
+      if (holdShift) await page.keyboard.down("Shift");
+      await page.keyboard.press(chordKey);
+      await expectChordFlushed();
+      if (holdShift) {
+        const recorded = await keyEvents(page);
+        expect(
+          recorded.filter((k) => k.code === "ShiftLeft").map((k) => k.action),
+        ).toEqual(["down", "up"]);
+      }
+      await check();
+      if (holdShift) await page.keyboard.up("Shift");
+      await page.keyboard.up("Control");
+      await page.keyboard.up("KeyA");
+    };
+
+    // Ctrl+W (disconnect dialog)
+    await pressWithHeldKey("KeyW", async () => {
+      await page.getByRole("dialog").waitFor();
+      await page.getByRole("button", { name: "Cancel" }).click();
+      await page.getByRole("dialog").waitFor({ state: "detached" });
+    });
+    await focusCanvas(page);
+
+    // Ctrl+K (session menu while mirroring)
+    await pressWithHeldKey("KeyK", async () => {
+      await page.getByRole("dialog", { name: "Session menu" }).waitFor();
+      await page.keyboard.press("Escape");
+      await page
+        .getByRole("dialog", { name: "Session menu" })
+        .waitFor({ state: "detached" });
+    });
+    await focusCanvas(page);
+
+    // Ctrl+, (settings dialog)
+    await pressWithHeldKey("Comma", async () => {
+      await page.getByRole("dialog", { name: "Settings" }).waitFor();
+      await page.keyboard.press("Escape");
+      await page
+        .getByRole("dialog", { name: "Settings" })
+        .waitFor({ state: "detached" });
+    });
+    await focusCanvas(page);
+
+    // Ctrl+Shift+S (screenshot chord, no frame -> toast only)
+    await pressWithHeldKey(
+      "KeyS",
+      async () => {
+        await expect
+          .poll(async () => (await keyEvents(page)).length)
+          .toBeGreaterThan(0);
+      },
+      true,
     );
+
+    // F11 is a bare shortcut: same non-leak + flush contract.
+    await clearRecorded(page);
+    await page.keyboard.down("KeyA");
+    await page.keyboard.press("F11");
+    const recorded = await keyEvents(page);
+    expect(recorded.filter((k) => k.code === "F11")).toEqual([]);
+    expect(recorded.filter((k) => k.code === "KeyA").map((k) => k.action)).toEqual([
+      "down",
+      "up",
+    ]);
+    await page.keyboard.up("KeyA");
+    if (await page.evaluate(() => document.fullscreenElement !== null)) {
+      await page.keyboard.press("F11");
+    }
+
     expect(pageErrors).toEqual([]);
   });
 });

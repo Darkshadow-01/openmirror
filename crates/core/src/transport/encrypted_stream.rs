@@ -398,20 +398,23 @@ mod tests {
             seq: AtomicU64::new(1),
         };
 
-        let key_event = ControlEvent::Key(KeyEvent {
+        let key_event = KeyEvent {
             keycode: 29,
             action: KeyAction::Down,
             character: Some('é'),
             modifiers: 0x1001,
             timestamp_us: 77,
-        });
-        writer.send_control(&key_event).await.unwrap();
-        assert_eq!(read_usb_control_frame(&mut server, &rx_key).await, key_event);
+        };
+        writer.send_control(&ControlEvent::Key(key_event.clone())).await.unwrap();
+        assert_eq!(
+            read_usb_control_frame(&mut server, &rx_key).await,
+            ControlEvent::Key(key_event.clone())
+        );
 
         let repeat_event = ControlEvent::Key(KeyEvent {
             action: KeyAction::Down,
             timestamp_us: 78,
-            ..key_event.clone()
+            ..key_event
         });
         writer.send_control(&repeat_event).await.unwrap();
         assert_eq!(
