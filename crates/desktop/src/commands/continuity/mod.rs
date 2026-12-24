@@ -152,6 +152,8 @@ pub struct ContinuityState {
     unlocked: Arc<AtomicBool>,
     last_rtt_us: AtomicU32,
     last_abr_bitrate_kbps: AtomicU32,
+    lan_target: StdMutex<Option<(String, u16, String)>>,
+    last_error: StdMutex<Option<String>>,
     incoming_files: StdMutex<HashMap<u64, FileTransferReceiver>>,
     transfer_dir: StdMutex<Option<PathBuf>>,
     audio: Arc<AudioRuntime>,
@@ -177,6 +179,8 @@ impl ContinuityState {
             unlocked: Arc::new(AtomicBool::new(false)),
             last_rtt_us: AtomicU32::new(0),
             last_abr_bitrate_kbps: AtomicU32::new(0),
+            lan_target: StdMutex::new(None),
+            last_error: StdMutex::new(None),
             incoming_files: StdMutex::new(HashMap::new()),
             transfer_dir: StdMutex::new(None),
             audio: Arc::new(AudioRuntime::new(sink)),
@@ -188,9 +192,14 @@ impl ContinuityState {
         &self.audio
     }
 
-    /// True while a LAN session leg is installed.
+    /// True while a LAN session leg is installed and its command channel is
+    /// still open (a dropped session task closes the channel).
     pub async fn lan_active(&self) -> bool {
-        self.inner.lock().await.is_some()
+        self.inner
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|handle| !handle.is_closed())
     }
 
     #[cfg(any(feature = "ffmpeg", test))]
@@ -259,6 +268,35 @@ impl ContinuityState {
     pub(super) fn clear_lan_metrics(&self) {
         self.last_rtt_us.store(0, Ordering::Relaxed);
         self.last_abr_bitrate_kbps.store(0, Ordering::Relaxed);
+    }
+
+    pub(super) fn set_lan_target(&self, host: String, port: u16, fingerprint: String) {
+        *self.lan_target.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((host, port, fingerprint));
+    }
+
+    /// Active LAN target `(host, port, fingerprint)` for diagnostics probes.
+    pub fn lan_target(&self) -> Option<(String, u16, String)> {
+        self.lan_target
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Record a stable error slug (never free text) for diagnostics.
+    pub fn record_error(&self, code: &str) {
+        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(code.to_string());
+    }
+
+    pub fn clear_last_error(&self) {
+        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Override the incoming file directory (tests); defaults to

@@ -24,6 +24,7 @@ fn build_request(
     sas_verified: Option<bool>,
     continuity: &ContinuityState,
     paired_fingerprints: Vec<String>,
+    last_error: Option<String>,
 ) -> DiagnosticsRequest {
     let Target {
         transport,
@@ -42,7 +43,7 @@ fn build_request(
         sas_verified: if connected { sas_verified } else { None },
         rtt_ms: continuity.last_rtt_ms(),
         abr_bitrate_kbps: continuity.abr_bitrate_kbps(),
-        last_error: None,
+        last_error,
     };
     let has_host = host.is_some();
     DiagnosticsRequest {
@@ -53,6 +54,64 @@ fn build_request(
         lan_fingerprint: fingerprint,
         local_port: if is_lan { None } else { port },
         paired_fingerprints,
+    }
+}
+
+/// Fill missing target fields from the live desktop state. Explicit values
+/// (tests or a caller that already knows the target) win; otherwise a USB or
+/// LAN session contributes its real port/host/fingerprint.
+fn resolve_target(
+    provided: Target,
+    active_usb: bool,
+    lan_active: bool,
+    usb_port: Option<u16>,
+    lan_target: Option<(String, u16, String)>,
+) -> Target {
+    let Target {
+        transport,
+        host,
+        port,
+        fingerprint,
+    } = provided;
+    let lan_target = if lan_active { lan_target } else { None };
+    let transport = transport.or_else(|| {
+        if active_usb {
+            Some("usb".to_string())
+        } else if lan_active {
+            Some("lan".to_string())
+        } else {
+            None
+        }
+    });
+    let is_lan = matches!(transport.as_deref(), Some("wifi" | "lan" | "wlan"));
+    let host = host.or_else(|| {
+        if is_lan {
+            lan_target.as_ref().map(|(host, _, _)| host.clone())
+        } else {
+            None
+        }
+    });
+    let port = port.or_else(|| {
+        if active_usb && !is_lan {
+            usb_port
+        } else if is_lan {
+            lan_target.as_ref().map(|(_, port, _)| *port)
+        } else {
+            None
+        }
+    });
+    let fingerprint = fingerprint.or_else(|| {
+        if is_lan {
+            lan_target.as_ref().map(|(_, _, fp)| fp.clone())
+        } else {
+            None
+        }
+    });
+    Target {
+        transport,
+        host,
+        port,
+        fingerprint,
     }
 }
 
@@ -76,15 +135,18 @@ pub async fn diagnose_connection(
         .is_empty();
     let lan_active = continuity.lan_active().await;
     let connected = active_usb || lan_active;
-    let effective_transport = transport.or_else(|| {
-        if active_usb {
-            Some("usb".to_string())
-        } else if lan_active {
-            Some("lan".to_string())
-        } else {
-            None
-        }
-    });
+    let target = resolve_target(
+        Target {
+            transport,
+            host,
+            port,
+            fingerprint,
+        },
+        active_usb,
+        lan_active,
+        session_state.active_port().await,
+        continuity.lan_target(),
+    );
     let sas_verified = if connected {
         if active_usb {
             Some(*session_state.sas_verified.lock().await)
@@ -94,6 +156,9 @@ pub async fn diagnose_connection(
     } else {
         None
     };
+    let last_error = continuity
+        .last_error()
+        .or(session_state.last_error().await);
     let paired_fingerprints = {
         let guard = db_state.db.lock().await;
         guard
@@ -108,16 +173,12 @@ pub async fn diagnose_connection(
             .unwrap_or_default()
     };
     let request = build_request(
-        Target {
-            transport: effective_transport,
-            host,
-            port,
-            fingerprint,
-        },
+        target,
         connected,
         sas_verified,
         continuity.inner(),
         paired_fingerprints,
+        last_error,
     );
     Ok(diagnose(&SystemProbe, &request).await)
 }
@@ -143,6 +204,7 @@ mod tests {
             Some(false),
             &continuity,
             vec!["8899aabbccddeeff".into()],
+            Some("protocol_error".into()),
         );
         assert_eq!(request.live.route.as_deref(), Some("usb_active"));
         assert_eq!(request.live.key_epoch, Some(1));
@@ -151,6 +213,7 @@ mod tests {
         assert_eq!(request.live.sas_verified, Some(false));
         assert_eq!(request.live.rtt_ms, Some(46));
         assert_eq!(request.live.abr_bitrate_kbps, Some(12_000));
+        assert_eq!(request.live.last_error.as_deref(), Some("protocol_error"));
         assert_eq!(request.local_port, Some(7100));
         assert_eq!(request.lan_host, Some("192.168.1.20".into()));
         assert_eq!(request.paired_fingerprints, vec!["8899aabbccddeeff"]);
@@ -170,6 +233,7 @@ mod tests {
             None,
             &continuity,
             vec![],
+            None,
         );
         assert!(!request.live.connected);
         assert_eq!(request.live.route, None);
@@ -183,5 +247,77 @@ mod tests {
             request.lan_fingerprint.as_deref(),
             Some("0011223344556677")
         );
+    }
+
+    #[test]
+    fn resolve_target_uses_live_usb_port_and_stored_lan_target() {
+        let usb = resolve_target(
+            Target {
+                transport: None,
+                host: None,
+                port: None,
+                fingerprint: None,
+            },
+            true,
+            false,
+            Some(7105),
+            None,
+        );
+        assert_eq!(usb.transport.as_deref(), Some("usb"));
+        assert_eq!(usb.port, Some(7105));
+        assert_eq!(usb.host, None);
+
+        let lan = resolve_target(
+            Target {
+                transport: None,
+                host: None,
+                port: None,
+                fingerprint: None,
+            },
+            false,
+            true,
+            None,
+            Some((
+                "192.168.1.20".into(),
+                7200,
+                "0011223344556677".into(),
+            )),
+        );
+        assert_eq!(lan.transport.as_deref(), Some("lan"));
+        assert_eq!(lan.host.as_deref(), Some("192.168.1.20"));
+        assert_eq!(lan.port, Some(7200));
+        assert_eq!(lan.fingerprint.as_deref(), Some("0011223344556677"));
+
+        // Explicit args win over stored state.
+        let explicit = resolve_target(
+            Target {
+                transport: Some("lan".into()),
+                host: Some("10.0.0.5".into()),
+                port: Some(7300),
+                fingerprint: None,
+            },
+            false,
+            false,
+            None,
+            Some(("192.168.1.20".into(), 7200, "0011223344556677".into())),
+        );
+        assert_eq!(explicit.host.as_deref(), Some("10.0.0.5"));
+        assert_eq!(explicit.port, Some(7300));
+        assert_eq!(explicit.fingerprint, None);
+    }
+
+    #[tokio::test]
+    async fn session_error_slugs_are_tracked_and_cleared() {
+        let state = SessionState::new();
+        state.set_last_error("timeout").await;
+        assert_eq!(state.last_error().await.as_deref(), Some("timeout"));
+        state.clear_last_error().await;
+        assert_eq!(state.last_error().await, None);
+
+        let continuity = ContinuityState::new();
+        continuity.record_error("lan_connect_failed");
+        assert_eq!(continuity.last_error().as_deref(), Some("lan_connect_failed"));
+        continuity.clear_last_error();
+        assert_eq!(continuity.last_error(), None);
     }
 }

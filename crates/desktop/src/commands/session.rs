@@ -83,6 +83,8 @@ pub async fn stop_session(
 
     *state.control_sender.lock().await = None;
     *state.sas_verified.lock().await = false;
+    state.set_active_port(None).await;
+    state.clear_last_error().await;
 
     let mut starts = state.touch_starts.lock().await;
     starts.retain(|(s, _), _| s != &serial);
@@ -178,6 +180,7 @@ pub async fn start_raw_session(
                 tracing::warn!("[diag] attempt {attempt}: TCP connect failed: {e}");
                 if tokio::time::Instant::now() >= deadline {
                     release_guard!();
+                    state.set_last_error("timeout").await;
                     return Err(format!(
                         "timed out waiting for video stream (120s), last error: {e}"
                     ));
@@ -218,11 +221,12 @@ pub async fn start_raw_session(
                     seq,
                     ts
                 );
-                r.feed_nal(&data, width, height, ts).map_err(|e| {
+                if let Err(e) = r.feed_nal(&data, width, height, ts) {
                     tracing::warn!("[diag] first-frame feed_nal failed: {e}");
                     release_guard!();
-                    format!("feed_nal: {e}")
-                })?;
+                    state.set_last_error("protocol_error").await;
+                    return Err(format!("feed_nal: {e}"));
+                }
                 *state.control_sender.lock().await = Some(ControlSender::Usb(writer.clone()));
                 let _keep_writer_alive = writer;
 
@@ -244,6 +248,7 @@ pub async fn start_raw_session(
                         tracing::warn!("[diag] failed to query device resolution: {e}");
                         *state.control_sender.lock().await = None;
                         release_guard!();
+                        state.set_last_error("device_probe_failed").await;
                         return Err(format!("failed to query device resolution: {e}"));
                     }
                 }
@@ -325,6 +330,8 @@ pub async fn start_raw_session(
                 for payload in continuity.usb_connected(&serial) {
                     let _ = app.emit(EVENT_TRANSPORT_HANDOFF, payload);
                 }
+                state.set_active_port(Some(port)).await;
+                state.clear_last_error().await;
                 return Ok(());
             }
             Ok(Err(e)) => {
@@ -340,6 +347,7 @@ pub async fn start_raw_session(
         if tokio::time::Instant::now() >= deadline {
             tracing::error!("[diag] timed out after {attempt} attempts");
             release_guard!();
+            state.set_last_error("timeout").await;
             return Err("timed out waiting for video stream (120s)".into());
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
