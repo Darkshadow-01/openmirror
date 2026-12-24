@@ -2381,22 +2381,34 @@ async fn verified_lan_session_sends_modifiers_characters_repeats_and_bounded_tex
     )
     .await
     .is_err());
-    assert!(
-        send_key_with_meta_command("KeyA".into(), "up".into(), 0, Some(String::new()), &state, &continuity)
-            .await
-            .is_err()
-    );
-    assert!(
-        send_key_with_meta_command("UnmappedKey".into(), "down".into(), 0, None, &state, &continuity)
-            .await
-            .is_err()
-    );
+    assert!(send_key_with_meta_command(
+        "KeyA".into(),
+        "up".into(),
+        0,
+        Some(String::new()),
+        &state,
+        &continuity
+    )
+    .await
+    .is_err());
+    assert!(send_key_with_meta_command(
+        "UnmappedKey".into(),
+        "down".into(),
+        0,
+        None,
+        &state,
+        &continuity
+    )
+    .await
+    .is_err());
     assert!(send_text_command(String::new(), &state, &continuity)
         .await
         .is_err());
-    assert!(send_text_command("a".repeat(TEXT_INPUT_MAX_BYTES + 1), &state, &continuity)
-        .await
-        .is_err());
+    assert!(
+        send_text_command("a".repeat(TEXT_INPUT_MAX_BYTES + 1), &state, &continuity)
+            .await
+            .is_err()
+    );
     assert!(
         tokio::time::timeout(
             Duration::from_millis(250),
@@ -2556,9 +2568,11 @@ async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
     assert!(send_scroll_command(0.0, 1.0, &unverified, &continuity)
         .await
         .is_err());
-    assert!(send_text_command("blocked".into(), &unverified, &continuity)
-        .await
-        .is_err());
+    assert!(
+        send_text_command("blocked".into(), &unverified, &continuity)
+            .await
+            .is_err()
+    );
     assert!(send_key_with_meta_command(
         "KeyA".into(),
         "down".into(),

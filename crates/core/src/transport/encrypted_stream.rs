@@ -608,7 +608,6 @@ mod tests {
         assert_eq!(AbrFeedback::decode(&plaintext).unwrap(), expected);
     }
 
-
     async fn read_usb_control_frame(
         stream: &mut TcpStream,
         rx_key: &EncryptionKey,
@@ -623,7 +622,11 @@ mod tests {
             0x03,
             "control frame type"
         );
-        assert_eq!(u32::from_le_bytes(body[4..8].try_into().unwrap()), 0, "epoch");
+        assert_eq!(
+            u32::from_le_bytes(body[4..8].try_into().unwrap()),
+            0,
+            "epoch"
+        );
         let seq = u64::from_le_bytes(body[8..16].try_into().unwrap());
         assert_eq!(
             u32::from_le_bytes(body[16..20].try_into().unwrap()),
@@ -673,7 +676,10 @@ mod tests {
             modifiers: 0x1001,
             timestamp_us: 77,
         };
-        writer.send_control(&ControlEvent::Key(key_event.clone())).await.unwrap();
+        writer
+            .send_control(&ControlEvent::Key(key_event.clone()))
+            .await
+            .unwrap();
         assert_eq!(
             read_usb_control_frame(&mut server, &rx_key).await,
             ControlEvent::Key(key_event.clone())
@@ -694,6 +700,9 @@ mod tests {
             text: "héllo 🚀".into(),
         });
         writer.send_control(&text_event).await.unwrap();
-        assert_eq!(read_usb_control_frame(&mut server, &rx_key).await, text_event);
+        assert_eq!(
+            read_usb_control_frame(&mut server, &rx_key).await,
+            text_event
+        );
     }
 }

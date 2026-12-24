@@ -334,10 +334,7 @@ mod tests {
             );
         }
         for digit in 0..=9u32 {
-            assert_eq!(
-                map_keycode(&format!("Digit{digit}")),
-                Some(7 + digit)
-            );
+            assert_eq!(map_keycode(&format!("Digit{digit}")), Some(7 + digit));
         }
         let punctuation = [
             ("Enter", 66),
@@ -372,10 +369,7 @@ mod tests {
             assert_eq!(map_keycode(code), Some(keycode), "{code}");
         }
         for digit in 0..=9u32 {
-            assert_eq!(
-                map_keycode(&format!("Numpad{digit}")),
-                Some(144 + digit)
-            );
+            assert_eq!(map_keycode(&format!("Numpad{digit}")), Some(144 + digit));
         }
     }
 

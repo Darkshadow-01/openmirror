@@ -221,6 +221,7 @@ fn parse_key_character(character: Option<String>) -> Result<Option<char>, String
 }
 
 /// Shared command body: map a browser key code once and send the Android key.
+#[cfg(test)]
 pub(crate) async fn send_key_command(
     code: String,
     action: String,
