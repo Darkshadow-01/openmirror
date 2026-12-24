@@ -6,7 +6,8 @@
 use std::sync::Arc;
 
 use openmirror_core::protocol::control::{
-    ControlEvent, KeyAction, KeyEvent, RotateEvent, ScrollEvent, TouchAction, TouchEvent,
+    ControlEvent, DeviceControlAction, DeviceControlEvent, KeyAction, KeyEvent, RotateEvent,
+    ScrollEvent, TouchAction, TouchEvent,
 };
 use serde::Deserialize;
 use specta::Type;
@@ -335,6 +336,41 @@ pub async fn send_scroll(
     send_scroll_command(hscroll, vscroll, state.inner(), continuity.inner()).await
 }
 
+/// Shared command body: parse a kind-only device control action and send it
+/// over the active encrypted control transport. No action content is logged.
+pub(crate) async fn send_device_control_command(
+    action: String,
+    state: &SessionState,
+    continuity: &ContinuityState,
+) -> Result<(), String> {
+    require_sas_verified(state).await?;
+
+    let action = DeviceControlAction::parse(&action)
+        .ok_or_else(|| format!("invalid device control action: {action}"))?;
+
+    send_control_events(
+        state,
+        continuity,
+        &[ControlEvent::DeviceControl(DeviceControlEvent {
+            action,
+            timestamp_us: now_us(),
+        })],
+    )
+    .await
+}
+
+/// Trusted device controls: screen off, stay awake, power, and volume keys.
+#[tauri::command]
+#[specta::specta]
+pub async fn send_device_control(
+    _serial: String,
+    action: String,
+    state: State<'_, SessionState>,
+    continuity: State<'_, Arc<ContinuityState>>,
+) -> Result<(), String> {
+    send_device_control_command(action, state.inner(), continuity.inner()).await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn send_rotate(
@@ -376,7 +412,10 @@ pub async fn take_screenshot(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_valid_raw_keycode, require_sas_verified, SessionState};
+    use super::{
+        is_valid_raw_keycode, require_sas_verified, send_device_control_command, SessionState,
+    };
+    use crate::commands::continuity::ContinuityState;
 
     #[test]
     fn test_raw_keycode_whitelist() {
@@ -397,5 +436,34 @@ mod tests {
         assert!(require_sas_verified(&state).await.is_err());
         *state.sas_verified.lock().await = true;
         assert!(require_sas_verified(&state).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn device_control_rejects_unverified_unknown_action_and_missing_session() {
+        let continuity = ContinuityState::new();
+        let state = SessionState::new();
+        assert!(send_device_control_command(
+            "screen_off".into(),
+            &state,
+            &continuity
+        )
+        .await
+        .is_err());
+
+        *state.sas_verified.lock().await = true;
+        assert!(send_device_control_command(
+            "volume_up".into(),
+            &state,
+            &continuity
+        )
+        .await
+        .is_err());
+        assert!(send_device_control_command(
+            "bogus".into(),
+            &state,
+            &continuity
+        )
+        .await
+        .is_err());
     }
 }
