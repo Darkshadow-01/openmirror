@@ -288,14 +288,6 @@ pub(crate) async fn send_multi_touch_command(
     let is_cancel = pointers
         .iter()
         .any(|pointer| pointer.action == TouchAction::Cancel);
-    if !is_cancel {
-        let event = MultiTouchEvent {
-            pointers: pointers.clone(),
-            timestamp_us: now_us(),
-        };
-        validate_multi_touch_event(&event).map_err(|e| e.to_string())?;
-    }
-
     let mut active = state.multi_touch_pointers.lock().await;
     if is_cancel {
         let cancelled: Vec<TouchPointer> = active
@@ -309,12 +301,21 @@ pub(crate) async fn send_multi_touch_command(
                 pressure: 0.0,
             })
             .collect();
-        active.retain(|(s, _), _| s != &serial);
         if !cancelled.is_empty() {
             pointers = cancelled;
         }
+    }
+    let event = MultiTouchEvent {
+        pointers,
+        timestamp_us: now_us(),
+    };
+    // Validate the final frame before touching tracking state so a rejected
+    // batch can never desynchronize cancel tracking from the device.
+    validate_multi_touch_event(&event).map_err(|e| e.to_string())?;
+    if is_cancel {
+        active.retain(|(s, _), _| s != &serial);
     } else {
-        for pointer in &pointers {
+        for pointer in &event.pointers {
             let key = (serial.clone(), pointer.pointer_id);
             match pointer.action {
                 TouchAction::Down | TouchAction::Move => {
@@ -329,11 +330,6 @@ pub(crate) async fn send_multi_touch_command(
     }
     drop(active);
 
-    let event = MultiTouchEvent {
-        pointers,
-        timestamp_us: now_us(),
-    };
-    validate_multi_touch_event(&event).map_err(|e| e.to_string())?;
     send_control_events(state, continuity, &[ControlEvent::MultiTouch(event)]).await
 }
 

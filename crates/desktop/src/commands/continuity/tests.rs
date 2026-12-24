@@ -2322,6 +2322,55 @@ async fn multi_touch_rejects_invalid_and_unverified_input_without_frames() {
     )
     .await
     .is_err());
+
+    // A rejected batch must not disturb tracked active pointers.
+    send_multi_touch_command(
+        "device".into(),
+        multi_touch_input(vec![("down", 20.0, 20.0, 5)]),
+        &state,
+        &continuity,
+    )
+    .await
+    .expect("valid down");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::MultiTouch(event) => {
+            assert_eq!(event.pointers[0].pointer_id, 5);
+            assert_eq!(event.pointers[0].action, TouchAction::Down);
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+    assert!(
+        send_multi_touch_command(
+            "device".into(),
+            multi_touch_input(vec![("down", 20.0, 20.0, 5), ("move", 20.0, 20.0, 5)]),
+            &state,
+            &continuity,
+        )
+        .await
+        .is_err()
+    );
+    assert!(tokio::time::timeout(
+        Duration::from_millis(250),
+        next_data_frame(&mut device.transport)
+    )
+    .await
+    .is_err());
+    send_multi_touch_command(
+        "device".into(),
+        multi_touch_input(vec![("cancel", 0.0, 0.0, 0)]),
+        &state,
+        &continuity,
+    )
+    .await
+    .expect("cancel active");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::MultiTouch(event) => {
+            assert_eq!(event.pointers.len(), 1);
+            assert_eq!(event.pointers[0].pointer_id, 5);
+            assert_eq!(event.pointers[0].action, TouchAction::Cancel);
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
     continuity.stop_lan().await;
 }
 
