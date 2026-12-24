@@ -37,7 +37,13 @@ const ANDROID_KEYCODE_HOME = 3;
 const ANDROID_KEYCODE_BACK = 4;
 const ANDROID_KEYCODE_APP_SWITCH = 187;
 
-type KeyKind = "key" | "nav";
+type KeyKind = "key" | "nav" | "none";
+
+interface ForwardedKey {
+  kind: KeyKind;
+  character: string | null;
+  modifiers: number;
+}
 
 const isPlainHome = (e: {
   code: string;
@@ -47,20 +53,64 @@ const isPlainHome = (e: {
   metaKey: boolean;
 }): boolean => e.code === "Home" && !(e.ctrlKey || e.shiftKey || e.altKey || e.metaKey);
 
+/** Android `KeyEvent` meta-state bits for the generic modifier flags. */
+const forwardModifiers = (e: {
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
+}): number =>
+  (e.shiftKey ? 0x1 : 0) |
+  (e.altKey ? 0x2 : 0) |
+  (e.ctrlKey ? 0x1000 : 0) |
+  (e.metaKey ? 0x10000 : 0);
+
+/** Printable character(s) carried by a key event: exactly one Unicode scalar,
+ *  or null for named/navigation/composition keys and command chords. */
+const keyCharacter = (e: KeyboardEvent): string | null => {
+  if (e.key === "Dead" || e.key === "Process" || e.key === "Unidentified") return null;
+  const chars = Array.from(e.key);
+  if (chars.length !== 1) return null;
+  const char = chars[0];
+  if (char.length === 1 && (char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f))
+    return null;
+  const altGraph =
+    typeof e.getModifierState === "function" && e.getModifierState("AltGraph");
+  if (e.metaKey || (e.ctrlKey && !altGraph) || (e.altKey && !altGraph)) return null;
+  return char;
+};
+
+const keyEntry = (e: KeyboardEvent): ForwardedKey =>
+  isPlainHome(e)
+    ? { kind: "nav", character: null, modifiers: 0 }
+    : {
+        kind: "key",
+        character: keyCharacter(e),
+        modifiers: forwardModifiers(e),
+      };
+
 /** One send path per kind — a `down` and its `up` must use the same
- *  command (a nav down paired with a mapped up would leave Android
- *  holding an unmatched event). `nav` is the bare-Home path only: the one
- *  keyboard route into `send_keycode`. */
+ *  command and carried metadata (a nav down paired with a mapped up would
+ *  leave Android holding an unmatched event; a character Down followed by a
+ *  raw Up would inject an unmatched key). `nav` is the bare-Home path only:
+ *  the one keyboard route into `send_keycode`. */
 const forwardKey = (
   serial: string,
   code: string,
-  kind: KeyKind,
   action: "down" | "up",
+  entry: ForwardedKey,
 ): void => {
+  if (entry.kind === "none") return;
   const sent =
-    kind === "nav"
+    entry.kind === "nav"
       ? invoke("send_keycode", { serial, keycode: ANDROID_KEYCODE_HOME, action })
-      : invoke("send_key", { serial, code, action });
+      : invoke("send_key", {
+          serial,
+          code,
+          action,
+          modifiers: entry.modifiers,
+          character: entry.character,
+        });
   sent.catch((err) => console.error("key:", err));
 };
 
@@ -99,7 +149,10 @@ export default function SessionView() {
     toggleSecurityPanel,
   } = useSessionStore();
   const settings = useSettingsStore();
-  const controlEnabled = settings.capabilities.control;
+  // View-only platforms (iOS Year 1) and backends without CAPABILITY_CONTROL
+  // refuse all input locally and again in the backend.
+  const controlEnabled =
+    settings.capabilities.control && activeSession?.platform !== "ios";
   // D3: one scale-mode shape — the persisted settings-store value wins; the old
   // local fit/1x/2x state (dead, wrong names) is gone.
   const scaleMode = settings.defaultScaleMode;
@@ -131,7 +184,8 @@ export default function SessionView() {
   // carried the `down` (DOM-mapped vs raw keycode) so a pair never
   // straddles the two — a bare-Home nav down flushed as a mapped up would
   // leave Android holding an unmatched event.
-  const forwardedDownRef = useRef<Map<string, KeyKind>>(new Map());
+  const forwardedDownRef = useRef<Map<string, ForwardedKey>>(new Map());
+  const composingRef = useRef(false);
   // appsec U1 🟡4: at most one disconnect in flight per dialog open — a
   // double-click lands a second stop_session + duplicate recent-session row.
   const disconnectingRef = useRef(false);
@@ -143,6 +197,19 @@ export default function SessionView() {
 
   const serial = session?.deviceSerial;
   const cancelledRef = useRef(false);
+
+  // Release every key the device currently holds: called before a consumed
+  // UI chord acts and on window blur/tab hide (no keyup follows focus loss).
+  const flushHeldKeys = useCallback(() => {
+    const held = [...forwardedDownRef.current];
+    forwardedDownRef.current.clear();
+    if (!session || !controlEnabled) return;
+    for (const [code, entry] of held) {
+      if (entry.kind !== "none") {
+        forwardKey(session.deviceSerial, code, "up", entry);
+      }
+    }
+  }, [session, controlEnabled]);
 
   // CR r4 🟡1: "has a frame EVER been seen this session" — the S3 cancel
   // signal. It survives the [serial, sessionEpoch] effect below resetting
@@ -677,11 +744,7 @@ export default function SessionView() {
       // code-review merge gate (phantom key): both keyup guards swallow the
       // `up` once the chord is consumed — release every key the phone already
       // holds HERE, before the chord acts; delete-first mirrors the flusher.
-      const held = [...forwardedDownRef.current];
-      forwardedDownRef.current.clear();
-      if (session && controlEnabled) {
-        for (const [code, kind] of held) forwardKey(session.deviceSerial, code, kind, "up");
-      }
+      flushHeldKeys();
       if (chord === "fullscreen") {
         e.preventDefault();
         // HF finding 12: element-fullscreen (documentElement fullscreened the
@@ -725,7 +788,7 @@ export default function SessionView() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [showDisconnectConfirm, showSecurityPanel, session, controlEnabled]);
+  }, [showDisconnectConfirm, showSecurityPanel, flushHeldKeys]);
 
   // appsec U1 🟡1 (pairing): the window listener above is keydown-only — when
   // the Ctrl+W dialog opens mid-chord, focus moves to Cancel, the canvas keyup
@@ -738,16 +801,54 @@ export default function SessionView() {
   // ends the pairing.
   useEffect(() => {
     const onKeyUp = (e: KeyboardEvent) => {
-      // U2: flush on the same path the `down` used (nav vs mapped).
-      const kind = forwardedDownRef.current.get(e.code) ?? "key";
-      if (!forwardedDownRef.current.delete(e.code)) return; // not ours, or already sent
+      // U2: flush on the same path and metadata the `down` used.
+      const entry = forwardedDownRef.current.get(e.code);
+      if (!entry) return; // not ours, or already sent
+      forwardedDownRef.current.delete(e.code);
       if (!session || !controlEnabled) return;
       if (e.key === "Tab" || e.key === "Escape") return;
       if (isUiShortcut(e)) return;
-      forwardKey(session.deviceSerial, e.code, kind, "up");
+      forwardKey(session.deviceSerial, e.code, "up", entry);
     };
     window.addEventListener("keyup", onKeyUp);
     return () => window.removeEventListener("keyup", onKeyUp);
+  }, [session, controlEnabled]);
+
+  // Focus loss (window blur / tab hide) never delivers keyup — flush held keys.
+  useEffect(() => {
+    const onBlur = () => flushHeldKeys();
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushHeldKeys();
+    };
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [flushHeldKeys]);
+
+  // IME composition commits bounded Unicode text; individual composition
+  // keydowns are suppressed so preedit fragments never leak as raw keys.
+  useEffect(() => {
+    const onStart = () => {
+      composingRef.current = true;
+    };
+    const onEnd = (e: CompositionEvent) => {
+      composingRef.current = false;
+      if (!session || !controlEnabled) return;
+      const text = e.data;
+      if (!text) return;
+      invoke("send_text", { serial: session.deviceSerial, text }).catch((err) =>
+        console.error("text:", err),
+      );
+    };
+    document.addEventListener("compositionstart", onStart);
+    document.addEventListener("compositionend", onEnd);
+    return () => {
+      document.removeEventListener("compositionstart", onStart);
+      document.removeEventListener("compositionend", onEnd);
+    };
   }, [session, controlEnabled]);
 
   // ── Input Handlers ──────────────────────────────────────────────────────
@@ -938,12 +1039,28 @@ export default function SessionView() {
       // (Ctrl+W, F11 — window listener below) are never forwarded piecemeal
       // as raw key events, which left Ctrl/F11 stuck on the phone.
       if (isUiShortcut(e.nativeEvent)) return;
+      if (
+        e.nativeEvent.isComposing ||
+        composingRef.current ||
+        e.nativeEvent.key === "Dead" ||
+        e.nativeEvent.key === "Process" ||
+        e.nativeEvent.keyCode === 229
+      ) {
+        // Suppress preedit/dead keys; compositionend commits the text once.
+        forwardedDownRef.current.set(e.code, {
+          kind: "none",
+          character: null,
+          modifiers: 0,
+        });
+        return;
+      }
       e.preventDefault();
       // U2 modifier guard: bare Home = system navigation (raw keycode 3);
       // any modifier held falls through to the DOM table (122 MOVE_HOME).
-      const kind: KeyKind = isPlainHome(e.nativeEvent) ? "nav" : "key";
-      forwardedDownRef.current.set(e.code, kind); // paired below or flushed at window level
-      forwardKey(session!.deviceSerial, e.code, kind, "down");
+      // Repeated keydowns forward again (Android derives the repeat count).
+      const entry = keyEntry(e.nativeEvent);
+      forwardedDownRef.current.set(e.code, entry); // paired below or flushed at window level
+      forwardKey(session.deviceSerial, e.code, "down", entry);
     },
     [session, controlEnabled],
   );
@@ -955,9 +1072,10 @@ export default function SessionView() {
       if (isUiShortcut(e.nativeEvent)) return; // HF 6: mirror of the keydown guard
       e.preventDefault();
       // Pair with whatever carried the `down` (untracked → legacy mapped path).
-      const kind = forwardedDownRef.current.get(e.code) ?? "key";
+      const tracked = forwardedDownRef.current.get(e.code);
+      const entry = tracked ?? keyEntry(e.nativeEvent);
       forwardedDownRef.current.delete(e.code);
-      forwardKey(session.deviceSerial, e.code, kind, "up");
+      forwardKey(session.deviceSerial, e.code, "up", entry);
     },
     [session, controlEnabled],
   );

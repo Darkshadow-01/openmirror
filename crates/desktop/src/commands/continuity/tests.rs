@@ -14,7 +14,7 @@ use openmirror_core::protocol::continuity::{
 };
 use openmirror_core::protocol::control::{
     clipboard_text_sha256_hex, parse_clipboard_event, ControlEvent, KeyAction, KeyEvent,
-    ScrollEvent, TouchAction, TouchEvent,
+    ScrollEvent, TextEvent, TouchAction, TouchEvent, TEXT_INPUT_MAX_BYTES,
 };
 use openmirror_core::protocol::frame::FrameType;
 use openmirror_core::transport::file_transfer::{file_sha256, FileTransferSender};
@@ -30,7 +30,8 @@ use super::lan_session::DISPLAY_NAME;
 use super::*;
 use crate::audio::AudioSink;
 use crate::commands::input::{
-    send_key_command, send_keycode_command, send_scroll_command, send_touch_command, TouchInput,
+    send_key_command, send_key_with_meta_command, send_keycode_command, send_scroll_command,
+    send_text_command, send_touch_command, TouchInput,
 };
 use crate::commands::SessionState;
 use crate::controls::input::{map_keycode, map_touch_coords};
@@ -2008,6 +2009,174 @@ async fn verified_lan_session_sends_touch_key_scroll_and_keycode_end_to_end() {
 }
 
 #[tokio::test]
+async fn verified_lan_session_sends_modifiers_characters_repeats_and_bounded_text() {
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+    let state = SessionState::new();
+    *state.sas_verified.lock().await = true;
+
+    // Modifier/meta state + a Unicode character on a mapped key.
+    send_key_with_meta_command(
+        "KeyA".into(),
+        "down".into(),
+        0x1001,
+        Some("é".into()),
+        &state,
+        &continuity,
+    )
+    .await
+    .expect("modified unicode key down");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::Key(KeyEvent {
+            keycode,
+            action,
+            character,
+            modifiers,
+            ..
+        }) => {
+            assert_eq!(keycode, 29);
+            assert_eq!(action, KeyAction::Down);
+            assert_eq!(character, Some('é'));
+            assert_eq!(modifiers, 0x1001);
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+    send_key_with_meta_command(
+        "KeyA".into(),
+        "up".into(),
+        0x1001,
+        Some("é".into()),
+        &state,
+        &continuity,
+    )
+    .await
+    .expect("modified unicode key up");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::Key(event) => {
+            assert_eq!(event.action, KeyAction::Up);
+            assert_eq!(event.character, Some('é'));
+            assert_eq!(event.modifiers, 0x1001);
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+
+    // Repeated Down events reach the device (Android derives repeatCount).
+    for _ in 0..2 {
+        send_key_with_meta_command("KeyA".into(), "down".into(), 0, None, &state, &continuity)
+            .await
+            .expect("repeat down");
+        match recv_control(&mut device.transport).await {
+            ControlEvent::Key(KeyEvent {
+                keycode, action, ..
+            }) => {
+                assert_eq!(keycode, 29);
+                assert_eq!(action, KeyAction::Down);
+            }
+            other => panic!("unexpected control event: {other:?}"),
+        }
+    }
+
+    // An unmapped key with a single character falls back to Text on Down;
+    // its Up is a paired no-op (no raw unmatched keycode).
+    send_key_with_meta_command(
+        "UnmappedKey".into(),
+        "down".into(),
+        0,
+        Some("🚀".into()),
+        &state,
+        &continuity,
+    )
+    .await
+    .expect("unmapped character down");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::Text(TextEvent { text }) => assert_eq!(text, "🚀"),
+        other => panic!("unexpected control event: {other:?}"),
+    }
+    send_key_with_meta_command(
+        "UnmappedKey".into(),
+        "up".into(),
+        0,
+        Some("🚀".into()),
+        &state,
+        &continuity,
+    )
+    .await
+    .expect("unmapped character up no-op");
+
+    // Bounded Unicode text commit (composition/IME).
+    send_text_command("héllo 🚀".into(), &state, &continuity)
+        .await
+        .expect("text commit");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::Text(TextEvent { text }) => assert_eq!(text, "héllo 🚀"),
+        other => panic!("unexpected control event: {other:?}"),
+    }
+    send_text_command("a".repeat(TEXT_INPUT_MAX_BYTES), &state, &continuity)
+        .await
+        .expect("text at cap");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::Text(TextEvent { text }) => {
+            assert_eq!(text.len(), TEXT_INPUT_MAX_BYTES);
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+
+    // Invalid input fails closed before anything reaches the channel.
+    assert!(send_key_with_meta_command(
+        "KeyA".into(),
+        "down".into(),
+        0x800000,
+        None,
+        &state,
+        &continuity,
+    )
+    .await
+    .is_err());
+    assert!(send_key_with_meta_command(
+        "KeyA".into(),
+        "down".into(),
+        0,
+        Some("ab".into()),
+        &state,
+        &continuity,
+    )
+    .await
+    .is_err());
+    assert!(
+        send_key_with_meta_command("KeyA".into(), "up".into(), 0, Some(String::new()), &state, &continuity)
+            .await
+            .is_err()
+    );
+    assert!(
+        send_key_with_meta_command("UnmappedKey".into(), "down".into(), 0, None, &state, &continuity)
+            .await
+            .is_err()
+    );
+    assert!(send_text_command(String::new(), &state, &continuity)
+        .await
+        .is_err());
+    assert!(send_text_command("a".repeat(TEXT_INPUT_MAX_BYTES + 1), &state, &continuity)
+        .await
+        .is_err());
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(250),
+            next_data_frame(&mut device.transport)
+        )
+        .await
+        .is_err(),
+        "invalid input must not send control frames"
+    );
+
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
 async fn lan_touch_tap_and_swipe_use_the_shared_coordinate_mapping() {
     let (client, mut device) = loopback().await;
     let pairing = pair_session(&client);
@@ -2128,6 +2297,9 @@ async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
     assert!(send_scroll_command(0.0, 1.0, &state, &continuity)
         .await
         .is_err());
+    assert!(send_text_command("no session".into(), &state, &continuity)
+        .await
+        .is_err());
 
     // Active LAN session, but SAS not verified for this session.
     let (client, mut device) = loopback().await;
@@ -2150,6 +2322,19 @@ async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
     assert!(send_scroll_command(0.0, 1.0, &unverified, &continuity)
         .await
         .is_err());
+    assert!(send_text_command("blocked".into(), &unverified, &continuity)
+        .await
+        .is_err());
+    assert!(send_key_with_meta_command(
+        "KeyA".into(),
+        "down".into(),
+        0,
+        Some("é".into()),
+        &unverified,
+        &continuity,
+    )
+    .await
+    .is_err());
     assert!(send_touch_command(
         "device".into(),
         touch_input("down", 1.0, 1.0, 1),

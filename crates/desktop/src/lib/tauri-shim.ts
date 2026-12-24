@@ -87,6 +87,7 @@ function installTauriBrowserShim(): void {
         case "reject_fingerprint":
         case "send_touch":
         case "send_key":
+        case "send_text":
         case "send_keycode":
         case "send_scroll":
         case "send_rotate":

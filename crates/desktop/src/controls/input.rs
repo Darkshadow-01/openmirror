@@ -38,9 +38,18 @@ pub fn map_touch_coords(
     )
 }
 
+/// Android `KeyEvent` meta-state bits accepted in `KeyEvent.modifiers`:
+/// shift/alt/sym/function, left/right variants, ctrl, meta, and caps/num/scroll
+/// lock. Mirrors `KEY_META_MASK` in the Android injector (fail-closed).
+pub const KEY_META_MASK: u32 = 0x7770FF;
+
+/// True when every modifier bit is an allowed Android meta-state bit.
+pub fn is_valid_modifier_state(modifiers: u32) -> bool {
+    modifiers & !KEY_META_MASK == 0
+}
+
 /// Map a browser `KeyboardEvent.code` string to an Android keycode.
 /// Returns `None` for unmapped keys.
-// ponytail: common keys only; expand as needed
 pub fn map_keycode(code: &str) -> Option<u32> {
     Some(match code {
         "KeyA" | "KeyB" | "KeyC" | "KeyD" | "KeyE" | "KeyF" | "KeyG" | "KeyH" | "KeyI" | "KeyJ"
@@ -50,15 +59,40 @@ pub fn map_keycode(code: &str) -> Option<u32> {
         }
         "Digit0" | "Digit1" | "Digit2" | "Digit3" | "Digit4" | "Digit5" | "Digit6" | "Digit7"
         | "Digit8" | "Digit9" => 7 + (code.as_bytes()[5] - b'0') as u32,
+        "F1" => 131,
+        "F2" => 132,
+        "F3" => 133,
+        "F4" => 134,
+        "F5" => 135,
+        "F6" => 136,
+        "F7" => 137,
+        "F8" => 138,
+        "F9" => 139,
+        "F10" => 140,
+        "F11" => 141,
+        "F12" => 142,
         "Enter" => 66,
+        "NumpadEnter" => 160,
         "Backspace" => 67,
         "Tab" => 61,
         "Space" => 62,
-        "Escape" => 131,
+        "Escape" => 111,
         "Delete" => 112,
-        "ShiftLeft" | "ShiftRight" => 59,
-        "ControlLeft" | "ControlRight" => 113,
-        "AltLeft" | "AltRight" => 57,
+        "Insert" => 124,
+        "ShiftLeft" => 59,
+        "ShiftRight" => 60,
+        "ControlLeft" => 113,
+        "ControlRight" => 114,
+        "AltLeft" => 57,
+        "AltRight" => 58,
+        "MetaLeft" => 117,
+        "MetaRight" => 118,
+        "CapsLock" => 115,
+        "NumLock" => 143,
+        "ScrollLock" => 116,
+        "PrintScreen" => 120,
+        "Pause" => 121,
+        "ContextMenu" => 82,
         "ArrowLeft" => 21,
         "ArrowRight" => 22,
         "ArrowUp" => 19,
@@ -67,7 +101,6 @@ pub fn map_keycode(code: &str) -> Option<u32> {
         "End" => 123,
         "PageUp" => 92,
         "PageDown" => 93,
-        "CapsLock" => 115,
         "Comma" => 55,
         "Period" => 56,
         "Minus" => 69,
@@ -79,6 +112,32 @@ pub fn map_keycode(code: &str) -> Option<u32> {
         "BracketRight" => 72,
         "Backslash" => 73,
         "Backquote" => 68,
+        "Numpad0" => 144,
+        "Numpad1" => 145,
+        "Numpad2" => 146,
+        "Numpad3" => 147,
+        "Numpad4" => 148,
+        "Numpad5" => 149,
+        "Numpad6" => 150,
+        "Numpad7" => 151,
+        "Numpad8" => 152,
+        "Numpad9" => 153,
+        "NumpadDivide" => 154,
+        "NumpadMultiply" => 155,
+        "NumpadSubtract" => 156,
+        "NumpadAdd" => 157,
+        "NumpadDecimal" => 158,
+        "NumpadComma" => 159,
+        "NumpadEqual" => 161,
+        "MediaPlayPause" => 85,
+        "MediaStop" => 86,
+        "MediaTrackNext" => 87,
+        "MediaTrackPrevious" => 88,
+        "MediaRewind" => 89,
+        "MediaFastForward" => 90,
+        "AudioVolumeMute" => 164,
+        "AudioVolumeDown" => 25,
+        "AudioVolumeUp" => 24,
         _ => return None,
     })
 }
@@ -214,8 +273,51 @@ mod tests {
 
     #[test]
     fn test_keycode_unmapped() {
-        assert_eq!(map_keycode("F1"), None);
-        assert_eq!(map_keycode("MediaPlayPause"), None);
+        assert_eq!(map_keycode("NotAKey"), None);
+        assert_eq!(map_keycode("Unidentified"), None);
+    }
+
+    #[test]
+    fn test_keycode_complete_printable_modifiers_nav_and_numpad() {
+        assert_eq!(map_keycode("F1"), Some(131));
+        assert_eq!(map_keycode("F12"), Some(142));
+        assert_eq!(map_keycode("Escape"), Some(111));
+        assert_eq!(map_keycode("Insert"), Some(124));
+        assert_eq!(map_keycode("Delete"), Some(112));
+        assert_eq!(map_keycode("ShiftRight"), Some(60));
+        assert_eq!(map_keycode("AltRight"), Some(58));
+        assert_eq!(map_keycode("ControlRight"), Some(114));
+        assert_eq!(map_keycode("MetaLeft"), Some(117));
+        assert_eq!(map_keycode("MetaRight"), Some(118));
+        assert_eq!(map_keycode("CapsLock"), Some(115));
+        assert_eq!(map_keycode("NumLock"), Some(143));
+        assert_eq!(map_keycode("ScrollLock"), Some(116));
+        assert_eq!(map_keycode("PrintScreen"), Some(120));
+        assert_eq!(map_keycode("Pause"), Some(121));
+        assert_eq!(map_keycode("ArrowUp"), Some(19));
+        assert_eq!(map_keycode("ArrowDown"), Some(20));
+        assert_eq!(map_keycode("ArrowLeft"), Some(21));
+        assert_eq!(map_keycode("ArrowRight"), Some(22));
+        assert_eq!(map_keycode("End"), Some(123));
+        assert_eq!(map_keycode("PageUp"), Some(92));
+        assert_eq!(map_keycode("PageDown"), Some(93));
+        assert_eq!(map_keycode("Semicolon"), Some(74));
+        assert_eq!(map_keycode("Numpad0"), Some(144));
+        assert_eq!(map_keycode("Numpad9"), Some(153));
+        assert_eq!(map_keycode("NumpadDivide"), Some(154));
+        assert_eq!(map_keycode("NumpadEnter"), Some(160));
+        assert_eq!(map_keycode("MediaPlayPause"), Some(85));
+        assert_eq!(map_keycode("MediaTrackNext"), Some(87));
+        assert_eq!(map_keycode("AudioVolumeUp"), Some(24));
+    }
+
+    #[test]
+    fn test_modifier_state_mask_matches_android_keyevent_bits() {
+        assert!(is_valid_modifier_state(0));
+        assert!(is_valid_modifier_state(0x7770FF));
+        assert!(is_valid_modifier_state(0x1000 | 0x1));
+        assert!(!is_valid_modifier_state(0x800000));
+        assert!(!is_valid_modifier_state(u32::MAX));
     }
 
     #[test]

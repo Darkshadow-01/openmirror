@@ -6,13 +6,14 @@
 use std::sync::Arc;
 
 use openmirror_core::protocol::control::{
-    ControlEvent, KeyAction, KeyEvent, RotateEvent, ScrollEvent, TouchAction, TouchEvent,
+    ControlEvent, KeyAction, KeyEvent, RotateEvent, ScrollEvent, TextEvent, TouchAction,
+    TouchEvent, TEXT_INPUT_MAX_BYTES,
 };
 use serde::Deserialize;
 use specta::Type;
 use tauri::State;
 
-use crate::controls::input::{map_keycode, map_touch_coords};
+use crate::controls::input::{is_valid_modifier_state, map_keycode, map_touch_coords};
 use crate::render::Renderer;
 
 use super::continuity::ContinuityState;
@@ -204,6 +205,21 @@ fn now_us() -> u64 {
         .as_micros() as u64
 }
 
+/// Parse an optional key character from the IPC boundary: exactly one Unicode
+/// scalar value or absent. Multi-codepoint/empty strings fail closed.
+fn parse_key_character(character: Option<String>) -> Result<Option<char>, String> {
+    match character {
+        None => Ok(None),
+        Some(value) => {
+            let mut chars = value.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => Ok(Some(c)),
+                _ => Err("key character must be exactly one Unicode character".into()),
+            }
+        }
+    }
+}
+
 /// Shared command body: map a browser key code once and send the Android key.
 pub(crate) async fn send_key_command(
     code: String,
@@ -211,14 +227,50 @@ pub(crate) async fn send_key_command(
     state: &SessionState,
     continuity: &ContinuityState,
 ) -> Result<(), String> {
+    send_key_with_meta_command(code, action, 0, None, state, continuity).await
+}
+
+/// Shared key path carrying modifier/meta state and an optional Unicode
+/// character. Keys with no Android keycode but a single printable character
+/// fall back to `ControlEvent::Text` on Down (Up is a paired no-op, matching
+/// the Android injector's character Down/Up behavior).
+pub(crate) async fn send_key_with_meta_command(
+    code: String,
+    action: String,
+    modifiers: u32,
+    character: Option<String>,
+    state: &SessionState,
+    continuity: &ContinuityState,
+) -> Result<(), String> {
     require_sas_verified(state).await?;
 
-    let keycode = map_keycode(&code).ok_or_else(|| format!("unmapped key: {code}"))?;
-
+    if !is_valid_modifier_state(modifiers) {
+        return Err("invalid key modifiers".into());
+    }
     let key_action = match action.as_str() {
         "down" => KeyAction::Down,
         "up" => KeyAction::Up,
         _ => return Err("invalid key action".into()),
+    };
+    let character = parse_key_character(character)?;
+
+    let Some(keycode) = map_keycode(&code) else {
+        return match (key_action, character) {
+            (KeyAction::Down, Some(c)) => {
+                send_control_events(
+                    state,
+                    continuity,
+                    &[ControlEvent::Text(TextEvent {
+                        text: c.to_string(),
+                    })],
+                )
+                .await
+            }
+            // The Down already injected text (or nothing was sent); never emit
+            // a raw unmatched keycode for the Up.
+            (KeyAction::Up, Some(_)) => Ok(()),
+            _ => Err(format!("unmapped key: {code}")),
+        };
     };
 
     send_control_events(
@@ -227,8 +279,8 @@ pub(crate) async fn send_key_command(
         &[ControlEvent::Key(KeyEvent {
             keycode,
             action: key_action,
-            character: None,
-            modifiers: 0,
+            character,
+            modifiers,
             timestamp_us: now_us(),
         })],
     )
@@ -241,10 +293,52 @@ pub async fn send_key(
     _serial: String,
     code: String,
     action: String,
+    modifiers: Option<u32>,
+    character: Option<String>,
     state: State<'_, SessionState>,
     continuity: State<'_, Arc<ContinuityState>>,
 ) -> Result<(), String> {
-    send_key_command(code, action, state.inner(), continuity.inner()).await
+    send_key_with_meta_command(
+        code,
+        action,
+        modifiers.unwrap_or(0),
+        character,
+        state.inner(),
+        continuity.inner(),
+    )
+    .await
+}
+
+/// Shared command body: send bounded UTF-8 text over the encrypted control
+/// channel (IME/composition commits and non-ASCII text-commit fallback).
+pub(crate) async fn send_text_command(
+    text: String,
+    state: &SessionState,
+    continuity: &ContinuityState,
+) -> Result<(), String> {
+    require_sas_verified(state).await?;
+
+    if text.is_empty() {
+        return Err("text must not be empty".into());
+    }
+    if text.len() > TEXT_INPUT_MAX_BYTES {
+        return Err(format!(
+            "text input exceeds {TEXT_INPUT_MAX_BYTES} UTF-8 bytes"
+        ));
+    }
+
+    send_control_events(state, continuity, &[ControlEvent::Text(TextEvent { text })]).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn send_text(
+    _serial: String,
+    text: String,
+    state: State<'_, SessionState>,
+    continuity: State<'_, Arc<ContinuityState>>,
+) -> Result<(), String> {
+    send_text_command(text, state.inner(), continuity.inner()).await
 }
 
 /// Whitelist for the raw-keycode path behind the Home/Back/Recents cluster.
@@ -376,7 +470,7 @@ pub async fn take_screenshot(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_valid_raw_keycode, require_sas_verified, SessionState};
+    use super::{is_valid_raw_keycode, parse_key_character, require_sas_verified, SessionState};
 
     #[test]
     fn test_raw_keycode_whitelist() {
@@ -397,5 +491,15 @@ mod tests {
         assert!(require_sas_verified(&state).await.is_err());
         *state.sas_verified.lock().await = true;
         assert!(require_sas_verified(&state).await.is_ok());
+    }
+
+    #[test]
+    fn key_character_must_be_one_unicode_scalar() {
+        assert_eq!(parse_key_character(None).unwrap(), None);
+        assert_eq!(parse_key_character(Some("a".into())).unwrap(), Some('a'));
+        assert_eq!(parse_key_character(Some("é".into())).unwrap(), Some('é'));
+        assert_eq!(parse_key_character(Some("🚀".into())).unwrap(), Some('🚀'));
+        assert!(parse_key_character(Some(String::new())).is_err());
+        assert!(parse_key_character(Some("ab".into())).is_err());
     }
 }

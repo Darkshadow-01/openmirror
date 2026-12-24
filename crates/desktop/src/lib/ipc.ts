@@ -69,7 +69,14 @@ type ArgsMap = {
   stop_session: { serial: string };
   reject_fingerprint: { serial: string };
   send_touch: { serial: string; input: TouchInput };
-  send_key: { serial: string; code: string; action: string };
+  send_key: {
+    serial: string;
+    code: string;
+    action: string;
+    modifiers?: number | null;
+    character?: string | null;
+  };
+  send_text: { serial: string; text: string };
   send_keycode: { serial: string; keycode: number; action: string };
   send_scroll: { serial: string; hscroll: number; vscroll: number };
   send_rotate: { serial: string; rotation: number };
