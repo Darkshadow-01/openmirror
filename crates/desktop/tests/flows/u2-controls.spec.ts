@@ -125,10 +125,24 @@ test.describe("U2 — Android nav cluster", () => {
     await page.locator("#mirror-canvas").hover();
     await page.mouse.wheel(0, 100);
     await page.locator("#mirror-canvas").click();
+    await page.evaluate(() => {
+      document.dispatchEvent(
+        new CompositionEvent("compositionend", {
+          bubbles: true,
+          data: "blocked",
+        }),
+      );
+    });
     expect(
       await page.evaluate(() =>
         window.__TAURI_MOCK__.calls.filter((c) =>
-          ["send_touch", "send_key", "send_keycode", "send_scroll"].includes(c.cmd),
+          [
+            "send_touch",
+            "send_key",
+            "send_keycode",
+            "send_scroll",
+            "send_text",
+          ].includes(c.cmd),
         ).length,
       ),
     ).toBe(0);

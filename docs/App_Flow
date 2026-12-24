@@ -178,7 +178,7 @@ OpenMirror Desktop App
 - Mouse click → touch tap (coordinate-mapped)
 - Mouse drag → touch drag
 - Scroll wheel → scroll event
-- Keyboard input → key events (when canvas has focus)
+- Keyboard input → key events when canvas has focus and control is active (Android, capability on, SAS verified; view-only iOS/control-off blocked): printable keys, navigation keys, and repeats forward as Android key events with meta-state modifiers (Shift/Alt/Ctrl/Meta + Caps/Num/Scroll lock) and the produced Unicode character; unmapped printable keys fall back to bounded UTF-8 text; IME composition commits Unicode text once via `send_text` (≤4,096 UTF-8 bytes) without leaking preedit/dead keys; desktop shortcuts are consumed locally and held keys flush with their Down-time metadata on blur, tab hide, or chord
 - Home key (bare) → system Home on the phone (Android keycode 3 via `send_keycode`); with Shift/Ctrl/Alt held it keeps text semantics (keycode 122, cursor to line start — Shift+Home selection works, no launcher ejection)
 - Toolbar Back/Home/Recents → raw keycodes 4/3/187 as a down+up pair (Android only; iOS and paused are honest-disabled)
 - Toolbar Send-clipboard → `navigator.clipboard.readText()` inside the click gesture → `send_clipboard` → encrypted `ControlEvent` variant 5 → device `setPrimaryClip` (`EXTRA_IS_SENSITIVE`); Android only, iOS/paused honest-disabled; content never rendered, logged, or stored (kind-only audit row under the default-off opt-in)
@@ -250,7 +250,12 @@ OpenMirror Desktop App
 **Keyboard shortcuts:**
 
 - Cmd/Ctrl+W → Disconnect (with confirm)
+- Cmd/Ctrl+K → Connect / session menu
+- Cmd/Ctrl+, → Settings
+- Cmd/Ctrl+Shift+S → Screenshot
 - F11 → Toggle full-screen mirror
+
+These chords are consumed by the desktop and never forwarded to the device; any keys held when a chord fires are released first.
 
 **Deep linking:** `openmirror://device/<serial>` opens connection to specific device (for CLI integration).
 

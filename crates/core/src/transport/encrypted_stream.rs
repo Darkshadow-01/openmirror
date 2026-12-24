@@ -313,9 +313,10 @@ mod tests {
     use crate::crypto::aead::{self, Nonce};
     use crate::crypto::kdf::EncryptionKey;
     use crate::crypto::kex::SharedSecret;
+    use crate::protocol::control::{KeyAction, KeyEvent, TextEvent};
     use crate::protocol::frame::{Frame, FramePayload, FrameType, VideoFrame};
-    use crate::transport::common::{VIDEO_AAD, VIDEO_STREAM_ID};
-    use tokio::io::AsyncWriteExt;
+    use crate::transport::common::{CONTROL_AAD, CONTROL_STREAM_ID, VIDEO_AAD, VIDEO_STREAM_ID};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// Device-test regression: MediaProjection is silent while the phone
     /// screen is static, so a hard read timeout killed healthy idle sessions
@@ -397,7 +398,6 @@ mod tests {
         server.await.unwrap();
     }
 
-    /// Ticket #87: the USB socket carries the capability report and encrypted
     /// Opus frames before/alongside video. One reader must decode all three in
     /// order, and the audio plaintext must decode through the shared Opus
     /// pipeline (capture → decode parity with LAN).
@@ -606,5 +606,94 @@ mod tests {
         let nonce = Nonce::from_seq_and_stream(seq, 2);
         let plaintext = aead::decrypt(&d2s, &nonce, CONTROL_AAD, &ct).unwrap();
         assert_eq!(AbrFeedback::decode(&plaintext).unwrap(), expected);
+    }
+
+
+    async fn read_usb_control_frame(
+        stream: &mut TcpStream,
+        rx_key: &EncryptionKey,
+    ) -> ControlEvent {
+        let mut len_buf = [0u8; 4];
+        stream.read_exact(&mut len_buf).await.unwrap();
+        let len = u32::from_le_bytes(len_buf) as usize;
+        let mut body = vec![0u8; len];
+        stream.read_exact(&mut body).await.unwrap();
+        assert_eq!(
+            u32::from_le_bytes(body[0..4].try_into().unwrap()),
+            0x03,
+            "control frame type"
+        );
+        assert_eq!(u32::from_le_bytes(body[4..8].try_into().unwrap()), 0, "epoch");
+        let seq = u64::from_le_bytes(body[8..16].try_into().unwrap());
+        assert_eq!(
+            u32::from_le_bytes(body[16..20].try_into().unwrap()),
+            CONTROL_STREAM_ID
+        );
+        let data_len = u32::from_le_bytes(body[20..24].try_into().unwrap()) as usize;
+        assert_eq!(body.len(), 24 + data_len + 16);
+        let ciphertext = aead::Ciphertext {
+            data: body[24..24 + data_len].to_vec(),
+            tag: body[24 + data_len..].try_into().unwrap(),
+        };
+        let nonce = Nonce::from_seq_and_stream(seq, CONTROL_STREAM_ID);
+        let plaintext = aead::decrypt(rx_key, &nonce, CONTROL_AAD, &ciphertext).unwrap();
+        bincode::deserialize(&plaintext).unwrap()
+    }
+
+    #[tokio::test]
+    async fn control_writer_carries_key_metadata_and_text_over_encrypted_usb_stream() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accept = tokio::spawn(async move { listener.accept().await.unwrap().0 });
+        let client = TcpStream::connect(addr).await.unwrap();
+        let mut server = accept.await.unwrap();
+        let (_client_read, client_write) = client.into_split();
+
+        let key_state = Arc::new(Mutex::new(
+            KeyState::from_derived(
+                SharedSecret([7u8; 32]),
+                EncryptionKey::from_bytes([8u8; 32]),
+                EncryptionKey::from_bytes([9u8; 32]),
+            )
+            .unwrap(),
+        ));
+        let rx_key = EncryptionKey::from_bytes([8u8; 32]);
+        let writer = ControlWriter {
+            write_half: Arc::new(Mutex::new(client_write)),
+            key_state,
+            seq: AtomicU64::new(1),
+        };
+
+        let key_event = KeyEvent {
+            keycode: 29,
+            action: KeyAction::Down,
+            character: Some('é'),
+            modifiers: 0x1001,
+            timestamp_us: 77,
+        };
+        writer.send_control(&ControlEvent::Key(key_event.clone())).await.unwrap();
+        assert_eq!(
+            read_usb_control_frame(&mut server, &rx_key).await,
+            ControlEvent::Key(key_event.clone())
+        );
+
+        let repeat_event = ControlEvent::Key(KeyEvent {
+            action: KeyAction::Down,
+            timestamp_us: 78,
+            ..key_event
+        });
+        writer.send_control(&repeat_event).await.unwrap();
+        assert_eq!(
+            read_usb_control_frame(&mut server, &rx_key).await,
+            repeat_event
+        );
+
+        let text_event = ControlEvent::Text(TextEvent {
+            text: "héllo 🚀".into(),
+        });
+        writer.send_control(&text_event).await.unwrap();
+        assert_eq!(read_usb_control_frame(&mut server, &rx_key).await, text_event);
     }
 }

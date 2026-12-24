@@ -97,6 +97,7 @@ export interface TauriMockApi {
   calls: { cmd: string; args: any }[];
   touches: RecordedTouch[];
   keys: any[];
+  texts: string[];
   scrolls: any[];
   listeners: Record<string, { id: number; handler: number }[]>;
   settingsState: Record<string, string>;
@@ -160,6 +161,7 @@ export async function installTauriMock(
       calls: [],
       touches: [],
       keys: [],
+      texts: [],
       scrolls: [],
       listeners: {},
       frameFetches: 0,
@@ -394,6 +396,9 @@ export async function installTauriMock(
             return Promise.resolve();
           case "send_key":
             mock.keys.push(args);
+            return Promise.resolve();
+          case "send_text":
+            mock.texts.push(args.text as string);
             return Promise.resolve();
           case "send_scroll":
             mock.scrolls.push(args);
