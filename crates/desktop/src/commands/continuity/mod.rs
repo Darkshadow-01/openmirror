@@ -17,9 +17,9 @@ use base64::Engine;
 
 use openmirror_core::protocol::continuity::{
     validate_file_name, HandoffAck, NotificationMessage, CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD,
-    CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, CAPABILITY_VIDEO, FRAME_TYPE_HANDOFF_ACK,
-    FRAME_TYPE_NOTIFICATION, STREAM_ID_CLIPBOARD, STREAM_ID_HANDSHAKE, STREAM_ID_NOTIFICATIONS,
-    STREAM_ID_VIDEO,
+    CAPABILITY_CONTROL, CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, CAPABILITY_VIDEO,
+    FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_NOTIFICATION, STREAM_ID_CLIPBOARD, STREAM_ID_HANDSHAKE,
+    STREAM_ID_NOTIFICATIONS, STREAM_ID_VIDEO,
 };
 use openmirror_core::protocol::control::parse_clipboard_event;
 use openmirror_core::protocol::frame::FrameType;
@@ -51,8 +51,7 @@ pub const EVENT_CLIPBOARD_REMOTE: &str = "clipboard:remote";
 pub const EVENT_NOTIFICATION_RECEIVED: &str = "notification:received";
 pub const EVENT_TRANSFER_UPDATE: &str = "transfer:update";
 
-// Video is gated on the ffmpeg decoder feature; desktop input-send stays off
-// until its runtime lands.
+// Video is gated on the ffmpeg decoder feature.
 #[cfg(feature = "ffmpeg")]
 const VIDEO_LAN_CAPABILITY: u32 = CAPABILITY_VIDEO;
 #[cfg(not(feature = "ffmpeg"))]
@@ -60,10 +59,12 @@ const VIDEO_LAN_CAPABILITY: u32 = 0;
 
 /// Channels the desktop LAN peer can implement in this build (negotiated
 /// intersection); `lan_capabilities` additionally requires the video sink.
+/// Input control (touch/key/scroll/raw keycodes over channel 3) is always on.
 pub(crate) const DESKTOP_LAN_CAPABILITIES: u32 = CAPABILITY_CLIPBOARD
     | CAPABILITY_NOTIFICATIONS
     | CAPABILITY_FILE_TRANSFER
     | CAPABILITY_AUDIO
+    | CAPABILITY_CONTROL
     | VIDEO_LAN_CAPABILITY;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

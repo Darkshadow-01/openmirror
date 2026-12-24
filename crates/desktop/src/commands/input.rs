@@ -1,6 +1,9 @@
 // Input handling commands: touch, key, scroll, rotate, screenshot.
-// All input goes through the encrypted control channel.
+// Input travels over the active encrypted LAN control channel when a LAN
+// session owns the leg, otherwise over the USB encrypted control channel.
 // Control is blocked until the user verifies the SAS fingerprint.
+
+use std::sync::Arc;
 
 use openmirror_core::protocol::control::{
     ControlEvent, KeyAction, KeyEvent, RotateEvent, ScrollEvent, TouchAction, TouchEvent,
@@ -12,6 +15,7 @@ use tauri::State;
 use crate::controls::input::{map_keycode, map_touch_coords};
 use crate::render::Renderer;
 
+use super::continuity::ContinuityState;
 use super::SessionState;
 
 /// Check that SAS fingerprint has been verified. Blocks control until verified.
@@ -22,6 +26,45 @@ async fn require_sas_verified(state: &SessionState) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// Route a control event sequence to the active LAN leg when one exists; an
+/// installed LAN session owns the event even when send fails (no silent USB
+/// fallback). USB remains the transport for USB-only sessions.
+async fn send_control_events(
+    state: &SessionState,
+    continuity: &ContinuityState,
+    events: &[ControlEvent],
+) -> Result<(), String> {
+    if events.is_empty() {
+        return Ok(());
+    }
+    if continuity.send_control(events).await? {
+        return Ok(());
+    }
+    let sender = state.control_sender.lock().await;
+    let sender = sender.as_ref().ok_or("no active session")?;
+    for event in events {
+        sender.send_control_event(event).await?;
+    }
+    Ok(())
+}
+
+fn touch_event(
+    pointer_id: i32,
+    action: TouchAction,
+    x: f32,
+    y: f32,
+    pressure: f32,
+) -> ControlEvent {
+    ControlEvent::Touch(TouchEvent {
+        pointer_id,
+        action,
+        x,
+        y,
+        pressure,
+        timestamp_us: now_us(),
+    })
 }
 
 /// Touch input payload for `send_touch`.
@@ -39,15 +82,19 @@ pub struct TouchInput {
     pub frame_h: u32,
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn send_touch(
+/// Shared command body: map canvas coordinates once, apply tap-vs-swipe
+/// touch semantics, and send over the active encrypted control transport.
+pub(crate) async fn send_touch_command(
     serial: String,
     input: TouchInput,
-    state: State<'_, SessionState>,
+    state: &SessionState,
+    continuity: &ContinuityState,
 ) -> Result<(), String> {
-    require_sas_verified(&state).await?;
+    require_sas_verified(state).await?;
 
+    if input.pointer_id < 0 {
+        return Err("invalid pointer id".into());
+    }
     let action = match input.action.as_str() {
         "down" => TouchAction::Down,
         "up" => TouchAction::Up,
@@ -71,81 +118,83 @@ pub async fn send_touch(
     match action {
         TouchAction::Down => {
             starts.insert(key, (dev_x, dev_y));
-            let sender = state.control_sender.lock().await;
-            let sender = sender.as_ref().ok_or("no active session")?;
-            sender
-                .send_control_event(&ControlEvent::Touch(TouchEvent {
-                    pointer_id: input.pointer_id,
-                    action: TouchAction::Down,
-                    x: dev_x,
-                    y: dev_y,
-                    pressure: 1.0,
-                    timestamp_us: now_us(),
-                }))
-                .await
+            drop(starts);
+            send_control_events(
+                state,
+                continuity,
+                &[touch_event(
+                    input.pointer_id,
+                    TouchAction::Down,
+                    dev_x,
+                    dev_y,
+                    1.0,
+                )],
+            )
+            .await
         }
         TouchAction::Up => {
-            if let Some((start_x, start_y)) = starts.remove(&key) {
-                let dx = (dev_x - start_x).abs();
-                let dy = (dev_y - start_y).abs();
-                let sender = state.control_sender.lock().await;
-                let sender = sender.as_ref().ok_or("no active session")?;
-                if dx < 10.0 && dy < 10.0 {
-                    sender
-                        .send_control_event(&ControlEvent::Touch(TouchEvent {
-                            pointer_id: input.pointer_id,
-                            action: TouchAction::Up,
-                            x: dev_x,
-                            y: dev_y,
-                            pressure: 0.0,
-                            timestamp_us: now_us(),
-                        }))
-                        .await
-                } else {
-                    sender
-                        .send_control_event(&ControlEvent::Touch(TouchEvent {
-                            pointer_id: input.pointer_id,
-                            action: TouchAction::Move,
-                            x: dev_x,
-                            y: dev_y,
-                            pressure: 1.0,
-                            timestamp_us: now_us(),
-                        }))
-                        .await?;
-                    sender
-                        .send_control_event(&ControlEvent::Touch(TouchEvent {
-                            pointer_id: input.pointer_id,
-                            action: TouchAction::Up,
-                            x: dev_x,
-                            y: dev_y,
-                            pressure: 0.0,
-                            timestamp_us: now_us(),
-                        }))
-                        .await
-                }
+            let Some((start_x, start_y)) = starts.remove(&key) else {
+                return Ok(());
+            };
+            drop(starts);
+            let dx = (dev_x - start_x).abs();
+            let dy = (dev_y - start_y).abs();
+            if dx < 10.0 && dy < 10.0 {
+                send_control_events(
+                    state,
+                    continuity,
+                    &[touch_event(
+                        input.pointer_id,
+                        TouchAction::Up,
+                        dev_x,
+                        dev_y,
+                        0.0,
+                    )],
+                )
+                .await
             } else {
-                Ok(())
+                send_control_events(
+                    state,
+                    continuity,
+                    &[
+                        touch_event(input.pointer_id, TouchAction::Move, dev_x, dev_y, 1.0),
+                        touch_event(input.pointer_id, TouchAction::Up, dev_x, dev_y, 0.0),
+                    ],
+                )
+                .await
             }
         }
         TouchAction::Move => {
-            let sender = state.control_sender.lock().await;
-            let sender = sender.as_ref().ok_or("no active session")?;
-            sender
-                .send_control_event(&ControlEvent::Touch(TouchEvent {
-                    pointer_id: input.pointer_id,
-                    action: TouchAction::Move,
-                    x: dev_x,
-                    y: dev_y,
-                    pressure: 1.0,
-                    timestamp_us: now_us(),
-                }))
-                .await
+            drop(starts);
+            send_control_events(
+                state,
+                continuity,
+                &[touch_event(
+                    input.pointer_id,
+                    TouchAction::Move,
+                    dev_x,
+                    dev_y,
+                    1.0,
+                )],
+            )
+            .await
         }
         TouchAction::Cancel => {
             starts.remove(&key);
             Ok(())
         }
     }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn send_touch(
+    serial: String,
+    input: TouchInput,
+    state: State<'_, SessionState>,
+    continuity: State<'_, Arc<ContinuityState>>,
+) -> Result<(), String> {
+    send_touch_command(serial, input, state.inner(), continuity.inner()).await
 }
 
 fn now_us() -> u64 {
@@ -155,15 +204,14 @@ fn now_us() -> u64 {
         .as_micros() as u64
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn send_key(
-    _serial: String,
+/// Shared command body: map a browser key code once and send the Android key.
+pub(crate) async fn send_key_command(
     code: String,
     action: String,
-    state: State<'_, SessionState>,
+    state: &SessionState,
+    continuity: &ContinuityState,
 ) -> Result<(), String> {
-    require_sas_verified(&state).await?;
+    require_sas_verified(state).await?;
 
     let keycode = map_keycode(&code).ok_or_else(|| format!("unmapped key: {code}"))?;
 
@@ -173,17 +221,30 @@ pub async fn send_key(
         _ => return Err("invalid key action".into()),
     };
 
-    let sender = state.control_sender.lock().await;
-    let sender = sender.as_ref().ok_or("no active session")?;
-    sender
-        .send_control_event(&ControlEvent::Key(KeyEvent {
+    send_control_events(
+        state,
+        continuity,
+        &[ControlEvent::Key(KeyEvent {
             keycode,
             action: key_action,
             character: None,
             modifiers: 0,
             timestamp_us: now_us(),
-        }))
-        .await
+        })],
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn send_key(
+    _serial: String,
+    code: String,
+    action: String,
+    state: State<'_, SessionState>,
+    continuity: State<'_, Arc<ContinuityState>>,
+) -> Result<(), String> {
+    send_key_command(code, action, state.inner(), continuity.inner()).await
 }
 
 /// Whitelist for the raw-keycode path behind the Home/Back/Recents cluster.
@@ -191,16 +252,14 @@ fn is_valid_raw_keycode(keycode: u32) -> bool {
     matches!(keycode, 3 | 4 | 187)
 }
 
-/// Inject a raw Android keycode over the encrypted control channel.
-#[tauri::command]
-#[specta::specta]
-pub async fn send_keycode(
-    _serial: String,
+/// Shared command body: validate the raw keycode allowlist and send it.
+pub(crate) async fn send_keycode_command(
     keycode: u32,
     action: String,
-    state: State<'_, SessionState>,
+    state: &SessionState,
+    continuity: &ContinuityState,
 ) -> Result<(), String> {
-    require_sas_verified(&state).await?;
+    require_sas_verified(state).await?;
 
     if !is_valid_raw_keycode(keycode) {
         return Err(format!("invalid keycode: {keycode}"));
@@ -212,17 +271,56 @@ pub async fn send_keycode(
         _ => return Err("invalid key action".into()),
     };
 
-    let sender = state.control_sender.lock().await;
-    let sender = sender.as_ref().ok_or("no active session")?;
-    sender
-        .send_control_event(&ControlEvent::Key(KeyEvent {
+    send_control_events(
+        state,
+        continuity,
+        &[ControlEvent::Key(KeyEvent {
             keycode,
             action: key_action,
             character: None,
             modifiers: 0,
             timestamp_us: now_us(),
-        }))
-        .await
+        })],
+    )
+    .await
+}
+
+/// Inject a raw Android keycode over the encrypted control channel.
+#[tauri::command]
+#[specta::specta]
+pub async fn send_keycode(
+    _serial: String,
+    keycode: u32,
+    action: String,
+    state: State<'_, SessionState>,
+    continuity: State<'_, Arc<ContinuityState>>,
+) -> Result<(), String> {
+    send_keycode_command(keycode, action, state.inner(), continuity.inner()).await
+}
+
+/// Shared command body: reject non-finite scroll values and send the scroll.
+pub(crate) async fn send_scroll_command(
+    hscroll: f32,
+    vscroll: f32,
+    state: &SessionState,
+    continuity: &ContinuityState,
+) -> Result<(), String> {
+    require_sas_verified(state).await?;
+
+    if !hscroll.is_finite() || !vscroll.is_finite() {
+        return Err("scroll values must be finite".into());
+    }
+
+    send_control_events(
+        state,
+        continuity,
+        &[ControlEvent::Scroll(ScrollEvent {
+            hscroll,
+            vscroll,
+            timestamp_us: now_us(),
+        })],
+    )
+    .await
 }
 
 #[tauri::command]
@@ -232,18 +330,9 @@ pub async fn send_scroll(
     hscroll: f32,
     vscroll: f32,
     state: State<'_, SessionState>,
+    continuity: State<'_, Arc<ContinuityState>>,
 ) -> Result<(), String> {
-    require_sas_verified(&state).await?;
-
-    let sender = state.control_sender.lock().await;
-    let sender = sender.as_ref().ok_or("no active session")?;
-    sender
-        .send_control_event(&ControlEvent::Scroll(ScrollEvent {
-            hscroll,
-            vscroll,
-            timestamp_us: now_us(),
-        }))
-        .await
+    send_scroll_command(hscroll, vscroll, state.inner(), continuity.inner()).await
 }
 
 #[tauri::command]

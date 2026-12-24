@@ -276,6 +276,17 @@ coordinates, `pressure` in `0..=1`, finite scroll values, positive keycodes,
 and bounded strict UTF-8 text; malformed, truncated, trailing-byte, pre-trust,
 unnegotiated, replayed, and non-injection variants (`3`/`4`/`5`) fail closed.
 
+On the desktop side, `send_touch`, `send_key`, `send_scroll`, and `send_keycode`
+route over the active LAN session's channel `3` when one is installed. The desktop
+LAN send path still requires SAS verification, rejects sends (no silent USB
+fallback) when the LAN leg's `CAPABILITY_CONTROL` channel is unauthorized, keeps
+canvas→device coordinate and key mappings single-source (`map_touch_coords`,
+`map_keycode`), and accepts raw keycodes only from the `{3, 4, 187}` whitelist.
+Without a LAN session the same commands retain their USB behavior. Loopback tests
+cover verified Touch/Key/Scroll/raw-keycode sends end-to-end and unverified,
+stopped, and missing-session rejection; hardware cross-language verification
+remains pending.
+
 ## 6. Streams
 
 | Stream / channel | Type | Direction | Priority | Capability |
@@ -399,12 +410,14 @@ table.
   gating; malformed, oversized, tampered, replayed and unauthenticated frames
   fail closed before render. Android LAN control receive/dispatch (#82) accepts
   authorized `Touch`/`Key`/`Scroll` events on channel `3` behind TOFU/SAS,
-  capability, epoch-0, and replay gates. LAN ABR feedback (#84) drives a
-  dedicated Android LAN encoder clamped to 1–25 Mbps and the persisted ceiling
-  without touching the separate USB encoder. The desktop LAN input-send path and
-  hardware cross-language verification remain pending.
-  `get_capabilities` reports `video` only on ffmpeg builds and keeps `rotate`
-  and `ios_control` off; LAN video negotiation is also gated on the decoder
+  capability, epoch-0, and replay gates. Desktop LAN input send (#83) routes
+  touch/key/scroll/raw keycodes over authorized channel `3` (loopback-tested).
+  LAN ABR feedback (#84) drives a dedicated Android LAN encoder clamped to
+  1–25 Mbps and the persisted ceiling without touching the separate USB
+  encoder. Hardware cross-language verification remains pending.
+  `get_capabilities` reports `video` only on ffmpeg builds and `control` true,
+  and keeps `rotate` and `ios_control` off; LAN video negotiation is also gated
+  on the decoder
   sink being attached. USB video remains unchanged.
 - iOS is a non-buildable skeleton and has no verified transport.
 - Hardware cross-language verification remains pending; see

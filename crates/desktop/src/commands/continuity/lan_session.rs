@@ -19,9 +19,10 @@ use openmirror_core::protocol::continuity::{
     FRAME_TYPE_FILE_RESUME, FRAME_TYPE_HEARTBEAT, STREAM_ID_AUDIO, STREAM_ID_FILE_TRANSFER,
     STREAM_ID_HANDSHAKE, STREAM_ID_VIDEO,
 };
-use openmirror_core::protocol::control::validate_clipboard_text;
+use openmirror_core::protocol::control::{validate_clipboard_text, ControlEvent};
 use openmirror_core::protocol::frame::FrameType;
 use openmirror_core::transport::quic::{connect, IncomingFrame, QuicConfig, QuicTransport};
+use openmirror_core::transport::Transport;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior};
@@ -50,6 +51,10 @@ const SEND_TICK: Duration = Duration::from_millis(5);
 
 enum LanCommand {
     ConfirmSas(oneshot::Sender<Result<(), String>>),
+    Control {
+        events: Vec<ControlEvent>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     Clipboard {
         text: String,
         reply: oneshot::Sender<Result<(), String>>,
@@ -138,6 +143,29 @@ impl ContinuityState {
         };
         let _ = handle.cmd_tx.send(LanCommand::Stop).await;
         let _ = tokio::time::timeout(STOP_TIMEOUT, handle.task).await;
+    }
+
+    /// Send one input sequence over the active LAN control channel. Returns
+    /// `Ok(false)` when no LAN leg is installed so the caller can use the USB
+    /// control sender; a failed LAN send is returned as `Err` (no silent
+    /// fallback across transports).
+    pub async fn send_control(&self, events: &[ControlEvent]) -> Result<bool, String> {
+        let guard = self.inner.lock().await;
+        let Some(handle) = guard.as_ref() else {
+            return Ok(false);
+        };
+        let (tx, rx) = oneshot::channel();
+        handle
+            .cmd_tx
+            .send(LanCommand::Control {
+                events: events.to_vec(),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| "LAN session is not running".to_string())?;
+        drop(guard);
+        rx.await.map_err(|_| "LAN session closed".to_string())??;
+        Ok(true)
     }
 
     pub async fn send_clipboard(&self, text: String) -> Result<(), String> {
@@ -382,6 +410,16 @@ async fn run_lan_session(
             }
             Step::Command(Some(LanCommand::ConfirmSas(reply))) => {
                 let result = transport.confirm_sas().await.map_err(|e| e.to_string());
+                let _ = reply.send(result);
+            }
+            Step::Command(Some(LanCommand::Control { events, reply })) => {
+                let mut result = Ok(());
+                for event in &events {
+                    if let Err(error) = transport.send_control(event).await {
+                        result = Err(error.to_string());
+                        break;
+                    }
+                }
                 let _ = reply.send(result);
             }
             Step::Command(Some(LanCommand::Clipboard { text, reply })) => {
