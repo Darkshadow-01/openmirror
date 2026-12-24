@@ -15,6 +15,7 @@ import {
   Moon,
   Sun,
   Power,
+  Keyboard,
 } from "lucide-react";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -132,12 +133,15 @@ export function SessionMenu({ onSecurity, onClose }: SessionMenuProps) {
     navHome,
     navRecents,
     deviceControl,
+    inputMode,
+    setInputMode,
     rotate,
     scale,
     windowPreset,
     disconnect,
     navDisabledReason,
     deviceControlDisabledReason,
+    inputModeDisabledReason,
     rotateDisabledReason,
     windowFitDisabledReason,
   } = useControlsStore();
@@ -357,6 +361,21 @@ export function SessionMenu({ onSecurity, onClose }: SessionMenuProps) {
       />
 
       <div className="dock-rule mx-2 my-1 h-px w-auto" aria-hidden="true" />
+
+      {/* Optional physical HID mode via the shell helper (UHID); falls back
+          honestly to injected input when the kernel/helper cannot create it. */}
+      <MenuRow
+        data-key="input-mode"
+        icon={<Keyboard className="h-4 w-4" />}
+        label={
+          inputMode === "uhid"
+            ? "Use injected input"
+            : "Use physical HID input"
+        }
+        reason={inputModeDisabledReason}
+        badge={inputMode === "uhid" ? "UHID" : "Injected"}
+        onClick={() => setInputMode?.(inputMode === "uhid" ? "injected" : "uhid")}
+      />
 
       {/* Continuity quick toggles (§2.5) — honestly disabled until backend ships */}
       <MenuRow

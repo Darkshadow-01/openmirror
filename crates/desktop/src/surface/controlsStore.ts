@@ -12,6 +12,7 @@ export interface ChipPayload {
   startedAt: number | null;
 }
 
+export type InputMode = "injected" | "uhid";
 export type WindowPreset = "720p" | "1080p" | "fit";
 export type DeviceControlAction =
   | "screen_off"
@@ -29,6 +30,10 @@ interface ControlsStore {
   navDisabledReason?: string;
   /** Why trusted device controls are unavailable (capability off / iOS view-only). */
   deviceControlDisabledReason?: string;
+  /** Selected input transport for this session. */
+  inputMode: InputMode;
+  /** Why switching input mode is unavailable (capability off / iOS view-only). */
+  inputModeDisabledReason?: string;
   /** Last stay-awake action accepted this session (optimistic local state). */
   stayAwake: boolean;
   /** §3.2 why Rotate is disabled. */
@@ -40,6 +45,7 @@ interface ControlsStore {
   navHome?: () => void;
   navRecents?: () => void;
   deviceControl?: (action: DeviceControlAction) => void;
+  setInputMode?: (mode: InputMode) => void;
   rotate?: () => void;
   scale?: () => void;
   windowPreset?: (preset: WindowPreset) => void;
@@ -60,6 +66,8 @@ const initialState: ControlsStore = {
   screenshotDisabledReason: undefined,
   navDisabledReason: undefined,
   deviceControlDisabledReason: undefined,
+  inputMode: "injected",
+  inputModeDisabledReason: undefined,
   stayAwake: false,
   rotateDisabledReason: undefined,
   windowFitDisabledReason: undefined,
@@ -68,6 +76,7 @@ const initialState: ControlsStore = {
   navHome: undefined,
   navRecents: undefined,
   deviceControl: undefined,
+  setInputMode: undefined,
   rotate: undefined,
   scale: undefined,
   windowPreset: undefined,

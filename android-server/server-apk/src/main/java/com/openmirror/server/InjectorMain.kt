@@ -75,24 +75,40 @@ object InjectorMain {
                             is InjectionCommand.MultiTouch ->
                                 InputInjector.injectMultiTouch(command.pointers)
                             is InjectionCommand.Key ->
-                                InputInjector.injectKey(
-                                    command.keycode,
-                                    command.action,
-                                    command.character,
-                                    command.modifiers,
-                                )
+                                if (!UhidInput.key(command.keycode, command.action)) {
+                                    // UHID disabled/unavailable or key unmapped: normal injection.
+                                    InputInjector.injectKey(
+                                        command.keycode,
+                                        command.action,
+                                        command.character,
+                                        command.modifiers,
+                                    )
+                                }
                             is InjectionCommand.Scroll ->
                                 InputInjector.injectScroll(command.hscroll, command.vscroll)
                             is InjectionCommand.Text ->
                                 InputInjector.injectText(command.text)
                             is InjectionCommand.DeviceControl ->
                                 InputInjector.applyDeviceControl(command.action)
+                            is InjectionCommand.InputMode -> {
+                                if (!UhidInput.setMode(command.mode)) {
+                                    Log.w(TAG, "UHID unavailable; using injected input")
+                                }
+                            }
+                            is InjectionCommand.RelativeMouse -> {
+                                if (!UhidInput.mouse(command.dx, command.dy, command.buttons)) {
+                                    Log.d(TAG, "relative mouse dropped: UHID mode not active")
+                                }
+                            }
                         }
                     }
                 } catch (_: EOFException) {
                     Log.i(TAG, "app disconnected")
                 } catch (e: IOException) {
                     Log.w(TAG, "session read failed: ${e.javaClass.simpleName}")
+                } finally {
+                    // No HID device survives a lost app/trusted session.
+                    UhidInput.disable()
                 }
                 try {
                     socket.close()

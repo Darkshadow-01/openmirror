@@ -31,8 +31,9 @@ use super::lan_session::DISPLAY_NAME;
 use super::*;
 use crate::audio::AudioSink;
 use crate::commands::input::{
-    send_device_control_command, send_key_command, send_key_with_meta_command,
-    send_keycode_command, send_scroll_command, send_text_command, send_touch_command, TouchInput,
+    send_device_control_command, send_input_mode_command, send_key_command,
+    send_key_with_meta_command, send_keycode_command, send_relative_mouse_command,
+    send_scroll_command, send_text_command, send_touch_command, TouchInput,
 };
 use crate::commands::SessionState;
 use crate::controls::input::{map_keycode, map_touch_coords};
@@ -2230,6 +2231,29 @@ async fn verified_lan_session_sends_touch_key_scroll_and_keycode_end_to_end() {
         }
     }
 
+    send_input_mode_command("uhid".into(), &state, &continuity)
+        .await
+        .expect("input mode");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::InputMode(event) => {
+            assert_eq!(
+                event.mode,
+                openmirror_core::protocol::control::InputMode::Uhid
+            );
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+
+    send_relative_mouse_command(-12, 34, 0x15, &state, &continuity)
+        .await
+        .expect("relative mouse");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::RelativeMouse(event) => {
+            assert_eq!((event.dx, event.dy, event.buttons), (-12, 34, 0x15));
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+
     // Invalid inputs fail closed before anything reaches the LAN channel.
     assert!(
         send_keycode_command(122, "down".into(), &state, &continuity)
@@ -2246,6 +2270,16 @@ async fn verified_lan_session_sends_touch_key_scroll_and_keycode_end_to_end() {
         .is_err());
     assert!(
         send_device_control_command("unknown".into(), &state, &continuity)
+            .await
+            .is_err()
+    );
+    assert!(
+        send_input_mode_command("unknown".into(), &state, &continuity)
+            .await
+            .is_err()
+    );
+    assert!(
+        send_relative_mouse_command(32768, 0, 0, &state, &continuity)
             .await
             .is_err()
     );

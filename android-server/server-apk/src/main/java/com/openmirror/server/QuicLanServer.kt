@@ -621,6 +621,7 @@ internal class QuicLanServer(
             streams.clear()
             writers.clear()
             handshakeStream = null
+            InjectorBridge.resetInputMode()
             try {
                 connection.close()
             } catch (_: Exception) {

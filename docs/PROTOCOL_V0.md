@@ -264,6 +264,8 @@ Raw envelope `frame_type` values are append-only.
 | `6` | `Text` | `text: String`; strict UTF-8, 1..=4,096 bytes inclusive; invalid/empty/oversized/truncated/trailing input fails closed. |
 | `7` | `MultiTouch` | `pointers: Vec<TouchPointer>` (1..=10; each `pointer_id: i32` 0..=31 unique, `action: u8` 0=Down/1=Up/2=Move/3=Cancel, `x: f32`, `y: f32` finite and ≥ 0, `pressure: f32` finite 0..=1), `timestamp_us: u64`. Bincode layout: `[4B variant=7][8B LE count][count × 20B pointer][8B LE timestamp_us]` = `20 + 20 × count` bytes (40..=220 B); count is checked before allocation and exact length is required. |
 | `8` | `DeviceControl` | `action: u8` (0=screen_off, 1=stay_awake_on, 2=stay_awake_off, 3=power, 4=volume_up, 5=volume_down), `timestamp_us: u64`. Kind-only payload (16 B canonical, action 0..=5); no content or user data. |
+| `9` | `InputMode` | `mode: u8` (0=injected default, 1=optional physical UHID keyboard/mouse via the shell helper), `timestamp_us: u64`. Canonical 16 B: `[4B variant=9][4B LE mode][8B LE timestamp_us]`; mode outside 0..=1 fails closed. Creation/destruction requires the token-authenticated helper and a trusted session. |
+| `10` | `RelativeMouse` | `dx: i16`, `dy: i16`, `buttons: u8` (8-button bitmap, bit 0 left, 1 right, 2 middle, 3 back, 4 forward), `timestamp_us: u64`. Canonical 17 B: `[4B variant=10][2B LE dx][2B LE dy][1B buttons][8B LE timestamp_us]`; signed deltas and all button bits are valid, and the helper drops relative mouse events unless physical HID mode is active. |
 
 Android key injection: the helper derives `repeatCount` from consecutive
 `Key` Down events for the same keycode (Up or a different key resets), passes
@@ -278,14 +280,16 @@ events only after the control stream is authorized (SAS verified/trusted).
 
 On Android LAN channel `3`, `ControlEvent` variants `0` (Touch), `1` (Key,
 including raw keycodes and character/modifier fields), `2` (Scroll), `6`
-(Text), `7` (MultiTouch), and `8` (DeviceControl: screen off, stay awake
-on/off, power, volume up/down) reach the shell-UID injector only after the
+(Text), `7` (MultiTouch), `8` (DeviceControl: screen off, stay awake
+on/off, power, volume up/down), `9` (InputMode: injected vs optional physical
+UHID), and `10` (RelativeMouse) reach the shell-UID injector only after the
 session is authorized (TOFU/SAS), `CAPABILITY_CONTROL` was negotiated, the
 envelope is epoch `0` with frame type `0x03`, and the per-channel replay window
 accepts the sequence. The Android dispatcher validates exact canonical lengths
 (Touch 32 B, Key 25..=29 B with strict UTF-8 `Option<char>`, Scroll 20 B, Text
 12 + 1..=4,096 B, MultiTouch `20 + 20 × N` B for `N = 1..=10`, DeviceControl
-16 B with action `0..=5`), enum action ranges, modifier mask `0x7770FF`, unique
+16 B with action `0..=5`, InputMode 16 B with mode `0..=1`, RelativeMouse
+17 B), enum action ranges, modifier mask `0x7770FF`, unique
 pointer ids in `0..=31`, non-negative finite touch coordinates, `pressure` in
 `0..=1`, finite scroll values, positive keycodes, and bounded strict UTF-8
 text; malformed, truncated, trailing-byte, pre-trust, unnegotiated, replayed,
@@ -295,9 +299,27 @@ drives multi-pointer Android `MotionEvent`s
 `ACTION_UP`/`ACTION_CANCEL`) for pinch/zoom and two-finger gestures; the
 existing single-touch variant `0` path is unchanged.
 
+**Optional physical HID input (UHID, #104):** the session menu toggles
+"Use physical HID input" / "Use injected input", which sends `InputMode`
+behind the same SAS/live-session gate. With UHID selected the shell-UID helper
+creates boot-style keyboard and relative mouse devices through `/dev/uhid`
+(`UHID_CREATE2`), maps the shared Android keycodes to HID usages for hardware
+key events, and emits relative mouse deltas/button bitmaps. Unicode `Text`,
+touch, scroll, and device-control events remain on the injected path; keys
+whose Android keycode has no HID usage (for example raw Home/Back/Recents)
+fall back to injection. If `/dev/uhid` is unavailable, permission-denied, or
+device creation fails, the helper rolls back any partial device and keeps
+injecting honestly (the desktop cannot read a helper reply over the write-only
+loopback protocol, so status is log-only). HID devices exist only after the
+helper token authenticates and an authorized trusted session sends
+`InputMode(Uhid)`; `InputMode(Injected)`, helper socket loss, and USB/LAN
+trusted-session loss disable/destroy them. No HID report, token, or session
+key is logged. OEM kernels that omit `/dev/uhid` or apps that still reject
+synthetic HID input remain unsupported and need hardware verification.
+
 On the desktop side, `send_touch`, `send_key`, `send_scroll`, `send_keycode`,
-and `send_text` route over the active LAN session's channel `3` when one is
-installed. `send_key` validates the meta-state mask and accepts an optional
+`send_text`, `send_input_mode`, and `send_relative_mouse` route over the active
+LAN session's channel `3` when one is installed. `send_key` validates the meta-state mask and accepts an optional
 single-Unicode-scalar character; unmapped keys with a printable character send
 `ControlEvent::Text` on Down with a paired no-op Up, and `send_text` enforces
 the 1..=4,096 UTF-8 byte cap (IME composition commits). The desktop LAN send
@@ -407,7 +429,7 @@ pending.
 | Session-info / negotiation display name | 1..=64 UTF-8 bytes, non-blank, no controls |
 | Clipboard text | 1..=262,144 UTF-8 bytes |
 | Text input (`ControlEvent::Text`) | 1..=4,096 UTF-8 bytes (`TEXT_INPUT_MAX_BYTES`) |
-| Control event (Android LAN injector) | Touch 32 B; Key 25..=29 B; Scroll 20 B; Text 12 B + 1..=4,096 B; MultiTouch variant `7` 40..=220 B (`20 + 20 × N`, `N = 1..=10`, unique pointer ids 0..=31); DeviceControl variant `8` 16 B with action `0..=5`; exact length, valid action/keycode ranges, modifier mask `0x7770FF`, finite touch coordinates (non-negative) and scroll values, pressure 0..=1, strict UTF-8 |
+| Control event (Android LAN injector) | Touch 32 B; Key 25..=29 B; Scroll 20 B; Text 12 B + 1..=4,096 B; MultiTouch variant `7` 40..=220 B (`20 + 20 × N`, `N = 1..=10`, unique pointer ids 0..=31); DeviceControl variant `8` 16 B with action `0..=5`; InputMode variant `9` 16 B with mode `0..=1`; RelativeMouse variant `10` 17 B (`dx`/`dy` i16 LE, `buttons` u8); exact length, valid action/keycode ranges, modifier mask `0x7770FF`, finite touch coordinates (non-negative) and scroll values, pressure 0..=1, strict UTF-8 |
 | Audio Opus payload | 1..=8,192 bytes; 48 kHz; 1..=2 channels |
 | Notification app/title/body/icon | 1..=128 / 0..=256 / 0..=4096 / 1..=65,536 bytes |
 | Quick reply text | 1..=4096 bytes |
@@ -456,7 +478,8 @@ pending.
   gating; malformed, oversized, tampered, replayed and unauthenticated frames
   fail closed before render. Android LAN control receive/dispatch (#82/#96) accepts
   authorized `Touch`/`Key`/`Scroll`/`Text`/`MultiTouch` (variant 7) and
-  `DeviceControl` (variant 8) events on channel `3` behind TOFU/SAS, capability,
+  `DeviceControl` (variant 8), `InputMode` (variant 9), and `RelativeMouse`
+  (variant 10) events on channel `3` behind TOFU/SAS, capability,
   epoch-0, and replay gates; desktop
   multi-touch gesture handlers and UI wiring remain tracked separately (#97). Desktop LAN input send (#83) routes
   touch/key/scroll/raw keycodes over authorized channel `3` (loopback-tested).
@@ -466,8 +489,12 @@ pending.
   variant `8` and desktop `send_device_control` (screen off, stay awake on/off,
   power, volume up/down) over the same authorized control path; the session
   menu honest-disables them when `control` is false or the session is iOS
-  view-only, and the Android helper logs/no-ops unsupported OEM/API paths. The
-  CLI exposes `input device` on its existing USB-only input path. Hardware
+  view-only, and the Android helper logs/no-ops unsupported OEM/API paths.
+  Optional physical HID mode (#104) adds `InputMode`/`RelativeMouse` variants
+  `9`/`10`, desktop `send_input_mode`/`send_relative_mouse`, and a session-menu
+  toggle; `/dev/uhid` support is hardware-dependent and falls back honestly to
+  injected input. The CLI exposes `input device` on its existing USB-only input
+  path (no CLI UHID toggle yet). Hardware
   cross-language verification remains pending; no session-pause runtime or
   `control_events` audit table exists in this tree, so pause gating and
   kind-only audit rows must be re-audited if those subsystems return.

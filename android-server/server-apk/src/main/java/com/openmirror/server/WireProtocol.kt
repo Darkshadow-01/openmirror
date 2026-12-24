@@ -25,6 +25,9 @@ internal const val TEXT_INPUT_MAX_BYTES: Int = 4096
 // #96 append-only ControlEvent::MultiTouch variant 7 bounds (Rust mirror:
 // crates/core/src/protocol/control.rs).
 internal const val MULTI_TOUCH_VARIANT: Int = 7
+internal const val DEVICE_CONTROL_VARIANT: Int = 8
+internal const val INPUT_MODE_VARIANT: Int = 9
+internal const val RELATIVE_MOUSE_VARIANT: Int = 10
 internal const val MULTI_TOUCH_MAX_POINTERS: Int = 10
 internal const val MULTI_TOUCH_MAX_POINTER_ID: Int = 31
 

@@ -27,11 +27,15 @@ internal object InjectorBridge {
     private var socket: Socket? = null
     private var output: DataOutputStream? = null
     private var warnedUnconfigured = false
+    private var desiredInputMode = INPUT_MODE_INJECTED
+    private var syncedInputMode = INPUT_MODE_INJECTED
 
     fun configure(port: Int, tokenHex: String?) {
         synchronized(lock) {
             closeLocked()
             warnedUnconfigured = false
+            desiredInputMode = INPUT_MODE_INJECTED
+            syncedInputMode = INPUT_MODE_INJECTED
             val decoded = tokenHex?.let(::decodeInjectorToken)
             if (port !in 1..65535 || decoded == null) {
                 this.port = null
@@ -57,8 +61,17 @@ internal object InjectorBridge {
                 return
             }
             try {
+                if (command is InjectionCommand.InputMode) desiredInputMode = command.mode
                 val out = ensureConnectedLocked(p, t)
+                if (command !is InjectionCommand.InputMode &&
+                    syncedInputMode != desiredInputMode
+                ) {
+                    // Helper restarted/reconnected mid-session: restore the selected mode.
+                    InjectionCommand.InputMode(desiredInputMode).writeTo(out)
+                    syncedInputMode = desiredInputMode
+                }
                 command.writeTo(out)
+                if (command is InjectionCommand.InputMode) syncedInputMode = command.mode
                 out.flush()
             } catch (e: Exception) {
                 Log.e(TAG, "injector send failed: ${e.javaClass.simpleName}: ${e.message}")
@@ -69,6 +82,21 @@ internal object InjectorBridge {
 
     fun close() {
         synchronized(lock) { closeLocked() }
+    }
+
+    /** Disable UHID on the existing helper connection when trust/session ends. */
+    fun resetInputMode() {
+        synchronized(lock) {
+            desiredInputMode = INPUT_MODE_INJECTED
+            syncedInputMode = INPUT_MODE_INJECTED
+            val out = output ?: return
+            try {
+                InjectionCommand.InputMode(INPUT_MODE_INJECTED).writeTo(out)
+                out.flush()
+            } catch (_: Exception) {
+                closeLocked()
+            }
+        }
     }
 
     private fun ensureConnectedLocked(p: Int, t: ByteArray): DataOutputStream {
@@ -90,6 +118,8 @@ internal object InjectorBridge {
             sock.soTimeout = 0
             socket = sock
             output = out
+            // Helper destroys UHID devices when its previous client disconnects.
+            syncedInputMode = INPUT_MODE_INJECTED
             Log.i(TAG, "connected to shell injector")
             return out
         } catch (e: Exception) {

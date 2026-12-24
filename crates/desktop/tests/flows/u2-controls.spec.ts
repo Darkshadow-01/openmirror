@@ -503,3 +503,86 @@ test.describe("U2 — dock chrome", () => {
     expect(pageErrors).toEqual([]);
   });
 });
+
+test.describe("UHID input mode", () => {
+  test("menu toggles physical HID mode and routes relative mouse/buttons", async ({
+    page,
+  }) => {
+    const pageErrors = await openMirrorSession(page, "fit");
+    await feedFrame(page, FRAME_W, FRAME_H);
+    await waitForFrameSettle(page);
+    await openSessionMenu(page);
+
+    const row = page.locator('[data-key="input-mode"]');
+    await expect(row).toHaveAccessibleName("Use physical HID input");
+    await expect(row).toContainText("Injected");
+    await row.click();
+    await expect(row).toHaveAccessibleName("Use injected input");
+    await expect(row).toContainText("UHID");
+    expect(
+      await page.evaluate(() =>
+        window.__TAURI_MOCK__.calls
+          .filter((c) => c.cmd === "send_input_mode")
+          .map((c) => c.args.mode),
+      ),
+    ).toEqual(["uhid"]);
+
+    await page.keyboard.press("Escape");
+    await page.locator("#mirror-canvas").focus();
+    const box = await page.locator("#mirror-canvas").boundingBox();
+    if (!box) throw new Error("canvas missing");
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(
+      box.x + box.width / 2 + 20,
+      box.y + box.height / 2 + 10,
+    );
+    await page.mouse.up();
+    await page.mouse.down({ button: "right" });
+    await page.mouse.up({ button: "right" });
+
+    const relative = await page.evaluate(() =>
+      window.__TAURI_MOCK__.calls
+        .filter((c) => c.cmd === "send_relative_mouse")
+        .map((c) => c.args as { dx: number; dy: number; buttons: number }),
+    );
+    expect(relative.length).toBeGreaterThan(0);
+    expect(relative.some((r) => r.buttons === 1)).toBe(true);
+    expect(relative.some((r) => r.buttons === 2)).toBe(true);
+    expect(relative[relative.length - 1].buttons).toBe(0);
+    expect(await page.evaluate(() => window.__TAURI_MOCK__.touches.length)).toBe(0);
+
+    // Release pointer lock before interacting with the session menu.
+    await page.evaluate(() => document.exitPointerLock?.());
+    await openSessionMenu(page);
+    await page.locator('[data-key="input-mode"]').click();
+    expect(
+      await page.evaluate(() =>
+        window.__TAURI_MOCK__.calls
+          .filter((c) => c.cmd === "send_input_mode")
+          .map((c) => c.args.mode),
+      ),
+    ).toEqual(["uhid", "injected"]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("control capability off honestly disables input mode row", async ({
+    page,
+  }) => {
+    const pageErrors = await openMirrorSession(page, "fit", {
+      capabilities: { control: false },
+    });
+    await feedFrame(page, FRAME_W, FRAME_H);
+    await waitForFrameSettle(page);
+    await openSessionMenu(page);
+    const row = page.locator('[data-key="input-mode"]');
+    await expect(row).toHaveAttribute("aria-disabled", "true");
+    await row.click({ force: true });
+    expect(
+      await page.evaluate(() =>
+        window.__TAURI_MOCK__.calls.filter((c) => c.cmd === "send_input_mode"),
+      ),
+    ).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+});

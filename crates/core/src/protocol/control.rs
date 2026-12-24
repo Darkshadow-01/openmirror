@@ -1,7 +1,7 @@
 // Input event types: Touch, Key, Scroll, Rotate, Rekey, Clipboard, Text,
-// MultiTouch, DeviceControl.
+// MultiTouch, DeviceControl, InputMode, RelativeMouse.
 // Variant tags are the bincode declaration index and MUST NOT be renumbered
-// (post-G0 no-renumbering rule): 0..=8 are append-only on the wire.
+// (post-G0 no-renumbering rule): 0..=10 are append-only on the wire.
 
 use crate::error::ProtocolError;
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,10 @@ pub const TEXT_INPUT_MAX_BYTES: usize = 4096;
 pub const MULTI_TOUCH_VARIANT: u32 = 7;
 /// Append-only ControlEvent::DeviceControl variant tag (bincode u32).
 pub const DEVICE_CONTROL_VARIANT: u32 = 8;
+/// Append-only ControlEvent::InputMode variant tag (bincode u32).
+pub const INPUT_MODE_VARIANT: u32 = 9;
+/// Append-only ControlEvent::RelativeMouse variant tag (bincode u32).
+pub const RELATIVE_MOUSE_VARIANT: u32 = 10;
 /// Maximum pointers carried by one MultiTouch event (Android touchscreen cap).
 pub const MULTI_TOUCH_MAX_POINTERS: usize = 10;
 /// Inclusive pointer-id bound (Android MotionEvent pointer ids are 0..=31).
@@ -134,6 +138,42 @@ pub struct DeviceControlEvent {
     pub timestamp_us: u64,
 }
 
+/// Optional input transport selected for an authorized session (append-only
+/// variant 9). Uhid asks the shell helper for a physical HID keyboard/mouse
+/// exposed through `/dev/uhid`; Injected restores normal InputManager injection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InputMode {
+    Injected = 0,
+    Uhid = 1,
+}
+
+impl InputMode {
+    pub fn parse(mode: &str) -> Option<Self> {
+        match mode {
+            "injected" => Some(Self::Injected),
+            "uhid" => Some(Self::Uhid),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputModeEvent {
+    pub mode: InputMode,
+    pub timestamp_us: u64,
+}
+
+/// Relative mouse movement + button bitmap (append-only variant 10). dx/dy are
+/// relative deltas in the signed 16-bit HID range; `buttons` is the 8-button
+/// HID bitmap (bit 0 left, 1 right, 2 middle, 3 back, 4 forward).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelativeMouseEvent {
+    pub dx: i16,
+    pub dy: i16,
+    pub buttons: u8,
+    pub timestamp_us: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ControlEvent {
     Touch(TouchEvent),
@@ -145,6 +185,8 @@ pub enum ControlEvent {
     Text(TextEvent),
     MultiTouch(MultiTouchEvent),
     DeviceControl(DeviceControlEvent),
+    InputMode(InputModeEvent),
+    RelativeMouse(RelativeMouseEvent),
 }
 
 /// Fail-closed multi-touch validation: 1..=10 pointers, unique pointer ids in
@@ -446,6 +488,20 @@ pub(crate) fn preflight_control_event(bytes: &[u8]) -> Result<usize, ProtocolErr
             }
             16
         }
+        9 => {
+            // InputMode: mode enum u32, timestamp u64 = 16 bytes.
+            need(16, bytes.len())?;
+            let mode = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+            if mode > 1 {
+                return Err(ProtocolError::InvalidFrame("invalid InputMode".into()));
+            }
+            16
+        }
+        10 => {
+            // RelativeMouse: dx i16, dy i16, buttons u8, timestamp u64 = 17 bytes.
+            need(17, bytes.len())?;
+            17
+        }
         _ => {
             return Err(ProtocolError::InvalidFrame(
                 "unknown ControlEvent variant".into(),
@@ -543,5 +599,55 @@ mod tests {
             Some(DeviceControlAction::ScreenOff)
         );
         assert_eq!(DeviceControlAction::parse("bogus"), None);
+    }
+
+    #[test]
+    fn input_mode_variant_is_index_nine_and_bounded() {
+        assert_eq!(INPUT_MODE_VARIANT, 9);
+        for mode in [InputMode::Injected, InputMode::Uhid] {
+            let event = ControlEvent::InputMode(InputModeEvent {
+                mode,
+                timestamp_us: 42,
+            });
+            let bytes = bincode::serialize(&event).unwrap();
+            assert_eq!(&bytes[..4], &9u32.to_le_bytes());
+            assert_eq!(bytes.len(), 16);
+            assert_eq!(preflight_control_event(&bytes).unwrap(), 16);
+            assert_eq!(bincode::deserialize::<ControlEvent>(&bytes).unwrap(), event);
+        }
+        let mut bad_mode = bincode::serialize(&ControlEvent::InputMode(InputModeEvent {
+            mode: InputMode::Uhid,
+            timestamp_us: 1,
+        }))
+        .unwrap();
+        bad_mode[4..8].copy_from_slice(&2u32.to_le_bytes());
+        assert!(preflight_control_event(&bad_mode).is_err());
+        assert!(preflight_control_event(&bad_mode[..15]).is_err());
+        let valid = bincode::serialize(&ControlEvent::InputMode(InputModeEvent {
+            mode: InputMode::Injected,
+            timestamp_us: 1,
+        }))
+        .unwrap();
+        assert!(preflight_control_event(&valid[..15]).is_err());
+        assert_eq!(InputMode::parse("injected"), Some(InputMode::Injected));
+        assert_eq!(InputMode::parse("uhid"), Some(InputMode::Uhid));
+        assert_eq!(InputMode::parse("hid"), None);
+    }
+
+    #[test]
+    fn relative_mouse_variant_is_index_ten_and_exact() {
+        assert_eq!(RELATIVE_MOUSE_VARIANT, 10);
+        let event = ControlEvent::RelativeMouse(RelativeMouseEvent {
+            dx: -32768,
+            dy: 32767,
+            buttons: 0b0001_0101,
+            timestamp_us: 99,
+        });
+        let bytes = bincode::serialize(&event).unwrap();
+        assert_eq!(&bytes[..4], &10u32.to_le_bytes());
+        assert_eq!(bytes.len(), 17);
+        assert_eq!(preflight_control_event(&bytes).unwrap(), 17);
+        assert_eq!(bincode::deserialize::<ControlEvent>(&bytes).unwrap(), event);
+        assert!(preflight_control_event(&bytes[..16]).is_err());
     }
 }

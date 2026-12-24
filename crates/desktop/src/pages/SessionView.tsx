@@ -16,6 +16,7 @@ import {
   resetControls,
   useControlsStore,
   type DeviceControlAction,
+  type InputMode,
 } from "@/surface/controlsStore";
 import type { TouchInput } from "@/types/device";
 
@@ -154,6 +155,7 @@ export default function SessionView() {
     toggleSecurityPanel,
   } = useSessionStore();
   const settings = useSettingsStore();
+  const inputMode = useControlsStore((s) => s.inputMode);
   // D3: one scale-mode shape — the persisted settings-store value wins; the old
   // local fit/1x/2x state (dead, wrong names) is gone.
   const scaleMode = settings.defaultScaleMode;
@@ -702,6 +704,44 @@ export default function SessionView() {
   const fitReason =
     frameSize.w > 0 && frameSize.h > 0 ? undefined : "Waiting for a live frame";
 
+  // Optional physical HID mode (UHID) uses the same SAS/live-session gate as
+  // injected input; the helper falls back honestly when /dev/uhid is absent.
+  const handleInputMode = useCallback(
+    (mode: InputMode) => {
+      if (!session || !controlEnabled) return;
+      void (async () => {
+        try {
+          await invoke("send_input_mode", {
+            serial: session.deviceSerial,
+            mode,
+          });
+          useControlsStore.setState({ inputMode: mode });
+        } catch (err) {
+          console.error("input mode:", err);
+          toast.error("Couldn't switch input mode");
+        }
+      })();
+    },
+    [session, controlEnabled],
+  );
+
+  const sendRelativeMouse = useCallback(
+    (dx: number, dy: number, buttons: number) => {
+      if (!session || !controlEnabled) return;
+      const clamp = (v: number) =>
+        Number.isFinite(v)
+          ? Math.max(-32768, Math.min(32767, Math.round(v)))
+          : 0;
+      invoke("send_relative_mouse", {
+        serial: session.deviceSerial,
+        dx: clamp(dx),
+        dy: clamp(dy),
+        buttons: buttons & 0xff,
+      }).catch((e) => console.error("relative mouse:", e));
+    },
+    [session, controlEnabled],
+  );
+
   // Trusted device controls are kind-only wire events behind the same SAS /
   // live-session gates as other input. Unsupported device APIs are reported
   // by the Android helper's logs; the desktop disables the whole group when
@@ -736,6 +776,7 @@ export default function SessionView() {
       navHome,
       navRecents,
       deviceControl: handleDeviceControl,
+      setInputMode: handleInputMode,
       rotate: handleRotate,
       scale: handleScale,
       windowPreset: handleWindowPreset,
@@ -743,6 +784,8 @@ export default function SessionView() {
       screenshotDisabledReason: shotReason,
       navDisabledReason: controlReason,
       deviceControlDisabledReason: controlReason,
+      inputMode,
+      inputModeDisabledReason: controlReason,
       rotateDisabledReason: rotateReason,
       windowFitDisabledReason: fitReason,
     });
@@ -752,6 +795,8 @@ export default function SessionView() {
     navHome,
     navRecents,
     handleDeviceControl,
+    handleInputMode,
+    inputMode,
     handleRotate,
     handleScale,
     handleWindowPreset,
@@ -761,6 +806,16 @@ export default function SessionView() {
     rotateReason,
     fitReason,
   ]);
+
+  // Leaving physical HID mode releases any canvas pointer lock.
+  useEffect(() => {
+    if (
+      inputMode !== "uhid" &&
+      document.pointerLockElement === canvasRef.current
+    ) {
+      document.exitPointerLock?.();
+    }
+  }, [inputMode]);
 
   useEffect(() => resetControls, []);
 
@@ -964,8 +1019,20 @@ export default function SessionView() {
 
   const handlePointerDown = useCallback(
     (e: React.PointerEvent) => {
-      if (e.button !== 0) return; // only primary button
       if (e.pointerType === "touch") return; // Touch Events own touch input
+      if (inputMode === "uhid") {
+        if (document.pointerLockElement !== canvasRef.current) {
+          try {
+            const request = canvasRef.current?.requestPointerLock?.() as unknown;
+            if (request instanceof Promise) request.catch(() => {});
+          } catch {
+            // Pointer lock is optional; relative moves still work unlocked.
+          }
+        }
+        sendRelativeMouse(0, 0, e.buttons);
+        return;
+      }
+      if (e.button !== 0) return; // only primary button
       scrolledSinceDown.current = false;
       touchPointerId++;
       activePointerIdRef.current = touchPointerId;
@@ -973,23 +1040,31 @@ export default function SessionView() {
       e.currentTarget.setPointerCapture?.(e.pointerId);
       sendTouch("down", e.nativeEvent.offsetX, e.nativeEvent.offsetY, touchPointerId);
     },
-    [session, sendTouch],
+    [session, sendTouch, inputMode, sendRelativeMouse],
   );
 
   const handlePointerMove = useCallback(
     (e: React.PointerEvent) => {
-      if (!e.buttons) return;
       if (e.pointerType === "touch") return;
+      if (inputMode === "uhid") {
+        sendRelativeMouse(e.movementX, e.movementY, e.buttons);
+        return;
+      }
+      if (!e.buttons) return;
       if (activePointerIdRef.current == null) return; // no stray moves without a down
       lastPointerPos.current = { x: e.nativeEvent.offsetX, y: e.nativeEvent.offsetY };
       sendTouch("move", e.nativeEvent.offsetX, e.nativeEvent.offsetY, touchPointerId);
     },
-    [session, sendTouch],
+    [session, sendTouch, inputMode, sendRelativeMouse],
   );
 
   const handlePointerUp = useCallback(
     (e: React.PointerEvent) => {
       if (e.pointerType === "touch") return;
+      if (inputMode === "uhid") {
+        sendRelativeMouse(0, 0, e.buttons);
+        return;
+      }
       if (activePointerIdRef.current == null) return;
       activePointerIdRef.current = null;
       if (scrolledSinceDown.current) {
@@ -999,7 +1074,7 @@ export default function SessionView() {
         sendTouch("up", e.nativeEvent.offsetX, e.nativeEvent.offsetY, touchPointerId);
       }
     },
-    [session, sendTouch],
+    [session, sendTouch, inputMode, sendRelativeMouse],
   );
 
   // HF finding 3: the cancel path — capture lost (element unmounted, pointer
@@ -1007,12 +1082,16 @@ export default function SessionView() {
   // the window/tab went away mid-press. Always cancels at the LAST known
   // position (post-retarget events carry no trustworthy offset).
   const cancelActivePointer = useCallback(() => {
+    if (inputMode === "uhid") {
+      sendRelativeMouse(0, 0, 0);
+      return;
+    }
     const id = activePointerIdRef.current;
     if (id == null) return;
     activePointerIdRef.current = null;
     const { x, y } = lastPointerPos.current;
     sendTouch("cancel", x, y, id);
-  }, [sendTouch]);
+  }, [sendTouch, inputMode, sendRelativeMouse]);
 
   useEffect(() => {
     const cancel = () => cancelActivePointer();
@@ -1248,6 +1327,9 @@ export default function SessionView() {
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={cancelActivePointer}
+            onContextMenu={(e) => {
+              if (inputMode === "uhid") e.preventDefault();
+            }}
             onLostPointerCapture={cancelActivePointer}
             onKeyDown={handleKeyDown}
             onKeyUp={handleKeyUp}

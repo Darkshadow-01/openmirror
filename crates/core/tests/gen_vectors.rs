@@ -339,8 +339,9 @@ fn canonical_phase2_vectors() -> Phase2Vectors {
 fn canonical_wire_constants() -> serde_json::Value {
     use openmirror_core::protocol::continuity::*;
     use openmirror_core::protocol::control::{
-        CLIPBOARD_TEXT_MAX_BYTES, MULTI_TOUCH_MAX_POINTERS, MULTI_TOUCH_MAX_POINTER_ID,
-        MULTI_TOUCH_VARIANT, TEXT_INPUT_MAX_BYTES,
+        CLIPBOARD_TEXT_MAX_BYTES, DEVICE_CONTROL_VARIANT, INPUT_MODE_VARIANT,
+        MULTI_TOUCH_MAX_POINTERS, MULTI_TOUCH_MAX_POINTER_ID, MULTI_TOUCH_VARIANT,
+        RELATIVE_MOUSE_VARIANT, TEXT_INPUT_MAX_BYTES,
     };
     use openmirror_core::protocol::frame::{SESSION_INFO_FRAME_TYPE, SESSION_INFO_MAX_BYTES};
     use openmirror_core::transport::adb::INJECTOR_TOKEN_BYTES;
@@ -351,6 +352,9 @@ fn canonical_wire_constants() -> serde_json::Value {
         "CLIPBOARD_TEXT_MAX_BYTES": CLIPBOARD_TEXT_MAX_BYTES,
         "TEXT_INPUT_MAX_BYTES": TEXT_INPUT_MAX_BYTES,
         "MULTI_TOUCH_VARIANT": MULTI_TOUCH_VARIANT,
+        "DEVICE_CONTROL_VARIANT": DEVICE_CONTROL_VARIANT,
+        "INPUT_MODE_VARIANT": INPUT_MODE_VARIANT,
+        "RELATIVE_MOUSE_VARIANT": RELATIVE_MOUSE_VARIANT,
         "MULTI_TOUCH_MAX_POINTERS": MULTI_TOUCH_MAX_POINTERS,
         "MULTI_TOUCH_MAX_POINTER_ID": MULTI_TOUCH_MAX_POINTER_ID,
         "FRAME_TYPE_AUDIO": FRAME_TYPE_AUDIO,

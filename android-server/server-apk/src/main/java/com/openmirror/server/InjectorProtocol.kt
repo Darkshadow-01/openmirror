@@ -106,6 +106,8 @@ internal sealed class InjectionCommand {
     data class Scroll(val hscroll: Float, val vscroll: Float) : InjectionCommand()
     data class Text(val text: String) : InjectionCommand()
     data class DeviceControl(val action: Int) : InjectionCommand()
+    data class InputMode(val mode: Int) : InjectionCommand()
+    data class RelativeMouse(val dx: Int, val dy: Int, val buttons: Int) : InjectionCommand()
 
     fun writeTo(out: DataOutput) {
         when (this) {
@@ -151,6 +153,16 @@ internal sealed class InjectionCommand {
                 out.writeByte(TYPE_DEVICE_CONTROL)
                 out.writeInt(action)
             }
+            is InputMode -> {
+                out.writeByte(TYPE_INPUT_MODE)
+                out.writeInt(mode)
+            }
+            is RelativeMouse -> {
+                out.writeByte(TYPE_RELATIVE_MOUSE)
+                out.writeInt(dx)
+                out.writeInt(dy)
+                out.writeInt(buttons)
+            }
         }
     }
 
@@ -161,6 +173,8 @@ internal sealed class InjectionCommand {
         private const val TYPE_TEXT = 3
         private const val TYPE_MULTI_TOUCH = 4
         private const val TYPE_DEVICE_CONTROL = 5
+        private const val TYPE_INPUT_MODE = 6
+        private const val TYPE_RELATIVE_MOUSE = 7
 
         fun readFrom(input: DataInput): InjectionCommand {
             return when (val type = input.readUnsignedByte()) {
@@ -226,6 +240,25 @@ internal sealed class InjectionCommand {
                     }
                     DeviceControl(action)
                 }
+                TYPE_INPUT_MODE -> {
+                    val mode = input.readInt()
+                    if (mode !in 0..INPUT_MODE_UHID) {
+                        throw IOException("invalid input mode: $mode")
+                    }
+                    InputMode(mode)
+                }
+                TYPE_RELATIVE_MOUSE -> {
+                    val dx = input.readInt()
+                    val dy = input.readInt()
+                    val buttons = input.readInt()
+                    if (dx !in Short.MIN_VALUE..Short.MAX_VALUE ||
+                        dy !in Short.MIN_VALUE..Short.MAX_VALUE ||
+                        buttons !in 0..255
+                    ) {
+                        throw IOException("invalid relative mouse event")
+                    }
+                    RelativeMouse(dx, dy, buttons)
+                }
                 else -> throw IOException("unknown injector command type: $type")
             }
         }
@@ -252,10 +285,11 @@ internal fun isInjectorTokenValid(expected: ByteArray, provided: ByteArray): Boo
 
 /**
  * Parse a decrypted ControlEvent bincode payload (variants 0..2, Text
- * variant 6, MultiTouch variant 7, and DeviceControl variant 8). USB dispatch
- * handles variants 3 (rotate no-op), 4 (rekey) and 5 (clipboard) separately;
- * the LAN control path rejects those as non-injector events. Offsets follow
- * the frozen Rust bincode layout: [4B LE variant][variant fields...].
+ * variant 6, MultiTouch variant 7, DeviceControl variant 8, InputMode
+ * variant 9, and RelativeMouse variant 10). USB dispatch handles variants 3
+ * (rotate no-op), 4 (rekey) and 5 (clipboard) separately; the LAN control
+ * path rejects those as non-injector events. Offsets follow the frozen Rust
+ * bincode layout: [4B LE variant][variant fields...].
  *
  * Fail-closed bounds: exact canonical lengths, enum ranges, modifier bits, and
  * finite coordinates/scroll values are required. Truncated, oversized, or
@@ -338,9 +372,29 @@ internal fun parseInjectionCommand(data: ByteArray): InjectionCommand? {
             if (action !in 0..DEVICE_CONTROL_ACTION_COUNT - 1) return null
             InjectionCommand.DeviceControl(action)
         }
+        9 -> { // InputMode: mode(4), timestamp(8) = 16
+            if (data.size != 16) return null
+            buf.position(4)
+            val mode = buf.int
+            buf.long // timestamp
+            if (mode !in 0..INPUT_MODE_UHID) return null
+            InjectionCommand.InputMode(mode)
+        }
+        10 -> { // RelativeMouse: dx i16(2), dy i16(2), buttons u8(1), timestamp(8) = 17
+            if (data.size != 17) return null
+            buf.position(4)
+            val dx = buf.short.toInt()
+            val dy = buf.short.toInt()
+            val buttons = buf.get().toInt() and 0xff
+            buf.long // timestamp
+            InjectionCommand.RelativeMouse(dx, dy, buttons)
+        }
         else -> null
     }
 }
+
+internal const val INPUT_MODE_INJECTED = 0
+internal const val INPUT_MODE_UHID = 1
 
 internal const val DEVICE_CONTROL_SCREEN_OFF = 0
 internal const val DEVICE_CONTROL_STAY_AWAKE_ON = 1
