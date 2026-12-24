@@ -89,6 +89,7 @@ function installTauriBrowserShim(): void {
         case "send_key":
         case "send_keycode":
         case "send_scroll":
+        case "send_device_control":
         case "send_rotate":
         case "take_screenshot":
           return Promise.reject(

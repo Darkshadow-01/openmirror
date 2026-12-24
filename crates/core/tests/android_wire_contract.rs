@@ -129,8 +129,9 @@ fn phase2a_kotlin_mirror_and_dispatch_match_rust_contract() {
     }
 
     assert!(
-        server.contains("0, 1, 2, 6 -> { // Touch / Key / Scroll / Text"),
-        "USB dispatch must forward Text variant 6 to the shell-UID injector"
+        server
+            .contains("0, 1, 2, 6, 7 -> { // Touch / Key / Scroll / Text / DeviceControl"),
+        "USB dispatch must forward Text variant 6 and DeviceControl variant 7 to the shell-UID injector"
     );
 
     // Clipboard is dispatched inside the P1 trust gate and parsed fail-closed.

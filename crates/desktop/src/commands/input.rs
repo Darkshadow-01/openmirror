@@ -442,28 +442,22 @@ mod tests {
     async fn device_control_rejects_unverified_unknown_action_and_missing_session() {
         let continuity = ContinuityState::new();
         let state = SessionState::new();
-        assert!(send_device_control_command(
-            "screen_off".into(),
-            &state,
-            &continuity
-        )
-        .await
-        .is_err());
+        assert!(
+            send_device_control_command("screen_off".into(), &state, &continuity)
+                .await
+                .is_err()
+        );
 
         *state.sas_verified.lock().await = true;
-        assert!(send_device_control_command(
-            "volume_up".into(),
-            &state,
-            &continuity
-        )
-        .await
-        .is_err());
-        assert!(send_device_control_command(
-            "bogus".into(),
-            &state,
-            &continuity
-        )
-        .await
-        .is_err());
+        assert!(
+            send_device_control_command("volume_up".into(), &state, &continuity)
+                .await
+                .is_err()
+        );
+        assert!(
+            send_device_control_command("bogus".into(), &state, &continuity)
+                .await
+                .is_err()
+        );
     }
 }

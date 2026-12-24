@@ -252,6 +252,7 @@ Raw envelope `frame_type` values are append-only.
 | `4` | `Rekey` | `new_epoch: u32`. |
 | `5` | `Clipboard` | `text: String`; strict UTF-8, 1..=262,144 bytes inclusive; invalid/empty/oversized/truncated/trailing input fails closed. |
 | `6` | `Text` | `text: String`; strict UTF-8, 1..=4,096 bytes inclusive; invalid/empty/oversized/truncated/trailing input fails closed. |
+| `7` | `DeviceControl` | `action: u8` (0=screen_off, 1=stay_awake_on, 2=stay_awake_off, 3=power, 4=volume_up, 5=volume_down), `timestamp_us: u64`. Kind-only payload (16 B canonical, action 0..=5); no content or user data. |
 
 Android key injection: the helper derives `repeatCount` from consecutive
 `Key` Down events for the same keycode (Up or a different key resets), passes
@@ -265,14 +266,16 @@ and drop echoes; no clipboard content is persisted. Desktop sends clipboard
 events only after the control stream is authorized (SAS verified/trusted).
 
 On Android LAN channel `3`, `ControlEvent` variants `0` (Touch), `1` (Key,
-including raw keycodes and character/modifier fields), `2` (Scroll), and `6`
-(Text) reach the shell-UID injector only after the session is authorized
+including raw keycodes and character/modifier fields), `2` (Scroll), `6`
+(Text), and `7` (DeviceControl: screen off, stay awake on/off, power, volume
+up/down) reach the shell-UID injector only after the session is authorized
 (TOFU/SAS), `CAPABILITY_CONTROL` was negotiated, the envelope is epoch `0` with
 frame type `0x03`, and the per-channel replay window accepts the sequence. The
 Android dispatcher validates exact canonical lengths (Touch 32 B, Key
-25..=29 B with strict UTF-8 `Option<char>`, Scroll 20 B, Text 12 + 1..=4,096 B),
-enum action ranges, modifier mask `0x7770FF`, non-negative finite touch
-coordinates, `pressure` in `0..=1`, finite scroll values, positive keycodes,
+25..=29 B with strict UTF-8 `Option<char>`, Scroll 20 B, Text 12 + 1..=4,096 B,
+DeviceControl 16 B with action `0..=5`), enum action ranges, modifier mask
+`0x7770FF`, non-negative finite touch coordinates, `pressure` in `0..=1`,
+finite scroll values, positive keycodes,
 and bounded strict UTF-8 text; malformed, truncated, trailing-byte, pre-trust,
 unnegotiated, replayed, and non-injection variants (`3`/`4`/`5`) fail closed.
 
@@ -369,7 +372,7 @@ table.
 | Session-info / negotiation display name | 1..=64 UTF-8 bytes, non-blank, no controls |
 | Clipboard text | 1..=262,144 UTF-8 bytes |
 | Text input (`ControlEvent::Text`) | 1..=4,096 UTF-8 bytes (`TEXT_INPUT_MAX_BYTES`) |
-| Control event (Android LAN injector) | Touch 32 B; Key 25..=29 B; Scroll 20 B; Text 12 B + 1..=4,096 B; exact length, valid action/keycode ranges, modifier mask `0x7770FF`, finite touch coordinates (non-negative) and scroll values, pressure 0..=1, strict UTF-8 |
+| Control event (Android LAN injector) | Touch 32 B; Key 25..=29 B; Scroll 20 B; Text 12 B + 1..=4,096 B; DeviceControl 16 B; exact length, valid action/keycode ranges, modifier mask `0x7770FF`, finite touch coordinates (non-negative) and scroll values, pressure 0..=1, strict UTF-8 |
 | Audio Opus payload | 1..=8,192 bytes; 48 kHz; 1..=2 channels |
 | Notification app/title/body/icon | 1..=128 / 0..=256 / 0..=4096 / 1..=65,536 bytes |
 | Quick reply text | 1..=4096 bytes |
@@ -414,7 +417,15 @@ table.
   touch/key/scroll/raw keycodes over authorized channel `3` (loopback-tested).
   LAN ABR feedback (#84) drives a dedicated Android LAN encoder clamped to
   1–25 Mbps and the persisted ceiling without touching the separate USB
-  encoder. Hardware cross-language verification remains pending.
+  encoder. Trusted device controls (#102) add append-only `ControlEvent`
+  variant `7` and desktop `send_device_control` (screen off, stay awake on/off,
+  power, volume up/down) over the same authorized control path; the session
+  menu honest-disables them when `control` is false or the session is iOS
+  view-only, and the Android helper logs/no-ops unsupported OEM/API paths. The
+  CLI exposes `input device` on its existing USB-only input path. Hardware
+  cross-language verification remains pending; no session-pause runtime or
+  `control_events` audit table exists in this tree, so pause gating and
+  kind-only audit rows must be re-audited if those subsystems return.
   `get_capabilities` reports `video` only on ffmpeg builds and `control` true,
   and keeps `rotate` and `ios_control` off; LAN video negotiation is also gated
   on the decoder

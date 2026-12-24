@@ -553,9 +553,19 @@ async fn invoke_command(state: &BridgeState, cmd: &str, args: Value) -> Result<V
             resume_file_transfer_command(&state.continuity, transfer_id.to_string()).await?;
             Ok(Value::Null)
         }
-        "forward_port" | "establish_forward" | "start_raw_session" | "stop_session"
-        | "send_touch" | "send_key" | "send_keycode" | "send_scroll" | "send_rotate"
-        | "take_screenshot" | "verify_fingerprint" | "reject_fingerprint" => Ok(Value::Null),
+        "forward_port"
+        | "establish_forward"
+        | "start_raw_session"
+        | "stop_session"
+        | "send_touch"
+        | "send_key"
+        | "send_keycode"
+        | "send_scroll"
+        | "send_device_control"
+        | "send_rotate"
+        | "take_screenshot"
+        | "verify_fingerprint"
+        | "reject_fingerprint" => Ok(Value::Null),
         _ => Err(format!("unsupported bridge command: {cmd}")),
     }
 }

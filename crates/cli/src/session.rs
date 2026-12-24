@@ -15,7 +15,8 @@ use openmirror_core::crypto::keystore::IdentityStore;
 use openmirror_core::discovery::pairing::{KeychainPeerPins, PairingSession, PeerPinStore};
 use openmirror_core::discovery::{discovery_fingerprint, LanEndpoint, Platform};
 use openmirror_core::protocol::control::{
-    ControlEvent, KeyAction, KeyEvent, ScrollEvent, TouchAction, TouchEvent,
+    ControlEvent, DeviceControlAction as WireDeviceControlAction, DeviceControlEvent, KeyAction,
+    KeyEvent, ScrollEvent, TouchAction, TouchEvent,
 };
 use openmirror_core::transport::adb;
 use openmirror_core::transport::encrypted_stream::{connect_and_split, ControlWriter, VideoReader};
@@ -24,7 +25,7 @@ use openmirror_core::transport::Transport;
 use tokio::io::BufReader;
 use tokio::sync::{mpsc, oneshot, Notify};
 
-use crate::cli::{InputCommand, TransportKind};
+use crate::cli::{DeviceControlAction, InputCommand, TransportKind};
 use crate::error::AppError;
 use crate::ipc::{
     self, read_line, write_line, DaemonResult, LocalEndpoint, LocalListener, RpcCommand,
@@ -86,6 +87,20 @@ pub fn build_control_events(command: &InputCommand, timestamp_us: u64) -> Vec<Co
             vscroll: *vscroll,
             timestamp_us,
         })],
+        InputCommand::DeviceControl { control } => {
+            let action = match control {
+                DeviceControlAction::ScreenOff => WireDeviceControlAction::ScreenOff,
+                DeviceControlAction::StayAwakeOn => WireDeviceControlAction::StayAwakeOn,
+                DeviceControlAction::StayAwakeOff => WireDeviceControlAction::StayAwakeOff,
+                DeviceControlAction::Power => WireDeviceControlAction::Power,
+                DeviceControlAction::VolumeUp => WireDeviceControlAction::VolumeUp,
+                DeviceControlAction::VolumeDown => WireDeviceControlAction::VolumeDown,
+            };
+            vec![ControlEvent::DeviceControl(DeviceControlEvent {
+                action,
+                timestamp_us,
+            })]
+        }
     }
 }
 
@@ -794,6 +809,20 @@ mod tests {
                 hscroll: -1.0,
                 vscroll: 2.0,
                 timestamp_us: 11,
+            })]
+        );
+
+        let device = build_control_events(
+            &InputCommand::DeviceControl {
+                control: DeviceControlAction::ScreenOff,
+            },
+            13,
+        );
+        assert_eq!(
+            device,
+            vec![ControlEvent::DeviceControl(DeviceControlEvent {
+                action: WireDeviceControlAction::ScreenOff,
+                timestamp_us: 13,
             })]
         );
     }

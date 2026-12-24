@@ -21,6 +21,7 @@ openmirror [--json] trust --sas "<six words>"
 openmirror [--json] input tap <x> <y>
 openmirror [--json] input key <keycode>
 openmirror [--json] input scroll <hscroll> <vscroll>
+openmirror [--json] input device <screen-off|stay-awake-on|stay-awake-off|power|volume-up|volume-down>
 openmirror [--json] screenshot [--output <path>]
 openmirror completions <bash|zsh|fish>
 openmirror help
@@ -33,12 +34,20 @@ openmirror version
 - `disconnect` ends the session. It is idempotent when nothing is connected.
 - Coordinates are device pixels. `input key` takes an Android keycode and sends
   down+up; `input tap` sends down+up; `input scroll` sends one encrypted
-  `ScrollEvent`.
+  `ScrollEvent`. `input device` sends one kind-only `DeviceControl` event
+  (screen off, stay-awake on/off, power, volume up/down; accepts hyphen or
+  underscore spelling) over the same SAS-gated encrypted control path; unknown
+  actions fail as usage errors and nothing sensitive is logged.
 - `screenshot` defaults to `screenshot.png` and writes the PNG returned by
   `adb shell screencap -p` for the session target. It requires the `usb`
   transport target to be an ADB serial (USB, or an ADB-over-TCP serial), and
   returns `unsupported_transport` on a LAN-only session.
 - `completions` prints a small bash, zsh, or fish completion script.
+- `input device` follows the same CLI v0 transport rule as the other input
+  commands: USB only today (`unsupported_transport` on LAN). Device/OEM support
+  for screen-off, stay-awake, and hardware keys depends on Android shell/helper
+  APIs; unsupported paths log and no-op on the helper side. `input device`
+  requires SAS verification like every other input command.
 
 ### Transports
 
@@ -47,7 +56,7 @@ openmirror version
   port `7100`, matching the desktop), then performs the core X25519 handshake
   and encrypted video/control session. The Android server must already be
   running and permission granted on the device. This is the supported transport
-  for `input` and `screenshot` in CLI v0.
+  for `input` (including `input device`) and `screenshot` in CLI v0.
 - `wifi` (`--transport wifi`, alias `lan`): the target is `host` or
   `host:port` (default port `7200`). The CLI connects with the core QUIC
   transport using the desktop identity from the OS keychain. A previously pinned
@@ -107,6 +116,7 @@ Input:
 {"ok": true, "action": "tap", "x": 10.0, "y": 20.0}
 {"ok": true, "action": "key", "keycode": 66}
 {"ok": true, "action": "scroll", "hscroll": -1.0, "vscroll": 2.0}
+{"ok": true, "action": "device_control", "control": "stay_awake_on"}
 ```
 
 Screenshot:

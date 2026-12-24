@@ -48,6 +48,9 @@ pub fn input_json(command: &InputCommand) -> Value {
         InputCommand::Scroll { hscroll, vscroll } => {
             json!({ "ok": true, "action": "scroll", "hscroll": hscroll, "vscroll": vscroll })
         }
+        InputCommand::DeviceControl { control } => {
+            json!({ "ok": true, "action": "device_control", "control": control.as_str() })
+        }
     }
 }
 
@@ -113,6 +116,9 @@ pub fn print_input(json_mode: bool, command: &InputCommand) -> Result<(), AppErr
             InputCommand::Scroll { hscroll, vscroll } => {
                 println!("sent scroll ({hscroll}, {vscroll})")
             }
+            InputCommand::DeviceControl { control } => {
+                println!("sent device control {}", control.as_str())
+            }
         }
     }
     Ok(())
@@ -134,6 +140,7 @@ pub fn print_screenshot(json_mode: bool, path: &Path, bytes: usize) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::DeviceControlAction;
 
     #[test]
     fn session_json_shape_connected_and_disconnected() {
@@ -191,6 +198,12 @@ mod tests {
                 vscroll: 2.0
             }),
             json!({"ok": true, "action": "scroll", "hscroll": -1.0, "vscroll": 2.0})
+        );
+        assert_eq!(
+            input_json(&InputCommand::DeviceControl {
+                control: DeviceControlAction::StayAwakeOn
+            }),
+            json!({"ok": true, "action": "device_control", "control": "stay_awake_on"})
         );
     }
 

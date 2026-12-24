@@ -330,6 +330,17 @@ async sendScroll(serial: string, hscroll: number, vscroll: number) : Promise<Res
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Trusted device controls: screen off, stay awake, power, and volume keys.
+ */
+async sendDeviceControl(serial: string, action: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("send_device_control", { serial, action }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async sendRotate(serial: string, rotation: number) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("send_rotate", { serial, rotation }) };

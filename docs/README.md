@@ -21,8 +21,9 @@ continuity stack and Phase 3 desktop audio:
 - **LAN continuity:** desktop `quinn` peer and Android `kwik` server, mDNS discovery,
   TOFU pairing with OS-keychain pins, the USB↔LAN handoff state machine, desktop→phone
   clipboard send, notification mirroring with quick reply, resumable SHA-256 file
-  transfer, and end-to-end LAN input control (desktop send over channel 3 plus
-  Android receive/dispatch to the shell-UID injector).
+  transfer, end-to-end LAN input control (desktop send over channel 3 plus
+  Android receive/dispatch to the shell-UID injector), and SAS-gated trusted device
+  controls (screen off, stay awake, power and volume keys) where the Android helper/OEM supports them.
 - **Audio:** Opus 48 kHz desktop playback with jitter buffer/PLC, output-device,
   volume and mute controls, and closed-loop ABR feedback.
 - **LAN video:** Android encrypted QUIC stream-1 frames from a dedicated LAN
@@ -30,8 +31,8 @@ continuity stack and Phase 3 desktop audio:
   from the USB encoder), and desktop receive/render (#81) through the existing
   decode/Canvas2D-or-native pipeline with strict fail-closed validation.
 - **Headless CLI v0:** the `openmirror` binary links core for encrypted
-  connect/disconnect/status, SAS-gated input tap/key/scroll, screenshot, stable
-  `--json`, and shell completions; see [CLI.md](CLI.md).
+  connect/disconnect/status, SAS-gated input tap/key/scroll/device (USB only),
+  screenshot, stable `--json`, and shell completions; see [CLI.md](CLI.md).
 
 `get_capabilities` reports `lan`, `audio`, `video` (ffmpeg builds),
 `clipboard_sync`, `notifications`, `file_transfer`, and `control` true;

@@ -34,7 +34,9 @@ sink and negotiated `CAPABILITY_VIDEO` are present, Android LAN control
 receive/dispatch (#82) accepts authorized control events behind TOFU/SAS,
 capability negotiation, epoch-0, and replay gates, and desktop LAN input send
 (#83) routes touch/key/scroll/raw keycodes over authorized channel `3`.
-Hardware cross-language verification remains pending.
+Trusted device controls (#102) extend the same append-only control path with
+`DeviceControl` variant `7` and desktop/CLI send commands; hardware
+cross-language verification remains pending.
 QR-code LAN pairing (PRD F3.8) is implemented in core, desktop commands and the
 Android LAN service: the desktop generates a strict bounded `openmirror://pair?...`
 URI with its X25519 identity, target endpoint, single-use 128-bit secret and
@@ -157,15 +159,15 @@ idle ──► usb_active ──(USB unplugged + LAN reachable)──► lan_fal
 | `0` | Handshake & Control | Bidirectional | X25519 KEX, `SESSION_INFO`, ABR hints, handoff ack |
 | `1` | Video | Device → Desktop | H.264 / H.265 NAL units, CBR, 0 B-frames, adaptive 1–25 Mbps |
 | `2` | Audio | Device → Desktop | Opus 48 kHz, 20 ms frames, 20 ms jitter buffer |
-| `3` | Input Control | Desktop → Device | Touch/key/keycode/scroll/text/nav (blocked until SAS verified) |
+| `3` | Input Control | Desktop → Device | Touch/key/keycode/scroll/text/device control (screen off, stay awake, power, volume; blocked until SAS verified) |
 | `4` | Clipboard | Bidirectional | Planned: UTF-8 text or PNG digest + payload + SHA-256 echo-loop guard; Phase 2a implements only the append-only desktop→device UTF-8 text variant |
 | `5` | Notifications | Bidirectional | Notification payload (`appName`, `title`, `body`, `supportsQuickReply`) + reply frame |
 | `6+` | File Transfer | Bidirectional | Chunked (`256 KiB` default), resumable, SHA-256 verified, background priority |
 
 Phase 2e Android runtime status: stream `0` handshake/control (capability
 negotiation, heartbeat, handoff ack), `1` video, `2` audio, `3` input control
-(authorized `Touch`/`Key`/`Scroll`/`Text` events forwarded to the shell-UID injector;
-see §3.2), `4` clipboard, `5` notifications/reply, and `6` file transfer are
+(authorized `Touch`/`Key`/`Scroll`/`Text`/`DeviceControl` events forwarded to
+the shell-UID injector; see §3.2), `4` clipboard, `5` notifications/reply, and `6` file transfer are
 wired in the Android agent. Stream `1` video is gated on TOFU authorization,
 negotiated `CAPABILITY_VIDEO`, and an attached stream `1`; the desktop runtime
 (#81) decodes, bounds-checks and feeds authorized stream-1 frames into
@@ -229,11 +231,16 @@ Negotiation intersects the two peers' capability masks with the known mask after
 validating both messages.
 
 `ControlEvent` bincode variants remain append-only: `0 = Touch`, `1 = Key`,
-`2 = Scroll`, `3 = Rotate`, `4 = Rekey`, `5 = Clipboard`, `6 = Text`. Clipboard
+`2 = Scroll`, `3 = Rotate`, `4 = Rekey`, `5 = Clipboard`, `6 = Text`,
+`7 = DeviceControl`. Clipboard
 payloads are a length-prefixed strict UTF-8 string of 1..=262144 bytes
 (inclusive; invalid UTF-8, empty, oversized, truncated, and trailing-byte inputs
 fail closed). Text input payloads are the same layout capped at 1..=4096 UTF-8
 bytes (`TEXT_INPUT_MAX_BYTES`); both parse fail-closed without logging content.
+DeviceControl is a kind-only 16-byte payload: `action: u8` (0=screen_off,
+1=stay_awake_on, 2=stay_awake_off, 3=power, 4=volume_up, 5=volume_down) plus
+`timestamp_us: u64`; actions outside `0..=5`, wrong lengths, or trailing bytes
+fail closed and no action content is logged.
 Key `modifiers` carry Android `KeyEvent` meta-state bits (mask `0x7770FF`);
 character/text Down events inject Unicode via `ACTION_MULTIPLE`/`KEYCODE_UNKNOWN`
 and repeat counts are derived from consecutive same-keycode Down events. The
@@ -305,14 +312,21 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
 - **Input control (stream `3`):** authorized sessions with negotiated
   `CAPABILITY_CONTROL` decrypt epoch-0 `ControlEvent` frames (`0x03`) and dispatch
   bounded variants `0` Touch, `1` Key (including raw keycodes, character, and
-  meta-state modifiers), `2` Scroll, and `6` Text (1..=4096 UTF-8 bytes) to the
+  meta-state modifiers), `2` Scroll, `6` Text (1..=4096 UTF-8 bytes), and `7`
+  DeviceControl (screen off, stay awake on/off, power, volume up/down) to the
   existing shell-UID injector through `InjectorBridge` (same helper/token as USB).
-  Pre-trust, unnegotiated, replayed, malformed, truncated/trailing, out-of-range,
-  and non-injection variants (`3`/`4`/`5`) fail closed; USB dispatch behavior is
-  unchanged.
+  Unsupported OEM/API behavior is logged and no-ops inside the helper (no error
+  frame is returned to the desktop). Pre-trust, unnegotiated, replayed,
+  malformed, truncated/trailing, out-of-range, and non-injection variants
+  (`3`/`4`/`5`) fail closed; USB dispatch behavior is unchanged.
   Desktop `send_touch`/`send_key`/`send_scroll`/`send_keycode` route to the active LAN
   session's channel `3` after SAS verification (shared coordinate/key mapping,
   raw-keycode whitelist `{3, 4, 187}`, fail-closed without silent USB fallback).
+  `send_device_control` uses the same SAS gate and control transport; the session
+  menu exposes screen off, stay-awake toggle, power, and volume up/down and
+  honest-disables them with a reason when `control` is off or the session is iOS
+  view-only. CLI v0 exposes `input device <action>` on its existing USB-only input
+  path.
 - **Notifications + quick reply (stream `5`):** `NotificationListenerService`
   mirrors posted notifications (volatile in-memory pending map; user must grant
   notification access). Desktop quick replies (`0x08`) are injected through the
@@ -400,12 +414,15 @@ frames, and stream-2 audio frames. Outbound commands `pair_lan_device`, `sync_cl
 `send_notification_reply`, `send_file` (base64 file + caller SHA-256 validated before
 queueing; progress emitted per chunk), `cancel_file_transfer`,
 `pause_file_transfer`, `resume_file_transfer`, `list_audio_output_devices`, and the
-input commands `send_touch`/`send_key`/`send_scroll`/`send_keycode` are registered and
+input commands `send_touch`/`send_key`/`send_scroll`/`send_keycode`/`send_device_control` are registered and
 emitted in `bindings.ts`. With a LAN session installed, input commands send
 bincode `ControlEvent` frames on channel `3` (`0x03`) only after SAS confirmation and
 negotiated `CAPABILITY_CONTROL`; without one they keep the USB sender, and a failed
 LAN send never falls back silently. `get_capabilities().control` reports this support
-truthfully and the UI honest-disables nav/input when it is off. Incoming stream-6 headers start a
+truthfully and the UI honest-disables nav/input/device controls when it is off (and
+marks iOS sessions view-only). No session-pause runtime or `control_events` audit
+table exists in this tree; if either returns, device controls must join pause gating
+and kind-only audit logging. Incoming stream-6 headers start a
 `FileTransferReceiver` in `~/Downloads/OpenMirror` (test override in `cfg(test)` only),
 reply with `FileResume`, write to a `.part` file, verify whole-file SHA-256 and rename
 only on match, and emit `transfer:update`

@@ -387,7 +387,10 @@ mod tests {
         bad_action[4..8].copy_from_slice(&6u32.to_le_bytes());
         assert!(preflight_control_event(&bad_action).is_err());
         assert!(preflight_control_event(&bytes[..15]).is_err());
-        assert_eq!(DeviceControlAction::parse("screen_off"), Some(DeviceControlAction::ScreenOff));
+        assert_eq!(
+            DeviceControlAction::parse("screen_off"),
+            Some(DeviceControlAction::ScreenOff)
+        );
         assert_eq!(DeviceControlAction::parse("bogus"), None);
     }
 }

@@ -181,6 +181,7 @@ OpenMirror Desktop App
 - Keyboard input → key events (when canvas has focus)
 - Home key (bare) → system Home on the phone (Android keycode 3 via `send_keycode`); with Shift/Ctrl/Alt held it keeps text semantics (keycode 122, cursor to line start — Shift+Home selection works, no launcher ejection)
 - Toolbar Back/Home/Recents → raw keycodes 4/3/187 as a down+up pair (Android only; iOS and paused are honest-disabled)
+- Session menu trusted device controls → screen off, stay-awake toggle, power, volume up/down send kind-only `send_device_control` actions over the encrypted control path after SAS verification (Android only; honest-disabled with "Input control is not available in this build" when capability is off or "iPhone mirroring is view-only" on iOS; unsupported OEM/API paths no-op on the helper and log no sensitive content)
 - Toolbar Send-clipboard → `navigator.clipboard.readText()` inside the click gesture → `send_clipboard` → encrypted `ControlEvent` variant 5 → device `setPrimaryClip` (`EXTRA_IS_SENSITIVE`); Android only, iOS/paused honest-disabled; content never rendered, logged, or stored (kind-only audit row under the default-off opt-in)
 - Escape → exits full-screen (browser-native) and closes any open dialog; reserved for the UI (P4: Tab/Escape are never forwarded to the device — the phone's own back/escape stays an explicit user action)
 - Cmd/Ctrl+W → disconnect confirmation dialog
