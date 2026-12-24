@@ -7,6 +7,7 @@ import type { AdbDevice } from "@/types/device";
 /** Auto-connect candidate handed to the caller on first sighting. */
 export interface AutoConnectCandidate {
   serial: string;
+  platform: "android" | "ios";
 }
 
 // First-sighting state lives at module scope so it survives remounts.
@@ -30,7 +31,7 @@ export function useDeviceDiscovery(onAutoConnect?: (d: AutoConnectCandidate) => 
         const newDevices = adbDevices.map((d: AdbDevice) => ({
           id: d.serial,
           serial: d.serial,
-          platform: "android" as const,
+          platform: (d.platform === "ios" ? "ios" : "android") as "android" | "ios",
           displayName: null,
           model: null,
           manufacturer: null,
@@ -46,7 +47,7 @@ export function useDeviceDiscovery(onAutoConnect?: (d: AutoConnectCandidate) => 
           const fresh = newDevices.find((d) => !prevPollSerials.has(d.serial));
           if (fresh) {
             console.log(`[auto-connect] first sighting: ${fresh.serial}`);
-            autoConnectRef.current?.({ serial: fresh.serial });
+            autoConnectRef.current?.({ serial: fresh.serial, platform: fresh.platform });
           }
         }
         prevPollSerials = new Set(newDevices.map((d) => d.serial));

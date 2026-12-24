@@ -457,8 +457,12 @@ pending.
   fail closed before render. Android LAN control receive/dispatch (#82/#96) accepts
   authorized `Touch`/`Key`/`Scroll`/`Text`/`MultiTouch` (variant 7) and
   `DeviceControl` (variant 8) events on channel `3` behind TOFU/SAS, capability,
-  epoch-0, and replay gates; desktop
-  multi-touch gesture handlers and UI wiring remain tracked separately (#97). Desktop LAN input send (#83) routes
+  epoch-0, and replay gates; desktop multi-touch gesture handlers and UI wiring
+  (#97) detect touchscreen multi-pointer and trackpad ctrl+wheel pinch gestures,
+  map every pointer via `map_touch_coords`, send variant-7 `MultiTouch` over
+  `send_multi_touch` (LAN channel `3` when installed, USB otherwise, SAS-gated)
+  and cancel all tracked pointers on touchcancel/blur/visibility loss; normal
+  trackpad two-finger scroll stays `Scroll`. Desktop LAN input send (#83) routes
   touch/key/scroll/raw keycodes over authorized channel `3` (loopback-tested).
   LAN ABR feedback (#84) drives a dedicated Android LAN encoder clamped to
   1–25 Mbps and the persisted ceiling without touching the separate USB

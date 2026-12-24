@@ -15,7 +15,7 @@ use openmirror_core::protocol::continuity::{
 use openmirror_core::protocol::control::{
     clipboard_text_sha256_hex, parse_clipboard_event, ControlEvent, DeviceControlAction,
     DeviceControlEvent, KeyAction, KeyEvent, ScrollEvent, TextEvent, TouchAction, TouchEvent,
-    TEXT_INPUT_MAX_BYTES,
+    TouchPointer, TEXT_INPUT_MAX_BYTES,
 };
 use openmirror_core::protocol::frame::FrameType;
 use openmirror_core::transport::file_transfer::{file_sha256, FileTransferSender};
@@ -32,8 +32,8 @@ use super::*;
 use crate::audio::AudioSink;
 use crate::commands::input::{
     send_device_control_command, send_key_command, send_key_with_meta_command,
-    send_keycode_command, send_rotate_command, send_scroll_command, send_text_command,
-    send_touch_command, TouchInput,
+    send_keycode_command, send_multi_touch_command, send_rotate_command, send_scroll_command,
+    send_text_command, send_touch_command, MultiTouchInput, MultiTouchPointerInput, TouchInput,
 };
 use crate::commands::SessionState;
 use crate::controls::input::{map_keycode, map_touch_coords};
@@ -2547,6 +2547,273 @@ async fn lan_touch_tap_and_swipe_use_the_shared_coordinate_mapping() {
         other => panic!("unexpected control event: {other:?}"),
     }
 
+    // Lost-pointer cancel now reaches the wire instead of being dropped.
+    let (cancel_x, cancel_y) = map_touch_coords(220.0, 240.0, 1280, 720, 1920, 1080);
+    send_touch_command(
+        "device".into(),
+        touch_input("down", 220.0, 240.0, 3),
+        &state,
+        &continuity,
+    )
+    .await
+    .expect("cancel test down");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::Touch(event) => assert_eq!(event.action, TouchAction::Down),
+        other => panic!("unexpected control event: {other:?}"),
+    }
+    send_touch_command(
+        "device".into(),
+        touch_input("cancel", 220.0, 240.0, 3),
+        &state,
+        &continuity,
+    )
+    .await
+    .expect("single-touch cancel");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::Touch(event) => {
+            assert_eq!(event.pointer_id, 3);
+            assert_eq!(event.action, TouchAction::Cancel);
+            assert_eq!((event.x, event.y), (cancel_x, cancel_y));
+            assert_eq!(event.pressure, 0.0);
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+
+    continuity.stop_lan().await;
+}
+
+fn multi_touch_input(pointers: Vec<(&str, f32, f32, i32)>) -> MultiTouchInput {
+    MultiTouchInput {
+        pointers: pointers
+            .into_iter()
+            .map(|(action, x, y, pointer_id)| MultiTouchPointerInput {
+                action: action.into(),
+                x,
+                y,
+                pointer_id,
+            })
+            .collect(),
+        width: 1280,
+        height: 720,
+        frame_w: 1920,
+        frame_h: 1080,
+    }
+}
+
+#[tokio::test]
+async fn verified_lan_session_sends_mapped_multi_touch_and_cancels_active_pointers() {
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+    let state = SessionState::new();
+    *state.sas_verified.lock().await = true;
+
+    let (x0, y0) = map_touch_coords(640.0, 360.0, 1280, 720, 1920, 1080);
+    let (x1, y1) = map_touch_coords(0.0, 720.0, 1280, 720, 1920, 1080);
+    send_multi_touch_command(
+        "device".into(),
+        multi_touch_input(vec![("down", 640.0, 360.0, 0), ("down", 0.0, 720.0, 1)]),
+        &state,
+        &continuity,
+    )
+    .await
+    .expect("multi-touch down");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::MultiTouch(event) => {
+            assert_eq!(event.pointers.len(), 2);
+            assert_eq!(
+                event.pointers[0],
+                TouchPointer {
+                    pointer_id: 0,
+                    action: TouchAction::Down,
+                    x: x0,
+                    y: y0,
+                    pressure: 1.0,
+                }
+            );
+            assert_eq!(
+                event.pointers[1],
+                TouchPointer {
+                    pointer_id: 1,
+                    action: TouchAction::Down,
+                    x: x1,
+                    y: y1,
+                    pressure: 1.0,
+                }
+            );
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+
+    let (mx0, my0) = map_touch_coords(600.0, 300.0, 1280, 720, 1920, 1080);
+    let (mx1, my1) = map_touch_coords(100.0, 600.0, 1280, 720, 1920, 1080);
+    send_multi_touch_command(
+        "device".into(),
+        multi_touch_input(vec![
+            ("move", 600.0, 300.0, 0),
+            ("move", 100.0, 600.0, 1),
+        ]),
+        &state,
+        &continuity,
+    )
+    .await
+    .expect("multi-touch move");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::MultiTouch(event) => {
+            assert_eq!(event.pointers.len(), 2);
+            assert_eq!(
+                event.pointers[0],
+                TouchPointer {
+                    pointer_id: 0,
+                    action: TouchAction::Move,
+                    x: mx0,
+                    y: my0,
+                    pressure: 1.0,
+                }
+            );
+            assert_eq!(
+                event.pointers[1],
+                TouchPointer {
+                    pointer_id: 1,
+                    action: TouchAction::Move,
+                    x: mx1,
+                    y: my1,
+                    pressure: 1.0,
+                }
+            );
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+
+    // Cancel arrives for one lost pointer; the backend must cancel every
+    // active pointer so Android never keeps a phantom finger down.
+    send_multi_touch_command(
+        "device".into(),
+        multi_touch_input(vec![("cancel", 600.0, 300.0, 0)]),
+        &state,
+        &continuity,
+    )
+    .await
+    .expect("multi-touch cancel");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::MultiTouch(event) => {
+            assert_eq!(event.pointers.len(), 2);
+            let mut got: Vec<(i32, TouchAction, f32)> = event
+                .pointers
+                .iter()
+                .map(|p| (p.pointer_id, p.action, p.pressure))
+                .collect();
+            got.sort_by_key(|p| p.0);
+            assert_eq!(
+                got,
+                vec![
+                    (0, TouchAction::Cancel, 0.0),
+                    (1, TouchAction::Cancel, 0.0),
+                ]
+            );
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn multi_touch_rejects_invalid_and_unverified_input_without_frames() {
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+    let state = SessionState::new();
+    assert!(
+        send_multi_touch_command(
+            "device".into(),
+            multi_touch_input(vec![("down", 10.0, 10.0, 0)]),
+            &state,
+            &continuity,
+        )
+        .await
+        .is_err(),
+        "unverified session must reject multi-touch"
+    );
+    *state.sas_verified.lock().await = true;
+
+    let too_many = (0..11).map(|i| ("down", 10.0, 10.0, i)).collect();
+    for input in [
+        multi_touch_input(vec![]),
+        multi_touch_input(too_many),
+        multi_touch_input(vec![("down", 10.0, 10.0, 0), ("move", 20.0, 20.0, 0)]),
+        multi_touch_input(vec![("down", 10.0, 10.0, -1)]),
+        multi_touch_input(vec![("down", 10.0, 10.0, 32)]),
+        multi_touch_input(vec![("bogus", 10.0, 10.0, 0)]),
+    ] {
+        assert!(
+            send_multi_touch_command("device".into(), input, &state, &continuity)
+                .await
+                .is_err()
+        );
+    }
+    assert!(tokio::time::timeout(
+        Duration::from_millis(250),
+        next_data_frame(&mut device.transport)
+    )
+    .await
+    .is_err());
+
+    // A rejected batch must not disturb tracked active pointers.
+    send_multi_touch_command(
+        "device".into(),
+        multi_touch_input(vec![("down", 20.0, 20.0, 5)]),
+        &state,
+        &continuity,
+    )
+    .await
+    .expect("valid down");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::MultiTouch(event) => {
+            assert_eq!(event.pointers[0].pointer_id, 5);
+            assert_eq!(event.pointers[0].action, TouchAction::Down);
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
+    assert!(
+        send_multi_touch_command(
+            "device".into(),
+            multi_touch_input(vec![("down", 20.0, 20.0, 5), ("move", 20.0, 20.0, 5)]),
+            &state,
+            &continuity,
+        )
+        .await
+        .is_err()
+    );
+    assert!(tokio::time::timeout(
+        Duration::from_millis(250),
+        next_data_frame(&mut device.transport)
+    )
+    .await
+    .is_err());
+    send_multi_touch_command(
+        "device".into(),
+        multi_touch_input(vec![("cancel", 0.0, 0.0, 0)]),
+        &state,
+        &continuity,
+    )
+    .await
+    .expect("cancel active");
+    match recv_control(&mut device.transport).await {
+        ControlEvent::MultiTouch(event) => {
+            assert_eq!(event.pointers.len(), 1);
+            assert_eq!(event.pointers[0].pointer_id, 5);
+            assert_eq!(event.pointers[0].action, TouchAction::Cancel);
+        }
+        other => panic!("unexpected control event: {other:?}"),
+    }
     continuity.stop_lan().await;
 }
 

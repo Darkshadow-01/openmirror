@@ -138,6 +138,7 @@ test.describe("U2 — Android nav cluster", () => {
         window.__TAURI_MOCK__.calls.filter((c) =>
           [
             "send_touch",
+            "send_multi_touch",
             "send_key",
             "send_keycode",
             "send_scroll",

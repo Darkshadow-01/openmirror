@@ -371,14 +371,16 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
   multi-pointer MotionEvents while single-touch variant `0` and USB dispatch
   behavior are unchanged. Unsupported OEM/API device-control behavior is logged
   and no-ops inside the helper (no error frame is returned to the desktop).
-  Desktop `send_touch`/`send_key`/`send_scroll`/`send_keycode` route to the active LAN
-  session's channel `3` after SAS verification (shared coordinate/key mapping,
-  raw-keycode whitelist `{3, 4, 187}`, fail-closed without silent USB fallback).
-  `send_device_control` uses the same SAS gate and control transport; the session
-  menu exposes screen off, stay-awake toggle, power, and volume up/down and
-  honest-disables them with a reason when `control` is off or the session is iOS
-  view-only. CLI v0 exposes `input device <action>` on its existing USB-only input
-  path.
+  Desktop `send_touch`/`send_multi_touch`/`send_key`/`send_scroll`/`send_keycode`
+  route to the active LAN session's channel `3` after SAS verification (shared
+  coordinate/key mapping for every pointer, raw-keycode whitelist `{3, 4, 187}`,
+  fail-closed without silent USB fallback). `send_device_control` uses the same
+  SAS gate and control transport; the session menu exposes screen off, stay-awake
+  toggle, power, and volume up/down and honest-disables them with a reason when
+  `control` is off or the session is iOS view-only. Multi-touch (#97) sends
+  bounded variant-7 pointer batches from touchscreen two-finger and trackpad
+  pinch gestures and cancels all tracked pointers on lost/cancelled input.
+  CLI v0 exposes `input device <action>` on its existing USB-only input path.
 - **Notifications + quick reply (stream `5`):** `NotificationListenerService`
   mirrors posted notifications (volatile in-memory pending map; user must grant
   notification access). Desktop quick replies (`0x08`) are injected through the

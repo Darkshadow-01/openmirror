@@ -52,6 +52,8 @@ pub struct DatabaseState {
 pub struct SessionState {
     /// Track touch-down positions per pointer for tap vs swipe detection.
     pub touch_starts: Mutex<HashMap<(String, i32), (f32, f32)>>,
+    /// Last mapped position of each active multi-touch pointer (for cancel).
+    pub multi_touch_pointers: Mutex<HashMap<(String, i32), (f32, f32)>>,
     /// Cached device resolution (width, height) from `adb shell wm size`.
     pub resolution: Mutex<Option<(u32, u32)>>,
     /// Active reader task handle for cleanup on session stop.
@@ -69,6 +71,7 @@ impl SessionState {
     pub fn new() -> Self {
         Self {
             touch_starts: Mutex::new(HashMap::new()),
+            multi_touch_pointers: Mutex::new(HashMap::new()),
             resolution: Mutex::new(None),
             reader_task: Mutex::new(None),
             sas_verified: Mutex::new(false),
