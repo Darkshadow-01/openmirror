@@ -5,6 +5,9 @@ the build host (no physical Android device, no second OS host, no live LAN acros
 machines, no OS keychain/portal confirmation dialogs). This checklist is the
 written per-OS / per-device smoke plan required by Phase 2g (#69); check items
 off with the host/device/date/evidence noted in the PR or release runbook.
+Host-only automated/loopback evidence executed on 2026-12-24 is recorded in
+[PHASE_2_HARDWARE_SMOKE_RESULTS.md](PHASE_2_HARDWARE_SMOKE_RESULTS.md); no
+hardware row is marked passed there.
 
 ## What is already automated (no hardware substitute claimed)
 
@@ -20,18 +23,31 @@ off with the host/device/date/evidence noted in the PR or release runbook.
 Reproduce automated suites locally:
 
 ```bash
+# Runs all runnable checks below, prints host/adb details, and writes
+# target/hardware-smoke-evidence.log; exits non-zero if a runnable step fails.
+scripts/hardware-smoke-evidence.sh
+```
+
+Or run steps individually:
+
+```bash
 cargo fmt --check
 CARGO_BUILD_JOBS=2 cargo clippy --workspace --all-targets -- -D warnings
 CARGO_BUILD_JOBS=2 cargo test --workspace
-cd android-server && ./gradlew :server-apk:testDebugUnitTest
+cd android-server && ./gradlew :server-apk:assembleDebug :server-apk:testDebugUnitTest
 cd crates/desktop && npm ci && npm run lint && npm run build
 cargo build -p openmirror-desktop --features test-bridge --bin openmirror-test-bridge
+cd crates/desktop && OPENMIRROR_REQUIRE_REAL_BACKEND=1 npx playwright test
 cd crates/desktop && npx playwright test
+cargo bench -p openmirror-core --bench latency
+cargo bench -p openmirror-desktop --bench latency
 ```
 
-(The real-backend Playwright spec skips locally when the bridge binary is not
-built; CI's dedicated `real-backend` job builds it and sets
-`OPENMIRROR_REQUIRE_REAL_BACKEND=1` so a missing bridge fails instead of skipping.)
+Build `crates/desktop/dist` before checking/testing the desktop crate on a clean
+checkout (`tauri::generate_context!` embeds it). The real-backend Playwright spec
+fails instead of skipping when `OPENMIRROR_REQUIRE_REAL_BACKEND=1` and the bridge
+binary is missing; the desktop `ffmpeg` feature tests need distro FFmpeg dev libs
+(or `FFMPEG_DIR`) with an H.264 decoder and are skipped on hosts without them.
 
 ## Preconditions for every hardware run
 
@@ -98,7 +114,7 @@ OEM, and whether the device is stock/unrooted.
 | A3 | Clipboard echo guard | Copy same text desktop↔phone repeatedly | No ping-pong loop; only one entry per distinct text | PENDING hardware |
 | A4 | Notification listener + quick reply | Grant notification access; send message; reply from desktop | Notification appears; quick reply delivered to messaging app | PENDING hardware |
 | A5 | File transfer receive/send | Send >256 KiB file both ways | Phone writes verified file; desktop receives verified file; cancel leaves no `.part` | PENDING hardware |
-| A6 | LAN audio (Phase 3 gate) | Observe audio state | Audio forwarding remains honestly disabled in this build | PENDING hardware |
+| A6 | LAN audio (Phase 3) | Observe audio state with capture allowed/denied and on API <29 | Runtime reports audio availability honestly (enabled only when capture/Opus is supported and permitted; disabled with a reason otherwise); ABR feedback reaches the dedicated LAN encoder | PENDING hardware |
 | A7 | Reconnect / unplug | Drop Wi-Fi, restore; unplug USB during mirror | Runtime reports loss/fallback promptly; no stalled ghost session | PENDING hardware |
 | A8 | Keyboard, modifiers, repeat, Unicode | Focus a text field; type shifted/ctrl chords, hold a key for repeat, send non-ASCII/Unicode text (e.g. `héllo 🚀`) and IME composition over USB and LAN control; press Ctrl+W/F11 and alt-tab/refocus while holding a key | Modifier chords and repeat reach the focused app; Unicode text inserts correctly; desktop shortcuts never reach the device; held keys release on focus loss; no text content appears in helper logs | PENDING hardware |
 | A9 | Trusted device controls | In the desktop session menu, send Turn screen off, toggle Keep device awake / Allow device to sleep, then Power, Volume up, and Volume down; repeat over USB and LAN control | Screen power follows where the OEM/API supports it and mirroring remains controllable; stay-awake toggle changes device sleep behavior; power/volume keys take effect; unsupported OEM/API paths log and no-op without crashing or claiming success in the UI; no payload/content logging; verify controls are denied before SAS verification | PENDING hardware |

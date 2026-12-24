@@ -35,7 +35,7 @@ Shipped today:
 Pending / deferred:
 
 - Hardware verification of end-to-end LAN video, input control, and dynamic device rotation (Android sends encrypted video over QUIC stream 1 for desktop receive/render, desktop sends touch/key/scroll/raw keycodes/rotate over authorized channel 3, and Android receives/dispatches authorized control events; USB mirroring is unchanged)
-- Hardware smoke verification across the OS/device matrix (`docs/PHASE_2_HARDWARE_SMOKE.md`, all rows pending), including real USB unplug/replug promotion/fallback
+- Hardware smoke verification across the OS/device matrix (`docs/PHASE_2_HARDWARE_SMOKE.md`, all rows pending), including real USB unplug/replug promotion/fallback; the 2026-12-24 host-only automated/loopback evidence and measured latency/transfer results are recorded in [`docs/PHASE_2_HARDWARE_SMOKE_RESULTS.md`](docs/PHASE_2_HARDWARE_SMOKE_RESULTS.md)
 - iOS read-only companion (Swift modules only, no Xcode project yet) and the Year-2 relay server
 
 ## Mirror view

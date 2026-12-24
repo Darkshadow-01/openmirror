@@ -2425,22 +2425,34 @@ async fn verified_lan_session_sends_modifiers_characters_repeats_and_bounded_tex
     )
     .await
     .is_err());
-    assert!(
-        send_key_with_meta_command("KeyA".into(), "up".into(), 0, Some(String::new()), &state, &continuity)
-            .await
-            .is_err()
-    );
-    assert!(
-        send_key_with_meta_command("UnmappedKey".into(), "down".into(), 0, None, &state, &continuity)
-            .await
-            .is_err()
-    );
+    assert!(send_key_with_meta_command(
+        "KeyA".into(),
+        "up".into(),
+        0,
+        Some(String::new()),
+        &state,
+        &continuity
+    )
+    .await
+    .is_err());
+    assert!(send_key_with_meta_command(
+        "UnmappedKey".into(),
+        "down".into(),
+        0,
+        None,
+        &state,
+        &continuity
+    )
+    .await
+    .is_err());
     assert!(send_text_command(String::new(), &state, &continuity)
         .await
         .is_err());
-    assert!(send_text_command("a".repeat(TEXT_INPUT_MAX_BYTES + 1), &state, &continuity)
-        .await
-        .is_err());
+    assert!(
+        send_text_command("a".repeat(TEXT_INPUT_MAX_BYTES + 1), &state, &continuity)
+            .await
+            .is_err()
+    );
     assert!(
         tokio::time::timeout(
             Duration::from_millis(250),
@@ -2653,10 +2665,7 @@ async fn verified_lan_session_sends_mapped_multi_touch_and_cancels_active_pointe
     let (mx1, my1) = map_touch_coords(100.0, 600.0, 1280, 720, 1920, 1080);
     send_multi_touch_command(
         "device".into(),
-        multi_touch_input(vec![
-            ("move", 600.0, 300.0, 0),
-            ("move", 100.0, 600.0, 1),
-        ]),
+        multi_touch_input(vec![("move", 600.0, 300.0, 0), ("move", 100.0, 600.0, 1)]),
         &state,
         &continuity,
     )
@@ -2710,10 +2719,7 @@ async fn verified_lan_session_sends_mapped_multi_touch_and_cancels_active_pointe
             got.sort_by_key(|p| p.0);
             assert_eq!(
                 got,
-                vec![
-                    (0, TouchAction::Cancel, 0.0),
-                    (1, TouchAction::Cancel, 0.0),
-                ]
+                vec![(0, TouchAction::Cancel, 0.0), (1, TouchAction::Cancel, 0.0),]
             );
         }
         other => panic!("unexpected control event: {other:?}"),
@@ -2782,16 +2788,14 @@ async fn multi_touch_rejects_invalid_and_unverified_input_without_frames() {
         }
         other => panic!("unexpected control event: {other:?}"),
     }
-    assert!(
-        send_multi_touch_command(
-            "device".into(),
-            multi_touch_input(vec![("down", 20.0, 20.0, 5), ("move", 20.0, 20.0, 5)]),
-            &state,
-            &continuity,
-        )
-        .await
-        .is_err()
-    );
+    assert!(send_multi_touch_command(
+        "device".into(),
+        multi_touch_input(vec![("down", 20.0, 20.0, 5), ("move", 20.0, 20.0, 5)]),
+        &state,
+        &continuity,
+    )
+    .await
+    .is_err());
     assert!(tokio::time::timeout(
         Duration::from_millis(250),
         next_data_frame(&mut device.transport)
@@ -2873,9 +2877,11 @@ async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
     assert!(send_scroll_command(0.0, 1.0, &unverified, &continuity)
         .await
         .is_err());
-    assert!(send_text_command("blocked".into(), &unverified, &continuity)
-        .await
-        .is_err());
+    assert!(
+        send_text_command("blocked".into(), &unverified, &continuity)
+            .await
+            .is_err()
+    );
     assert!(send_key_with_meta_command(
         "KeyA".into(),
         "down".into(),

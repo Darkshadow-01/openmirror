@@ -6,10 +6,9 @@
 use std::sync::Arc;
 
 use openmirror_core::protocol::control::{
-    ControlEvent, DeviceControlAction, DeviceControlEvent, KeyAction, KeyEvent, RotateEvent,
-    ScrollEvent, TextEvent, TouchAction, TouchEvent, TEXT_INPUT_MAX_BYTES,
-    validate_multi_touch_event, MultiTouchEvent, TouchPointer, MULTI_TOUCH_MAX_POINTER_ID,
-    MULTI_TOUCH_MAX_POINTERS,
+    validate_multi_touch_event, ControlEvent, DeviceControlAction, DeviceControlEvent, KeyAction,
+    KeyEvent, MultiTouchEvent, RotateEvent, ScrollEvent, TextEvent, TouchAction, TouchEvent,
+    TouchPointer, MULTI_TOUCH_MAX_POINTERS, MULTI_TOUCH_MAX_POINTER_ID, TEXT_INPUT_MAX_BYTES,
 };
 use serde::Deserialize;
 use specta::Type;
@@ -368,6 +367,7 @@ fn parse_key_character(character: Option<String>) -> Result<Option<char>, String
 }
 
 /// Shared command body: map a browser key code once and send the Android key.
+#[cfg(test)]
 pub(crate) async fn send_key_command(
     code: String,
     action: String,
