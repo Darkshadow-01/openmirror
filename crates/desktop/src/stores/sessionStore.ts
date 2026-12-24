@@ -16,6 +16,9 @@ interface SessionStore {
   activeSession: Session | null;
   recentSessions: Session[];
   metrics: RenderMetrics | null;
+  /** Device-reported audio capture availability for the active USB session
+   *  (ticket #87). `null` = not reported yet; `false` = honestly unavailable. */
+  deviceAudioAvailable: boolean | null;
   showSecurityPanel: boolean;
   setActiveSession: (session: Session | null) => void;
   updateSession: (updates: Partial<Session>) => void;
@@ -25,6 +28,7 @@ interface SessionStore {
   setFingerprint: (fp: string) => void;
   setEncryption: (state: EncryptionState) => void;
   setSasVerified: (verified: boolean) => void;
+  setDeviceAudioAvailable: (available: boolean | null) => void;
   toggleSecurityPanel: () => void;
 }
 
@@ -32,6 +36,7 @@ export const useSessionStore = create<SessionStore>((set) => ({
   activeSession: null,
   recentSessions: [],
   metrics: null,
+  deviceAudioAvailable: null,
   showSecurityPanel: false,
   setActiveSession: (session) => set({ activeSession: session }),
   updateSession: (updates) =>
@@ -78,6 +83,7 @@ export const useSessionStore = create<SessionStore>((set) => ({
         ? { ...state.activeSession, sasVerified }
         : null,
     })),
+  setDeviceAudioAvailable: (deviceAudioAvailable) => set({ deviceAudioAvailable }),
   toggleSecurityPanel: () =>
     set((state) => ({ showSecurityPanel: !state.showSecurityPanel })),
 }));

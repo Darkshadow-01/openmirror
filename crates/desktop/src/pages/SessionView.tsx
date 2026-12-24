@@ -163,6 +163,7 @@ export default function SessionView() {
     const devSerial = serial;
     cancelledRef.current = false;
     setHasReceivedFrame(false);
+    useSessionStore.getState().setDeviceAudioAvailable(null);
     let cancelled = false;
     async function tryConnect() {
       while (!cancelled) {
@@ -359,6 +360,22 @@ export default function SessionView() {
       unlisten.then((f) => f());
     };
   }, []);
+
+  // Ticket #87: the device reports whether USB audio capture is supported
+  // (Android 11+/RECORD_AUDIO). False disables the audio row honestly.
+  useEffect(() => {
+    if (!serial) return;
+    const unlisten = listen<{ serial: string; audio: boolean }>(
+      "session:capabilities",
+      (e) => {
+        if (e.payload.serial !== serial) return;
+        useSessionStore.getState().setDeviceAudioAvailable(e.payload.audio);
+      },
+    );
+    return () => {
+      unlisten.then((f) => f());
+    };
+  }, [serial]);
 
   // Sync canvas backing with the device-frame element's CSS size (the canvas
   // fills the frame 100%, so frame CSS size ≡ the touch-mapping canvas size)

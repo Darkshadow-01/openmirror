@@ -270,6 +270,63 @@ fn stock_injection_uses_shell_uid_helper_with_token_gate() {
     );
 }
 
+/// Ticket #87: USB audio parity markers. Android must send encrypted Opus
+/// frames on the s2d audio stream/AAD, feed both USB and LAN from one capture,
+/// report honest audio capabilities, and validate ABR feedback inside the
+/// trust gate. Desktop must route the same frames into the shared AudioSession.
+#[test]
+fn usb_audio_parity_markers_are_wired() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap();
+    let read = |p: &str| fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let server =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/SocketServer.kt");
+    let mirror =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/MirrorService.kt");
+    let streamer =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/AudioStreamer.kt");
+    let session = read("crates/desktop/src/commands/session.rs");
+
+    for needle in [
+        "fun sendAudio(frame: AudioFrame): Boolean",
+        "encodeAudioFrame(frame)",
+        "\"openmirror-audio\"",
+        "buildAudioWireFrame",
+        "handleAbrFeedbackFrame",
+        "parseControlWire(frameData, FRAME_TYPE_ABR_FEEDBACK)",
+        "fun reportAudioUnavailable()",
+        "sendCapabilities()",
+        "buildCapabilityWireFrame",
+        "\"openmirror-caps\"",
+    ] {
+        assert!(
+            server.contains(needle),
+            "SocketServer.kt: missing USB audio parity marker `{needle}`"
+        );
+    }
+    assert!(
+        mirror.contains("audioAvailable = audioAvailable")
+            && mirror.contains("sock.sendAudio(frame)")
+            && mirror.contains("lan?.sendAudio(frame)")
+            && mirror.contains("onUnavailable = { sock.reportAudioUnavailable() }")
+            && mirror.contains("RECORD_AUDIO"),
+        "MirrorService.kt: audio capture must feed USB+LAN and report availability honestly"
+    );
+    assert!(
+        streamer.contains("onUnavailable?.invoke()"),
+        "AudioStreamer.kt: init failure must flip the capability report off"
+    );
+    assert!(
+        session.contains("reader.read_incoming()")
+            && session.contains("AudioSession::new()")
+            && session.contains("send_abr_feedback")
+            && session.contains("USB_PLAYBACK_TICK"),
+        "desktop session.rs: USB reader must feed AudioSession + ABR feedback"
+    );
+}
+
 /// #82: Android LAN channel 3 must accept control events only after the
 /// session is authorized and CAPABILITY_CONTROL was negotiated, then forward
 /// bounded Touch/Key/Scroll commands through the shell-UID InjectorBridge.

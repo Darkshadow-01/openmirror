@@ -118,6 +118,7 @@ export function SessionMenu({ onSecurity, onClose }: SessionMenuProps) {
   const capabilities = useSettingsStore((s) => s.capabilities);
   const audioForwarding = useSettingsStore((s) => s.audioForwarding);
   const audioMuted = useSettingsStore((s) => s.audioMuted);
+  const deviceAudioAvailable = useSessionStore((s) => s.deviceAudioAvailable);
   const setAudioMuted = useSettingsStore((s) => s.setAudioMuted);
   const clipboardSync = useSettingsStore((s) => s.clipboardSync);
   const clipboardPaused = useSettingsStore((s) => s.clipboardPaused);
@@ -315,18 +316,22 @@ export function SessionMenu({ onSecurity, onClose }: SessionMenuProps) {
         reason={
           !capabilities.audio
             ? "Audio forwarding is not implemented yet (Phase 3)"
-            : !audioForwarding
-              ? "Enable audio forwarding in Settings"
-              : undefined
+            : deviceAudioAvailable === false
+              ? "This device cannot capture audio (Android 11+ and RECORD_AUDIO required)"
+              : !audioForwarding
+                ? "Enable audio forwarding in Settings"
+                : undefined
         }
         badge={
           !capabilities.audio
             ? "Soon"
-            : audioForwarding
-              ? audioMuted
-                ? "Muted"
-                : "On"
-              : "Off"
+            : deviceAudioAvailable === false
+              ? "N/A"
+              : audioForwarding
+                ? audioMuted
+                  ? "Muted"
+                  : "On"
+                : "Off"
         }
         onClick={() => setAudioMuted(!audioMuted)}
       />
