@@ -43,7 +43,7 @@ class LanVideoContractTest {
     fun sharedEncoderHasNoLanCoupling() {
         assertTrue(
             "shared encoder still invokes the existing frame callback",
-            encoder.contains("onEncodedFrame?.invoke(seq, ts, width, height, isKeyframe, finalData)"),
+            encoder.contains("onEncodedFrame?.invoke(seq, ts, codecWidth, codecHeight, isKeyframe, finalData)"),
         )
         assertFalse("encoder must not know about LAN", encoder.contains("QuicLanServer"))
         assertFalse("encoder must not know about LAN video payloads", encoder.contains("LanVideo"))

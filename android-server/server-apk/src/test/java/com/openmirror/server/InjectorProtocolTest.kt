@@ -32,6 +32,8 @@ class InjectorProtocolTest {
             InjectionCommand.Key(keycode = 29, action = 0, character = "é", modifiers = 0x1),
             InjectionCommand.Scroll(hscroll = 0.0f, vscroll = -1.5f),
             InjectionCommand.Text("héllo 🚀"),
+            InjectionCommand.Rotate(rotation = 1),
+            InjectionCommand.Rotate(rotation = 3),
         )
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).use { out ->
@@ -74,6 +76,12 @@ class InjectorProtocolTest {
         }
 
         assertRejected("unknown type", byteArrayOf(9))
+        assertRejected("invalid rotate rotation", ipc {
+            writeByte(4); writeInt(4)
+        })
+        assertRejected("negative rotate rotation", ipc {
+            writeByte(4); writeInt(-1)
+        })
         assertRejected("bad key action", ipc {
             writeByte(1); writeInt(4); writeInt(2); writeInt(0); writeInt(0)
         })
@@ -167,6 +175,11 @@ class InjectorProtocolTest {
             parseInjectionCommand(scroll),
         )
 
+        // Rotate variant 3: [variant][rotation][timestamp] = 16 bytes.
+        val rotate = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(3).putInt(1).putLong(4L).array()
+        assertEquals(InjectionCommand.Rotate(rotation = 1), parseInjectionCommand(rotate))
+
         // Text variant 6: [variant][u64 len][UTF-8 bytes].
         assertEquals(
             InjectionCommand.Text("héllo 🚀"),
@@ -181,7 +194,7 @@ class InjectorProtocolTest {
         assertNull("short touch", parseInjectionCommand(ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).putInt(0).array()))
         assertNull("short key", parseInjectionCommand(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(1).array()))
         assertNull("short scroll", parseInjectionCommand(ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).putInt(2).array()))
-        // Rotate (3), Rekey (4) and Clipboard (5) are not injector commands.
+        // Rekey (4) and Clipboard (5) are not injector commands.
         assertNull(parseInjectionCommand(ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(3).array()))
         assertNull(parseInjectionCommand(ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(4).array()))
         assertNull(parseInjectionCommand(ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(5).array()))
@@ -247,6 +260,17 @@ class InjectorProtocolTest {
         val badUtf8Text = ByteBuffer.allocate(14).order(ByteOrder.LITTLE_ENDIAN)
             .putInt(6).putLong(2).put(byteArrayOf(0xC3.toByte(), 0x28)).array()
         assertNull("invalid UTF-8 text", parseInjectionCommand(badUtf8Text))
+
+        fun rotate(rotation: Int = 1) = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(3).putInt(rotation).putLong(4L).array()
+        assertNotNull(parseInjectionCommand(rotate()))
+        assertNotNull(parseInjectionCommand(rotate(0)))
+        assertNotNull(parseInjectionCommand(rotate(3)))
+        assertNull("truncated rotate", parseInjectionCommand(rotate().copyOf(15)))
+        assertNull("trailing rotate", parseInjectionCommand(rotate() + 0))
+        assertNull("negative rotate", parseInjectionCommand(rotate(-1)))
+        assertNull("rotation above 3", parseInjectionCommand(rotate(4)))
+        assertNull("rotation 90 is out of range", parseInjectionCommand(rotate(90)))
 
         val scroll = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
             .putInt(2).putFloat(0f).putFloat(-1f).putLong(4L).array()

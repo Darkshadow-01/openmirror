@@ -335,23 +335,38 @@ pub async fn send_scroll(
     send_scroll_command(hscroll, vscroll, state.inner(), continuity.inner()).await
 }
 
+/// Shared command body: validate the absolute quarter-turn rotation and
+/// route Rotate over the active encrypted control transport (LAN or USB).
+pub(crate) async fn send_rotate_command(
+    rotation: i32,
+    state: &SessionState,
+    continuity: &ContinuityState,
+) -> Result<(), String> {
+    require_sas_verified(state).await?;
+
+    if !(0..=3).contains(&rotation) {
+        return Err("rotation must be 0..=3".into());
+    }
+    send_control_events(
+        state,
+        continuity,
+        &[ControlEvent::Rotate(RotateEvent {
+            rotation,
+            timestamp_us: now_us(),
+        })],
+    )
+    .await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn send_rotate(
     _serial: String,
     rotation: i32,
     state: State<'_, SessionState>,
+    continuity: State<'_, Arc<ContinuityState>>,
 ) -> Result<(), String> {
-    require_sas_verified(&state).await?;
-
-    let sender = state.control_sender.lock().await;
-    let sender = sender.as_ref().ok_or("no active session")?;
-    sender
-        .send_control_event(&ControlEvent::Rotate(RotateEvent {
-            rotation,
-            timestamp_us: now_us(),
-        }))
-        .await
+    send_rotate_command(rotation, state.inner(), continuity.inner()).await
 }
 
 #[tauri::command]

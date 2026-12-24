@@ -24,6 +24,7 @@ internal sealed class InjectionCommand {
     ) : InjectionCommand()
     data class Scroll(val hscroll: Float, val vscroll: Float) : InjectionCommand()
     data class Text(val text: String) : InjectionCommand()
+    data class Rotate(val rotation: Int) : InjectionCommand()
 
     fun writeTo(out: DataOutput) {
         when (this) {
@@ -53,6 +54,10 @@ internal sealed class InjectionCommand {
                 out.writeInt(bytes.size)
                 out.write(bytes)
             }
+            is Rotate -> {
+                out.writeByte(TYPE_ROTATE)
+                out.writeInt(rotation)
+            }
         }
     }
 
@@ -61,6 +66,7 @@ internal sealed class InjectionCommand {
         private const val TYPE_KEY = 1
         private const val TYPE_SCROLL = 2
         private const val TYPE_TEXT = 3
+        private const val TYPE_ROTATE = 4
 
         fun readFrom(input: DataInput): InjectionCommand {
             return when (val type = input.readUnsignedByte()) {
@@ -99,6 +105,11 @@ internal sealed class InjectionCommand {
                     if (text.isEmpty()) throw IOException("empty text")
                     Text(text)
                 }
+                TYPE_ROTATE -> {
+                    val rotation = input.readInt()
+                    if (!isValidRotation(rotation)) throw IOException("invalid rotation: $rotation")
+                    Rotate(rotation)
+                }
                 else -> throw IOException("unknown injector command type: $type")
             }
         }
@@ -124,11 +135,12 @@ internal fun isInjectorTokenValid(expected: ByteArray, provided: ByteArray): Boo
         MessageDigest.isEqual(expected, provided)
 
 /**
- * Parse a decrypted ControlEvent bincode payload (variants 0..2 plus Text
- * variant 6). USB dispatch handles variants 3 (rotate no-op), 4 (rekey) and
- * 5 (clipboard) separately; the LAN control path rejects those as
- * non-injector events. Offsets follow the frozen Rust bincode layout:
- * [4B LE variant][variant fields...].
+ * Parse a decrypted ControlEvent bincode payload (variants 0..3 plus Text
+ * variant 6). Variant 3 is a canonical Rotate(rotation 0..=3, timestamp);
+ * USB and LAN control dispatch forward it through the same shell-UID
+ * injector. Variants 4 (rekey) and 5 (clipboard) are handled separately by
+ * USB dispatch and rejected here as non-injector events. Offsets follow the
+ * frozen Rust bincode layout: [4B LE variant][variant fields...].
  *
  * Fail-closed bounds: exact canonical lengths, enum ranges, modifier bits, and
  * finite coordinates/scroll values are required. Truncated, oversized, or
@@ -188,6 +200,14 @@ internal fun parseInjectionCommand(data: ByteArray): InjectionCommand? {
             buf.long // timestamp
             if (!hscroll.isFinite() || !vscroll.isFinite()) return null
             InjectionCommand.Scroll(hscroll, vscroll)
+        }
+        3 -> { // Rotate: rotation(4), timestamp(8) = 16
+            if (data.size != 16) return null
+            buf.position(4)
+            val rotation = buf.int
+            buf.long // timestamp
+            if (!isValidRotation(rotation)) return null
+            InjectionCommand.Rotate(rotation)
         }
         6 -> { // Text: u64 byte length + strict UTF-8 bytes, 1..=TEXT_INPUT_MAX_BYTES
             if (data.size < 12) return null

@@ -8,24 +8,35 @@ import android.view.Surface
 import java.util.concurrent.atomic.AtomicLong
 
 class H264Encoder(
-    private val width: Int,
-    private val height: Int,
+    width: Int,
+    height: Int,
     bitrateKbps: Int = 20_000,
     private val frameRate: Int = 60,
     private val keyframeIntervalUs: Long = 500_000,
 ) {
+    private var width: Int = evenDimension(width)
+    private var height: Int = evenDimension(height)
     @Volatile private var currentBitrateKbps: Int =
         bitrateKbps.coerceIn(ABR_MIN_BITRATE_KBPS, ABR_MAX_BITRATE_KBPS)
-    private var codec: MediaCodec? = null
+    @Volatile private var codec: MediaCodec? = null
     private var _encoderSurface: Surface? = null
     private val seqNum = AtomicLong(0)
-    private var codecConfig: ByteArray? = null
+    @Volatile private var codecConfig: ByteArray? = null
 
     val encoderSurface: Surface
         get() = checkNotNull(_encoderSurface) { "encoder not configured" }
 
+    @Synchronized
     fun start() {
-        val format = MediaFormat.createVideoFormat("video/avc", width, height).apply {
+        if (codec != null) return
+        startCodec()
+    }
+
+    private fun startCodec() {
+        val codecWidth = width
+        val codecHeight = height
+        codecConfig = null
+        val format = MediaFormat.createVideoFormat("video/avc", codecWidth, codecHeight).apply {
             setInteger(MediaFormat.KEY_BIT_RATE, currentBitrateKbps * 1000)
             setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
@@ -39,7 +50,7 @@ class H264Encoder(
             setInteger("low-latency", 1)
         }
 
-        codec = MediaCodec.createEncoderByType("video/avc").also { c ->
+        MediaCodec.createEncoderByType("video/avc").also { c ->
             c.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             _encoderSurface = c.createInputSurface()
             c.setCallback(object : MediaCodec.Callback() {
@@ -50,6 +61,13 @@ class H264Encoder(
                 override fun onOutputBufferAvailable(
                     codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo,
                 ) {
+                    // A reconfigure replaced this codec: drop stale output.
+                    if (codec !== this@H264Encoder.codec) {
+                        try {
+                            codec.releaseOutputBuffer(index, false)
+                        } catch (_: Exception) {}
+                        return
+                    }
                     // Copy data and release buffer BEFORE callback to avoid
                     // blocking the MediaCodec thread on socket writes.
                     val output = codec.getOutputBuffer(index) ?: return
@@ -76,7 +94,7 @@ class H264Encoder(
                         } else {
                             data
                         }
-                        onEncodedFrame?.invoke(seq, ts, width, height, isKeyframe, finalData)
+                        onEncodedFrame?.invoke(seq, ts, codecWidth, codecHeight, isKeyframe, finalData)
                     } else {
                         codec.releaseOutputBuffer(index, false)
                     }
@@ -106,17 +124,44 @@ class H264Encoder(
                     }
                 }
             })
+            codec = c
             c.start()
         }
     }
 
+    @Synchronized
     fun stop() {
-        codec?.apply {
-            stop()
-            release()
-        }
+        stopCodec()
+        _encoderSurface = null
+    }
+
+    /**
+     * Resize the encoder for a device rotation. Preserves callbacks and the
+     * current (ABR-clamped) bitrate; the next keyframe carries fresh SPS/PPS.
+     */
+    @Synchronized
+    fun reconfigure(newWidth: Int, newHeight: Int) {
+        val w = evenDimension(newWidth)
+        val h = evenDimension(newHeight)
+        if (w == width && h == height && codec != null) return
+        stopCodec()
+        width = w
+        height = h
+        startCodec()
+    }
+
+    private fun stopCodec() {
+        val current = codec
         codec = null
         _encoderSurface = null
+        current?.let {
+            try {
+                it.stop()
+            } catch (_: Exception) {}
+            try {
+                it.release()
+            } catch (_: Exception) {}
+        }
     }
 
     /**

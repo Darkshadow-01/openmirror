@@ -83,6 +83,8 @@ object InjectorMain {
                                 InputInjector.injectScroll(command.hscroll, command.vscroll)
                             is InjectionCommand.Text ->
                                 InputInjector.injectText(command.text)
+                            is InjectionCommand.Rotate ->
+                                DisplayRotation.apply(command.rotation)
                         }
                     }
                 } catch (_: EOFException) {

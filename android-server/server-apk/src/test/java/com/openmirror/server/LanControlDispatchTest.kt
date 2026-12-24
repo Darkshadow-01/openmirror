@@ -69,6 +69,16 @@ class LanControlDispatchTest {
                 plaintext = textPayload("héllo 🚀"),
             ),
         )
+        assertEquals(
+            InjectionCommand.Rotate(rotation = 1),
+            parseLanControlCommand(
+                authorized = true,
+                capabilities = caps,
+                epoch = 0,
+                frameType = FRAME_TYPE_CONTROL_EVENT,
+                plaintext = rotatePayload(1),
+            ),
+        )
     }
 
     @Test
@@ -139,6 +149,20 @@ class LanControlDispatchTest {
                     .putInt(6).putLong(2).put(byteArrayOf(0xC3.toByte(), 0x28)).array(),
             ),
         )
+        assertNull(
+            "malformed rotate",
+            parseLanControlCommand(
+                true,
+                caps,
+                0,
+                FRAME_TYPE_CONTROL_EVENT,
+                rotatePayload(4),
+            ),
+        )
+        assertNull(
+            "unauthorized rotate",
+            parseLanControlCommand(false, caps, 0, FRAME_TYPE_CONTROL_EVENT, rotatePayload(1)),
+        )
     }
 
     @Test
@@ -208,6 +232,10 @@ class LanControlDispatchTest {
     private fun scrollPayload(): ByteArray =
         ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
             .putInt(2).putFloat(0f).putFloat(-1f).putLong(1L).array()
+
+    private fun rotatePayload(rotation: Int): ByteArray =
+        ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(3).putInt(rotation).putLong(1L).array()
 
     private fun textPayload(text: String): ByteArray {
         val bytes = text.toByteArray(Charsets.UTF_8)
