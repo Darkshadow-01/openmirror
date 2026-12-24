@@ -69,6 +69,26 @@ class LanControlDispatchTest {
                 plaintext = textPayload("héllo 🚀"),
             ),
         )
+        assertEquals(
+            InjectionCommand.DeviceControl(DEVICE_CONTROL_SCREEN_OFF),
+            parseLanControlCommand(
+                authorized = true,
+                capabilities = caps,
+                epoch = 0,
+                frameType = FRAME_TYPE_CONTROL_EVENT,
+                plaintext = deviceControlPayload(DEVICE_CONTROL_SCREEN_OFF),
+            ),
+        )
+        assertEquals(
+            InjectionCommand.DeviceControl(DEVICE_CONTROL_VOLUME_UP),
+            parseLanControlCommand(
+                authorized = true,
+                capabilities = caps,
+                epoch = 0,
+                frameType = FRAME_TYPE_CONTROL_EVENT,
+                plaintext = deviceControlPayload(DEVICE_CONTROL_VOLUME_UP),
+            ),
+        )
     }
 
     @Test
@@ -137,6 +157,30 @@ class LanControlDispatchTest {
                 FRAME_TYPE_CONTROL_EVENT,
                 ByteBuffer.allocate(14).order(ByteOrder.LITTLE_ENDIAN)
                     .putInt(6).putLong(2).put(byteArrayOf(0xC3.toByte(), 0x28)).array(),
+            ),
+        )
+        assertNull(
+            "pre-trust device control",
+            parseLanControlCommand(false, caps, 0, FRAME_TYPE_CONTROL_EVENT, deviceControlPayload(DEVICE_CONTROL_POWER)),
+        )
+        assertNull(
+            "unnegotiated device control",
+            parseLanControlCommand(
+                true,
+                CAPABILITY_VIDEO,
+                0,
+                FRAME_TYPE_CONTROL_EVENT,
+                deviceControlPayload(DEVICE_CONTROL_POWER),
+            ),
+        )
+        assertNull(
+            "malformed device control",
+            parseLanControlCommand(
+                true,
+                caps,
+                0,
+                FRAME_TYPE_CONTROL_EVENT,
+                deviceControlPayload(DEVICE_CONTROL_ACTION_COUNT),
             ),
         )
     }
@@ -208,6 +252,10 @@ class LanControlDispatchTest {
     private fun scrollPayload(): ByteArray =
         ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
             .putInt(2).putFloat(0f).putFloat(-1f).putLong(1L).array()
+
+    private fun deviceControlPayload(action: Int): ByteArray =
+        ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(7).putInt(action).putLong(1L).array()
 
     private fun textPayload(text: String): ByteArray {
         val bytes = text.toByteArray(Charsets.UTF_8)

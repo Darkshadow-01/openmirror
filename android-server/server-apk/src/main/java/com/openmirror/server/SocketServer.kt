@@ -477,7 +477,7 @@ class SocketServer(
         val variant = ByteBuffer.wrap(data, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
 
         when (variant) {
-            0, 1, 2, 6 -> { // Touch / Key / Scroll / Text — validated then forwarded to the shell-UID injector
+            0, 1, 2, 6, 7 -> { // Touch / Key / Scroll / Text / DeviceControl — validated then forwarded to the shell-UID injector
                 val command = parseInjectionCommand(data) ?: run {
                     Log.w(TAG, "Malformed control event dropped: variant=$variant size=${data.size}")
                     return

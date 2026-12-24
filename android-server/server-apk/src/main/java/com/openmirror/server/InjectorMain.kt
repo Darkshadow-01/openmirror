@@ -83,6 +83,8 @@ object InjectorMain {
                                 InputInjector.injectScroll(command.hscroll, command.vscroll)
                             is InjectionCommand.Text ->
                                 InputInjector.injectText(command.text)
+                            is InjectionCommand.DeviceControl ->
+                                InputInjector.applyDeviceControl(command.action)
                         }
                     }
                 } catch (_: EOFException) {

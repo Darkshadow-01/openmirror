@@ -1,5 +1,8 @@
 package com.openmirror.server
 
+import android.annotation.SuppressLint
+import android.os.Build
+import android.os.IBinder
 import android.os.SystemClock
 import android.util.Log
 import android.view.InputDevice
@@ -131,6 +134,78 @@ object InputInjector {
             Log.d(TAG, "injectText: chars=${text.length}")
         } catch (e: Exception) {
             Log.e(TAG, "injectText failed: ${failure(e)}")
+        }
+    }
+
+    /**
+     * Trusted hardware controls from the authenticated desktop session.
+     * Power/volume keys go through the normal key injector; screen-off uses
+     * the hidden SurfaceControl display power API (scrcpy's approach) and
+     * stay-awake flips Android's stay_on_while_plugged_in via the shell
+     * helper. Unsupported OEM/API builds log honestly and do nothing.
+     */
+    fun applyDeviceControl(action: Int) {
+        when (action) {
+            DEVICE_CONTROL_SCREEN_OFF -> setDisplayPowerMode(off = true)
+            DEVICE_CONTROL_STAY_AWAKE_ON -> runShell("svc power stayon true", action)
+            DEVICE_CONTROL_STAY_AWAKE_OFF -> runShell("svc power stayon false", action)
+            else -> {
+                val keycode = deviceControlKeycode(action)
+                if (keycode == null) {
+                    Log.w(TAG, "device control unsupported action=$action")
+                    return
+                }
+                injectKey(keycode, 0)
+                injectKey(keycode, 1)
+                Log.d(TAG, "device control key action=$action keycode=$keycode")
+            }
+        }
+    }
+
+    @SuppressLint("PrivateApi")
+    private fun setDisplayPowerMode(off: Boolean): Boolean {
+        return try {
+            val sc = Class.forName("android.view.SurfaceControl")
+            val token: IBinder? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    sc.getMethod("getInternalDisplayToken").invoke(null) as? IBinder
+                } catch (_: ReflectiveOperationException) {
+                    sc.getMethod("getPhysicalDisplayToken", Long::class.javaPrimitiveType)
+                        .invoke(null, 0L) as? IBinder
+                }
+            } else {
+                sc.getMethod("getBuiltInDisplay", Int::class.javaPrimitiveType)
+                    .invoke(null, 0) as? IBinder
+            }
+            if (token == null) {
+                Log.w(TAG, "device control screen-off unsupported: no display token")
+                return false
+            }
+            val mode = if (off) 0 else 2 // POWER_MODE_OFF / POWER_MODE_NORMAL
+            sc.getMethod("setDisplayPowerMode", IBinder::class.java, Int::class.javaPrimitiveType)
+                .invoke(null, token, mode)
+            Log.d(TAG, "device control display power mode=$mode")
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "device control screen-off unsupported: ${failure(e)}")
+            false
+        }
+    }
+
+    private fun runShell(command: String, action: Int) {
+        try {
+            val process = ProcessBuilder("sh", "-c", command)
+                .redirectErrorStream(true)
+                .start()
+            process.inputStream.use { it.readBytes() }
+            val exit = process.waitFor()
+            if (exit == 0) {
+                Log.d(TAG, "device control stay-awake action=$action applied")
+            } else {
+                Log.w(TAG, "device control stay-awake unsupported: exit=$exit")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "device control stay-awake unsupported: ${failure(e)}")
         }
     }
 

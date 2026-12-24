@@ -32,6 +32,8 @@ class InjectorProtocolTest {
             InjectionCommand.Key(keycode = 29, action = 0, character = "é", modifiers = 0x1),
             InjectionCommand.Scroll(hscroll = 0.0f, vscroll = -1.5f),
             InjectionCommand.Text("héllo 🚀"),
+            InjectionCommand.DeviceControl(DEVICE_CONTROL_SCREEN_OFF),
+            InjectionCommand.DeviceControl(DEVICE_CONTROL_VOLUME_DOWN),
         )
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).use { out ->
@@ -101,6 +103,12 @@ class InjectorProtocolTest {
         })
         assertRejected("invalid UTF-8 text", ipc {
             writeByte(3); writeInt(2); write(byteArrayOf(0xC3.toByte(), 0x28))
+        })
+        assertRejected("invalid device control action", ipc {
+            writeByte(4); writeInt(DEVICE_CONTROL_ACTION_COUNT)
+        })
+        assertRejected("negative device control action", ipc {
+            writeByte(4); writeInt(-1)
         })
 
         val valid = ipc { writeByte(3); writeInt(1); write("a".toByteArray()) }
@@ -172,6 +180,21 @@ class InjectorProtocolTest {
             InjectionCommand.Text("héllo 🚀"),
             parseInjectionCommand(textPayload("héllo 🚀")),
         )
+
+        // DeviceControl variant 7: [variant][action][timestamp].
+        for ((action, wire) in listOf(
+            DEVICE_CONTROL_SCREEN_OFF to 0,
+            DEVICE_CONTROL_STAY_AWAKE_ON to 1,
+            DEVICE_CONTROL_STAY_AWAKE_OFF to 2,
+            DEVICE_CONTROL_POWER to 3,
+            DEVICE_CONTROL_VOLUME_UP to 4,
+            DEVICE_CONTROL_VOLUME_DOWN to 5,
+        )) {
+            assertEquals(
+                InjectionCommand.DeviceControl(action),
+                parseInjectionCommand(deviceControlPayload(wire)),
+            )
+        }
     }
 
     @Test
@@ -186,6 +209,7 @@ class InjectorProtocolTest {
         assertNull(parseInjectionCommand(ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(4).array()))
         assertNull(parseInjectionCommand(ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(5).array()))
         assertNull("short text", parseInjectionCommand(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(6).array()))
+        assertNull("short device control", parseInjectionCommand(ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).putInt(7).array()))
     }
 
     @Test
@@ -261,6 +285,19 @@ class InjectorProtocolTest {
             ),
         )
         assertNull("oversized payload", parseInjectionCommand(ByteArray(64)))
+
+        assertNotNull(parseInjectionCommand(deviceControlPayload(DEVICE_CONTROL_POWER)))
+        assertNull("truncated device control", parseInjectionCommand(deviceControlPayload(0).copyOf(15)))
+        assertNull("trailing device control", parseInjectionCommand(deviceControlPayload(0) + 0))
+        assertNull("invalid device control action", parseInjectionCommand(deviceControlPayload(DEVICE_CONTROL_ACTION_COUNT)))
+        assertNull("negative device control action", parseInjectionCommand(deviceControlPayload(-1)))
+
+        assertEquals(26, deviceControlKeycode(DEVICE_CONTROL_POWER))
+        assertEquals(24, deviceControlKeycode(DEVICE_CONTROL_VOLUME_UP))
+        assertEquals(25, deviceControlKeycode(DEVICE_CONTROL_VOLUME_DOWN))
+        assertNull(deviceControlKeycode(DEVICE_CONTROL_SCREEN_OFF))
+        assertNull(deviceControlKeycode(DEVICE_CONTROL_STAY_AWAKE_ON))
+        assertNull(deviceControlKeycode(DEVICE_CONTROL_ACTION_COUNT))
     }
 
     private fun keyPayload(
@@ -278,6 +315,10 @@ class InjectorProtocolTest {
         buf.putInt(modifiers).putLong(3L)
         return buf.array()
     }
+
+    private fun deviceControlPayload(action: Int): ByteArray =
+        ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(7).putInt(action).putLong(5L).array()
 
     private fun rawTextPayload(length: Long): ByteArray =
         ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)

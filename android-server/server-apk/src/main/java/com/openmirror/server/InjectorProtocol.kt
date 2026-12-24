@@ -24,6 +24,7 @@ internal sealed class InjectionCommand {
     ) : InjectionCommand()
     data class Scroll(val hscroll: Float, val vscroll: Float) : InjectionCommand()
     data class Text(val text: String) : InjectionCommand()
+    data class DeviceControl(val action: Int) : InjectionCommand()
 
     fun writeTo(out: DataOutput) {
         when (this) {
@@ -53,6 +54,10 @@ internal sealed class InjectionCommand {
                 out.writeInt(bytes.size)
                 out.write(bytes)
             }
+            is DeviceControl -> {
+                out.writeByte(TYPE_DEVICE_CONTROL)
+                out.writeInt(action)
+            }
         }
     }
 
@@ -61,6 +66,7 @@ internal sealed class InjectionCommand {
         private const val TYPE_KEY = 1
         private const val TYPE_SCROLL = 2
         private const val TYPE_TEXT = 3
+        private const val TYPE_DEVICE_CONTROL = 4
 
         fun readFrom(input: DataInput): InjectionCommand {
             return when (val type = input.readUnsignedByte()) {
@@ -99,6 +105,13 @@ internal sealed class InjectionCommand {
                     if (text.isEmpty()) throw IOException("empty text")
                     Text(text)
                 }
+                TYPE_DEVICE_CONTROL -> {
+                    val action = input.readInt()
+                    if (action !in 0..DEVICE_CONTROL_ACTION_COUNT - 1) {
+                        throw IOException("invalid device control action: $action")
+                    }
+                    DeviceControl(action)
+                }
                 else -> throw IOException("unknown injector command type: $type")
             }
         }
@@ -124,11 +137,11 @@ internal fun isInjectorTokenValid(expected: ByteArray, provided: ByteArray): Boo
         MessageDigest.isEqual(expected, provided)
 
 /**
- * Parse a decrypted ControlEvent bincode payload (variants 0..2 plus Text
- * variant 6). USB dispatch handles variants 3 (rotate no-op), 4 (rekey) and
- * 5 (clipboard) separately; the LAN control path rejects those as
- * non-injector events. Offsets follow the frozen Rust bincode layout:
- * [4B LE variant][variant fields...].
+ * Parse a decrypted ControlEvent bincode payload (variants 0..2, Text
+ * variant 6, and DeviceControl variant 7). USB dispatch handles variants 3
+ * (rotate no-op), 4 (rekey) and 5 (clipboard) separately; the LAN control
+ * path rejects those as non-injector events. Offsets follow the frozen Rust
+ * bincode layout: [4B LE variant][variant fields...].
  *
  * Fail-closed bounds: exact canonical lengths, enum ranges, modifier bits, and
  * finite coordinates/scroll values are required. Truncated, oversized, or
@@ -199,8 +212,32 @@ internal fun parseInjectionCommand(data: ByteArray): InjectionCommand? {
             if (text.isEmpty()) return null
             InjectionCommand.Text(text)
         }
+        7 -> { // DeviceControl: action(4), timestamp(8) = 16
+            if (data.size != 16) return null
+            buf.position(4)
+            val action = buf.int
+            buf.long // timestamp
+            if (action !in 0..DEVICE_CONTROL_ACTION_COUNT - 1) return null
+            InjectionCommand.DeviceControl(action)
+        }
         else -> null
     }
+}
+
+internal const val DEVICE_CONTROL_SCREEN_OFF = 0
+internal const val DEVICE_CONTROL_STAY_AWAKE_ON = 1
+internal const val DEVICE_CONTROL_STAY_AWAKE_OFF = 2
+internal const val DEVICE_CONTROL_POWER = 3
+internal const val DEVICE_CONTROL_VOLUME_UP = 4
+internal const val DEVICE_CONTROL_VOLUME_DOWN = 5
+internal const val DEVICE_CONTROL_ACTION_COUNT = 6
+
+/** Android keycode for hardware key actions; null for screen/stay-awake actions. */
+internal fun deviceControlKeycode(action: Int): Int? = when (action) {
+    DEVICE_CONTROL_POWER -> 26
+    DEVICE_CONTROL_VOLUME_UP -> 24
+    DEVICE_CONTROL_VOLUME_DOWN -> 25
+    else -> null
 }
 
 private fun utf8CharWidth(lead: Int): Int? = when (lead) {
