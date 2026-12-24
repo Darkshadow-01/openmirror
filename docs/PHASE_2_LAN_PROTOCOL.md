@@ -162,14 +162,14 @@ idle ──► usb_active ──(USB unplugged + LAN reachable)──► lan_fal
 | `0` | Handshake & Control | Bidirectional | X25519 KEX, `SESSION_INFO`, ABR hints, handoff ack |
 | `1` | Video | Device → Desktop | H.264 / H.265 NAL units, CBR, 0 B-frames, adaptive 1–25 Mbps |
 | `2` | Audio | Device → Desktop | Opus 48 kHz, 20 ms frames, 20 ms jitter buffer |
-| `3` | Input Control | Desktop → Device | Touch/key/keycode/scroll/text/nav (blocked until SAS verified) |
+| `3` | Input Control | Desktop → Device | Touch/key/keycode/scroll/text/multi-touch/nav (blocked until SAS verified) |
 | `4` | Clipboard | Bidirectional | Planned: UTF-8 text or PNG digest + payload + SHA-256 echo-loop guard; Phase 2a implements only the append-only desktop→device UTF-8 text variant |
 | `5` | Notifications | Bidirectional | Notification payload (`appName`, `title`, `body`, `supportsQuickReply`) + reply frame |
 | `6+` | File Transfer | Bidirectional | Chunked (`256 KiB` default), resumable, SHA-256 verified, background priority |
 
 Phase 2e Android runtime status: stream `0` handshake/control (capability
 negotiation, heartbeat, handoff ack), `1` video, `2` audio, `3` input control
-(authorized `Touch`/`Key`/`Scroll`/`Text` events forwarded to the shell-UID injector;
+(authorized `Touch`/`Key`/`Scroll`/`Text`/`MultiTouch` (variant 7) events forwarded to the shell-UID injector;
 see §3.2), `4` clipboard, `5` notifications/reply, and `6` file transfer are
 wired in the Android agent. Stream `1` video is gated on TOFU authorization,
 negotiated `CAPABILITY_VIDEO`, and an attached stream `1`; the desktop runtime
@@ -234,16 +234,21 @@ Negotiation intersects the two peers' capability masks with the known mask after
 validating both messages.
 
 `ControlEvent` bincode variants remain append-only: `0 = Touch`, `1 = Key`,
-`2 = Scroll`, `3 = Rotate`, `4 = Rekey`, `5 = Clipboard`, `6 = Text`. Clipboard
-payloads are a length-prefixed strict UTF-8 string of 1..=262144 bytes
+`2 = Scroll`, `3 = Rotate`, `4 = Rekey`, `5 = Clipboard`, `6 = Text`, `7 = MultiTouch`.
+Clipboard payloads are a length-prefixed strict UTF-8 string of 1..=262144 bytes
 (inclusive; invalid UTF-8, empty, oversized, truncated, and trailing-byte inputs
 fail closed). Text input payloads are the same layout capped at 1..=4096 UTF-8
 bytes (`TEXT_INPUT_MAX_BYTES`); both parse fail-closed without logging content.
-Key `modifiers` carry Android `KeyEvent` meta-state bits (mask `0x7770FF`);
-character/text Down events inject Unicode via `ACTION_MULTIPLE`/`KEYCODE_UNKNOWN`
-and repeat counts are derived from consecutive same-keycode Down events. The
-Android server dispatch arm for variant 5 sits inside the `controlAuthorized`
-trust gate.
+MultiTouch (`#96`, variant 7) carries `1..=10` unique pointer samples (each
+`pointer_id` in `0..=31`, `action` 0..=3, finite non-negative `x`/`y`, finite
+`pressure` in `0..=1`) plus `timestamp_us`; its count is bounded before
+allocation and the exact `20 + 20 × N` byte length is required. Key `modifiers`
+carry Android `KeyEvent` meta-state bits (mask `0x7770FF`); character/text Down
+events inject Unicode via `ACTION_MULTIPLE`/`KEYCODE_UNKNOWN` and repeat counts
+are derived from consecutive same-keycode Down events. The Android server
+dispatch arms for variants 5, 6 (Text), and 7 (MultiTouch) sit inside the
+`controlAuthorized` trust gate; variant 7 drives multi-pointer MotionEvents
+(single-touch variant 0 is unchanged).
 
 **Validation rules (Rust + Kotlin mirror):** length prefixes are `u64` and
 variable-length data uses bincode layout; every decoder checks each length against
@@ -310,11 +315,13 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
 - **Input control (stream `3`):** authorized sessions with negotiated
   `CAPABILITY_CONTROL` decrypt epoch-0 `ControlEvent` frames (`0x03`) and dispatch
   bounded variants `0` Touch, `1` Key (including raw keycodes, character, and
-  meta-state modifiers), `2` Scroll, and `6` Text (1..=4096 UTF-8 bytes) to the
-  existing shell-UID injector through `InjectorBridge` (same helper/token as USB).
+  meta-state modifiers), `2` Scroll, `6` Text (1..=4096 UTF-8 bytes), and `7`
+  MultiTouch (1..=10 unique pointer samples) to the existing shell-UID injector
+  through `InjectorBridge` (same helper/token as USB).
   Pre-trust, unnegotiated, replayed, malformed, truncated/trailing, out-of-range,
-  and non-injection variants (`3`/`4`/`5`) fail closed; USB dispatch behavior is
-  unchanged.
+  and non-injection variants (`3`/`4`/`5`) fail closed; variant `7` drives
+  multi-pointer MotionEvents while single-touch variant `0` and USB dispatch
+  behavior are unchanged.
   Desktop `send_touch`/`send_key`/`send_scroll`/`send_keycode` route to the active LAN
   session's channel `3` after SAS verification (shared coordinate/key mapping,
   raw-keycode whitelist `{3, 4, 187}`, fail-closed without silent USB fallback).

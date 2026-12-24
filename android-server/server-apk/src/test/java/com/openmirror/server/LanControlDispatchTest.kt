@@ -69,6 +69,21 @@ class LanControlDispatchTest {
                 plaintext = textPayload("héllo 🚀"),
             ),
         )
+        assertEquals(
+            InjectionCommand.MultiTouch(
+                listOf(
+                    TouchPointer(0, 2, 100f, 200f, 0.75f),
+                    TouchPointer(1, 2, 300f, 400f, 0.5f),
+                ),
+            ),
+            parseLanControlCommand(
+                authorized = true,
+                capabilities = caps,
+                epoch = 0,
+                frameType = FRAME_TYPE_CONTROL_EVENT,
+                plaintext = multiTouchPayload(),
+            ),
+        )
     }
 
     @Test
@@ -137,6 +152,40 @@ class LanControlDispatchTest {
                 FRAME_TYPE_CONTROL_EVENT,
                 ByteBuffer.allocate(14).order(ByteOrder.LITTLE_ENDIAN)
                     .putInt(6).putLong(2).put(byteArrayOf(0xC3.toByte(), 0x28)).array(),
+            ),
+        )
+        // MultiTouch variant 7 is also behind the same trust/capability/epoch gates.
+        val multiTouch = multiTouchPayload()
+        assertNull(
+            "pre-trust multi-touch",
+            parseLanControlCommand(false, caps, 0, FRAME_TYPE_CONTROL_EVENT, multiTouch),
+        )
+        assertNull(
+            "unnegotiated multi-touch",
+            parseLanControlCommand(
+                true,
+                CAPABILITY_VIDEO or CAPABILITY_CLIPBOARD,
+                0,
+                FRAME_TYPE_CONTROL_EVENT,
+                multiTouch,
+            ),
+        )
+        assertNull(
+            "nonzero-epoch multi-touch",
+            parseLanControlCommand(true, caps, 1, FRAME_TYPE_CONTROL_EVENT, multiTouch),
+        )
+        assertNull(
+            "wrong-frame-type multi-touch",
+            parseLanControlCommand(true, caps, 0, FRAME_TYPE_AUDIO, multiTouch),
+        )
+        assertNull(
+            "truncated multi-touch",
+            parseLanControlCommand(
+                true,
+                caps,
+                0,
+                FRAME_TYPE_CONTROL_EVENT,
+                multiTouch.copyOf(multiTouch.size - 1),
             ),
         )
     }
@@ -214,4 +263,15 @@ class LanControlDispatchTest {
         return ByteBuffer.allocate(12 + bytes.size).order(ByteOrder.LITTLE_ENDIAN)
             .putInt(6).putLong(bytes.size.toLong()).put(bytes).array()
     }
+
+    private fun multiTouchPayload(): ByteArray =
+        encodeMultiTouchEvent(
+            MultiTouchEvent(
+                listOf(
+                    TouchPointer(0, 2, 100f, 200f, 0.75f),
+                    TouchPointer(1, 2, 300f, 400f, 0.5f),
+                ),
+                123_456L,
+            ),
+        )!!
 }

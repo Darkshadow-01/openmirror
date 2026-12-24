@@ -10,12 +10,93 @@ import java.security.MessageDigest
 /** Per-deploy loopback IPC token between the app and the shell-UID injector. */
 internal const val INJECTOR_TOKEN_LEN = 32
 
+internal data class TouchPointer(
+    val pointerId: Int,
+    val action: Int,
+    val x: Float,
+    val y: Float,
+    val pressure: Float,
+)
+
+internal data class MultiTouchEvent(
+    val pointers: List<TouchPointer>,
+    val timestampUs: Long,
+)
+
+/** Validate a bounded pointer list (shared by encoder, parser and IPC). */
+internal fun isValidMultiTouchPointers(pointers: List<TouchPointer>): Boolean {
+    if (pointers.isEmpty() || pointers.size > MULTI_TOUCH_MAX_POINTERS) return false
+    val seen = BooleanArray(MULTI_TOUCH_MAX_POINTER_ID + 1)
+    for (p in pointers) {
+        if (p.pointerId !in 0..MULTI_TOUCH_MAX_POINTER_ID) return false
+        if (seen[p.pointerId]) return false
+        seen[p.pointerId] = true
+        if (p.action !in 0..3) return false
+        if (!p.x.isFinite() || !p.y.isFinite() || p.x < 0f || p.y < 0f) return false
+        if (!p.pressure.isFinite() || p.pressure < 0f || p.pressure > 1f) return false
+    }
+    return true
+}
+
+/**
+ * Decode ControlEvent variant 7 (MultiTouch) bincode bytes:
+ * [4B LE variant=7][8B LE pointer count][count * (4B id, 4B action, 4B x,
+ * 4B y, 4B pressure)][8B LE timestamp_us]. Count is capped and the exact
+ * length is checked before allocating the pointer list.
+ */
+internal fun parseMultiTouchEvent(data: ByteArray): MultiTouchEvent? {
+    if (data.size < 20) return null
+    val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+    if (buf.int != MULTI_TOUCH_VARIANT) return null
+    val count = buf.long
+    if (count < 1 || count > MULTI_TOUCH_MAX_POINTERS) return null
+    val expected = 12L + count * 20L + 8L
+    if (expected != data.size.toLong()) return null
+    val pointers = ArrayList<TouchPointer>(count.toInt())
+    val seen = BooleanArray(MULTI_TOUCH_MAX_POINTER_ID + 1)
+    repeat(count.toInt()) {
+        val pointerId = buf.int
+        val action = buf.int
+        val x = buf.float
+        val y = buf.float
+        val pressure = buf.float
+        if (pointerId !in 0..MULTI_TOUCH_MAX_POINTER_ID) return null
+        if (seen[pointerId]) return null
+        seen[pointerId] = true
+        if (action !in 0..3) return null
+        if (!x.isFinite() || !y.isFinite() || x < 0f || y < 0f) return null
+        if (!pressure.isFinite() || pressure < 0f || pressure > 1f) return null
+        pointers += TouchPointer(pointerId, action, x, y, pressure)
+    }
+    val timestampUs = buf.long
+    return MultiTouchEvent(pointers, timestampUs)
+}
+
+/** Encode ControlEvent variant 7 byte-exactly; null when any bound fails. */
+internal fun encodeMultiTouchEvent(event: MultiTouchEvent): ByteArray? {
+    if (!isValidMultiTouchPointers(event.pointers)) return null
+    val out = ByteBuffer.allocate(12 + event.pointers.size * 20 + 8)
+        .order(ByteOrder.LITTLE_ENDIAN)
+    out.putInt(MULTI_TOUCH_VARIANT)
+    out.putLong(event.pointers.size.toLong())
+    for (p in event.pointers) {
+        out.putInt(p.pointerId)
+        out.putInt(p.action)
+        out.putFloat(p.x)
+        out.putFloat(p.y)
+        out.putFloat(p.pressure)
+    }
+    out.putLong(event.timestampUs)
+    return out.array()
+}
+
 /**
  * One normalized input command sent from the trusted app process to the
  * shell-UID injector helper over their authenticated loopback connection.
  */
 internal sealed class InjectionCommand {
     data class Touch(val action: Int, val x: Float, val y: Float) : InjectionCommand()
+    data class MultiTouch(val pointers: List<TouchPointer>) : InjectionCommand()
     data class Key(
         val keycode: Int,
         val action: Int,
@@ -32,6 +113,18 @@ internal sealed class InjectionCommand {
                 out.writeInt(action)
                 out.writeFloat(x)
                 out.writeFloat(y)
+            }
+            is MultiTouch -> {
+                require(isValidMultiTouchPointers(pointers)) { "invalid multi-touch pointers" }
+                out.writeByte(TYPE_MULTI_TOUCH)
+                out.writeInt(pointers.size)
+                for (p in pointers) {
+                    out.writeInt(p.pointerId)
+                    out.writeInt(p.action)
+                    out.writeFloat(p.x)
+                    out.writeFloat(p.y)
+                    out.writeFloat(p.pressure)
+                }
             }
             is Key -> {
                 out.writeByte(TYPE_KEY)
@@ -61,6 +154,7 @@ internal sealed class InjectionCommand {
         private const val TYPE_KEY = 1
         private const val TYPE_SCROLL = 2
         private const val TYPE_TEXT = 3
+        private const val TYPE_MULTI_TOUCH = 4
 
         fun readFrom(input: DataInput): InjectionCommand {
             return when (val type = input.readUnsignedByte()) {
@@ -84,6 +178,26 @@ internal sealed class InjectionCommand {
                         else -> throw IOException("invalid key character length: $charLen")
                     }
                     Key(keycode, action, character, modifiers)
+                }
+                TYPE_MULTI_TOUCH -> {
+                    val count = input.readInt()
+                    if (count < 1 || count > MULTI_TOUCH_MAX_POINTERS) {
+                        throw IOException("invalid multi-touch pointer count: $count")
+                    }
+                    val pointers = ArrayList<TouchPointer>(count)
+                    repeat(count) {
+                        pointers += TouchPointer(
+                            input.readInt(),
+                            input.readInt(),
+                            input.readFloat(),
+                            input.readFloat(),
+                            input.readFloat(),
+                        )
+                    }
+                    if (!isValidMultiTouchPointers(pointers)) {
+                        throw IOException("invalid multi-touch pointer")
+                    }
+                    MultiTouch(pointers)
                 }
                 TYPE_SCROLL -> Scroll(input.readFloat(), input.readFloat())
                 TYPE_TEXT -> {
@@ -124,8 +238,8 @@ internal fun isInjectorTokenValid(expected: ByteArray, provided: ByteArray): Boo
         MessageDigest.isEqual(expected, provided)
 
 /**
- * Parse a decrypted ControlEvent bincode payload (variants 0..2 plus Text
- * variant 6). USB dispatch handles variants 3 (rotate no-op), 4 (rekey) and
+ * Parse a decrypted ControlEvent bincode payload (variants 0..2, Text
+ * variant 6, and MultiTouch variant 7). USB dispatch handles variants 3 (rotate no-op), 4 (rekey) and
  * 5 (clipboard) separately; the LAN control path rejects those as
  * non-injector events. Offsets follow the frozen Rust bincode layout:
  * [4B LE variant][variant fields...].
@@ -198,6 +312,10 @@ internal fun parseInjectionCommand(data: ByteArray): InjectionCommand? {
             val text = strictUtf8(data, 12, len.toInt()) ?: return null
             if (text.isEmpty()) return null
             InjectionCommand.Text(text)
+        }
+        7 -> { // MultiTouch: appended variant 7, bounded pointer list
+            val event = parseMultiTouchEvent(data) ?: return null
+            InjectionCommand.MultiTouch(event.pointers)
         }
         else -> null
     }

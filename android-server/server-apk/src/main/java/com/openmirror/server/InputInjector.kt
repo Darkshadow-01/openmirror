@@ -19,6 +19,8 @@ object InputInjector {
     private var lastTouchX = 540f
     private var lastTouchY = 1200f
     private val keyRepeatTracker = KeyRepeatTracker()
+    private val multiTouchPlanner = MultiTouchPlanner()
+    private var multiTouchDownTime = 0L
 
     init {
         try {
@@ -66,6 +68,90 @@ object InputInjector {
             Log.d(TAG, "injectTouch: action=$action x=$x y=$y")
         } catch (e: Exception) {
             Log.e(TAG, "injectTouch failed: ${failure(e)}")
+        }
+    }
+
+    /**
+     * Multi-pointer touch injection (#96): turns per-pointer samples into
+     * Android MotionEvents with ACTION_DOWN / ACTION_POINTER_DOWN /
+     * ACTION_MOVE / ACTION_POINTER_UP / ACTION_UP / ACTION_CANCEL and all
+     * active pointers in PointerProperties/PointerCoords. Single-touch
+     * injectTouch() above is unchanged.
+     */
+    internal fun injectMultiTouch(pointers: List<TouchPointer>) {
+        val im = inputManager
+        val method = injectMethod
+        if (im == null || method == null) {
+            Log.w(TAG, "injectMultiTouch: InputManager not available")
+            return
+        }
+        if (pointers.isEmpty()) return
+        val frames = multiTouchPlanner.plan(pointers)
+        if (frames.isEmpty()) return
+        val now = SystemClock.uptimeMillis()
+        try {
+            for (frame in frames) {
+                val count = frame.pointers.size
+                if (count == 0) continue
+                val action = when (frame.action) {
+                    TouchFrameAction.DOWN -> MotionEvent.ACTION_DOWN
+                    TouchFrameAction.POINTER_DOWN ->
+                        MotionEvent.ACTION_POINTER_DOWN or
+                            (frame.actionIndex shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+                    TouchFrameAction.MOVE -> MotionEvent.ACTION_MOVE
+                    TouchFrameAction.POINTER_UP ->
+                        MotionEvent.ACTION_POINTER_UP or
+                            (frame.actionIndex shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+                    TouchFrameAction.UP -> MotionEvent.ACTION_UP
+                    TouchFrameAction.CANCEL -> MotionEvent.ACTION_CANCEL
+                }
+                if (frame.action == TouchFrameAction.DOWN) {
+                    multiTouchDownTime = now
+                }
+                val downTime = if (multiTouchDownTime == 0L) now else multiTouchDownTime
+                val properties = Array(count) { i ->
+                    MotionEvent.PointerProperties().apply {
+                        id = frame.pointers[i].pointerId
+                        toolType = MotionEvent.TOOL_TYPE_FINGER
+                    }
+                }
+                val coords = Array(count) { i ->
+                    MotionEvent.PointerCoords().apply {
+                        x = frame.pointers[i].x
+                        y = frame.pointers[i].y
+                        pressure = frame.pointers[i].pressure
+                        size = 1f
+                    }
+                }
+                val event = MotionEvent.obtain(
+                    downTime,
+                    now,
+                    action,
+                    count,
+                    properties,
+                    coords,
+                    0, // metaState
+                    0, // buttonState
+                    1f, // xPrecision
+                    1f, // yPrecision
+                    0, // deviceId
+                    0, // edgeFlags
+                    InputDevice.SOURCE_TOUCHSCREEN,
+                    0, // flags
+                )
+                method.invoke(im, event, 0)
+                event.recycle()
+                if (frame.action == TouchFrameAction.UP || frame.action == TouchFrameAction.CANCEL) {
+                    multiTouchDownTime = 0L
+                }
+            }
+            lastTouchX = frames.last().pointers.last().x
+            lastTouchY = frames.last().pointers.last().y
+            Log.d(TAG, "injectMultiTouch: pointers=${pointers.size} events=${frames.size}")
+        } catch (e: Exception) {
+            multiTouchPlanner.reset()
+            multiTouchDownTime = 0L
+            Log.e(TAG, "injectMultiTouch failed: ${failure(e)}")
         }
     }
 

@@ -72,6 +72,8 @@ object InjectorMain {
                         when (val command = InjectionCommand.readFrom(input)) {
                             is InjectionCommand.Touch ->
                                 InputInjector.injectTouch(command.action, command.x, command.y)
+                            is InjectionCommand.MultiTouch ->
+                                InputInjector.injectMultiTouch(command.pointers)
                             is InjectionCommand.Key ->
                                 InputInjector.injectKey(
                                     command.keycode,

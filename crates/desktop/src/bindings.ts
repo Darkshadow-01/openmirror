@@ -138,6 +138,19 @@ async deleteSavedLanEndpoint(fingerprint: string) : Promise<Result<boolean, stri
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Generate the desktop-side QR pairing offer: the desktop identity key,
+ * target LAN endpoint, a single-use 128-bit secret and absolute expiry.
+ * The caller renders the returned URI as a QR code for the Android app.
+ */
+async createLanPairingQr(host: string, port: number, ttlMs: number | null) : Promise<Result<LanPairingQrPayload, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("create_lan_pairing_qr", { host, port, ttlMs }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async listPairedDevices() : Promise<Result<PairedDevicePayload[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("list_paired_devices") };
@@ -176,19 +189,6 @@ async forgetPairedDevice(fingerprint: string) : Promise<Result<boolean, string>>
 async listSessionHistory(limit: number | null) : Promise<Result<SessionHistoryPayload[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("list_session_history", { limit }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * Generate the desktop-side QR pairing offer: the desktop identity key,
- * target LAN endpoint, a single-use 128-bit secret and absolute expiry.
- * The caller renders the returned URI as a QR code for the Android app.
- */
-async createLanPairingQr(host: string, port: number, ttlMs: number | null) : Promise<Result<LanPairingQrPayload, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("create_lan_pairing_qr", { host, port, ttlMs }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };

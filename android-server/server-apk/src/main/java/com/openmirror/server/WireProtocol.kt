@@ -22,6 +22,12 @@ internal const val SESSION_INFO_MAX_BYTES: Int = 64
 internal const val CLIPBOARD_TEXT_MAX_BYTES: Int = 262_144
 internal const val TEXT_INPUT_MAX_BYTES: Int = 4096
 
+// #96 append-only ControlEvent::MultiTouch variant 7 bounds (Rust mirror:
+// crates/core/src/protocol/control.rs).
+internal const val MULTI_TOUCH_VARIANT: Int = 7
+internal const val MULTI_TOUCH_MAX_POINTERS: Int = 10
+internal const val MULTI_TOUCH_MAX_POINTER_ID: Int = 31
+
 // Append-only raw envelope frame types after existing 0x02/0x03/0x05.
 internal const val FRAME_TYPE_AUDIO: Int = 0x06
 internal const val FRAME_TYPE_NOTIFICATION: Int = 0x07
