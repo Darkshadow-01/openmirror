@@ -247,5 +247,15 @@ class VideoEncodingTest {
             )
         )
         assertEquals(VIDEO_CODEC_H264, h264Only.codec)
+
+        // Malformed/out-of-range settings fail closed and leave the plan untouched.
+        assertFalse(encoder.applyVideoSettings(VideoSettings(2, 0, 60, 8_000)))
+        assertFalse(encoder.applyVideoSettings(VideoSettings(VIDEO_CODEC_H264, 63, 60, 8_000)))
+        assertFalse(encoder.applyVideoSettings(VideoSettings(VIDEO_CODEC_H264, 0, 0, 8_000)))
+        assertFalse(encoder.applyVideoSettings(VideoSettings(VIDEO_CODEC_H264, 0, 121, 8_000)))
+        assertFalse(encoder.applyVideoSettings(VideoSettings(VIDEO_CODEC_H264, 0, 60, 25_001)))
+        assertEquals(VIDEO_CODEC_H264, encoder.codec)
+        assertEquals(30, encoder.frameRate)
+        assertEquals(5_000, encoder.bitrateKbps)
     }
 }

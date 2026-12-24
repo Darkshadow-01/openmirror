@@ -131,16 +131,16 @@ class MirrorService : Service() {
         usbEnc.onSurfaceChanged = { w, h -> cap.updateSurface(usbEnc, w, h) }
         lanEnc.onSurfaceChanged = { w, h -> cap.updateSurface(lanEnc, w, h) }
 
-        usbEnc.onEncodedFrame = { seq, ts, w, h, keyframe, data ->
+        usbEnc.onEncodedFrame = { seq, ts, w, h, keyframe, data, codec ->
             Log.d(TAG, "onEncodedFrame: seq=$seq, ts=$ts, ${w}x${h}, keyframe=$keyframe, size=${data.size}")
-            sock.sendFrame(seq, ts, w, h, keyframe, data, usbEnc.codec)
+            sock.sendFrame(seq, ts, w, h, keyframe, data, codec)
         }
-        lanEnc.onEncodedFrame = { seq, ts, w, h, keyframe, data ->
+        lanEnc.onEncodedFrame = { seq, ts, w, h, keyframe, data, codec ->
             lan?.offerVideo(
                 QuicVideoFrame(
                     seq = seq,
                     timestampUs = ts,
-                    codec = lanEnc.codec,
+                    codec = codec,
                     isKeyframe = keyframe,
                     width = w,
                     height = h,

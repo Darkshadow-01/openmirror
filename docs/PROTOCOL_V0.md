@@ -436,11 +436,12 @@ table.
   `VideoSettings` (`0x14`) protocol and Android runtime foundation: runtime
   probe selects hardware H.265 only when present, prefers hardware H.264 with
   software H.264 fallback, scales output to `max_size` within probed
-  dimensions/alignment, validates FPS/bitrate against reported bounds, applies
-  bitrate live via `MediaCodec` parameters, and restarts/resizes the encoder
-  surface for codec/resolution/FPS changes. Desktop per-device settings,
-  persistence, and UI controls are tracked separately and are not part of
-  #100.
+  dimensions/alignment, validates FPS/bitrate against reported bounds, falls
+  back from a failing H.265 start to H.264 with clamped FPS/bitrate while
+  emitting the actual codec, applies bitrate live via `MediaCodec` parameters
+  (failing closed on rejection), and restarts/resizes the encoder surface for
+  codec/resolution/FPS changes. Desktop per-device settings, persistence, and
+  UI controls are tracked separately and are not part of #100.
 - iOS is a non-buildable skeleton and has no verified transport.
 - Hardware cross-language verification remains pending; see
   [`PHASE_2_HARDWARE_SMOKE.md`](PHASE_2_HARDWARE_SMOKE.md).

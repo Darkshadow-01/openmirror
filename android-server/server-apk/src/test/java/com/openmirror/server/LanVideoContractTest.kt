@@ -25,7 +25,7 @@ class LanVideoContractTest {
 
     @Test
     fun mirrorServiceKeepsUsbPathAndOffersFramesToLan() {
-        val usbCall = "sock.sendFrame(seq, ts, w, h, keyframe, data, usbEnc.codec)"
+        val usbCall = "sock.sendFrame(seq, ts, w, h, keyframe, data, codec)"
         val lanCall = "lan?.offerVideo("
         val usbAt = mirrorService.indexOf(usbCall)
         val lanAt = mirrorService.indexOf(lanCall)
@@ -33,18 +33,20 @@ class LanVideoContractTest {
         assertTrue("LAN offerVideo call missing", lanAt >= 0)
         assertTrue("USB path must be enqueued before the LAN pump offer", usbAt < lanAt)
         assertTrue(
-            "LAN frames carry the actual encoder codec (H.264/H.265)",
+            "LAN frames carry the emitting codec (H.264/H.265)",
             mirrorService.contains("QuicVideoFrame(") &&
-                mirrorService.contains("codec = lanEnc.codec") &&
-                !mirrorService.contains("codec = VIDEO_CODEC_H264"),
+                mirrorService.contains("codec = codec") &&
+                !mirrorService.contains("codec = lanEnc.codec") &&
+                !mirrorService.contains("usbEnc.codec)"),
         )
     }
 
     @Test
     fun sharedEncoderHasNoLanCoupling() {
         assertTrue(
-            "shared encoder still invokes the existing frame callback",
-            encoder.contains("onEncodedFrame?.invoke(seq, ts, frameWidth, frameHeight, isKeyframe, finalData)"),
+            "shared encoder reports the emitting codec on the frame callback",
+            encoder.contains("onEncodedFrame?.invoke(") &&
+                encoder.contains("candidate.codec"),
         )
         assertFalse("encoder must not know about LAN", encoder.contains("QuicLanServer"))
         assertFalse("encoder must not know about LAN video payloads", encoder.contains("LanVideo"))

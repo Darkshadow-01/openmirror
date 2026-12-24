@@ -171,7 +171,9 @@ internal class H264Encoder(
                         } else {
                             data
                         }
-                        onEncodedFrame?.invoke(seq, ts, frameWidth, frameHeight, isKeyframe, finalData)
+                        onEncodedFrame?.invoke(
+                            seq, ts, frameWidth, frameHeight, isKeyframe, finalData, candidate.codec,
+                        )
                     } else {
                         codec.releaseOutputBuffer(index, false)
                     }
@@ -347,7 +349,7 @@ internal class H264Encoder(
         requestKeyFrame(c)
     }
 
-    var onEncodedFrame: ((seq: Long, ts: Long, w: Int, h: Int, keyframe: Boolean, data: ByteArray) -> Unit)? = null
+    var onEncodedFrame: ((seq: Long, ts: Long, w: Int, h: Int, keyframe: Boolean, data: ByteArray, codec: Int) -> Unit)? = null
     var onEncoderError: ((Exception) -> Unit)? = null
 
     companion object {

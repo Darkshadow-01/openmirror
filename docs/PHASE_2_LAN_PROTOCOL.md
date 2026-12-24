@@ -301,20 +301,24 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
   software H.264 fallback. `VideoEncoding` clamps ranges to the wire bounds,
   plans startup/config settings, scales resolution to `max_size` (long edge)
   within probed max dimensions/alignment, and rejects unsupported
-  codec/FPS/bitrate settings fail-closed. The USB encoder sends only to
-  `SocketServer.sendFrame(..., usbEnc.codec)`; the LAN encoder offers frames to
-  `QuicLanServer` non-blockingly and is the sole actuator target for LAN ABR
-  feedback (1–25 Mbps clamped to the persisted ceiling, reset on authorization).
-  A bounded `LanVideoPump` queue (drop-newest; no blocking of the encoder thread)
-  writes bincode `QuicVideoFrame` payloads (`seq`, `timestamp_us`, actual
-  `codec` 0/1, `is_keyframe`, `width`, `height`, `data` 1..=4,194,230 bytes)
-  through the encrypted stream-1 envelope (`0x02`, max 4 MiB frame). Sending
-  requires authorization, negotiated `CAPABILITY_VIDEO`, and an attached stream
-  `1`. Keyframes prepend SPS/PPS from the encoder. Bitrate settings/ABR apply
-  live via `MediaCodec.PARAMETER_KEY_VIDEO_BITRATE`; codec/resolution/FPS changes
-  restart the `MediaCodec` and resize/reattach the `VirtualDisplay` surface
-  (Android exposes no standard live FPS parameter). USB behavior remains
-  isolated from LAN ABR.
+  codec/FPS/bitrate settings fail-closed. If hardware H.265 fails to start,
+  the encoder falls back to H.264 with FPS/bitrate clamped to the H.264 profile
+  and every emitted frame carries the actual encoding codec. The USB encoder
+  sends only to `SocketServer.sendFrame(..., codec)`; the LAN encoder offers
+  frames to `QuicLanServer` non-blockingly and is the sole actuator target for
+  LAN ABR feedback (1–25 Mbps clamped to the persisted ceiling, reset on
+  authorization). A bounded `LanVideoPump` queue (drop-newest; no blocking of
+  the encoder thread) writes bincode `QuicVideoFrame` payloads (`seq`,
+  `timestamp_us`, actual `codec` 0/1, `is_keyframe`, `width`, `height`, `data`
+  1..=4,194,230 bytes) through the encrypted stream-1 envelope (`0x02`, max
+  4 MiB frame). Sending requires authorization, negotiated `CAPABILITY_VIDEO`,
+  and an attached stream `1`. Keyframes prepend codec config (SPS/PPS for
+  H.264, VPS/SPS/PPS for H.265 when exposed). Bitrate settings/ABR apply live
+  via `MediaCodec.PARAMETER_KEY_VIDEO_BITRATE` (a rejected live update fails
+  the settings apply instead of reporting success); codec/resolution/FPS
+  changes restart the `MediaCodec` and resize/reattach the `VirtualDisplay`
+  surface (Android exposes no standard live FPS parameter). USB behavior
+  remains isolated from LAN ABR.
 - **Audio (stream `2`):** API 29+ `AudioPlaybackCapture` → platform `audio/opus`
   MediaCodec encoder, 48 kHz mono, 20 ms/960-sample frames, sealed as `FRAME_TYPE_AUDIO`
   (`0x06`). Requires `RECORD_AUDIO` (requested in `PermissionActivity`; denial leaves
