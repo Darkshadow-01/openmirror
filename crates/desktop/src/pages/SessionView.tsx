@@ -99,6 +99,7 @@ export default function SessionView() {
     toggleSecurityPanel,
   } = useSessionStore();
   const settings = useSettingsStore();
+  const controlEnabled = settings.capabilities.control;
   // D3: one scale-mode shape — the persisted settings-store value wins; the old
   // local fit/1x/2x state (dead, wrong names) is gone.
   const scaleMode = settings.defaultScaleMode;
@@ -480,7 +481,7 @@ export default function SessionView() {
   // not block clicks).
   const handleNav = useCallback(
     (keycode: number) => {
-      if (!session) return;
+      if (!session || !controlEnabled) return;
       void (async () => {
         // A rejected `down` skips the `up` on purpose: the device never saw
         // the press, so there is nothing to release (no unmatched event —
@@ -506,7 +507,7 @@ export default function SessionView() {
         }
       })();
     },
-    [session],
+    [session, controlEnabled],
   );
 
   const handleScreenshot = useCallback(async () => {
@@ -601,7 +602,9 @@ export default function SessionView() {
     [],
   );
 
-  const navReason: string | undefined = undefined;
+  const navReason = controlEnabled
+    ? undefined
+    : "Input control is not available in this build";
   const rotateReason = "device-side rotation is not implemented yet";
   const shotReason = captureEnabled
     ? undefined
@@ -676,7 +679,7 @@ export default function SessionView() {
       // holds HERE, before the chord acts; delete-first mirrors the flusher.
       const held = [...forwardedDownRef.current];
       forwardedDownRef.current.clear();
-      if (session) {
+      if (session && controlEnabled) {
         for (const [code, kind] of held) forwardKey(session.deviceSerial, code, kind, "up");
       }
       if (chord === "fullscreen") {
@@ -722,7 +725,7 @@ export default function SessionView() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [showDisconnectConfirm, showSecurityPanel, session]);
+  }, [showDisconnectConfirm, showSecurityPanel, session, controlEnabled]);
 
   // appsec U1 🟡1 (pairing): the window listener above is keydown-only — when
   // the Ctrl+W dialog opens mid-chord, focus moves to Cancel, the canvas keyup
@@ -738,14 +741,14 @@ export default function SessionView() {
       // U2: flush on the same path the `down` used (nav vs mapped).
       const kind = forwardedDownRef.current.get(e.code) ?? "key";
       if (!forwardedDownRef.current.delete(e.code)) return; // not ours, or already sent
-      if (!session) return;
+      if (!session || !controlEnabled) return;
       if (e.key === "Tab" || e.key === "Escape") return;
       if (isUiShortcut(e)) return;
       forwardKey(session.deviceSerial, e.code, kind, "up");
     };
     window.addEventListener("keyup", onKeyUp);
     return () => window.removeEventListener("keyup", onKeyUp);
-  }, [session]);
+  }, [session, controlEnabled]);
 
   // ── Input Handlers ──────────────────────────────────────────────────────
 
@@ -765,7 +768,7 @@ export default function SessionView() {
       // click landed on (review D3/D4 finding 1). Round: TouchInput.width/height
       // are u32 — fractional CSS px would be rejected by serde.
       const canvas = canvasRef.current;
-      if (!session || !canvas || !frameSize.w || !frameSize.h) return;
+      if (!session || !controlEnabled || !canvas || !frameSize.w || !frameSize.h) return;
       const rect = canvas.getBoundingClientRect();
       const width = Math.round(rect.width);
       const height = Math.round(rect.height);
@@ -786,7 +789,7 @@ export default function SessionView() {
         (e) => console.error("touch:", e),
       );
     },
-    [session, frameSize],
+    [session, frameSize, controlEnabled],
   );
 
   // HF finding 3 (lost-pointer cancel): press-drag-release must never leave a
@@ -926,6 +929,7 @@ export default function SessionView() {
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      if (!session || !controlEnabled) return;
       // P4 blocker 1 (WCAG 2.1.1/2.1.2): Tab and Escape are reserved for the
       // UI — never swallowed, never forwarded — so keyboard focus can always
       // leave the canvas. Tab moves focus out; the device never sees these keys.
@@ -941,24 +945,26 @@ export default function SessionView() {
       forwardedDownRef.current.set(e.code, kind); // paired below or flushed at window level
       forwardKey(session!.deviceSerial, e.code, kind, "down");
     },
-    [session],
+    [session, controlEnabled],
   );
 
   const handleKeyUp = useCallback(
     (e: React.KeyboardEvent) => {
+      if (!session || !controlEnabled) return;
       if (e.key === "Tab" || e.key === "Escape") return;
       if (isUiShortcut(e.nativeEvent)) return; // HF 6: mirror of the keydown guard
       e.preventDefault();
       // Pair with whatever carried the `down` (untracked → legacy mapped path).
       const kind = forwardedDownRef.current.get(e.code) ?? "key";
       forwardedDownRef.current.delete(e.code);
-      forwardKey(session!.deviceSerial, e.code, kind, "up");
+      forwardKey(session.deviceSerial, e.code, kind, "up");
     },
-    [session],
+    [session, controlEnabled],
   );
 
   const handleWheel = useCallback(
     (e: React.WheelEvent) => {
+      if (!session || !controlEnabled) return;
       // Mark that a scroll happened — prevents tap on mouseup
       scrolledSinceDown.current = true;
       // D3 scroll decision (plan §10 open question 2): no custom pan/drag logic.
@@ -978,7 +984,7 @@ export default function SessionView() {
         vscroll: -e.deltaY,
       }).catch((err) => console.error("scroll:", err));
     },
-    [session],
+    [session, controlEnabled],
   );
 
   // Fit engine: .device-frame sizes itself from this ratio (globals.css).

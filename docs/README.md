@@ -21,26 +21,27 @@ continuity stack and Phase 3 desktop audio:
 - **LAN continuity:** desktop `quinn` peer and Android `kwik` server, mDNS discovery,
   TOFU pairing with OS-keychain pins, the USB↔LAN handoff state machine, desktop→phone
   clipboard send, notification mirroring with quick reply, resumable SHA-256 file
-  transfer, and Android LAN control receive/dispatch to the shell-UID injector.
+  transfer, and end-to-end LAN input control (desktop send over channel 3 plus
+  Android receive/dispatch to the shell-UID injector).
 - **Audio:** Opus 48 kHz desktop playback with jitter buffer/PLC, output-device,
   volume and mute controls, and closed-loop ABR feedback.
-- **LAN video:** Android encrypted QUIC stream-1 frames with bounded
-  non-blocking queue, and desktop receive/render (#81) through the existing
-  decode/Canvas2D-or-native pipeline with strict fail-closed validation;
-  desktop LAN input control pending.
+- **LAN video:** Android encrypted QUIC stream-1 frames from a dedicated LAN
+  encoder with bounded non-blocking queue and closed-loop ABR (#84, isolated
+  from the USB encoder), and desktop receive/render (#81) through the existing
+  decode/Canvas2D-or-native pipeline with strict fail-closed validation.
 - **Headless CLI v0:** the `openmirror` binary links core for encrypted
   connect/disconnect/status, SAS-gated input tap/key/scroll, screenshot, stable
   `--json`, and shell completions; see [CLI.md](CLI.md).
 
-`get_capabilities` reports `lan`, `audio`, `video` (ffmpeg builds), `clipboard_sync`,
-`notifications`, and `file_transfer` true; `ios_control` and `rotate` false. USB
-mirroring remains the active desktop path; desktop LAN video receive/render is
-implemented while the desktop LAN input-send path remains pending.
-Pending/deferred: the desktop LAN input-send
-path, automatic USB↔LAN switchover,
-hardware smoke verification, the iOS read-only companion (Swift modules only, no Xcode
-project), the rest of the Phase 9 CLI surface (gRPC, devices/sessions/diagnose),
-and the Year-2 relay. Features described in the source-of-truth
+`get_capabilities` reports `lan`, `audio`, `video` (ffmpeg builds),
+`clipboard_sync`, `notifications`, `file_transfer`, and `control` true;
+`ios_control` and `rotate` false. USB mirroring remains the active desktop
+path; desktop LAN video receive/render, desktop LAN input send over authorized
+channel 3, and Android LAN control receive/dispatch are implemented.
+Pending/deferred: automatic USB↔LAN switchover, hardware smoke verification, the
+iOS read-only companion (Swift modules only, no Xcode project), the rest of the
+Phase 9 CLI surface (gRPC, devices/sessions/diagnose), and the Year-2 relay.
+Features described in the source-of-truth
 documents beyond this scope are plans, not shipped behavior.
 
 ## Working documents

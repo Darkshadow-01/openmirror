@@ -10,8 +10,11 @@ import tech.kwik.core.QuicConnection
 
 class AbrFeedbackTest {
 
-    private fun controller(maxKbps: Int = ABR_MAX_BITRATE_KBPS): AbrRateController =
-        AbrRateController(maxKbps = maxKbps)
+    private fun controller(
+        maxKbps: Int = ABR_MAX_BITRATE_KBPS,
+        apply: (Int) -> Unit = {},
+    ): AbrRateController =
+        AbrRateController(maxKbps = maxKbps, apply = apply)
 
     @Test
     fun validFeedbackRoundTripsAndClampsToConfiguredCeiling() {
@@ -115,6 +118,77 @@ class AbrFeedbackTest {
     }
 
     @Test
+    fun acceptedFeedbackDrivesEncoderAndInvalidOrReplayedFeedbackDoesNot() {
+        val applied = mutableListOf<Int>()
+        val c = controller { applied += it }
+
+        assertTrue(c.applyFeedback(AbrFeedback(5, 10_000, 1_000, 8_000)))
+        assertEquals(listOf(8_000), applied)
+
+        assertFalse(c.applyFeedback(AbrFeedback(5, 10_000, 1_000, 4_000)))
+        assertFalse(c.applyFeedback(AbrFeedback(4, 10_000, 1_000, 4_000)))
+        assertFalse(c.applyFeedback(AbrFeedback(6, ABR_MAX_RTT_US + 1, 1_000, 4_000)))
+        assertFalse(c.applyFeedback(AbrFeedback(6, 10_000, ABR_MAX_DECODE_P50_US + 1, 4_000)))
+        assertFalse(c.applyFeedback(AbrFeedback(6, 10_000, 1_000, ABR_MAX_BITRATE_KBPS + 1)))
+        assertFalse(c.applyFeedback(AbrFeedback(6, 10_000, 1_000, ABR_MIN_BITRATE_KBPS - 1)))
+        assertEquals(8_000, c.targetKbps)
+        assertEquals(listOf(8_000), applied)
+
+        // A rejected sequence does not advance the replay guard.
+        assertTrue(c.applyFeedback(AbrFeedback(6, 10_000, 1_500, 9_000)))
+        assertEquals(9_000, c.targetKbps)
+        assertEquals(listOf(8_000, 9_000), applied)
+    }
+
+    @Test
+    fun ceilingChangesClampTargetAndReapplyToEncoder() {
+        val applied = mutableListOf<Int>()
+        val c = controller(maxKbps = 25_000) { applied += it }
+
+        assertTrue(c.applyFeedback(AbrFeedback(0, 10_000, 1_000, 20_000)))
+        assertEquals(20_000, c.targetKbps)
+        assertEquals(25_000, c.maxKbps)
+        assertEquals(listOf(20_000), applied)
+
+        c.setMaxKbps(12_000)
+        assertEquals(12_000, c.maxKbps)
+        assertEquals(12_000, c.targetKbps)
+        assertEquals(listOf(20_000, 12_000), applied)
+
+        c.setMaxKbps(8_000)
+        assertEquals(8_000, c.targetKbps)
+        assertTrue(c.applyFeedback(AbrFeedback(1, 10_000, 1_000, 15_000)))
+        assertEquals(8_000, c.targetKbps)
+        assertEquals(8_000, applied.last())
+
+        c.setMaxKbps(99_999)
+        assertEquals(ABR_MAX_BITRATE_KBPS, c.maxKbps)
+        assertEquals(8_000, c.targetKbps)
+
+        c.setMaxKbps(0)
+        assertEquals(ABR_MIN_BITRATE_KBPS, c.maxKbps)
+        assertEquals(ABR_MIN_BITRATE_KBPS, c.targetKbps)
+        assertEquals(ABR_MIN_BITRATE_KBPS, applied.last())
+    }
+
+    @Test
+    fun resetRestoresClampedStartTargetAndReappliesToEncoder() {
+        val applied = mutableListOf<Int>()
+        val c = controller(maxKbps = 12_000) { applied += it }
+
+        assertTrue(c.applyFeedback(AbrFeedback(5, 10_000, 1_000, 6_000)))
+        assertFalse(c.applyFeedback(AbrFeedback(0, 10_000, 1_000, 8_000)))
+        assertEquals(listOf(6_000), applied)
+
+        c.reset()
+        assertEquals(12_000, c.targetKbps)
+        assertEquals(listOf(6_000, 12_000), applied)
+        assertTrue(c.applyFeedback(AbrFeedback(0, 10_000, 1_000, 8_000)))
+        assertEquals(8_000, c.targetKbps)
+        assertEquals(listOf(6_000, 12_000, 8_000), applied)
+    }
+
+    @Test
     fun resetClearsReplayGuardAndRestoresDefaultTarget() {
         val c = controller()
         assertTrue(c.applyFeedback(AbrFeedback(5, 10_000, 1_000, 6_000)))
@@ -130,6 +204,8 @@ class AbrFeedbackTest {
     @Test
     fun sessionAuthorizationResetsAbrOnce() {
         val server = QuicLanServer()
+        val applied = mutableListOf<Int>()
+        server.onBitrateTarget = { applied += it }
         val connection = java.lang.reflect.Proxy.newProxyInstance(
             QuicConnection::class.java.classLoader,
             arrayOf(QuicConnection::class.java),
@@ -139,20 +215,26 @@ class AbrFeedbackTest {
         assertTrue(server.abr.applyFeedback(AbrFeedback(5, 10_000, 1_000, 6_000)))
         assertFalse(server.abr.applyFeedback(AbrFeedback(0, 10_000, 1_000, 8_000)))
         assertEquals(6_000, server.abr.targetKbps)
+        assertEquals(listOf(6_000), applied)
 
-        // First authorization starts a fresh ABR session.
+        // First authorization starts a fresh ABR session and resyncs the encoder.
         session.setAuthorized(true)
         assertTrue(session.isAuthorized())
         assertEquals(ABR_START_KBPS, server.abr.targetKbps)
+        assertEquals(listOf(6_000, ABR_START_KBPS), applied)
         assertTrue(server.abr.applyFeedback(AbrFeedback(0, 10_000, 1_000, 8_000)))
         assertEquals(8_000, server.abr.targetKbps)
+        assertEquals(listOf(6_000, ABR_START_KBPS, 8_000), applied)
 
         // Re-authorizing without dropping does not reset; false -> true does.
         session.setAuthorized(true)
         assertEquals(8_000, server.abr.targetKbps)
+        assertEquals(3, applied.size)
         session.setAuthorized(false)
         assertEquals(8_000, server.abr.targetKbps)
+        assertEquals(3, applied.size)
         session.setAuthorized(true)
         assertEquals(ABR_START_KBPS, server.abr.targetKbps)
+        assertEquals(listOf(6_000, ABR_START_KBPS, 8_000, ABR_START_KBPS), applied)
     }
 }

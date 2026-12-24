@@ -95,6 +95,46 @@ test.describe("U2 — Android nav cluster", () => {
     expect(pageErrors).toEqual([]);
   });
 
+  test("control capability off honestly disables nav rows and drops all input", async ({
+    page,
+  }) => {
+    const pageErrors = await openMirrorSession(page, "fit", {
+      capabilities: { control: false },
+    });
+    await feedFrame(page, FRAME_W, FRAME_H);
+    await waitForFrameSettle(page);
+    await openSessionMenu(page);
+
+    for (const nav of NAV) {
+      const btn = page.locator(`[data-key="${nav.key}"]`);
+      await expect(btn).toHaveAttribute("aria-disabled", "true");
+      await expect(btn).toHaveAccessibleName(
+        new RegExp(`${nav.name} — Input control is not available in this build`, "i"),
+      );
+      // force: Playwright refuses aria-disabled elements; the handler guard
+      // is the actual enforcement this click proves.
+      await btn.click({ force: true });
+    }
+    expect(await keycodeCalls(page)).toEqual([]);
+
+    // Canvas keyboard/touch/scroll handlers are guarded on the same flag.
+    await page.keyboard.press("Escape");
+    await page.locator("#mirror-canvas").focus();
+    await page.keyboard.press("Home");
+    await page.keyboard.press("KeyA");
+    await page.locator("#mirror-canvas").hover();
+    await page.mouse.wheel(0, 100);
+    await page.locator("#mirror-canvas").click();
+    expect(
+      await page.evaluate(() =>
+        window.__TAURI_MOCK__.calls.filter((c) =>
+          ["send_touch", "send_key", "send_keycode", "send_scroll"].includes(c.cmd),
+        ).length,
+      ),
+    ).toBe(0);
+    expect(pageErrors).toEqual([]);
+  });
+
 });
 
 test.describe("U2 — keyboard Home modifier guard", () => {

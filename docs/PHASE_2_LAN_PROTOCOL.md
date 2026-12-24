@@ -9,7 +9,8 @@ discovery/pairing/persistence, Phase 2d desktop continuity runtime (#66), Phase 
 Android LAN runtime, Phase 2f desktop clipboard/notifications/file-transfer wiring
 (#68), Phase 2g integration/fault-injection/system tests + hardware smoke checklist
 (#69), Phase 3 desktop audio playback + closed-loop ABR (#70), Android LAN video
-sending (#80), and desktop LAN video receive/render (#81) implemented.** The
+sending (#80), desktop LAN video receive/render (#81), and the Android LAN ABR
+actuator (#84) implemented.** The
 append-only wire types, strict bounded codecs, Kotlin mirror, and cross-language
 golden vectors in §3.1 exist in the tree today.
 `crates/core/src/transport/quic` implements the desktop `quinn` peer (§3.3) against the
@@ -18,20 +19,22 @@ same wire contract as the Android Phase 2e QUIC/mDNS server (§3.2),
 LAN endpoints (§1.1) with desktop Tauri commands, and `crates/core/src/transport/handoff`
 plus `crates/desktop/src/commands/continuity/` wire the USB ↔ LAN handoff state
 machine and desktop LAN session runtime (`pair_lan_device`, `sync_clipboard`,
-`send_notification_reply`, `send_file`, `cancel_file_transfer`; `transport:handoff`,
-`clipboard:remote`, `notification:received`, `transfer:update`). Phase 3 (#70) adds the
+`send_notification_reply`, `send_file`, `cancel_file_transfer`, and the input
+commands; `transport:handoff`, `clipboard:remote`, `notification:received`,
+`transfer:update`). Phase 3 (#70) adds the
 tested Opus decoder/jitter/ABR core (`crates/core/src/audio`), cpal playback via
 PipeWire/ALSA/WASAPI/CoreAudio (`crates/desktop/src/audio.rs`), stream-0 heartbeats
 with RTT measurement, and `AbrFeedback` emission respecting the persisted 1–25 Mbps
 ceiling. `get_capabilities` turns on `lan`, `audio`, `video` (ffmpeg builds only),
-`clipboard_sync`, `notifications` and `file_transfer`; `ios_control` and `rotate`
-stay off. The Android LAN video sender (#80) streams over encrypted QUIC stream
+`clipboard_sync`, `notifications`, `file_transfer`, and `control`; `ios_control`
+and `rotate` stay off. The Android LAN video sender (#80) streams over encrypted QUIC stream
 `1`, desktop LAN video receive/render (#81) validates and feeds those frames
 through the existing decoder/Canvas2D-or-native renderer only while the video
-sink and negotiated `CAPABILITY_VIDEO` are present, and Android LAN control
+sink and negotiated `CAPABILITY_VIDEO` are present, Android LAN control
 receive/dispatch (#82) accepts authorized control events behind TOFU/SAS,
-capability negotiation, epoch-0, and replay gates. The desktop LAN input-send
-path and hardware cross-language verification remain pending.
+capability negotiation, epoch-0, and replay gates, and desktop LAN input send
+(#83) routes touch/key/scroll/raw keycodes over authorized channel `3`.
+Hardware cross-language verification remains pending.
 QR-code LAN pairing (PRD F3.8) is implemented in core, desktop commands and the
 Android LAN service: the desktop generates a strict bounded `openmirror://pair?...`
 URI with its X25519 identity, target endpoint, single-use 128-bit secret and
@@ -168,8 +171,9 @@ negotiated `CAPABILITY_VIDEO`, and an attached stream `1`; the desktop runtime
 (#81) decodes, bounds-checks and feeds authorized stream-1 frames into
 `Renderer::feed_nal` through a video-sink seam. Stream `3` control is gated on
 TOFU authorization, negotiated `CAPABILITY_CONTROL`, epoch 0, and replay
-protection; the desktop LAN input-send path is not wired yet. The Phase 2d
-desktop runtime (#66) negotiates clipboard +
+protection; desktop LAN input send routes touch/key/scroll/raw keycodes over
+authorized channel `3` (loopback-tested, hardware verification pending). The
+Phase 2d desktop runtime (#66) negotiates clipboard +
 notification capabilities, processes incoming clipboard/notification/handoff-ack
 frames, and emits the `clipboard:remote`, `notification:received`, and
 `transport:handoff` events. Phase 3 (#70) adds desktop stream-2 audio: encrypted
@@ -178,12 +182,13 @@ played through cpal when `audio_forwarding` is enabled. The runtime sends stream
 heartbeats (`FRAME_TYPE_HEARTBEAT`) to measure RTT and emits `FRAME_TYPE_ABR_FEEDBACK`
 every 5 decoded/played 20 ms frames or when queue congestion is detected; the target is
 clamped to 1–25 Mbps and the persisted `max_bitrate_kbps` ceiling. Android
-`QuicLanServer` consumes `FRAME_TYPE_ABR_FEEDBACK`, validates it and tracks the
-desktop-computed, ceiling-clamped target and resets it on session authorization
-(replay-guarded); it is not applied to the shared USB H.264 encoder because LAN
-ABR must not throttle USB streaming (the LAN ABR actuator is still pending).
-The desktop (`AudioSession`/Rust `AbrController`) owns the rate policy. Live
-on-device verification remains pending.
+`QuicLanServer` consumes `FRAME_TYPE_ABR_FEEDBACK`, validates it and applies the
+desktop-computed target clamped to 1–25 Mbps and the persisted ceiling to the
+dedicated LAN `H264Encoder` (`PARAMETER_KEY_VIDEO_BITRATE`), reset on session
+authorization and on ceiling changes; replay/out-of-range feedback fails closed.
+The USB `H264Encoder` is a separate instance and is never wired to LAN ABR, so
+LAN feedback cannot throttle USB streaming. The desktop (`AudioSession`/Rust
+`AbrController`) owns the rate policy. Live on-device verification remains pending.
 Desktop LAN video receive/render (#81) landed: stream-1 frames pass strict
 `QuicVideoFrame` bounds/layout validation matching Android `LanVideo.kt` before
 render, `DESKTOP_LAN_CAPABILITIES` includes `CAPABILITY_VIDEO` on ffmpeg builds
@@ -191,8 +196,9 @@ only, and the runtime advertises it only once a video sink is attached (the
 Tauri-managed `Renderer` on ffmpeg builds); tampered/replayed/oversized/
 unauthenticated frames fail closed in `crates/core/src/transport/quic` before
 reaching the runtime. `Renderer::feed_nal` keeps the software decoder and
-existing `frame://` Canvas2D fallback pipeline. LAN input control and the
-remaining UI flows remain pending; desktop file-transfer dispatch landed in #68.
+existing `frame://` Canvas2D fallback pipeline. LAN input control (#83) routes desktop
+input over authorized channel `3`; hardware verification and the remaining UI
+flows remain pending; desktop file-transfer dispatch landed in #68.
 
 ### 3.1 Phase 2a wire additions (protocol layer implemented)
 
@@ -281,15 +287,17 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
   SharedPreferences, truncated to a 16-hex SHA-256 fingerprint. **Pending:** replace it
   with the device's X25519 identity-key fingerprint once identity-key storage lands; it
   is a discovery hint only and never authenticates.
-- **Video (stream `1`, #80):** the shared `H264Encoder` callback still sends to
-  the USB `SocketServer` first and then offers the same encoded frame to
-  `QuicLanServer` non-blockingly. A bounded `LanVideoPump` queue (drop-newest;
-  no blocking of the encoder thread) writes bincode `QuicVideoFrame` payloads
-  (`seq`, `timestamp_us`, `codec=0` H.264, `is_keyframe`, `width`, `height`,
-  `data` 1..=4,194,230 bytes) through the encrypted stream-1 envelope (`0x02`,
-  max 4 MiB frame). Sending requires authorization, negotiated
-  `CAPABILITY_VIDEO`, and an attached stream `1`. Keyframes still prepend
-  SPS/PPS from the shared encoder; USB behavior is unchanged.
+- **Video (stream `1`, #80/#84):** separate USB and LAN `H264Encoder`
+  instances are fed from two virtual displays. The USB encoder sends only to
+  `SocketServer.sendFrame`; the LAN encoder offers frames to `QuicLanServer`
+  non-blockingly and is the sole actuator target for LAN ABR feedback (1–25 Mbps
+  clamped to the persisted ceiling, reset on authorization). A bounded
+  `LanVideoPump` queue (drop-newest; no blocking of the encoder thread) writes
+  bincode `QuicVideoFrame` payloads (`seq`, `timestamp_us`, `codec=0` H.264,
+  `is_keyframe`, `width`, `height`, `data` 1..=4,194,230 bytes) through the
+  encrypted stream-1 envelope (`0x02`, max 4 MiB frame). Sending requires
+  authorization, negotiated `CAPABILITY_VIDEO`, and an attached stream `1`.
+  Keyframes prepend SPS/PPS from the encoder; USB behavior is unchanged.
 - **Audio (stream `2`):** API 29+ `AudioPlaybackCapture` → platform `audio/opus`
   MediaCodec encoder, 48 kHz mono, 20 ms/960-sample frames, sealed as `FRAME_TYPE_AUDIO`
   (`0x06`). Requires `RECORD_AUDIO` (requested in `PermissionActivity`; denial leaves
@@ -302,6 +310,9 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
   Pre-trust, unnegotiated, replayed, malformed, truncated/trailing, out-of-range,
   and non-injection variants (`3`/`4`/`5`) fail closed; USB dispatch behavior is
   unchanged.
+  Desktop `send_touch`/`send_key`/`send_scroll`/`send_keycode` route to the active LAN
+  session's channel `3` after SAS verification (shared coordinate/key mapping,
+  raw-keycode whitelist `{3, 4, 187}`, fail-closed without silent USB fallback).
 - **Notifications + quick reply (stream `5`):** `NotificationListenerService`
   mirrors posted notifications (volatile in-memory pending map; user must grant
   notification access). Desktop quick replies (`0x08`) are injected through the
@@ -388,8 +399,13 @@ Incoming frames are dispatched to `clipboard:remote` / `notification:received` /
 frames, and stream-2 audio frames. Outbound commands `pair_lan_device`, `sync_clipboard`,
 `send_notification_reply`, `send_file` (base64 file + caller SHA-256 validated before
 queueing; progress emitted per chunk), `cancel_file_transfer`,
-`pause_file_transfer`, `resume_file_transfer`, and `list_audio_output_devices` are
-registered and emitted in `bindings.ts`. Incoming stream-6 headers start a
+`pause_file_transfer`, `resume_file_transfer`, `list_audio_output_devices`, and the
+input commands `send_touch`/`send_key`/`send_scroll`/`send_keycode` are registered and
+emitted in `bindings.ts`. With a LAN session installed, input commands send
+bincode `ControlEvent` frames on channel `3` (`0x03`) only after SAS confirmation and
+negotiated `CAPABILITY_CONTROL`; without one they keep the USB sender, and a failed
+LAN send never falls back silently. `get_capabilities().control` reports this support
+truthfully and the UI honest-disables nav/input when it is off. Incoming stream-6 headers start a
 `FileTransferReceiver` in `~/Downloads/OpenMirror` (test override in `cfg(test)` only),
 reply with `FileResume`, write to a `.part` file, verify whole-file SHA-256 and rename
 only on match, and emit `transfer:update`
@@ -461,10 +477,9 @@ missing. Hardware-only checks are enumerated per OS/device in
   bitrate ceiling; the session-menu quick-mute unlocks once forwarding is on. The
   web-preview shim mirrors the desktop capability payload (no native audio playback).
 
-**Still pending:** desktop LAN input-send path, hardware cross-language
-verification
-(including cpal output on
-Windows/macOS and on-device Android audio and live ABR), and
+**Still pending:** hardware cross-language verification
+(including desktop↔Android LAN control and video smoke, cpal output on
+Windows/macOS, and on-device Android audio and live ABR), and
 the known file-transfer limit that base64 still crosses IPC (files are held in RAM
 while queued or in flight; nothing is persisted across app restarts).
 

@@ -361,7 +361,7 @@ async takeScreenshot(serial: string) : Promise<Result<number[], string>> {
 export type AppInfo = { version: string; platform: string }
 export type AppSettingsValues = { theme_preference: string; auto_connect_usb: boolean; default_scale_mode: string; auto_connect_lan: boolean; usb_fallback_to_lan: boolean; clipboard_sync: boolean; clipboard_paused: boolean; notification_mirroring: boolean; drag_drop_transfer: boolean; audio_forwarding: boolean; audio_muted: boolean; audio_volume: number; audio_output_device: string; max_bitrate_kbps: number }
 export type AudioOutputDevice = { name: string; is_default: boolean }
-export type CapabilitiesPayload = { lan: boolean; audio: boolean; video: boolean; clipboard_sync: boolean; notifications: boolean; file_transfer: boolean; ios_control: boolean; rotate: boolean }
+export type CapabilitiesPayload = { lan: boolean; audio: boolean; video: boolean; clipboard_sync: boolean; notifications: boolean; file_transfer: boolean; control: boolean; ios_control: boolean; rotate: boolean }
 export type ClipboardRemotePayload = { text: string }
 export type DeviceInfo = { serial: string; state: string }
 export type LanEndpointPayload = { fingerprint: string; label: string; platform: string; capabilities: number; host: string; port: number }
