@@ -303,9 +303,17 @@ async sendTouch(serial: string, input: TouchInput) : Promise<Result<null, string
     else return { status: "error", error: e  as any };
 }
 },
-async sendKey(serial: string, code: string, action: string) : Promise<Result<null, string>> {
+async sendKey(serial: string, code: string, action: string, modifiers: number | null, character: string | null) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("send_key", { serial, code, action }) };
+    return { status: "ok", data: await TAURI_INVOKE("send_key", { serial, code, action, modifiers, character }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async sendText(serial: string, text: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("send_text", { serial, text }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };

@@ -53,17 +53,21 @@ const isPlainHome = (e: {
   metaKey: boolean;
 }): boolean => e.code === "Home" && !(e.ctrlKey || e.shiftKey || e.altKey || e.metaKey);
 
-/** Android `KeyEvent` meta-state bits for the generic modifier flags. */
+/** Android `KeyEvent` meta-state bits for modifier and lock flags. */
 const forwardModifiers = (e: {
   ctrlKey: boolean;
   shiftKey: boolean;
   altKey: boolean;
   metaKey: boolean;
+  getModifierState?: (key: string) => boolean;
 }): number =>
   (e.shiftKey ? 0x1 : 0) |
   (e.altKey ? 0x2 : 0) |
   (e.ctrlKey ? 0x1000 : 0) |
-  (e.metaKey ? 0x10000 : 0);
+  (e.metaKey ? 0x10000 : 0) |
+  (e.getModifierState?.("CapsLock") ? 0x100000 : 0) |
+  (e.getModifierState?.("NumLock") ? 0x200000 : 0) |
+  (e.getModifierState?.("ScrollLock") ? 0x400000 : 0);
 
 /** Printable character(s) carried by a key event: exactly one Unicode scalar,
  *  or null for named/navigation/composition keys and command chords. */
@@ -203,13 +207,13 @@ export default function SessionView() {
   const flushHeldKeys = useCallback(() => {
     const held = [...forwardedDownRef.current];
     forwardedDownRef.current.clear();
-    if (!session || !controlEnabled) return;
+    if (!serial || !controlEnabled) return;
     for (const [code, entry] of held) {
       if (entry.kind !== "none") {
-        forwardKey(session.deviceSerial, code, "up", entry);
+        forwardKey(serial, code, "up", entry);
       }
     }
-  }, [session, controlEnabled]);
+  }, [serial, controlEnabled]);
 
   // CR r4 🟡1: "has a frame EVER been seen this session" — the S3 cancel
   // signal. It survives the [serial, sessionEpoch] effect below resetting
@@ -805,14 +809,12 @@ export default function SessionView() {
       const entry = forwardedDownRef.current.get(e.code);
       if (!entry) return; // not ours, or already sent
       forwardedDownRef.current.delete(e.code);
-      if (!session || !controlEnabled) return;
-      if (e.key === "Tab" || e.key === "Escape") return;
-      if (isUiShortcut(e)) return;
-      forwardKey(session.deviceSerial, e.code, "up", entry);
+      if (!serial || !controlEnabled) return;
+      forwardKey(serial, e.code, "up", entry);
     };
     window.addEventListener("keyup", onKeyUp);
     return () => window.removeEventListener("keyup", onKeyUp);
-  }, [session, controlEnabled]);
+  }, [serial, controlEnabled]);
 
   // Focus loss (window blur / tab hide) never delivers keyup — flush held keys.
   useEffect(() => {
@@ -836,10 +838,10 @@ export default function SessionView() {
     };
     const onEnd = (e: CompositionEvent) => {
       composingRef.current = false;
-      if (!session || !controlEnabled) return;
+      if (!serial || !controlEnabled) return;
       const text = e.data;
       if (!text) return;
-      invoke("send_text", { serial: session.deviceSerial, text }).catch((err) =>
+      invoke("send_text", { serial, text }).catch((err) =>
         console.error("text:", err),
       );
     };
@@ -849,7 +851,7 @@ export default function SessionView() {
       document.removeEventListener("compositionstart", onStart);
       document.removeEventListener("compositionend", onEnd);
     };
-  }, [session, controlEnabled]);
+  }, [serial, controlEnabled]);
 
   // ── Input Handlers ──────────────────────────────────────────────────────
 
@@ -1068,14 +1070,19 @@ export default function SessionView() {
   const handleKeyUp = useCallback(
     (e: React.KeyboardEvent) => {
       if (!session || !controlEnabled) return;
+      // A tracked down is always paired with its up, even if the modifiers
+      // changed since (e.g. Ctrl pressed while a key was already held).
+      const tracked = forwardedDownRef.current.get(e.code);
+      if (tracked) {
+        forwardedDownRef.current.delete(e.code);
+        e.preventDefault();
+        forwardKey(session.deviceSerial, e.code, "up", tracked);
+        return;
+      }
       if (e.key === "Tab" || e.key === "Escape") return;
       if (isUiShortcut(e.nativeEvent)) return; // HF 6: mirror of the keydown guard
       e.preventDefault();
-      // Pair with whatever carried the `down` (untracked → legacy mapped path).
-      const tracked = forwardedDownRef.current.get(e.code);
-      const entry = tracked ?? keyEntry(e.nativeEvent);
-      forwardedDownRef.current.delete(e.code);
-      forwardKey(session.deviceSerial, e.code, "up", entry);
+      forwardKey(session.deviceSerial, e.code, "up", keyEntry(e.nativeEvent));
     },
     [session, controlEnabled],
   );

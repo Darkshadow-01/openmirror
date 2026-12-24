@@ -85,8 +85,8 @@ pub fn map_keycode(code: &str) -> Option<u32> {
         "ControlRight" => 114,
         "AltLeft" => 57,
         "AltRight" => 58,
-        "MetaLeft" => 117,
-        "MetaRight" => 118,
+        "MetaLeft" | "OSLeft" => 117,
+        "MetaRight" | "OSRight" => 118,
         "CapsLock" => 115,
         "NumLock" => 143,
         "ScrollLock" => 116,
@@ -110,7 +110,9 @@ pub fn map_keycode(code: &str) -> Option<u32> {
         "Quote" => 75,
         "BracketLeft" => 71,
         "BracketRight" => 72,
-        "Backslash" => 73,
+        "Backslash" | "IntlBackslash" => 73,
+        "IntlRo" => 217,
+        "IntlYen" => 216,
         "Backquote" => 68,
         "Numpad0" => 144,
         "Numpad1" => 145,
@@ -302,6 +304,9 @@ mod tests {
         assert_eq!(map_keycode("PageUp"), Some(92));
         assert_eq!(map_keycode("PageDown"), Some(93));
         assert_eq!(map_keycode("Semicolon"), Some(74));
+        assert_eq!(map_keycode("IntlBackslash"), Some(73));
+        assert_eq!(map_keycode("IntlRo"), Some(217));
+        assert_eq!(map_keycode("IntlYen"), Some(216));
         assert_eq!(map_keycode("Numpad0"), Some(144));
         assert_eq!(map_keycode("Numpad9"), Some(153));
         assert_eq!(map_keycode("NumpadDivide"), Some(154));
