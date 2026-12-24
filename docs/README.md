@@ -30,8 +30,9 @@ continuity stack and Phase 3 desktop audio:
   from the USB encoder), and desktop receive/render (#81) through the existing
   decode/Canvas2D-or-native pipeline with strict fail-closed validation.
 - **Headless CLI v0:** the `openmirror` binary links core for encrypted
-  connect/disconnect/status, SAS-gated input tap/key/scroll, screenshot, stable
-  `--json`, and shell completions; see [CLI.md](CLI.md).
+  connect/disconnect/status, redacted `diagnose`, SAS-gated input
+  tap/key/scroll, screenshot, stable `--json`, and shell completions; see
+  [CLI.md](CLI.md).
 
 `get_capabilities` reports `lan`, `audio`, `video` (ffmpeg builds),
 `clipboard_sync`, `notifications`, `file_transfer`, and `control` true;
@@ -40,7 +41,7 @@ path; desktop LAN video receive/render, desktop LAN input send over authorized
 channel 3, and Android LAN control receive/dispatch are implemented.
 Pending/deferred: automatic USB↔LAN switchover, hardware smoke verification, the
 iOS read-only companion (Swift modules only, no Xcode project), the rest of the
-Phase 9 CLI surface (gRPC, devices/sessions/diagnose), and the Year-2 relay.
+Phase 9 CLI surface (gRPC, devices/sessions), and the Year-2 relay.
 Features described in the source-of-truth
 documents beyond this scope are plans, not shipped behavior.
 
