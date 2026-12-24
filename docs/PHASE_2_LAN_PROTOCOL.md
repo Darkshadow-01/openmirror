@@ -322,9 +322,12 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
   and non-injection variants (`3`/`4`/`5`) fail closed; variant `7` drives
   multi-pointer MotionEvents while single-touch variant `0` and USB dispatch
   behavior are unchanged.
-  Desktop `send_touch`/`send_key`/`send_scroll`/`send_keycode` route to the active LAN
-  session's channel `3` after SAS verification (shared coordinate/key mapping,
-  raw-keycode whitelist `{3, 4, 187}`, fail-closed without silent USB fallback).
+  Desktop `send_touch`/`send_multi_touch`/`send_key`/`send_scroll`/`send_keycode`
+  route to the active LAN session's channel `3` after SAS verification (shared
+  coordinate/key mapping for every pointer, raw-keycode whitelist `{3, 4, 187}`,
+  fail-closed without silent USB fallback). Multi-touch (#97) sends bounded
+  variant-7 pointer batches from touchscreen two-finger and trackpad pinch
+  gestures and cancels all tracked pointers on lost/cancelled input.
 - **Notifications + quick reply (stream `5`):** `NotificationListenerService`
   mirrors posted notifications (volatile in-memory pending map; user must grant
   notification access). Desktop quick replies (`0x08`) are injected through the

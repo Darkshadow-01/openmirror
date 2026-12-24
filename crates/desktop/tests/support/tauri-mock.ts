@@ -40,6 +40,8 @@ export interface MockSeed {
   autoConnectUsb?: boolean;
   /** Seed a persisted audio output device (e.g. one that later disappeared). */
   audioOutputDevice?: string;
+  /** Device platform reported by discovery (default android). */
+  platform?: "android" | "ios";
   /** Hold `send_file` open so tests can drive `transfer:update` progress and
    *  resolve/reject the call deterministically via `pendingFileTransfers`. */
   holdFileTransfer?: boolean;
@@ -93,9 +95,18 @@ export interface RecordedTouch {
   frame_h: number;
 }
 
+export interface RecordedMultiTouch {
+  pointers: { action: string; x: number; y: number; pointer_id: number }[];
+  width: number;
+  height: number;
+  frame_w: number;
+  frame_h: number;
+}
+
 export interface TauriMockApi {
   calls: { cmd: string; args: any }[];
   touches: RecordedTouch[];
+  multiTouches: RecordedMultiTouch[];
   keys: any[];
   scrolls: any[];
   listeners: Record<string, { id: number; handler: number }[]>;
@@ -159,6 +170,7 @@ export async function installTauriMock(
     const mock: any = {
       calls: [],
       touches: [],
+      multiTouches: [],
       keys: [],
       scrolls: [],
       listeners: {},
@@ -300,7 +312,15 @@ export async function installTauriMock(
                 return flush;
               })
               .then(() =>
-                s.noDevices ? [] : [{ serial: "MOCKUSB1", state: "device" }],
+                s.noDevices
+                  ? []
+                  : [
+                      {
+                        serial: "MOCKUSB1",
+                        state: "device",
+                        platform: s.platform ?? "android",
+                      },
+                    ],
               );
           case "get_capabilities":
             return Promise.resolve({
@@ -391,6 +411,9 @@ export async function installTauriMock(
           }
           case "send_touch":
             mock.touches.push(args.input);
+            return Promise.resolve();
+          case "send_multi_touch":
+            mock.multiTouches.push(args.input);
             return Promise.resolve();
           case "send_key":
             mock.keys.push(args);
@@ -607,6 +630,23 @@ export async function readTouches(page: Page): Promise<RecordedTouch[]> {
 
 export async function readScrolls(page: Page): Promise<any[]> {
   return page.evaluate(() => window.__TAURI_MOCK__.scrolls.slice());
+}
+
+export async function readMultiTouches(page: Page): Promise<RecordedMultiTouch[]> {
+  return page.evaluate(() => window.__TAURI_MOCK__.multiTouches.slice());
+}
+
+/** Verify the session SAS through the real overlay flow (mock verify resolves). */
+export async function verifySas(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    window.__TAURI_MOCK__.emit("session:fingerprint", "ABCD EFGH IJKL MNOP"),
+  );
+  await page.waitForSelector('.device-frame [data-overlay="sas"]');
+  await page.getByRole("button", { name: "Verify now" }).click();
+  await page.getByRole("button", { name: "I've verified this code" }).click();
+  await page.waitForSelector('.device-frame [data-overlay="sas"]', { state: "detached" });
+  await page.keyboard.press("Escape");
+  await page.waitForSelector('[role="dialog"]', { state: "detached" });
 }
 
 export async function readPersistedSettings(page: Page): Promise<{

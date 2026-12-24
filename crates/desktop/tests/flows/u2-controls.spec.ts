@@ -128,7 +128,7 @@ test.describe("U2 — Android nav cluster", () => {
     expect(
       await page.evaluate(() =>
         window.__TAURI_MOCK__.calls.filter((c) =>
-          ["send_touch", "send_key", "send_keycode", "send_scroll"].includes(c.cmd),
+          ["send_touch", "send_multi_touch", "send_key", "send_keycode", "send_scroll"].includes(c.cmd),
         ).length,
       ),
     ).toBe(0);

@@ -16,7 +16,7 @@ import {
   resetControls,
   useControlsStore,
 } from "@/surface/controlsStore";
-import type { TouchInput } from "@/types/device";
+import type { MultiTouchInput, TouchInput } from "@/types/device";
 
 interface RenderFramePayload {
   width: number;
@@ -99,7 +99,6 @@ export default function SessionView() {
     toggleSecurityPanel,
   } = useSessionStore();
   const settings = useSettingsStore();
-  const controlEnabled = settings.capabilities.control;
   // D3: one scale-mode shape — the persisted settings-store value wins; the old
   // local fit/1x/2x state (dead, wrong names) is gone.
   const scaleMode = settings.defaultScaleMode;
@@ -140,6 +139,11 @@ export default function SessionView() {
   const [sessionEpoch, setSessionEpoch] = useState(0);
 
   const session = activeSession;
+  // View-only/iOS sessions never receive input; control capability stays the
+  // server-reported gate for Android sessions.
+  const controlEnabled = settings.capabilities.control && session?.platform !== "ios";
+  const multiTouchEnabled =
+    !!session && controlEnabled && session.sasVerified && !stalled;
 
   const serial = session?.deviceSerial;
   const cancelledRef = useRef(false);
@@ -809,6 +813,30 @@ export default function SessionView() {
     [session, frameSize, controlEnabled],
   );
 
+  const sendMultiTouch = useCallback(
+    (pointers: MultiTouchInput["pointers"]) => {
+      if (!multiTouchEnabled) return;
+      const canvas = canvasRef.current;
+      if (!session || !canvas || !frameSize.w || !frameSize.h || pointers.length === 0)
+        return;
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.round(rect.width);
+      const height = Math.round(rect.height);
+      if (!width || !height) return;
+      const input: MultiTouchInput = {
+        pointers,
+        width,
+        height,
+        frame_w: frameSize.w,
+        frame_h: frameSize.h,
+      };
+      invoke("send_multi_touch", { serial: session.deviceSerial, input }).catch(
+        (e) => console.error("multi-touch:", e),
+      );
+    },
+    [session, frameSize, multiTouchEnabled],
+  );
+
   // HF finding 3 (lost-pointer cancel): press-drag-release must never leave a
   // phantom pointer held on the device. Pointer Events + setPointerCapture
   // keep move/up flowing while the cursor is OFF the canvas (a drag that
@@ -879,10 +907,227 @@ export default function SessionView() {
     sendTouch("cancel", x, y, id);
   }, [sendTouch]);
 
+  // ── Touchscreen multi-touch and trackpad pinch ──────────────────────────
+  // Touchscreen touches always ride ControlEvent::MultiTouch so a gesture has
+  // one pointer state machine on Android (mixing variant 0 and 7 mid-gesture
+  // leaves a phantom finger). Browser touch identifiers are arbitrary; map them
+  // into the protocol's 0..=31 pointer-id slots and release on end/cancel.
+  const activeTouches = useRef<
+    Map<number, { x: number; y: number; slot: number }>
+  >(new Map());
+  const pinchRef = useRef<{
+    centerX: number;
+    centerY: number;
+    halfSeparation: number;
+    ids: [number, number];
+    timer: number | null;
+  } | null>(null);
+
+  const allocateTouchSlot = useCallback((reserve: number[] = []): number | null => {
+    const used = new Set<number>(reserve);
+    for (const touch of activeTouches.current.values()) used.add(touch.slot);
+    const pinch = pinchRef.current;
+    if (pinch) {
+      used.add(pinch.ids[0]);
+      used.add(pinch.ids[1]);
+    }
+    for (let slot = 0; slot <= 31; slot++) {
+      if (!used.has(slot)) return slot;
+    }
+    return null;
+  }, []);
+
+  const handleTouchStart = useCallback(
+    (e: React.TouchEvent) => {
+      e.preventDefault();
+      if (!multiTouchEnabled) {
+        activeTouches.current.clear();
+        return;
+      }
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const downs: MultiTouchInput["pointers"] = [];
+      for (const touch of Array.from(e.changedTouches)) {
+        if (activeTouches.current.has(touch.identifier)) continue;
+        if (activeTouches.current.size >= 10) break;
+        const slot = allocateTouchSlot();
+        if (slot == null) break;
+        const x = touch.clientX - rect.left;
+        const y = touch.clientY - rect.top;
+        activeTouches.current.set(touch.identifier, { x, y, slot });
+        downs.push({ action: "down", x, y, pointer_id: slot });
+      }
+      if (downs.length > 0) sendMultiTouch(downs);
+    },
+    [multiTouchEnabled, allocateTouchSlot, sendMultiTouch],
+  );
+
+  const handleTouchMove = useCallback(
+    (e: React.TouchEvent) => {
+      e.preventDefault();
+      if (!multiTouchEnabled) {
+        activeTouches.current.clear();
+        return;
+      }
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const moves: MultiTouchInput["pointers"] = [];
+      for (const touch of Array.from(e.changedTouches)) {
+        const prev = activeTouches.current.get(touch.identifier);
+        if (!prev) continue;
+        const x = touch.clientX - rect.left;
+        const y = touch.clientY - rect.top;
+        activeTouches.current.set(touch.identifier, { ...prev, x, y });
+        moves.push({ action: "move", x, y, pointer_id: prev.slot });
+      }
+      if (moves.length > 0) sendMultiTouch(moves);
+    },
+    [multiTouchEnabled, sendMultiTouch],
+  );
+
+  const handleTouchEnd = useCallback(
+    (e: React.TouchEvent) => {
+      e.preventDefault();
+      if (!multiTouchEnabled) {
+        activeTouches.current.clear();
+        return;
+      }
+      const canvas = canvasRef.current;
+      const rect = canvas?.getBoundingClientRect();
+      const ups: MultiTouchInput["pointers"] = [];
+      for (const touch of Array.from(e.changedTouches)) {
+        const prev = activeTouches.current.get(touch.identifier);
+        if (!prev) continue;
+        const x = rect ? touch.clientX - rect.left : prev.x;
+        const y = rect ? touch.clientY - rect.top : prev.y;
+        activeTouches.current.delete(touch.identifier);
+        ups.push({ action: "up", x, y, pointer_id: prev.slot });
+      }
+      if (ups.length > 0) sendMultiTouch(ups);
+    },
+    [multiTouchEnabled, sendMultiTouch],
+  );
+
+  const cancelActiveTouches = useCallback(() => {
+    if (activeTouches.current.size === 0) return;
+    const pointers = [...activeTouches.current.values()].map((touch) => ({
+      action: "cancel",
+      x: touch.x,
+      y: touch.y,
+      pointer_id: touch.slot,
+    }));
+    activeTouches.current.clear();
+    sendMultiTouch(pointers);
+  }, [sendMultiTouch]);
+
+  const handleTouchCancel = useCallback(
+    (e: React.TouchEvent) => {
+      e.preventDefault();
+      cancelActiveTouches();
+    },
+    [cancelActiveTouches],
+  );
+
+  const endTrackpadPinch = useCallback(
+    (cancel: boolean) => {
+      const pinch = pinchRef.current;
+      if (!pinch) return;
+      if (pinch.timer != null) window.clearTimeout(pinch.timer);
+      pinchRef.current = null;
+      const action = cancel ? "cancel" : "up";
+      sendMultiTouch([
+        {
+          action,
+          x: pinch.centerX - pinch.halfSeparation,
+          y: pinch.centerY,
+          pointer_id: pinch.ids[0],
+        },
+        {
+          action,
+          x: pinch.centerX + pinch.halfSeparation,
+          y: pinch.centerY,
+          pointer_id: pinch.ids[1],
+        },
+      ]);
+    },
+    [sendMultiTouch],
+  );
+
+  // Trackpad pinch arrives as wheel with ctrlKey. Synthesize two pointers
+  // around the cursor, emit down on the first event, move as the scale changes,
+  // and lift after a short idle gap so Android sees one gesture.
+  const handleTrackpadPinch = useCallback(
+    (centerX: number, centerY: number, deltaY: number) => {
+      const existing = pinchRef.current;
+      const clampedDelta = Math.max(
+        -200,
+        Math.min(200, Number.isFinite(deltaY) ? deltaY : 0),
+      );
+      const factor = Math.exp(-clampedDelta * 0.002);
+      if (!existing) {
+        const id0 = allocateTouchSlot();
+        if (id0 == null) return;
+        const id1 = allocateTouchSlot([id0]);
+        if (id1 == null) return;
+        const half = 40;
+        pinchRef.current = {
+          centerX,
+          centerY,
+          halfSeparation: half,
+          ids: [id0, id1],
+          timer: null,
+        };
+        sendMultiTouch([
+          { action: "down", x: centerX - half, y: centerY, pointer_id: id0 },
+          { action: "down", x: centerX + half, y: centerY, pointer_id: id1 },
+        ]);
+      } else {
+        existing.centerX = centerX;
+        existing.centerY = centerY;
+        const nextHalf = Math.max(
+          1,
+          Math.min(4000, existing.halfSeparation * factor),
+        );
+        existing.halfSeparation = nextHalf;
+        sendMultiTouch([
+          {
+            action: "move",
+            x: centerX - nextHalf,
+            y: centerY,
+            pointer_id: existing.ids[0],
+          },
+          {
+            action: "move",
+            x: centerX + nextHalf,
+            y: centerY,
+            pointer_id: existing.ids[1],
+          },
+        ]);
+      }
+      const pinch = pinchRef.current;
+      if (pinch) {
+        if (pinch.timer != null) window.clearTimeout(pinch.timer);
+        const timer = window.setTimeout(() => {
+          const current = pinchRef.current;
+          if (!current || current.timer !== timer) return;
+          endTrackpadPinch(false);
+        }, 120);
+        pinch.timer = timer;
+      }
+    },
+    [allocateTouchSlot, sendMultiTouch, endTrackpadPinch],
+  );
+
   useEffect(() => {
-    const cancel = () => cancelActivePointer();
+    const cancel = () => {
+      cancelActivePointer();
+      cancelActiveTouches();
+      endTrackpadPinch(true);
+    };
     const onVisibility = () => {
-      if (document.visibilityState === "hidden") cancelActivePointer();
+      if (document.visibilityState === "hidden") cancel();
     };
     window.addEventListener("blur", cancel);
     document.addEventListener("visibilitychange", onVisibility);
@@ -890,59 +1135,7 @@ export default function SessionView() {
       window.removeEventListener("blur", cancel);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [cancelActivePointer]);
-
-  // ── Touch handlers (for touchscreen laptops) ────────────────────────────
-  const activeTouches = useRef<Map<number, { x: number; y: number }>>(new Map());
-
-  const handleTouchStart = useCallback(
-    (e: React.TouchEvent) => {
-      e.preventDefault();
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const rect = canvas.getBoundingClientRect();
-      for (const touch of Array.from(e.changedTouches)) {
-        const x = touch.clientX - rect.left;
-        const y = touch.clientY - rect.top;
-        activeTouches.current.set(touch.identifier, { x, y });
-        sendTouch("down", x, y, touch.identifier);
-      }
-    },
-    [session, sendTouch],
-  );
-
-  const handleTouchMove = useCallback(
-    (e: React.TouchEvent) => {
-      e.preventDefault();
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const rect = canvas.getBoundingClientRect();
-      for (const touch of Array.from(e.changedTouches)) {
-        const x = touch.clientX - rect.left;
-        const y = touch.clientY - rect.top;
-        activeTouches.current.set(touch.identifier, { x, y });
-        sendTouch("move", x, y, touch.identifier);
-      }
-    },
-    [session, sendTouch],
-  );
-
-  const handleTouchEnd = useCallback(
-    (e: React.TouchEvent) => {
-      e.preventDefault();
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const rect = canvas.getBoundingClientRect();
-      for (const touch of Array.from(e.changedTouches)) {
-        const prev = activeTouches.current.get(touch.identifier);
-        const x = prev?.x ?? (touch.clientX - rect.left);
-        const y = prev?.y ?? (touch.clientY - rect.top);
-        activeTouches.current.delete(touch.identifier);
-        sendTouch("up", x, y, touch.identifier);
-      }
-    },
-    [session, sendTouch],
-  );
+  }, [cancelActivePointer, cancelActiveTouches, endTrackpadPinch]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -982,6 +1175,22 @@ export default function SessionView() {
   const handleWheel = useCallback(
     (e: React.WheelEvent) => {
       if (!session || !controlEnabled) return;
+      if (e.ctrlKey) {
+        // Trackpad pinch = ctrl+wheel. Prevent WebView page zoom while on the
+        // canvas and only synthesize pointers when multi-touch is allowed.
+        e.preventDefault();
+        if (!multiTouchEnabled) return;
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const rect = canvas.getBoundingClientRect();
+        handleTrackpadPinch(
+          e.clientX - rect.left,
+          e.clientY - rect.top,
+          e.deltaY,
+        );
+        return;
+      }
+      if (pinchRef.current) endTrackpadPinch(false);
       // Mark that a scroll happened — prevents tap on mouseup
       scrolledSinceDown.current = true;
       // D3 scroll decision (plan §10 open question 2): no custom pan/drag logic.
@@ -1001,7 +1210,13 @@ export default function SessionView() {
         vscroll: -e.deltaY,
       }).catch((err) => console.error("scroll:", err));
     },
-    [session, controlEnabled],
+    [
+      session,
+      controlEnabled,
+      multiTouchEnabled,
+      handleTrackpadPinch,
+      endTrackpadPinch,
+    ],
   );
 
   // Fit engine: .device-frame sizes itself from this ratio (globals.css).
@@ -1103,6 +1318,7 @@ export default function SessionView() {
             onTouchStart={handleTouchStart}
             onTouchMove={handleTouchMove}
             onTouchEnd={handleTouchEnd}
+            onTouchCancel={handleTouchCancel}
           />
 
           {/* D6 empty state (plan §10 Q4): outline placeholder at the last-known

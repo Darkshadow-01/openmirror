@@ -346,6 +346,14 @@ async sendTouch(serial: string, input: TouchInput) : Promise<Result<null, string
     else return { status: "error", error: e  as any };
 }
 },
+async sendMultiTouch(serial: string, input: MultiTouchInput) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("send_multi_touch", { serial, input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async sendKey(serial: string, code: string, action: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("send_key", { serial, code, action }) };
@@ -422,6 +430,15 @@ export type LanPairingQrPayload = {
  * `openmirror://pair?...` URI to display as a QR code.
  */
 uri: string; host: string; port: number; expiresAtMs: number }
+/**
+ * Multi-touch gesture payload for `send_multi_touch`.
+ */
+export type MultiTouchInput = { pointers: MultiTouchPointerInput[]; width: number; height: number; frame_w: number; frame_h: number }
+/**
+ * Multi-touch pointer sample payload for `send_multi_touch`; coordinates use
+ * the same canvas-relative CSS px contract as `TouchInput`.
+ */
+export type MultiTouchPointerInput = { action: string; x: number; y: number; pointer_id: number }
 export type NotificationReceivedPayload = { id: number; appName: string; title: string; body: string; timestamp: number; supportsQuickReply: boolean }
 export type PairedDevicePayload = { fingerprint: string; nickname: string; platform: string; last_seen_at: number; preferred_resolution: string; preferred_bitrate_kbps: number; preferred_codec: string }
 export type SessionHistoryPayload = { id: number; device_id: string; transport: string; started_at: number; ended_at: number | null; disconnect_reason: string | null }

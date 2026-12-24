@@ -16,6 +16,7 @@ import { StageBackdrop } from "./StageBackdrop";
 import { SettingsSheet, type SettingsSection } from "@/pages/Settings";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useTransferStore } from "@/stores/transferStore";
+import { useDeviceStore } from "@/stores/deviceStore";
 import { useContinuityEvents } from "@/hooks/useContinuityEvents";
 import { uiChord } from "@/lib/shortcuts";
 import type { ConnectError } from "./ConnectPopover";
@@ -55,8 +56,12 @@ export function Surface() {
   setOverlayRef.current = setOverlay;
 
   const handleConnect = useCallback(
-    async (serial: string) => {
+    async (serial: string, platform?: "android" | "ios") => {
       if (connectingRef.current) return;
+      const resolvedPlatform =
+        platform ??
+        useDeviceStore.getState().devices.find((d) => d.serial === serial)?.platform ??
+        "android";
       connectingRef.current = true;
       const gen = ++genRef.current;
       setConnecting(true);
@@ -69,7 +74,7 @@ export function Surface() {
           id: crypto.randomUUID(),
           deviceSerial: serial,
           deviceName: serial,
-          platform: "android",
+          platform: resolvedPlatform,
           transport: "usb",
           startedAt: Date.now(),
           state: "connecting",
@@ -110,7 +115,7 @@ export function Surface() {
     (device: AutoConnectCandidate) => {
       const live = activeSessionRef.current;
       if (live && live.state !== "disconnected") return;
-      void handleConnect(device.serial);
+      void handleConnect(device.serial, device.platform);
     },
     [handleConnect],
   );

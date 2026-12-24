@@ -23,6 +23,7 @@ import { invoke as rawInvoke } from "@tauri-apps/api/core";
 
 type Commands = typeof import("../bindings").commands;
 type TouchInput = import("../bindings").TouchInput;
+type MultiTouchInput = import("../bindings").MultiTouchInput;
 
 // camelCase → snake_case: the wire name Rust registers for each command.
 // Tuned for these camelCase names (no consecutive capitals, which would split
@@ -69,6 +70,7 @@ type ArgsMap = {
   stop_session: { serial: string };
   reject_fingerprint: { serial: string };
   send_touch: { serial: string; input: TouchInput };
+  send_multi_touch: { serial: string; input: MultiTouchInput };
   send_key: { serial: string; code: string; action: string };
   send_keycode: { serial: string; keycode: number; action: string };
   send_scroll: { serial: string; hscroll: number; vscroll: number };

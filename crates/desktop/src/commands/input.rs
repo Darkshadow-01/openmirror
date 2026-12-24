@@ -6,7 +6,9 @@
 use std::sync::Arc;
 
 use openmirror_core::protocol::control::{
-    ControlEvent, KeyAction, KeyEvent, RotateEvent, ScrollEvent, TouchAction, TouchEvent,
+    validate_multi_touch_event, ControlEvent, KeyAction, KeyEvent, MultiTouchEvent, RotateEvent,
+    ScrollEvent, TouchAction, TouchEvent, TouchPointer, MULTI_TOUCH_MAX_POINTER_ID,
+    MULTI_TOUCH_MAX_POINTERS,
 };
 use serde::Deserialize;
 use specta::Type;
@@ -181,7 +183,19 @@ pub(crate) async fn send_touch_command(
         }
         TouchAction::Cancel => {
             starts.remove(&key);
-            Ok(())
+            drop(starts);
+            send_control_events(
+                state,
+                continuity,
+                &[touch_event(
+                    input.pointer_id,
+                    TouchAction::Cancel,
+                    dev_x,
+                    dev_y,
+                    0.0,
+                )],
+            )
+            .await
         }
     }
 }
@@ -195,6 +209,143 @@ pub async fn send_touch(
     continuity: State<'_, Arc<ContinuityState>>,
 ) -> Result<(), String> {
     send_touch_command(serial, input, state.inner(), continuity.inner()).await
+}
+
+/// Multi-touch pointer sample payload for `send_multi_touch`; coordinates use
+/// the same canvas-relative CSS px contract as `TouchInput`.
+#[derive(Deserialize, Type)]
+pub struct MultiTouchPointerInput {
+    pub action: String,
+    pub x: f32,
+    pub y: f32,
+    pub pointer_id: i32,
+}
+
+/// Multi-touch gesture payload for `send_multi_touch`.
+#[derive(Deserialize, Type)]
+pub struct MultiTouchInput {
+    pub pointers: Vec<MultiTouchPointerInput>,
+    pub width: u32,
+    pub height: u32,
+    pub frame_w: u32,
+    pub frame_h: u32,
+}
+
+fn parse_touch_action(action: &str) -> Result<TouchAction, String> {
+    match action {
+        "down" => Ok(TouchAction::Down),
+        "up" => Ok(TouchAction::Up),
+        "move" => Ok(TouchAction::Move),
+        "cancel" => Ok(TouchAction::Cancel),
+        _ => Err("invalid touch action".into()),
+    }
+}
+
+/// Shared command body: validate all pointer samples fail-closed, map every
+/// pointer through the single-source canvas→frame mapping, and send one
+/// MultiTouch event over the active encrypted control transport. Cancel
+/// removes every active pointer for the serial so a lost browser touch can
+/// never leave a phantom finger down on the device.
+pub(crate) async fn send_multi_touch_command(
+    serial: String,
+    input: MultiTouchInput,
+    state: &SessionState,
+    continuity: &ContinuityState,
+) -> Result<(), String> {
+    require_sas_verified(state).await?;
+
+    if input.pointers.is_empty() || input.pointers.len() > MULTI_TOUCH_MAX_POINTERS {
+        return Err("multi-touch pointer count out of bounds".into());
+    }
+
+    let mut pointers = Vec::with_capacity(input.pointers.len());
+    for pointer in &input.pointers {
+        let action = parse_touch_action(&pointer.action)?;
+        if !(0..=MULTI_TOUCH_MAX_POINTER_ID).contains(&pointer.pointer_id) {
+            return Err("invalid pointer id".into());
+        }
+        let (x, y) = map_touch_coords(
+            pointer.x,
+            pointer.y,
+            input.width,
+            input.height,
+            input.frame_w,
+            input.frame_h,
+        );
+        let pressure = match action {
+            TouchAction::Down | TouchAction::Move => 1.0,
+            TouchAction::Up | TouchAction::Cancel => 0.0,
+        };
+        pointers.push(TouchPointer {
+            pointer_id: pointer.pointer_id,
+            action,
+            x,
+            y,
+            pressure,
+        });
+    }
+
+    let is_cancel = pointers
+        .iter()
+        .any(|pointer| pointer.action == TouchAction::Cancel);
+    if !is_cancel {
+        let event = MultiTouchEvent {
+            pointers: pointers.clone(),
+            timestamp_us: now_us(),
+        };
+        validate_multi_touch_event(&event).map_err(|e| e.to_string())?;
+    }
+
+    let mut active = state.multi_touch_pointers.lock().await;
+    if is_cancel {
+        let cancelled: Vec<TouchPointer> = active
+            .iter()
+            .filter(|((s, _), _)| s == &serial)
+            .map(|((_, id), &(x, y))| TouchPointer {
+                pointer_id: *id,
+                action: TouchAction::Cancel,
+                x,
+                y,
+                pressure: 0.0,
+            })
+            .collect();
+        active.retain(|(s, _), _| s != &serial);
+        if !cancelled.is_empty() {
+            pointers = cancelled;
+        }
+    } else {
+        for pointer in &pointers {
+            let key = (serial.clone(), pointer.pointer_id);
+            match pointer.action {
+                TouchAction::Down | TouchAction::Move => {
+                    active.insert(key, (pointer.x, pointer.y));
+                }
+                TouchAction::Up => {
+                    active.remove(&key);
+                }
+                TouchAction::Cancel => {}
+            }
+        }
+    }
+    drop(active);
+
+    let event = MultiTouchEvent {
+        pointers,
+        timestamp_us: now_us(),
+    };
+    validate_multi_touch_event(&event).map_err(|e| e.to_string())?;
+    send_control_events(state, continuity, &[ControlEvent::MultiTouch(event)]).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn send_multi_touch(
+    serial: String,
+    input: MultiTouchInput,
+    state: State<'_, SessionState>,
+    continuity: State<'_, Arc<ContinuityState>>,
+) -> Result<(), String> {
+    send_multi_touch_command(serial, input, state.inner(), continuity.inner()).await
 }
 
 fn now_us() -> u64 {

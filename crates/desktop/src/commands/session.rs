@@ -86,6 +86,8 @@ pub async fn stop_session(
 
     let mut starts = state.touch_starts.lock().await;
     starts.retain(|(s, _), _| s != &serial);
+    let mut multi = state.multi_touch_pointers.lock().await;
+    multi.retain(|(s, _), _| s != &serial);
 
     match tokio::time::timeout(
         std::time::Duration::from_secs(5),
