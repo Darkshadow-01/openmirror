@@ -561,7 +561,9 @@ fn lan_error_slug(message: &str) -> &'static str {
         "timeout"
     } else if lower.contains("pinned key") || lower.contains("peer key") {
         "peer_key_mismatch"
-    } else if lower.contains("keychain") || lower.contains("identity") || lower.contains("pin lookup")
+    } else if lower.contains("keychain")
+        || lower.contains("identity")
+        || lower.contains("pin lookup")
     {
         "keychain"
     } else if lower.contains("qr") || lower.contains("pairing") {
@@ -596,17 +598,16 @@ pub async fn pair_lan_device_qr(
     }
     let host = offer.host().to_string();
     let port = offer.port();
-    let result =
-        pair_lan_device_inner(
-            host,
-            port,
-            label,
-            continuity.inner().clone(),
-            db_state,
-            app,
-            Some(offer),
-        )
-        .await;
+    let result = pair_lan_device_inner(
+        host,
+        port,
+        label,
+        continuity.inner().clone(),
+        db_state,
+        app,
+        Some(offer),
+    )
+    .await;
     if let Err(error) = &result {
         continuity.record_error(lan_error_slug(error));
     }

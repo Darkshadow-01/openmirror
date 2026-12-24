@@ -102,7 +102,10 @@ pub fn print_diagnostics(json_mode: bool, report: &DiagnosticsReport) -> Result<
                 details.push(format!("key epoch {epoch}"));
             }
             if let Some(verified) = report.session.sas_verified {
-                details.push(format!("sas verified: {}", if verified { "yes" } else { "no" }));
+                details.push(format!(
+                    "sas verified: {}",
+                    if verified { "yes" } else { "no" }
+                ));
             }
             if let Some(rtt) = report.session.rtt_ms {
                 details.push(format!("rtt {rtt}ms"));
@@ -301,11 +304,7 @@ mod tests {
                 hint: None,
             }],
         };
-        let value = serde_json::to_value(DiagnosticsOutput {
-            ok: true,
-            report,
-        })
-        .unwrap();
+        let value = serde_json::to_value(DiagnosticsOutput { ok: true, report }).unwrap();
         assert_eq!(
             value,
             json!({

@@ -10,9 +10,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::discovery::{
-    is_discovery_fingerprint, LanEndpoint, LAN_DEFAULT_PORT,
-};
+use crate::discovery::{is_discovery_fingerprint, LanEndpoint, LAN_DEFAULT_PORT};
 use crate::transport::adb::{AdbDevice, ADB_SERVER_PORT};
 
 /// Default LAN forward port expected by desktop USB sessions.
@@ -116,10 +114,12 @@ impl DiagnosticsProbe for SystemProbe {
     }
 
     async fn mdns_endpoints(&self, timeout: Duration) -> Result<Vec<LanEndpoint>, String> {
-        tokio::task::spawn_blocking(move || crate::discovery::browser::discover_lan_devices(timeout))
-            .await
-            .map_err(|_| "mdns_failed".to_string())?
-            .map_err(|_| "mdns_failed".to_string())
+        tokio::task::spawn_blocking(move || {
+            crate::discovery::browser::discover_lan_devices(timeout)
+        })
+        .await
+        .map_err(|_| "mdns_failed".to_string())?
+        .map_err(|_| "mdns_failed".to_string())
     }
 
     async fn tcp_reachable(&self, host: &str, port: u16) -> bool {
@@ -175,7 +175,10 @@ fn sanitize_session(mut live: SessionDiagnostics) -> SessionDiagnostics {
 }
 
 /// Run every diagnostic probe and return one redacted report.
-pub async fn diagnose(probe: &dyn DiagnosticsProbe, request: &DiagnosticsRequest) -> DiagnosticsReport {
+pub async fn diagnose(
+    probe: &dyn DiagnosticsProbe,
+    request: &DiagnosticsRequest,
+) -> DiagnosticsReport {
     let (adb_result, keychain_result, mdns_result) = tokio::join!(
         probe.adb_devices(),
         probe.keychain_accessible(),
@@ -403,9 +406,7 @@ pub async fn diagnose(probe: &dyn DiagnosticsProbe, request: &DiagnosticsRequest
             "trust_pin",
             CheckStatus::Unavailable,
             "No LAN peer trust pin to check",
-            Some(
-                "Pair over Wi-Fi or let mDNS discovery find a device, then re-run diagnostics.",
-            ),
+            Some("Pair over Wi-Fi or let mDNS discovery find a device, then re-run diagnostics."),
         )
     } else {
         let mut missing = 0usize;
@@ -576,7 +577,10 @@ mod tests {
         };
         let report = diagnose(&probe, &DiagnosticsRequest::default()).await;
         assert_eq!(get(&report, "mdns").status, CheckStatus::Warn);
-        assert_eq!(get(&report, "lan_reachability").status, CheckStatus::Unavailable);
+        assert_eq!(
+            get(&report, "lan_reachability").status,
+            CheckStatus::Unavailable
+        );
         let firewall = get(&report, "firewall");
         assert_eq!(firewall.status, CheckStatus::Warn);
         let hint = firewall.hint.as_deref().unwrap();
@@ -665,7 +669,10 @@ mod tests {
             "8899aabbccddeeff",
             "SER123",
         ] {
-            assert!(!json.contains(forbidden), "report leaked {forbidden}: {json}");
+            assert!(
+                !json.contains(forbidden),
+                "report leaked {forbidden}: {json}"
+            );
         }
         // Invalid free-text live fields are dropped, not echoed.
         assert_eq!(report.session.route, None);

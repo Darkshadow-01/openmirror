@@ -182,10 +182,7 @@ fn diagnostics_request_from_status(
         transport: status.transport.clone(),
         ..Default::default()
     };
-    let is_lan = matches!(
-        status.transport.as_deref(),
-        Some("wifi" | "lan" | "wlan")
-    );
+    let is_lan = matches!(status.transport.as_deref(), Some("wifi" | "lan" | "wlan"));
     if is_lan {
         openmirror_core::diagnostics::DiagnosticsRequest {
             lan_host: status.serial,
@@ -254,7 +251,10 @@ mod tests {
         assert_eq!(request.live.sas_verified, Some(true));
         assert_eq!(request.live.rtt_ms, None);
         assert_eq!(request.live.abr_bitrate_kbps, None);
-        assert_eq!(request.live.last_error.as_deref(), Some("screenshot_failed"));
+        assert_eq!(
+            request.live.last_error.as_deref(),
+            Some("screenshot_failed")
+        );
         assert_eq!(request.local_port, Some(7100));
         assert_eq!(request.lan_host, None);
         assert_eq!(request.lan_port, None);

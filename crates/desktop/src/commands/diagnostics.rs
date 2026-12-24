@@ -156,9 +156,7 @@ pub async fn diagnose_connection(
     } else {
         None
     };
-    let last_error = continuity
-        .last_error()
-        .or(session_state.last_error().await);
+    let last_error = continuity.last_error().or(session_state.last_error().await);
     let paired_fingerprints = {
         let guard = db_state.db.lock().await;
         guard
@@ -243,10 +241,7 @@ mod tests {
         assert_eq!(request.local_port, None);
         assert_eq!(request.lan_host, Some("192.168.1.20".into()));
         assert_eq!(request.lan_port, Some(7200));
-        assert_eq!(
-            request.lan_fingerprint.as_deref(),
-            Some("0011223344556677")
-        );
+        assert_eq!(request.lan_fingerprint.as_deref(), Some("0011223344556677"));
     }
 
     #[test]
@@ -277,11 +272,7 @@ mod tests {
             false,
             true,
             None,
-            Some((
-                "192.168.1.20".into(),
-                7200,
-                "0011223344556677".into(),
-            )),
+            Some(("192.168.1.20".into(), 7200, "0011223344556677".into())),
         );
         assert_eq!(lan.transport.as_deref(), Some("lan"));
         assert_eq!(lan.host.as_deref(), Some("192.168.1.20"));
@@ -316,7 +307,10 @@ mod tests {
 
         let continuity = ContinuityState::new();
         continuity.record_error("lan_connect_failed");
-        assert_eq!(continuity.last_error().as_deref(), Some("lan_connect_failed"));
+        assert_eq!(
+            continuity.last_error().as_deref(),
+            Some("lan_connect_failed")
+        );
         continuity.clear_last_error();
         assert_eq!(continuity.last_error(), None);
     }

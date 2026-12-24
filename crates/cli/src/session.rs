@@ -19,8 +19,8 @@ use openmirror_core::protocol::control::{
 };
 use openmirror_core::transport::adb;
 use openmirror_core::transport::encrypted_stream::{connect_and_split, ControlWriter, VideoReader};
-use openmirror_core::transport::quic::{connect as quic_connect, QuicConfig, QuicTransport};
 use openmirror_core::transport::handoff::HandoffMachine;
+use openmirror_core::transport::quic::{connect as quic_connect, QuicConfig, QuicTransport};
 use openmirror_core::transport::Transport;
 use tokio::io::BufReader;
 use tokio::sync::{mpsc, oneshot, Notify};
