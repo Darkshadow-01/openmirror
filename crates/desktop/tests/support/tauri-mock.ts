@@ -13,8 +13,10 @@
 // settingsState into sessionStorage so a test's reload sees persisted values.
 
 import type { Page } from "@playwright/test";
+import type { DiagnosticsReport } from "../../src/bindings";
 import {
   BACKEND_CAPABILITIES_WIRE,
+  DEFAULT_DIAGNOSTICS_REPORT,
   DEFAULT_SETTINGS_STATE,
   SETTING_KEYS,
 } from "../../src/lib/ipcFixture";
@@ -68,6 +70,8 @@ export interface MockSeed {
     platform: "android" | "ios";
     lastSeenAt?: number;
   }>;
+  /** Canned redacted diagnostics report (#94). */
+  diagnostics?: DiagnosticsReport;
   /** Seed local session history (#91). */
   sessionHistory?: Array<{
     id?: number;
@@ -168,6 +172,7 @@ export async function installTauriMock(
         settingKeys: readonly string[];
         defaultSettingsState: Record<string, string>;
         defaultCapabilities: Record<string, boolean>;
+        defaultDiagnostics: DiagnosticsReport;
       },
     ]) => {
     const mock: any = {
@@ -343,6 +348,8 @@ export async function installTauriMock(
             return Promise.resolve([
               { name: "Mock Speakers", is_default: true },
             ]);
+          case "diagnose_connection":
+            return Promise.resolve(s.diagnostics ?? fixture.defaultDiagnostics);
           case "list_paired_devices":
             return Promise.resolve(pairedDevices.slice());
           case "rename_paired_device": {
@@ -467,6 +474,7 @@ export async function installTauriMock(
         settingKeys: SETTING_KEYS,
         defaultSettingsState: DEFAULT_SETTINGS_STATE,
         defaultCapabilities: BACKEND_CAPABILITIES_WIRE,
+        defaultDiagnostics: DEFAULT_DIAGNOSTICS_REPORT,
       },
     ] as const,
   );

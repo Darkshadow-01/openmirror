@@ -101,6 +101,7 @@ pub enum Command {
     },
     Disconnect,
     Status,
+    Diagnose,
     Trust {
         sas: Option<String>,
     },
@@ -138,6 +139,7 @@ COMMANDS:
     connect <device> [--transport usb|wifi] [--port <port>]  Start an encrypted session
     disconnect                                               End the active session
     status                                                   Show session status (always exits 0)
+    diagnose                                                 Run redacted connectivity diagnostics
     trust --sas \"<six words>\"                              Confirm the session SAS
     input tap <x> <y>                                        Send a tap at device pixels
     input key <keycode>                                      Send an Android keycode (down+up)
@@ -242,6 +244,10 @@ pub fn parse(args: Vec<String>) -> Result<Cli, AppError> {
         "status" => {
             require_no_args(&rest, "status")?;
             Command::Status
+        }
+        "diagnose" => {
+            require_no_args(&rest, "diagnose")?;
+            Command::Diagnose
         }
         "trust" => {
             let mut sas = None;
@@ -564,6 +570,8 @@ mod tests {
     fn session_commands_parse() {
         assert_eq!(parse_ok(&["disconnect"]).command, Command::Disconnect);
         assert_eq!(parse_ok(&["status"]).command, Command::Status);
+        assert_eq!(parse_ok(&["diagnose"]).command, Command::Diagnose);
+        assert!(parse_err(&["diagnose", "extra"]).usage);
         assert_eq!(
             parse_ok(&["trust", "--sas", "one two three four five six"]).command,
             Command::Trust {

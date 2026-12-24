@@ -12,6 +12,7 @@ pub mod audio;
 pub mod continuity;
 pub mod device;
 pub mod devices;
+pub mod diagnostics;
 pub mod input;
 pub mod lan;
 pub mod session;
@@ -21,6 +22,7 @@ pub use audio::*;
 pub use continuity::*;
 pub use device::*;
 pub use devices::*;
+pub use diagnostics::*;
 pub use input::*;
 pub use lan::*;
 pub use session::*;
@@ -65,6 +67,10 @@ pub struct SessionState {
     /// Shell-UID injector helper `adb shell` child, kept alive for the app's
     /// lifetime and replaced on each deploy.
     pub injector_child: Mutex<Option<tokio::process::Child>>,
+    /// Active USB session forward port for diagnostics.
+    pub active_port: Mutex<Option<u16>>,
+    /// Most recent stable USB session error slug for diagnostics.
+    pub last_error: Mutex<Option<String>>,
 }
 
 impl SessionState {
@@ -77,11 +83,33 @@ impl SessionState {
             sas_verified: Mutex::new(false),
             control_sender: Mutex::new(None),
             injector_child: Mutex::new(None),
+            active_port: Mutex::new(None),
+            last_error: Mutex::new(None),
         }
     }
 
     pub async fn set_resolution(&self, w: u32, h: u32) {
         *self.resolution.lock().await = Some((w, h));
+    }
+
+    pub async fn set_active_port(&self, port: Option<u16>) {
+        *self.active_port.lock().await = port;
+    }
+
+    pub async fn active_port(&self) -> Option<u16> {
+        *self.active_port.lock().await
+    }
+
+    pub async fn set_last_error(&self, code: &str) {
+        *self.last_error.lock().await = Some(code.to_string());
+    }
+
+    pub async fn clear_last_error(&self) {
+        *self.last_error.lock().await = None;
+    }
+
+    pub async fn last_error(&self) -> Option<String> {
+        self.last_error.lock().await.clone()
     }
 }
 

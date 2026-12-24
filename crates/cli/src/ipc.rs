@@ -52,6 +52,21 @@ pub struct SessionStatus {
     pub port: Option<u16>,
     pub sas: Option<String>,
     pub sas_verified: bool,
+    /// Handoff route/state (`usb_active`, `lan_fallback`, …) when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    /// Fresh-leg key epoch for the active transport, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_epoch: Option<u64>,
+    /// Measured LAN heartbeat RTT, when the session measures heartbeats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rtt_ms: Option<u32>,
+    /// Latest ABR target bitrate, when the session runs audio/ABR feedback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abr_bitrate_kbps: Option<u32>,
+    /// Most recent stable error code observed in the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
 }
 
 impl SessionStatus {
@@ -63,6 +78,11 @@ impl SessionStatus {
             port: None,
             sas: None,
             sas_verified: false,
+            route: None,
+            key_epoch: None,
+            rtt_ms: None,
+            abr_bitrate_kbps: None,
+            last_error: None,
         }
     }
 }

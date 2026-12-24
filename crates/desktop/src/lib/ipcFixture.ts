@@ -3,7 +3,7 @@
 // (crates/core/src/storage/settings.rs) and `CapabilitiesPayload::current()`
 // (crates/desktop/src/commands/settings.rs).
 
-import type { AppSettingsValues, CapabilitiesPayload } from "../bindings";
+import type { AppSettingsValues, CapabilitiesPayload, DiagnosticsReport } from "../bindings";
 import type { AppSettings, BackendCapabilities, ThemeMode } from "../types/settings";
 
 export const SETTING_KEYS = [
@@ -68,6 +68,31 @@ export const SAFE_CAPABILITIES: BackendCapabilities = {
   control: false,
   iosControl: false,
   rotate: false,
+};
+
+/** Browser-preview/mock fallback when no live session facts exist. */
+export const DEFAULT_DIAGNOSTICS_REPORT: DiagnosticsReport = {
+  version: 1,
+  session: {
+    connected: false,
+    transport: null,
+    port: null,
+    route: null,
+    key_epoch: null,
+    sas_verified: null,
+    rtt_ms: null,
+    abr_bitrate_kbps: null,
+    last_error: null,
+  },
+  checks: [
+    { id: "adb", status: "unavailable", summary: "ADB is not available in this preview.", hint: null },
+    { id: "keychain", status: "unavailable", summary: "Keychain is not available in this preview.", hint: null },
+    { id: "mdns", status: "unavailable", summary: "mDNS is not available in this preview.", hint: null },
+    { id: "lan_reachability", status: "unavailable", summary: "LAN reachability is not available in this preview.", hint: null },
+    { id: "listening_port", status: "unavailable", summary: "Listening port is not available in this preview.", hint: null },
+    { id: "firewall", status: "unavailable", summary: "Firewall status is not available in this preview.", hint: null },
+    { id: "trust_pin", status: "unavailable", summary: "Trust pin check is not available in this preview.", hint: null },
+  ],
 };
 
 export const AUDIO_VOLUME_RANGE = { min: 0, max: 100 } as const;

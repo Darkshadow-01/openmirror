@@ -77,6 +77,12 @@ pub(super) struct LanHandle {
     trusted: bool,
 }
 
+impl LanHandle {
+    pub(super) fn is_closed(&self) -> bool {
+        self.cmd_tx.is_closed()
+    }
+}
+
 impl ContinuityState {
     /// Confirm the SAS of a pending first pairing: pins the peer key in the
     /// OS keychain and unlocks the LAN data channels. Returns the paired
@@ -151,6 +157,8 @@ impl ContinuityState {
     /// Stop the LAN leg (reject SAS, or replace on a new pairing).
     pub async fn stop_lan(&self) {
         self.set_unlocked(false);
+        self.clear_lan_metrics();
+        *self.lan_target.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let Some(handle) = self.inner.lock().await.take() else {
             return;
         };
@@ -287,8 +295,10 @@ async fn send_audio_feedback(
     audio: &mut AudioSession,
     runtime: &AudioRuntime,
     rtt_us: u32,
+    continuity: &ContinuityState,
 ) {
     let feedback = audio.feedback(runtime, rtt_us);
+    continuity.set_abr_bitrate_kbps(feedback.target_bitrate_kbps);
     if let Err(error) = transport.send_abr_feedback(&feedback).await {
         tracing::debug!(%error, "[lan] ABR feedback send failed");
     }
@@ -313,6 +323,7 @@ async fn run_lan_session(
     send_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut pending_heartbeats: VecDeque<(u64, Instant)> = VecDeque::new();
     let mut last_rtt_us: u32 = 0;
+    continuity.clear_lan_metrics();
     let mut active: Option<ActiveSend> = None;
 
     loop {
@@ -364,6 +375,7 @@ async fn run_lan_session(
                                     last_rtt_us =
                                         sent_at.elapsed().as_micros().min(ABR_MAX_RTT_US as u128)
                                             as u32;
+                                    continuity.set_last_rtt_us(last_rtt_us);
                                 }
                             }
                         } else if let Err(error) =
@@ -376,8 +388,14 @@ async fn run_lan_session(
                 {
                     audio.accept_frame(&frame.payload, &continuity.audio);
                     if audio.wants_feedback() {
-                        send_audio_feedback(&transport, &mut audio, &continuity.audio, last_rtt_us)
-                            .await;
+                        send_audio_feedback(
+                            &transport,
+                            &mut audio,
+                            &continuity.audio,
+                            last_rtt_us,
+                            &continuity,
+                        )
+                        .await;
                     }
                 } else if frame.stream_id == STREAM_ID_VIDEO
                     && frame.frame_type == FrameType::VideoFrame as u32
@@ -465,8 +483,14 @@ async fn run_lan_session(
             },
             Step::Playback => {
                 if audio.play_tick(&continuity.audio) && audio.wants_feedback() {
-                    send_audio_feedback(&transport, &mut audio, &continuity.audio, last_rtt_us)
-                        .await;
+                    send_audio_feedback(
+                        &transport,
+                        &mut audio,
+                        &continuity.audio,
+                        last_rtt_us,
+                        &continuity,
+                    )
+                    .await;
                 }
             }
             Step::Send => {
@@ -488,6 +512,7 @@ async fn run_lan_session(
     if let Some(send) = active.take() {
         continuity.requeue_transfer(send.into_pending());
     }
+    continuity.clear_lan_metrics();
     let lost = {
         let mut machine = continuity.handoff.lock().unwrap_or_else(|e| e.into_inner());
         machine.lan_lost()
@@ -540,6 +565,24 @@ pub async fn create_lan_pairing_qr(
     })
 }
 
+fn lan_error_slug(message: &str) -> &'static str {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("timed out") || lower.contains("timeout") {
+        "timeout"
+    } else if lower.contains("pinned key") || lower.contains("peer key") {
+        "peer_key_mismatch"
+    } else if lower.contains("keychain")
+        || lower.contains("identity")
+        || lower.contains("pin lookup")
+    {
+        "keychain"
+    } else if lower.contains("qr") || lower.contains("pairing") {
+        "pairing_failed"
+    } else {
+        "lan_connect_failed"
+    }
+}
+
 /// QR pairing: the Android device scans/pastes the desktop URI, bounds the
 /// HMAC proof to both identities, and both sides pin the peer key.
 #[tauri::command]
@@ -551,13 +594,34 @@ pub async fn pair_lan_device_qr(
     db_state: State<'_, Arc<DatabaseState>>,
     app: AppHandle,
 ) -> Result<LanPairingPayload, String> {
-    let offer = QrPairingOffer::parse_uri(&uri).map_err(|e| e.to_string())?;
+    let offer = match QrPairingOffer::parse_uri(&uri) {
+        Ok(offer) => offer,
+        Err(error) => {
+            let message = error.to_string();
+            continuity.record_error(lan_error_slug(&message));
+            return Err(message);
+        }
+    };
     if offer.is_expired(now_ms()) {
+        continuity.record_error("pairing_expired");
         return Err("pairing QR code has expired".into());
     }
     let host = offer.host().to_string();
     let port = offer.port();
-    pair_lan_device_inner(host, port, label, continuity, db_state, app, Some(offer)).await
+    let result = pair_lan_device_inner(
+        host,
+        port,
+        label,
+        continuity.inner().clone(),
+        db_state,
+        app,
+        Some(offer),
+    )
+    .await;
+    if let Err(error) = &result {
+        continuity.record_error(lan_error_slug(error));
+    }
+    result
 }
 
 /// Pair and connect to a LAN device over encrypted QUIC (PHASE_2 §1/§5).
@@ -573,7 +637,20 @@ pub async fn pair_lan_device(
     db_state: State<'_, Arc<DatabaseState>>,
     app: AppHandle,
 ) -> Result<LanPairingPayload, String> {
-    pair_lan_device_inner(host, port, label, continuity, db_state, app, None).await
+    let result = pair_lan_device_inner(
+        host,
+        port,
+        label,
+        continuity.inner().clone(),
+        db_state,
+        app,
+        None,
+    )
+    .await;
+    if let Err(error) = &result {
+        continuity.record_error(lan_error_slug(error));
+    }
+    result
 }
 
 fn validate_lan_target(host: &str, port: u16) -> Result<(), String> {
@@ -700,7 +777,7 @@ async fn pair_lan_device_inner(
     host: String,
     port: u16,
     label: Option<String>,
-    continuity: State<'_, Arc<ContinuityState>>,
+    continuity: Arc<ContinuityState>,
     db_state: State<'_, Arc<DatabaseState>>,
     app: AppHandle,
     qr_offer: Option<QrPairingOffer>,
@@ -791,6 +868,7 @@ async fn pair_lan_device_inner(
         .as_ref()
         .map(|e| e.platform)
         .unwrap_or(Platform::Android);
+    let target_host = host.clone();
     let endpoint = LanEndpoint {
         fingerprint_hex: fingerprint.clone(),
         label: label.clone(),
@@ -824,7 +902,7 @@ async fn pair_lan_device_inner(
     };
     let _ = continuity.audio().apply_settings(&app_settings);
 
-    let continuity_arc = continuity.inner().clone();
+    let continuity_arc = continuity.clone();
     continuity_arc.stop_lan().await;
     let (event_tx, event_rx) = mpsc::channel(EVENT_QUEUE);
     tokio::spawn(forward_events(event_rx, app));
@@ -837,6 +915,8 @@ async fn pair_lan_device_inner(
             event_tx.clone(),
         )
         .await;
+    continuity_arc.set_lan_target(target_host, port, fingerprint.clone());
+    continuity_arc.clear_last_error();
 
     if let Some(payload) = continuity.establish_lan(&fingerprint) {
         let _ = event_tx.send(LanEvent::Handoff(payload)).await;

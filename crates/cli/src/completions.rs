@@ -3,7 +3,8 @@
 
 use crate::cli::Shell;
 
-const COMMANDS: &str = "connect disconnect status trust input screenshot completions help version";
+const COMMANDS: &str =
+    "connect disconnect status diagnose trust input screenshot completions help version";
 const INPUT_ACTIONS: &str = "tap key scroll device";
 const TRANSPORTS: &str = "usb wifi";
 

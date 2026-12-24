@@ -17,6 +17,7 @@ cargo build -p openmirror-cli
 openmirror [--json] connect <device> [--transport usb|wifi] [--port <port>]
 openmirror [--json] disconnect
 openmirror [--json] status
+openmirror [--json] diagnose
 openmirror [--json] trust --sas "<six words>"
 openmirror [--json] input tap <x> <y>
 openmirror [--json] input key <keycode>
@@ -31,6 +32,8 @@ openmirror version
 - `connect` starts a detached session process and keeps it alive between CLI
   invocations. Only one session is active per state directory.
 - `status` always exits `0`; when no session exists it reports `not connected`.
+- `diagnose` always exits `0` and prints the redacted connectivity report shared
+  with the desktop Settings → Diagnostics panel (see below).
 - `disconnect` ends the session. It is idempotent when nothing is connected.
 - Coordinates are device pixels. `input key` takes an Android keycode and sends
   down+up; `input tap` sends down+up; `input scroll` sends one encrypted
@@ -103,12 +106,16 @@ Session commands (`connect`, `disconnect`, `status`, `trust`):
   "transport": "usb",
   "port": 7100,
   "sas": "word1 word2 word3 word4 word5 word6",
-  "sas_verified": true
+  "sas_verified": true,
+  "route": "usb_active",
+  "key_epoch": 1
 }
 ```
 
 When disconnected, `connected` is `false` and the other fields are `null`
-(`sas_verified` is `false`).
+(`sas_verified` is `false`). `route` and `key_epoch` are present while a
+session is active; latency, ABR bitrate and last-error fields are present only
+when the CLI has measured or observed them.
 
 Input:
 
@@ -136,6 +143,67 @@ Common error codes: `usage`, `not_connected`, `already_connected`,
 `keychain`, `unsupported_transport`, `send_failed`, `screenshot_failed`,
 `screenshot_write`, `timeout`.
 
+## Connection diagnostics
+
+`openmirror diagnose` (and `openmirror diagnose --json`) runs the same
+`openmirror-core` diagnostics engine as desktop Settings → Diagnostics. It
+never needs the session daemon to be running; without a session it reports
+honest `unavailable` checks and exit code `0`.
+
+The report has two parts:
+
+- `session`: live facts from the active session when available — `connected`,
+  `transport`, `port`, `route` (`usb_active`, `lan_fallback`,
+  `promoting_usb`, …), `key_epoch`, `sas_verified`, `rtt_ms`,
+  `abr_bitrate_kbps`, and `last_error` (a stable slug such as
+  `screenshot_failed`, never free text). Fields the caller cannot measure are
+  `null` in JSON and `Unavailable` in the desktop panel; nothing is guessed.
+- `checks`: fixed `id`/`status` (`ok`, `warn`, `error`, `unavailable`) /
+  `summary` / `hint` entries. Each check is described below.
+
+| Check id | What it verifies | Typical failure and hint |
+|---|---|---|
+| `adb` | Local ADB server (`127.0.0.1:5037`) is reachable and lists attached devices | ADB server missing/unreachable (`error`) or zero/unauthorized/offline devices (`warn`); hint covers installing Platform Tools, `adb start-server`, USB debugging and accepting the RSA prompt |
+| `keychain` | System keychain / Secret Service can be opened for the desktop identity and trust pins | Keychain locked or unavailable (`error`); hint asks to unlock gnome-keyring/KWallet/Keychain |
+| `mdns` | mDNS browse (UDP 5353, 1.2 s window) finds OpenMirror LAN advertisers | No devices (`warn`) or browse failed (`error`); hint covers same non-isolated network, Android service running, and UDP 5353 |
+| `lan_reachability` | TCP connect to the active LAN peer, or the first mDNS result, on its LAN port (default 7200) | Peer not reachable (`error`) or no target (`unavailable`); hint covers same network, Android service, TCP 7200, VPN/isolation |
+| `listening_port` | For USB sessions, local forwarded port (default 7100) is listening on `127.0.0.1`; LAN clients expect no local listener | Connected session with closed port (`error`) or no session (`warn`); hint covers reconnect/`adb forward tcp:7100 tcp:7100`. LAN session reports `unavailable` with a phone-side firewall hint |
+| `firewall` | Correlates mDNS/LAN failures and a failed ADB server into likely firewall/network guidance | Warns with the relevant UDP 5353, TCP 7200 and local TCP 5037 allowance hints; `ok` when no likely indicators are present |
+| `trust_pin` | Every paired fingerprint and the active/discovered LAN peer fingerprint has a keychain trust pin | Missing pin (`warn`), unreadable keychain (`error`), or no candidate (`unavailable`); hint asks to compare the six-word SAS and verify to pin |
+
+Redaction is enforced in core before output: hostnames, addresses, serials,
+fingerprints, keys, tokens and clipboard text never enter the report. Live
+session strings are reduced to short lowercase slugs (`[a-z0-9_-]`); invalid
+values are dropped. Checks only carry fixed guidance and counts.
+
+`diagnose --json` shape:
+
+```json
+{
+  "ok": true,
+  "version": 1,
+  "session": {
+    "connected": true,
+    "transport": "usb",
+    "port": 7100,
+    "route": "usb_active",
+    "key_epoch": 1,
+    "sas_verified": true,
+    "rtt_ms": null,
+    "abr_bitrate_kbps": null,
+    "last_error": "timeout"
+  },
+  "checks": [
+    {
+      "id": "adb",
+      "status": "ok",
+      "summary": "1 ADB device(s) ready",
+      "hint": null
+    }
+  ]
+}
+```
+
 ## Exit codes
 
 | Code | Meaning |
@@ -153,4 +221,4 @@ with `OPENMIRROR_CLI_STATE_DIR` (useful for isolated automation/tests).
 
 `crates/cli` intentionally covers only the Headless CLI v0 slice. Commands in
 the longer Phase 9 plan (`devices`, `input swipe`, `input text`, `sessions`,
-`diagnose`, and the gRPC API) are deferred.
+and the gRPC API) are deferred.

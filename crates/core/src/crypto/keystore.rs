@@ -10,6 +10,18 @@ const SERVICE: &str = "openmirror";
 /// Username for the desktop identity key.
 const IDENTITY_KEY: &str = "desktop-identity";
 
+/// Check the OS keychain is reachable without reading or creating the
+/// identity. `NoEntry` means the keychain works; the identity is created on
+/// first connect.
+pub fn probe_keychain() -> Result<(), CryptoError> {
+    let entry =
+        keyring::Entry::new(SERVICE, IDENTITY_KEY).map_err(|_| CryptoError::KeyDerivationFailed)?;
+    match entry.get_password() {
+        Ok(_) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err(CryptoError::KeyDerivationFailed),
+    }
+}
+
 /// Persistent desktop identity stored in OS keychain.
 pub struct IdentityStore {
     entry: keyring::Entry,

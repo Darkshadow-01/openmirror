@@ -4,6 +4,7 @@
 
 import {
   BACKEND_CAPABILITIES_WIRE,
+  DEFAULT_DIAGNOSTICS_REPORT,
   DEFAULT_SETTINGS_STATE,
   settingsPayloadFromState,
 } from "./ipcFixture";
@@ -43,6 +44,8 @@ function installTauriBrowserShim(): void {
           return Promise.resolve(settingsPayloadFromState(previewSettings));
         case "list_audio_output_devices":
           return Promise.resolve([]);
+        case "diagnose_connection":
+          return Promise.resolve(DEFAULT_DIAGNOSTICS_REPORT);
         case "set_app_setting": {
           const key = String(args.key ?? "");
           const value = String(args.value ?? "");

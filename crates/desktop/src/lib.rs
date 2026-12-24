@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use audio::AudioOutputDevice;
 use commands::*;
+use openmirror_core::diagnostics::DiagnosticsReport;
 use render::{FrameSlot, NativeSurfaceInit, Renderer};
 #[cfg(debug_assertions)]
 use specta_typescript::{BigIntExportBehavior, Typescript};
@@ -38,6 +39,7 @@ pub fn run() {
             establish_forward,
             get_app_info,
             get_capabilities,
+            diagnose_connection,
             get_app_settings,
             set_app_setting,
             list_audio_output_devices,
@@ -81,7 +83,8 @@ pub fn run() {
         .typ::<LanPairingQrPayload>()
         .typ::<AudioOutputDevice>()
         .typ::<PairedDevicePayload>()
-        .typ::<SessionHistoryPayload>();
+        .typ::<SessionHistoryPayload>()
+        .typ::<DiagnosticsReport>();
 
     // H2/M1: `crates/desktop/src/bindings.ts` is the single tracked copy of
     // this artifact (inside the frontend tsconfig `include`, so `tsc`
@@ -292,6 +295,7 @@ mod tests {
                 establish_forward,
                 get_app_info,
                 get_capabilities,
+                diagnose_connection,
                 get_app_settings,
                 set_app_setting,
                 list_audio_output_devices,
@@ -335,7 +339,8 @@ mod tests {
             .typ::<LanPairingQrPayload>()
             .typ::<AudioOutputDevice>()
             .typ::<PairedDevicePayload>()
-            .typ::<SessionHistoryPayload>();
+            .typ::<SessionHistoryPayload>()
+            .typ::<DiagnosticsReport>();
 
         // H2/M1: `crates/desktop/src/bindings.ts` is the single tracked copy
         // (inside the frontend tsconfig `include`, so `tsc` typechecks it and
@@ -352,6 +357,15 @@ mod tests {
                 path,
             )
             .unwrap();
+        // specta leaves trailing spaces on wrapped type lines; trim them so a
+        // test run does not dirty the tracked file (`git diff --check`).
+        let generated = std::fs::read_to_string(path).unwrap();
+        let trimmed: String = generated
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(path, format!("{trimmed}\n")).unwrap();
     }
 }
 
