@@ -41,6 +41,7 @@ use super::{
 
 pub(super) const DISPLAY_NAME: &str = "OpenMirror Desktop";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const FALLBACK_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 const COMMAND_QUEUE: usize = 16;
 const EVENT_QUEUE: usize = 64;
@@ -136,6 +137,15 @@ impl ContinuityState {
             pairing,
             trusted,
         });
+    }
+
+    /// True when an unlocked LAN leg is installed and its runtime task is still
+    /// alive, so USB loss can fall back without dropping the session.
+    pub async fn has_live_lan(&self) -> bool {
+        let guard = self.inner.lock().await;
+        guard
+            .as_ref()
+            .is_some_and(|handle| handle.trusted && !handle.cmd_tx.is_closed())
     }
 
     /// Stop the LAN leg (reject SAS, or replace on a new pairing).
@@ -576,6 +586,114 @@ fn validate_lan_target(host: &str, port: u16) -> Result<(), String> {
         port,
     };
     probe.validate().map_err(|e| e.to_string())
+}
+
+/// Reconnect the most recent saved, pinned LAN endpoint as a standby leg
+/// after USB loss. Only already-trusted endpoints are tried (a new pairing
+/// always requires the SAS prompt); failures fall through to the next
+/// endpoint. Returns the installed fingerprint.
+pub(crate) async fn reconnect_saved_lan(
+    continuity: &Arc<ContinuityState>,
+    db_state: &Arc<DatabaseState>,
+    app: &AppHandle,
+) -> Result<String, String> {
+    let saved = {
+        let guard = db_state.db.lock().await;
+        guard
+            .as_ref()
+            .and_then(|db| db.list_lan_endpoints().ok())
+            .unwrap_or_default()
+    };
+    if saved.is_empty() {
+        return Err("no saved LAN endpoint".into());
+    }
+    let identity = tokio::task::spawn_blocking(|| {
+        IdentityStore::new()
+            .and_then(|store| store.load_or_generate())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("identity task failed: {e}"))??;
+    let mut last_error = "no trusted saved LAN endpoint".to_string();
+    for endpoint in saved {
+        let expected = {
+            let probe = endpoint.clone();
+            tokio::task::spawn_blocking(move || expected_peer(&KeychainPeerPins, &probe))
+                .await
+                .map_err(|e| format!("pin lookup task failed: {e}"))?
+                .map_err(|e| e.to_string())?
+        };
+        let Some(expected) = expected else {
+            continue;
+        };
+        match connect_saved_endpoint(
+            &identity,
+            &endpoint,
+            expected,
+            continuity.lan_capabilities(),
+        )
+        .await
+        {
+            Ok((mut transport, peer_key)) => {
+                let fingerprint = discovery_fingerprint(&peer_key);
+                let pairing = match PairingSession::begin(endpoint, identity.public(), peer_key) {
+                    Ok(pairing) => pairing,
+                    Err(error) => {
+                        last_error = error.to_string();
+                        continue;
+                    }
+                };
+                if let Err(error) = transport.confirm_sas().await {
+                    last_error = error.to_string();
+                    continue;
+                }
+                let app_settings = {
+                    let guard = db_state.db.lock().await;
+                    guard
+                        .as_ref()
+                        .and_then(|db| db.get_app_settings().ok())
+                        .unwrap_or_default()
+                };
+                let _ = continuity.audio().apply_settings(&app_settings);
+                continuity.stop_lan().await;
+                let (event_tx, event_rx) = mpsc::channel(EVENT_QUEUE);
+                tokio::spawn(forward_events(event_rx, app.clone()));
+                continuity
+                    .install_lan(transport, pairing, true, fingerprint.clone(), event_tx)
+                    .await;
+                return Ok(fingerprint);
+            }
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
+}
+
+pub(super) async fn connect_saved_endpoint(
+    identity: &openmirror_core::crypto::keypair::KeyPair,
+    endpoint: &LanEndpoint,
+    expected_peer: [u8; 32],
+    capabilities: u32,
+) -> Result<(QuicTransport, openmirror_core::crypto::keypair::PublicKey), String> {
+    let addr = resolve_addr(&endpoint.host, endpoint.port).await?;
+    let config = QuicConfig {
+        identity: identity.clone(),
+        expected_peer: Some(expected_peer),
+        capabilities,
+        display_name: DISPLAY_NAME.to_string(),
+        pairing: None,
+    };
+    let transport = tokio::time::timeout(FALLBACK_CONNECT_TIMEOUT, connect(addr, config))
+        .await
+        .map_err(|_| "LAN connection timed out".to_string())?
+        .map_err(|e| e.to_string())?;
+    let peer_key =
+        openmirror_core::crypto::keypair::PublicKey::from_slice(&transport.peer_identity())
+            .map_err(|e| e.to_string())?;
+    if peer_key.0 != expected_peer {
+        return Err("peer key does not match the pinned key".into());
+    }
+    Ok((transport, peer_key))
 }
 
 async fn pair_lan_device_inner(

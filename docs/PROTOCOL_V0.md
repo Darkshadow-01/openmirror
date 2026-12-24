@@ -379,6 +379,19 @@ transitions and never drops the mirror window; each new leg increments
 See [`PHASE_2_LAN_PROTOCOL.md`](PHASE_2_LAN_PROTOCOL.md) §2 for the transition
 table.
 
+Live desktop wiring (#85): `start_raw_session` enters `promoting_usb` before a
+USB probe when a LAN leg is active and emits `usb_active` only after the first
+frame succeeds. A failed promotion emits `lan_fallback` for the still-live LAN
+leg, or `idle` plus `session:ended` when no LAN leg is live. USB reader loss
+falls back to the live LAN leg or reconnects the newest saved, trusted,
+pinned LAN endpoint within a bounded connect timeout; with neither available it
+emits `idle` and `session:ended`. Every transition is logged as a structured
+`session handoff audit` tracing entry (`session_id`, `key_epoch`, `rekey`,
+`serial`, `transport`, `handoff`), and the UI updates the active session
+transport badge and Continuity drawer state from `transport:handoff` (`idle`
+marks the session disconnected). Hardware cross-language verification remains
+pending.
+
 ## 10. Fail-closed bounds summary
 
 | Item | Bound |
@@ -428,6 +441,11 @@ table.
 
 ## 12. Scope not in v0 yet
 
+- Automatic USB↔LAN handoff is wired into live desktop sessions (#85):
+  reader loss falls back to a live LAN leg or a saved pinned endpoint, USB
+  promotion failure returns to the live LAN leg, successful promotion re-keys,
+  and `transport:handoff` drives UI/session audit state. Hardware verification
+  remains pending.
 - Android LAN video sending (#80) is wired on encrypted QUIC stream `1`, and
   desktop LAN video receive/render (#81) consumes, validates and renders those
   frames through the existing decoder/Canvas2D-or-native pipeline only after

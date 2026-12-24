@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import { useContinuityStore } from "@/stores/continuityStore";
+import { useSessionStore } from "@/stores/sessionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useTransferStore, type TransferUpdatePayload } from "@/stores/transferStore";
 import type {
@@ -25,7 +26,20 @@ export function useContinuityEvents(): void {
     if (lan) {
       cleanups.push(
         listen<TransportHandoffEvent>("transport:handoff", (event) => {
-          useContinuityStore.getState().setHandoff(event.payload);
+          const payload = event.payload;
+          if (!payload) return;
+          useContinuityStore.getState().setHandoff(payload);
+          const sessions = useSessionStore.getState();
+          if (!sessions.activeSession) return;
+          if (payload.handoff === "idle") {
+            // No transport carries the mirror any more: surface it promptly
+            // instead of leaving a live badge on a dead session.
+            if (sessions.activeSession.state !== "disconnected") {
+              sessions.updateSession({ state: "disconnected" });
+            }
+          } else if (payload.transport === "usb" || payload.transport === "lan") {
+            sessions.updateSession({ transport: payload.transport });
+          }
         }),
       );
     }
