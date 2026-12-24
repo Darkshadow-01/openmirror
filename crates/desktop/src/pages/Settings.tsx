@@ -19,6 +19,7 @@ import { SETTINGS_SHEET_ID } from "@/surface/overlayIds";
 import { DESKTOP_PROFILES, detectHostOsGroup } from "@/lib/platform";
 import { IosSetupModal } from "@/components/IosSetupModal";
 import { PairedDevicesPanel } from "@/components/PairedDevicesPanel";
+import { DiagnosticsPanel } from "@/components/DiagnosticsPanel";
 import clsx from "clsx";
 
 /** §4 — Settings is a modal sheet (S10). */
@@ -28,6 +29,7 @@ const sections = [
   { id: "devices", label: "Devices" },
   { id: "platforms", label: "Platforms" },
   { id: "security", label: "Security" },
+  { id: "diagnostics", label: "Diagnostics" },
 ] as const;
 
 export type SettingsSection = (typeof sections)[number]["id"];
@@ -374,6 +376,10 @@ export function SettingsSheet({
                   </button>
                 </div>
                 <IosSetupModal open={showIosGuide} onOpenChange={setShowIosGuide} />
+              </Tabs.Content>
+
+              <Tabs.Content value="diagnostics" className="space-y-4">
+                <DiagnosticsPanel />
               </Tabs.Content>
 
               <Tabs.Content value="security" className="space-y-4">

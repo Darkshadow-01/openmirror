@@ -61,6 +61,19 @@ async getCapabilities() : Promise<CapabilitiesPayload> {
     return await TAURI_INVOKE("get_capabilities");
 },
 /**
+ * Run redacted connectivity diagnostics for the desktop Settings panel.
+ * Optional target fields come from the active session; omitted fields are
+ * reported honestly as unavailable rather than guessed.
+ */
+async diagnoseConnection(transport: string | null, host: string | null, port: number | null, fingerprint: string | null) : Promise<Result<DiagnosticsReport, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("diagnose_connection", { transport, host, port, fingerprint }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Read validated application settings from SQLite `app_settings`.
  */
 async getAppSettings() : Promise<Result<AppSettingsValues, string>> {
@@ -405,25 +418,41 @@ export type AppInfo = { version: string; platform: string }
 export type AppSettingsValues = { theme_preference: string; auto_connect_usb: boolean; default_scale_mode: string; auto_connect_lan: boolean; usb_fallback_to_lan: boolean; clipboard_sync: boolean; clipboard_paused: boolean; notification_mirroring: boolean; drag_drop_transfer: boolean; audio_forwarding: boolean; audio_muted: boolean; audio_volume: number; audio_output_device: string; max_bitrate_kbps: number }
 export type AudioOutputDevice = { name: string; is_default: boolean }
 export type CapabilitiesPayload = { lan: boolean; audio: boolean; video: boolean; clipboard_sync: boolean; notifications: boolean; file_transfer: boolean; control: boolean; ios_control: boolean; rotate: boolean }
+export type CheckStatus = "ok" | "warn" | "error" | "unavailable"
 export type ClipboardRemotePayload = { text: string }
 export type DeviceInfo = { serial: string; state: string }
+export type DiagnosticCheck = { id: string; status: CheckStatus; summary: string; hint: string | null }
+export type DiagnosticsReport = { version: number; session: SessionDiagnostics; checks: DiagnosticCheck[] }
 export type LanEndpointPayload = { fingerprint: string; label: string; platform: string; capabilities: number; host: string; port: number }
-export type LanPairingPayload = { fingerprint: string; label: string; 
+export type LanPairingPayload = { fingerprint: string; label: string;
 /**
  * 6-word SAS for first pairing; identical to `QuicTransport::sas`.
  */
-sas: string; 
+sas: string;
 /**
  * True when the peer key was already pinned (silent reconnect).
  */
 trusted: boolean }
-export type LanPairingQrPayload = { 
+export type LanPairingQrPayload = {
 /**
  * `openmirror://pair?...` URI to display as a QR code.
  */
 uri: string; host: string; port: number; expiresAtMs: number }
 export type NotificationReceivedPayload = { id: number; appName: string; title: string; body: string; timestamp: number; supportsQuickReply: boolean }
 export type PairedDevicePayload = { fingerprint: string; nickname: string; platform: string; last_seen_at: number; preferred_resolution: string; preferred_bitrate_kbps: number; preferred_codec: string }
+/**
+ * Live session facts supplied by the caller when available. Fields stay
+ * `None`/false when the caller has no real data — diagnostics never guesses.
+ */
+export type SessionDiagnostics = { connected: boolean; transport: string | null; port: number | null;
+/**
+ * Handoff route/state (`usb_active`, `lan_fallback`, …) when known.
+ */
+route: string | null; key_epoch: number | null; sas_verified: boolean | null; rtt_ms: number | null; abr_bitrate_kbps: number | null;
+/**
+ * Short error slug (e.g. `connect_failed`), never arbitrary text.
+ */
+last_error: string | null }
 export type SessionHistoryPayload = { id: number; device_id: string; transport: string; started_at: number; ended_at: number | null; disconnect_reason: string | null }
 /**
  * Touch input payload for `send_touch`.
@@ -431,13 +460,13 @@ export type SessionHistoryPayload = { id: number; device_id: string; transport: 
  * (not the DPR-scaled backing store); `frame_w`/`frame_h` are the device frame.
  */
 export type TouchInput = { action: string; x: number; y: number; pointer_id: number; width: number; height: number; frame_w: number; frame_h: number }
-export type TransferUpdatePayload = { id: string; name: string; size: number; transferred: number; 
+export type TransferUpdatePayload = { id: string; name: string; size: number; transferred: number;
 /**
  * `"queued"`, `"transferring"`, `"paused"`, `"completed"`, `"error"` or
  * `"cancelled"`.
  */
 status: string; error: string | null; path: string | null }
-export type TransportHandoffPayload = { serial: string; 
+export type TransportHandoffPayload = { serial: string;
 /**
  * Current (or last) carrier: `"usb"` or `"lan"`.
  */

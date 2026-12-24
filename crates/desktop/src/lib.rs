@@ -351,6 +351,15 @@ mod tests {
                 path,
             )
             .unwrap();
+        // specta leaves trailing spaces on wrapped type lines; trim them so a
+        // test run does not dirty the tracked file (`git diff --check`).
+        let generated = std::fs::read_to_string(path).unwrap();
+        let trimmed: String = generated
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(path, format!("{trimmed}\n")).unwrap();
     }
 }
 
