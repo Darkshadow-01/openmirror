@@ -15,14 +15,18 @@ internal fun androidCapabilities(sdkInt: Int, videoSupported: Boolean = true): I
         CAPABILITY_FILE_TRANSFER or
         (if (sdkInt >= 29) CAPABILITY_AUDIO else 0)
 
-/** Full local advertisement used by the handshake stream. */
+/** Local advertisement used by the handshake stream, masked by per-device switches. */
 internal fun androidCapabilityNegotiation(
     displayName: String,
     sdkInt: Int,
+    permissions: Int = KNOWN_CAPABILITIES,
     videoSupported: Boolean = true,
 ): CapabilityNegotiation? =
-    CapabilityNegotiation(PROTOCOL_VERSION, androidCapabilities(sdkInt, videoSupported), displayName)
-        .takeIf { validCapabilityNegotiation(it) }
+    CapabilityNegotiation(
+        PROTOCOL_VERSION,
+        androidCapabilities(sdkInt, videoSupported) and permissions and KNOWN_CAPABILITIES,
+        displayName,
+    ).takeIf { validCapabilityNegotiation(it) }
 
 /**
  * Intersect the two peers' capability masks after validating both messages.

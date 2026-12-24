@@ -1,12 +1,25 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
+import * as Switch from "@radix-ui/react-switch";
 import { toast } from "sonner";
 import { Smartphone, Trash2, Pencil } from "lucide-react";
 import { invoke } from "@/lib/ipc";
 import type {
   PairedDevicePayload,
+  PairedDevicePermissionsPayload,
   SessionHistoryPayload,
 } from "@/bindings";
+
+type PermissionKey = keyof PairedDevicePermissionsPayload;
+
+const PERMISSIONS: Array<{ key: PermissionKey; label: string }> = [
+  { key: "screen", label: "Screen" },
+  { key: "control", label: "Control" },
+  { key: "clipboard", label: "Clipboard" },
+  { key: "notifications", label: "Notifications" },
+  { key: "file_transfer", label: "File transfer" },
+  { key: "audio", label: "Audio" },
+];
 
 function formatTimestamp(ms: number): string {
   return new Date(ms).toLocaleString();
@@ -32,6 +45,7 @@ export function PairedDevicesPanel() {
   const [forgetting, setForgetting] = useState<PairedDevicePayload | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [savingPermissions, setSavingPermissions] = useState<string | null>(null);
   const nicknameId = useId();
 
   const refresh = useCallback(async () => {
@@ -69,6 +83,33 @@ export function PairedDevicesPanel() {
       toast.error("Couldn't rename the device");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const togglePermission = async (
+    device: PairedDevicePayload,
+    key: PermissionKey,
+    checked: boolean,
+  ) => {
+    if (savingPermissions) return;
+    setSavingPermissions(device.fingerprint);
+    try {
+      const permissions = { ...device.permissions, [key]: checked };
+      const updated: PairedDevicePayload = await invoke(
+        "set_paired_device_permissions",
+        { fingerprint: device.fingerprint, permissions },
+      );
+      setDevices((list) =>
+        list.map((item) =>
+          item.fingerprint === device.fingerprint ? updated : item,
+        ),
+      );
+    } catch (e) {
+      console.error("set_paired_device_permissions:", e);
+      toast.error("Couldn't update device permissions");
+      await refresh();
+    } finally {
+      setSavingPermissions(null);
     }
   };
 
@@ -142,6 +183,31 @@ export function PairedDevicesPanel() {
                       {prefs}
                     </p>
                   )}
+                  <div
+                    role="group"
+                    aria-label={`Permissions for ${device.nickname}`}
+                    className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-3"
+                  >
+                    {PERMISSIONS.map(({ key, label }) => (
+                      <label
+                        key={key}
+                        className="flex items-center justify-between gap-2 text-xs text-[rgb(var(--color-text-secondary))]"
+                      >
+                        <span>{label}</span>
+                        <Switch.Root
+                          checked={Boolean(device.permissions[key])}
+                          disabled={savingPermissions !== null}
+                          onCheckedChange={(checked) =>
+                            void togglePermission(device, key, checked)
+                          }
+                          aria-label={`${label} for ${device.nickname}`}
+                          className="relative h-5 w-9 shrink-0 rounded-full bg-[rgb(var(--color-bg-tertiary))] transition-colors data-[state=checked]:bg-[rgb(var(--color-brand))]"
+                        >
+                          <Switch.Thumb className="block h-4 w-4 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-[18px]" />
+                        </Switch.Root>
+                      </label>
+                    ))}
+                  </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <button

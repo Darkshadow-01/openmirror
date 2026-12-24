@@ -511,6 +511,10 @@ class SocketServer(
      * 7=MultiTouch, 8=DeviceControl (Rust ControlEvent order; 0..=4 bytes
      * frozen, later variants appended).
      */
+    /** True only for a trusted desktop whose persisted switch allows [capability]. */
+    internal fun inboundAllows(capability: Int): Boolean =
+        controlAuthorized && trust?.allows(currentPeerPubKey, capability) == true
+
     private fun dispatchControlEvent(data: ByteArray) {
         // P1 gate: refuse ALL control events (incl. rekey) from an unauthorized
         // peer. Requires a matching TOFU pin plus on-device confirmation.
@@ -523,6 +527,14 @@ class SocketServer(
 
         when (variant) {
             0, 1, 2, 3, 6, 7, 8 -> { // Touch / Key / Scroll / Rotate / Text / MultiTouch / DeviceControl — validated then forwarded to the shell-UID injector
+                if (!inboundAllows(CAPABILITY_CONTROL)) {
+                    if (variant == 3) {
+                        Log.w(TAG, "Rotate refused: control disabled for this desktop")
+                    } else {
+                        Log.w(TAG, "Control event refused: control disabled for this desktop")
+                    }
+                    return
+                }
                 val command = parseInjectionCommand(data) ?: run {
                     Log.w(TAG, "Malformed control event dropped: variant=$variant size=${data.size}")
                     return
@@ -530,11 +542,19 @@ class SocketServer(
                 InjectorBridge.send(command)
             }
             4 -> { // Rekey
+                if (!inboundAllows(CAPABILITY_CONTROL)) {
+                    Log.w(TAG, "Rekey refused: control disabled for this desktop")
+                    return
+                }
                 if (data.size < 8) return
                 val newEpoch = ByteBuffer.wrap(data, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
                 handleRekey(newEpoch)
             }
             5 -> { // Clipboard — fail-closed parse; content is never logged
+                if (!inboundAllows(CAPABILITY_CLIPBOARD)) {
+                    Log.w(TAG, "Clipboard event refused: clipboard disabled for this desktop")
+                    return
+                }
                 val text = parseClipboardEvent(data) ?: run {
                     Log.w(TAG, "Malformed clipboard event dropped")
                     return
@@ -656,11 +676,23 @@ class SocketServer(
         return buf
     }
 
+    private fun localAllows(capability: Int): Boolean {
+        // Untrusted USB peers get the safe defaults (screen + control) until
+        // the desktop pin is confirmed; tests without a trust store allow all.
+        val mask = when {
+            trust == null -> KNOWN_CAPABILITIES
+            controlAuthorized -> trust.permissions()
+            else -> DesktopTrust.DEFAULT_PERMISSIONS
+        }
+        return mask and capability != 0
+    }
+
     fun sendFrame(
         seq: Long, ts: Long, w: Int, h: Int, keyframe: Boolean, nalData: ByteArray,
         codec: Int = VIDEO_CODEC_H264,
     ) {
         if (clientSocket == null) return
+        if (!localAllows(CAPABILITY_VIDEO)) return
         if (!validVideoCodec(codec)) return
         if (awaitingKeyframe && !keyframe) return
         if (keyframe) awaitingKeyframe = false
@@ -679,6 +711,7 @@ class SocketServer(
      */
     internal fun sendAudio(frame: AudioFrame): Boolean {
         if (clientSocket == null) return false
+        if (!localAllows(CAPABILITY_AUDIO)) return false
         val payload = encodeAudioFrame(frame) ?: return false
         val encrypted = encryptSealedPayload(payload, frame.seq, STREAM_ID_AUDIO, AUDIO_AAD)
             ?: return false
@@ -704,7 +737,12 @@ class SocketServer(
      */
     @Synchronized
     private fun sendCapabilities() {
-        val mask = androidCapabilities(Build.VERSION.SDK_INT).let {
+        val permissions = when {
+            trust == null -> KNOWN_CAPABILITIES
+            controlAuthorized -> trust.permissions()
+            else -> DesktopTrust.DEFAULT_PERMISSIONS
+        }
+        val mask = (androidCapabilities(Build.VERSION.SDK_INT) and permissions).let {
             if (audioAvailable) it else it and CAPABILITY_AUDIO.inv()
         }
         val caps = CapabilityNegotiation(PROTOCOL_VERSION, mask, "Android")

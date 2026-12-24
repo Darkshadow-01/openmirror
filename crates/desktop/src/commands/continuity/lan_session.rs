@@ -15,12 +15,16 @@ use openmirror_core::discovery::qr_pairing::{
 use openmirror_core::discovery::{discovery_fingerprint, LanEndpoint, Platform};
 use openmirror_core::error::TransportError;
 use openmirror_core::protocol::continuity::{
-    validate_file_name, FileResume, Heartbeat, QuickReply, ABR_MAX_RTT_US, FRAME_TYPE_AUDIO,
-    FRAME_TYPE_FILE_RESUME, FRAME_TYPE_HEARTBEAT, STREAM_ID_AUDIO, STREAM_ID_FILE_TRANSFER,
-    STREAM_ID_HANDSHAKE, STREAM_ID_VIDEO,
+    validate_file_name, FileResume, Heartbeat, QuickReply, ABR_MAX_RTT_US, CAPABILITY_AUDIO,
+    CAPABILITY_CLIPBOARD, CAPABILITY_CONTROL, CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS,
+    FRAME_TYPE_AUDIO, FRAME_TYPE_FILE_RESUME, FRAME_TYPE_HEARTBEAT, STREAM_ID_AUDIO,
+    STREAM_ID_FILE_TRANSFER, STREAM_ID_HANDSHAKE, STREAM_ID_VIDEO,
 };
+#[cfg(test)]
+use openmirror_core::protocol::continuity::KNOWN_CAPABILITIES;
 use openmirror_core::protocol::control::{validate_clipboard_text, ControlEvent};
 use openmirror_core::protocol::frame::FrameType;
+use openmirror_core::storage::paired_devices::DEFAULT_DEVICE_PERMISSIONS;
 use openmirror_core::transport::quic::{connect, IncomingFrame, QuicConfig, QuicTransport};
 use openmirror_core::transport::Transport;
 use tauri::{AppHandle, Emitter, State};
@@ -120,6 +124,7 @@ impl ContinuityState {
 
     /// Install the single active LAN leg: spawns its runtime task and stores
     /// the command handle. The caller stops any previous leg first.
+    #[cfg(test)]
     pub(crate) async fn install_lan(
         self: &Arc<Self>,
         transport: QuicTransport,
@@ -128,7 +133,29 @@ impl ContinuityState {
         fingerprint: String,
         event_tx: mpsc::Sender<LanEvent>,
     ) {
+        self.install_lan_with_permissions(
+            transport,
+            pairing,
+            trusted,
+            fingerprint,
+            KNOWN_CAPABILITIES,
+            event_tx,
+        )
+        .await;
+    }
+
+    /// Install a LAN leg with the paired device's persisted feature switches.
+    pub(crate) async fn install_lan_with_permissions(
+        self: &Arc<Self>,
+        transport: QuicTransport,
+        pairing: PairingSession,
+        trusted: bool,
+        fingerprint: String,
+        permissions: u32,
+        event_tx: mpsc::Sender<LanEvent>,
+    ) {
         self.set_unlocked(trusted);
+        self.set_active_permissions(&fingerprint, permissions);
         let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_QUEUE);
         let task = tokio::spawn(run_lan_session(
             transport,
@@ -159,6 +186,7 @@ impl ContinuityState {
         self.set_unlocked(false);
         self.clear_lan_metrics();
         *self.lan_target.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.clear_active_permissions();
         let Some(handle) = self.inner.lock().await.take() else {
             return;
         };
@@ -171,6 +199,9 @@ impl ContinuityState {
     /// control sender; a failed LAN send is returned as `Err` (no silent
     /// fallback across transports).
     pub async fn send_control(&self, events: &[ControlEvent]) -> Result<bool, String> {
+        if !self.allows(CAPABILITY_CONTROL) {
+            return Err("control is disabled for this device".into());
+        }
         let guard = self.inner.lock().await;
         let Some(handle) = guard.as_ref() else {
             return Ok(false);
@@ -191,6 +222,9 @@ impl ContinuityState {
 
     pub async fn send_clipboard(&self, text: String) -> Result<(), String> {
         validate_clipboard_text(&text).map_err(|e| e.to_string())?;
+        if !self.allows(CAPABILITY_CLIPBOARD) {
+            return Err("clipboard is disabled for this device".into());
+        }
         self.note_outgoing_clipboard(&text);
         let guard = self.inner.lock().await;
         let handle = guard
@@ -214,6 +248,9 @@ impl ContinuityState {
         sha256: [u8; 32],
     ) -> Result<(), String> {
         validate_file_name(&file_name).map_err(|e| e.to_string())?;
+        if !self.allows(CAPABILITY_FILE_TRANSFER) {
+            return Err("file transfer is disabled for this device".into());
+        }
         if ui_id.is_empty() || ui_id.len() > 128 || ui_id.chars().any(char::is_control) {
             return Err("invalid transfer id".into());
         }
@@ -244,6 +281,9 @@ impl ContinuityState {
             text: text.clone(),
         };
         quick_reply.validate().map_err(|e| e.to_string())?;
+        if !self.allows(CAPABILITY_NOTIFICATIONS) {
+            return Err("notifications are disabled for this device".into());
+        }
         let guard = self.inner.lock().await;
         let handle = guard
             .as_ref()
@@ -327,7 +367,10 @@ async fn run_lan_session(
     let mut active: Option<ActiveSend> = None;
 
     loop {
-        if active.is_none() && continuity.is_unlocked() {
+        if active.is_none()
+            && continuity.is_unlocked()
+            && continuity.allows(CAPABILITY_FILE_TRANSFER)
+        {
             if let Some(pending) = continuity.take_next_pending() {
                 let ui_id = pending.ui_id.clone();
                 let file_name = pending.file_name.clone();
@@ -386,6 +429,9 @@ async fn run_lan_session(
                     }
                 } else if frame.stream_id == STREAM_ID_AUDIO && frame.frame_type == FRAME_TYPE_AUDIO
                 {
+                    if !continuity.allows(CAPABILITY_AUDIO) {
+                        continue;
+                    }
                     audio.accept_frame(&frame.payload, &continuity.audio);
                     if audio.wants_feedback() {
                         send_audio_feedback(
@@ -404,6 +450,9 @@ async fn run_lan_session(
                 } else if frame.stream_id == STREAM_ID_FILE_TRANSFER
                     && frame.frame_type == FRAME_TYPE_FILE_RESUME
                 {
+                    if !continuity.allows(CAPABILITY_FILE_TRANSFER) {
+                        continue;
+                    }
                     if let (Some(send), Ok(resume)) =
                         (active.as_mut(), FileResume::decode(&frame.payload))
                     {
@@ -425,7 +474,10 @@ async fn run_lan_session(
                     }
                     continue;
                 } else if frame.stream_id == STREAM_ID_FILE_TRANSFER {
-                    handle_incoming_file_frame(&mut transport, frame, &continuity, &event_tx).await;
+                    if continuity.allows(CAPABILITY_FILE_TRANSFER) {
+                        handle_incoming_file_frame(&mut transport, frame, &continuity, &event_tx)
+                            .await;
+                    }
                     continue;
                 } else if let Some(event) =
                     dispatch_incoming(frame, &continuity.handoff, &fingerprint, &continuity)
@@ -826,11 +878,24 @@ async fn pair_lan_device_inner(
         .transpose()
         .map_err(|e| e.to_string())?;
 
+    let connect_permissions = {
+        let guard = db_state.db.lock().await;
+        match saved.as_ref() {
+            Some(endpoint) => guard
+                .as_ref()
+                .and_then(|db| {
+                    db.get_paired_device_permissions(&endpoint.fingerprint_hex)
+                        .ok()
+                })
+                .unwrap_or(DEFAULT_DEVICE_PERMISSIONS),
+            None => DEFAULT_DEVICE_PERMISSIONS,
+        }
+    };
     let addr = resolve_addr(&host, port).await?;
     let config = QuicConfig {
         identity: identity.clone(),
         expected_peer: expected.flatten(),
-        capabilities: continuity.lan_capabilities(),
+        capabilities: continuity.lan_capabilities_for_permissions(connect_permissions),
         display_name: DISPLAY_NAME.to_string(),
         pairing: pairing_mode,
     };
@@ -903,15 +968,23 @@ async fn pair_lan_device_inner(
     let _ = continuity.audio().apply_settings(&app_settings);
 
     let continuity_arc = continuity.clone();
+    let permissions = {
+        let guard = db_state.db.lock().await;
+        guard
+            .as_ref()
+            .and_then(|db| db.get_paired_device_permissions(&fingerprint).ok())
+            .unwrap_or(DEFAULT_DEVICE_PERMISSIONS)
+    };
     continuity_arc.stop_lan().await;
     let (event_tx, event_rx) = mpsc::channel(EVENT_QUEUE);
     tokio::spawn(forward_events(event_rx, app));
     continuity_arc
-        .install_lan(
+        .install_lan_with_permissions(
             transport,
             pairing,
             trusted,
             fingerprint.clone(),
+            permissions,
             event_tx.clone(),
         )
         .await;

@@ -51,6 +51,7 @@ pub fn run() {
             list_paired_devices,
             rename_paired_device,
             set_paired_device_prefs,
+            set_paired_device_permissions,
             forget_paired_device,
             list_session_history,
             pair_lan_device,
@@ -82,6 +83,7 @@ pub fn run() {
         .typ::<LanPairingPayload>()
         .typ::<LanPairingQrPayload>()
         .typ::<AudioOutputDevice>()
+        .typ::<PairedDevicePermissionsPayload>()
         .typ::<PairedDevicePayload>()
         .typ::<SessionHistoryPayload>()
         .typ::<DiagnosticsReport>();
@@ -307,6 +309,7 @@ mod tests {
                 list_paired_devices,
                 rename_paired_device,
                 set_paired_device_prefs,
+                set_paired_device_permissions,
                 forget_paired_device,
                 list_session_history,
                 pair_lan_device,
@@ -338,6 +341,7 @@ mod tests {
             .typ::<LanPairingPayload>()
             .typ::<LanPairingQrPayload>()
             .typ::<AudioOutputDevice>()
+            .typ::<PairedDevicePermissionsPayload>()
             .typ::<PairedDevicePayload>()
             .typ::<SessionHistoryPayload>()
             .typ::<DiagnosticsReport>();

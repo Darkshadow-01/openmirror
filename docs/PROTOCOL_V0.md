@@ -323,7 +323,8 @@ rejection; hardware cross-language verification remains pending.
 | `6` | File transfer (256 KiB default chunks, resumable, SHA-256, 1–25 Mbps pacing, 16 GiB max) | Bidirectional | 6 | `CAPABILITY_FILE_TRANSFER` |
 
 Sending on a LAN channel whose capability was not negotiated fails closed.
-ABR feedback targets are clamped to 1–25 Mbps and the persisted
+Per-device permission switches additionally gate both directions as described
+in §7.1. ABR feedback targets are clamped to 1–25 Mbps and the persisted
 `max_bitrate_kbps` ceiling; default start 16,000 kbps. The Android LAN server
 applies accepted targets to a dedicated LAN video encoder (resetting on session
 authorization and clamping live ceiling changes); invalid/replayed feedback is
@@ -361,6 +362,48 @@ cargo test -p openmirror-core --test capability_registry --features test-utils g
 ```
 
 Unknown capability bits fail closed on the wire and in discovery.
+
+### 7.1 Per-device feature permissions (#92)
+
+Each paired device has independent switches for clipboard, notifications, file
+transfer, control, audio, and screen, stored as a capability bitmask. **Safe
+defaults:** `CAPABILITY_VIDEO | CAPABILITY_CONTROL` (screen and control on);
+`CAPABILITY_CLIPBOARD`, `CAPABILITY_NOTIFICATIONS`, `CAPABILITY_FILE_TRANSFER`,
+and `CAPABILITY_AUDIO` default **off**.
+
+- **Enforcement is receiving-side.** A disabled capability is rejected on the
+  receiving peer even if the peer advertises or sends it. Capability negotiation
+  masks the local advertisement with the effective permission mask, and every
+  data path re-checks the local switch before send/receive:
+  - Desktop LAN: `sync_clipboard`, `send_notification_reply`, `send_file`,
+    control sends (`send_touch`/`send_key`/`send_keycode`/`send_scroll`/
+    `send_rotate`), inbound clipboard/notifications, inbound file transfer and
+    `FileResume`, LAN audio, and LAN video are gated.
+  - Android LAN: negotiated capabilities and outbound `send`/`sendVideo`/
+    `sendAudio`/`sendClipboard`/`sendNotification`/`sendFile` require the
+    pinned desktop's switch; inbound `CONTROL`/`CLIPBOARD`/`NOTIFICATIONS`/
+    `FILE_TRANSFER`/`AUDIO`/`VIDEO` require it as well.
+  - Android USB: `SocketServer` gates video/audio sends and inbound
+    control/clipboard events (including rotate/rekey) and masks its capability
+    report by the persisted switch. Untrusted peers see only safe default
+    capabilities until the desktop pin is confirmed.
+  - Desktop USB: video/audio reads and control sends use the safe defaults
+    (`VIDEO | CONTROL`); sensitive features stay off unless the device is
+    associated with an active paired-device session.
+- **Persistence / reset.** Desktop stores the mask in SQLite
+  `device_permissions` keyed by the paired-device fingerprint; Android stores
+  it in app-private SharedPreferences alongside the single pinned desktop.
+  Switch edits apply live to the active LAN session. Forgetting a device
+  deletes its permission row and resets the mask to safe defaults; on Android
+  `DesktopTrust.forget()` also resets it, and pinning a different desktop
+  resets it on replacement. Unknown capability bits fail closed to defaults.
+- **Known limitation (technical debt):** the desktop has no stable USB
+  device-to-paired-device fingerprint mapping (Android USB and LAN handshakes
+  use an ephemeral X25519 key, and the USB serial is not a paired fingerprint),
+  so desktop USB sessions use the safe default permission mask rather than a
+  per-device row. Add a USB identity mapping when Android persists a device
+  identity key. Android has one pinned desktop, so its persisted mask is the
+  switch set for that desktop (no multi-device selector yet).
 
 ## 8. LAN discovery (mDNS)
 

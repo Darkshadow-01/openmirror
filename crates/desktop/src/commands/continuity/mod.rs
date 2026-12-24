@@ -18,11 +18,12 @@ use base64::Engine;
 use openmirror_core::protocol::continuity::{
     validate_file_name, HandoffAck, NotificationMessage, CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD,
     CAPABILITY_CONTROL, CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, CAPABILITY_VIDEO,
-    FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_NOTIFICATION, STREAM_ID_CLIPBOARD, STREAM_ID_HANDSHAKE,
-    STREAM_ID_NOTIFICATIONS, STREAM_ID_VIDEO,
+    FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_NOTIFICATION, STREAM_ID_CLIPBOARD,
+    STREAM_ID_HANDSHAKE, STREAM_ID_NOTIFICATIONS, STREAM_ID_VIDEO,
 };
 use openmirror_core::protocol::control::parse_clipboard_event;
 use openmirror_core::protocol::frame::FrameType;
+use openmirror_core::storage::paired_devices::DEFAULT_DEVICE_PERMISSIONS;
 use openmirror_core::transport::file_transfer::{verify_file_digest, FileTransferReceiver};
 use openmirror_core::transport::handoff::HandoffMachine;
 use openmirror_core::transport::quic::{IncomingFrame, QuicVideoFrame};
@@ -155,6 +156,9 @@ pub struct ContinuityState {
     last_abr_bitrate_kbps: AtomicU32,
     lan_target: StdMutex<Option<(String, u16, String)>>,
     last_error: StdMutex<Option<String>>,
+    /// Paired-device feature switches for the active LAN leg (#92).
+    active_permissions: Arc<AtomicU32>,
+    active_fingerprint: StdMutex<Option<String>>,
     incoming_files: StdMutex<HashMap<u64, FileTransferReceiver>>,
     transfer_dir: StdMutex<Option<PathBuf>>,
     audio: Arc<AudioRuntime>,
@@ -182,6 +186,8 @@ impl ContinuityState {
             last_abr_bitrate_kbps: AtomicU32::new(0),
             lan_target: StdMutex::new(None),
             last_error: StdMutex::new(None),
+            active_permissions: Arc::new(AtomicU32::new(DEFAULT_DEVICE_PERMISSIONS)),
+            active_fingerprint: StdMutex::new(None),
             incoming_files: StdMutex::new(HashMap::new()),
             transfer_dir: StdMutex::new(None),
             audio: Arc::new(AudioRuntime::new(sink)),
@@ -215,9 +221,7 @@ impl ContinuityState {
             .clone()
     }
 
-    /// Capabilities advertised to the peer; video stays off until a decoder
-    /// sink is attached (the renderer on ffmpeg builds).
-    pub(crate) fn lan_capabilities(&self) -> u32 {
+    fn supported_lan_capabilities(&self) -> u32 {
         let mut capabilities = DESKTOP_LAN_CAPABILITIES;
         if self
             .video_sink
@@ -230,6 +234,19 @@ impl ContinuityState {
             capabilities &= !CAPABILITY_VIDEO;
         }
         capabilities
+    }
+
+    /// Capabilities advertised to the peer; video stays off until a decoder
+    /// sink is attached (the renderer on ffmpeg builds).
+    #[cfg(test)]
+    pub(crate) fn lan_capabilities(&self) -> u32 {
+        self.supported_lan_capabilities()
+            & self.active_permissions.load(Ordering::Relaxed)
+    }
+
+    /// Capabilities for a connecting paired device before its session installs.
+    pub(crate) fn lan_capabilities_for_permissions(&self, permissions: u32) -> u32 {
+        self.supported_lan_capabilities() & permissions
     }
 
     pub(super) fn set_unlocked(&self, unlocked: bool) {
@@ -300,6 +317,57 @@ impl ContinuityState {
             .clone()
     }
 
+    fn set_active_permissions(&self, fingerprint: &str, mask: u32) {
+        *self
+            .active_fingerprint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(fingerprint.to_string());
+        self.active_permissions.store(mask, Ordering::Relaxed);
+    }
+
+    /// Apply an updated paired-device permission mask to the live LAN leg.
+    pub fn apply_device_permissions(&self, fingerprint: &str, mask: u32) {
+        if self
+            .active_fingerprint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_deref()
+            == Some(fingerprint)
+        {
+            self.active_permissions.store(mask, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn clear_active_permissions(&self) {
+        *self
+            .active_fingerprint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        self.active_permissions
+            .store(DEFAULT_DEVICE_PERMISSIONS, Ordering::Relaxed);
+    }
+
+    /// Inbound/outbound feature gate for the active paired device.
+    pub fn allows(&self, capability: u32) -> bool {
+        self.active_permissions.load(Ordering::Relaxed) & capability != 0
+    }
+
+    /// USB sessions fall back to the safe defaults (only screen + control)
+    /// until a paired-device LAN session has loaded explicit switches.
+    pub fn usb_allows(&self, capability: u32) -> bool {
+        let active = self
+            .active_fingerprint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+        let mask = if active {
+            self.active_permissions.load(Ordering::Relaxed)
+        } else {
+            DEFAULT_DEVICE_PERMISSIONS
+        };
+        mask & capability != 0
+    }
+
     /// Override the incoming file directory (tests); defaults to
     /// `~/Downloads/OpenMirror`.
     #[cfg(any(test, feature = "test-bridge"))]
@@ -324,6 +392,9 @@ pub fn dispatch_incoming(
 ) -> Option<LanEvent> {
     match (frame.stream_id, frame.frame_type) {
         (STREAM_ID_CLIPBOARD, kind) if kind == FrameType::ControlEvent as u32 => {
+            if !continuity.allows(CAPABILITY_CLIPBOARD) {
+                return None;
+            }
             let text = parse_clipboard_event(&frame.payload).ok()?;
             if !continuity.accept_incoming_clipboard(&text) {
                 return None;
@@ -331,6 +402,9 @@ pub fn dispatch_incoming(
             Some(LanEvent::Clipboard(ClipboardRemotePayload { text }))
         }
         (STREAM_ID_NOTIFICATIONS, FRAME_TYPE_NOTIFICATION) => {
+            if !continuity.allows(CAPABILITY_NOTIFICATIONS) {
+                return None;
+            }
             let notification = NotificationMessage::decode(&frame.payload).ok()?;
             Some(LanEvent::Notification(NotificationReceivedPayload {
                 id: notification.id,
@@ -365,6 +439,9 @@ pub fn dispatch_incoming(
 /// malformed/oversized payloads and missing sinks fail closed without render.
 pub(super) fn dispatch_video_frame(frame: &IncomingFrame, continuity: &ContinuityState) {
     if frame.stream_id != STREAM_ID_VIDEO || frame.frame_type != FrameType::VideoFrame as u32 {
+        return;
+    }
+    if !continuity.allows(CAPABILITY_VIDEO) {
         return;
     }
     match QuicVideoFrame::decode(&frame.payload) {

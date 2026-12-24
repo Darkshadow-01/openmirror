@@ -72,4 +72,18 @@ class CapabilityNegotiationTest {
         assertEquals(CAPABILITY_VIDEO, local!!.capabilities and CAPABILITY_VIDEO)
         assertNull(androidCapabilityNegotiation("", 33))
     }
+
+    @Test
+    fun androidAdvertisedNegotiationMasksByDevicePermissions() {
+        val defaults = androidCapabilityNegotiation(
+            "Android",
+            33,
+            DesktopTrust.DEFAULT_PERMISSIONS,
+        )!!
+        assertEquals(CAPABILITY_VIDEO or CAPABILITY_CONTROL, defaults.capabilities)
+        val all = androidCapabilityNegotiation("Android", 33, KNOWN_CAPABILITIES)!!
+        assertEquals(KNOWN_CAPABILITIES, all.capabilities)
+        val noScreen = androidCapabilityNegotiation("Android", 33, CAPABILITY_CONTROL)!!
+        assertEquals(CAPABILITY_CONTROL, noScreen.capabilities)
+    }
 }

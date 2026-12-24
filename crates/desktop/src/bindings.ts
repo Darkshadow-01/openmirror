@@ -188,6 +188,14 @@ async setPairedDevicePrefs(fingerprint: string, resolution: string, bitrateKbps:
     else return { status: "error", error: e  as any };
 }
 },
+async setPairedDevicePermissions(fingerprint: string, permissions: PairedDevicePermissionsPayload) : Promise<Result<PairedDevicePayload, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_paired_device_permissions", { fingerprint, permissions }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Forget a paired device and revoke its OS-keychain trust pin.
  */
@@ -475,7 +483,8 @@ export type MultiTouchInput = { pointers: MultiTouchPointerInput[]; width: numbe
  */
 export type MultiTouchPointerInput = { action: string; x: number; y: number; pointer_id: number }
 export type NotificationReceivedPayload = { id: number; appName: string; title: string; body: string; timestamp: number; supportsQuickReply: boolean }
-export type PairedDevicePayload = { fingerprint: string; nickname: string; platform: string; last_seen_at: number; preferred_resolution: string; preferred_bitrate_kbps: number; preferred_codec: string }
+export type PairedDevicePayload = { fingerprint: string; nickname: string; platform: string; last_seen_at: number; preferred_resolution: string; preferred_bitrate_kbps: number; preferred_codec: string; permissions: PairedDevicePermissionsPayload }
+export type PairedDevicePermissionsPayload = { clipboard: boolean; notifications: boolean; file_transfer: boolean; control: boolean; audio: boolean; screen: boolean }
 /**
  * Live session facts supplied by the caller when available. Fields stay
  * `None`/false when the caller has no real data — diagnostics never guesses.

@@ -244,7 +244,7 @@ class MirrorService : Service() {
                         capabilities = androidCapabilities(
                             Build.VERSION.SDK_INT,
                             videoSupported = videoProfiles.isNotEmpty(),
-                        ),
+                        ) and trustStore.permissions(),
                     ),
                 )
                 if (mdns.start()) advertiser = mdns

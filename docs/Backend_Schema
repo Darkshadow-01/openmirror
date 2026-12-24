@@ -2,9 +2,9 @@
 
 Part 5 of the OpenMirror documentation: local SQLite tables for the desktop app, relay server PostgreSQL tables (planned — not yet implemented, Year 2), relationship diagrams, auth flows, and schema tech stack.
 
-> **Current scope (2026-12-22):** the current tree creates `app_settings` (`crates/core/migrations/001_init.sql`), plus `lan_endpoints`, `paired_devices` and `session_history` (`002_paired_devices.sql` / #65, #91). Pre-cleanup legacy tables (`devices`, `mirror_sessions`, etc.) are dropped on init. The legacy `devices`/`mirror_sessions` and relay tables below remain planned/deferred and are not the shipped schema.
+> **Current scope (2026-12-24):** the current tree creates `app_settings` (`crates/core/migrations/001_init.sql`), plus `lan_endpoints`, `paired_devices` and `session_history` (`002_paired_devices.sql` / #65, #91), and `device_permissions` (`003_device_permissions.sql` / #92). Pre-cleanup legacy tables (`devices`, `mirror_sessions`, etc.) are dropped on init. The legacy `devices`/`mirror_sessions` and relay tables below remain planned/deferred and are not the shipped schema.
 
-### Shipped local tables (2026-12-22)
+### Shipped local tables (2026-12-24)
 
 ```sql
 -- 002_paired_devices.sql (#91): metadata only. Peer public keys live in the OS
@@ -32,9 +32,18 @@ CREATE TABLE IF NOT EXISTS session_history (
 
 CREATE INDEX IF NOT EXISTS idx_session_history_device
     ON session_history(device_id, started_at DESC);
+
+-- 003_device_permissions.sql (#92): per-paired-device feature switches.
+-- Bitmask of capability bits (VIDEO=1, AUDIO=2, CONTROL=4, CLIPBOARD=8,
+-- NOTIFICATIONS=16, FILE_TRANSFER=32). Default 5 = VIDEO | CONTROL: screen
+-- and control on; clipboard, notifications, file transfer and audio off.
+CREATE TABLE IF NOT EXISTS device_permissions (
+    fingerprint_hex     TEXT PRIMARY KEY,
+    permissions_mask    INTEGER NOT NULL DEFAULT 5
+);
 ```
 
-`lan_endpoints` (#65) stores discovery metadata only (`fingerprint_hex`, `label`, `platform`, `capabilities`, `host`, `port`, `last_seen_at`). Forgetting a paired device deletes its `paired_devices` row and removes its OS-keychain pin first (`forget_paired_device`); `session_history` is retained locally. Written rows are validated fail-closed; corrupt rows are skipped on list and error on direct get.
+`lan_endpoints` (#65) stores discovery metadata only (`fingerprint_hex`, `label`, `platform`, `capabilities`, `host`, `port`, `last_seen_at`). `device_permissions` (#92) stores only the per-device feature bitmask for a `paired_devices` fingerprint; it contains no keys, session secrets, or content. Unknown bits and invalid rows fail closed to the safe default (`VIDEO | CONTROL`), and a missing row means the default. Forgetting a paired device deletes its `paired_devices`/`device_permissions` rows and removes its OS-keychain pin first (`forget_paired_device`); `session_history` is retained locally. Written rows are validated fail-closed; corrupt rows are skipped on list and error on direct get.
 
 ## 5.1 Core Tables (Local SQLite — Desktop App)
 
@@ -375,6 +384,6 @@ Relay PostgreSQL:
 ### Key Schema Decisions
 
 - **No ORM for local SQLite:** sqlx macros provide compile-time query verification without heavy ORM overhead.
-- **Private keys never in database:** OS keychain only. SQLite holds public key + fingerprint only.
+- **Private keys never in database:** OS keychain only. SQLite holds public key + fingerprint only. Per-device feature switches in `device_permissions` are capability metadata, not keys or content.
 - **Control events opt-in (deferred):** the `control_events` table and `control_events_logging` setting were removed with the narrowed USB-Android core; the current tree retains only `app_settings` and does not log control input history.
 - **Relay blindness:** The relay schema stores no session content — only metadata (IP, bytes, duration). The relay cannot decrypt session content. This is verifiable in source code.

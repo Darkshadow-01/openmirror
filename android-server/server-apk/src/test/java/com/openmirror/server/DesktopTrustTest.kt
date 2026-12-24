@@ -108,3 +108,70 @@ class DesktopTrustTest {
         assertTrue(trust.isTrusted(key32(1)))
     }
 }
+
+/** #92: per-device feature switches persist and default sensitive features off. */
+class DesktopTrustPermissionsTest {
+
+    private class FakePermissionsStore : DesktopTrust.TrustStore {
+        private var pinned: ByteArray? = null
+        private var mask: Int = DesktopTrust.DEFAULT_PERMISSIONS
+        override fun getTrustedPubKey(): ByteArray? = pinned
+        override fun trust(pubKey: ByteArray) { pinned = pubKey.copyOf() }
+        override fun forget() { pinned = null }
+        override fun getPermissionsMask(): Int = mask
+        override fun setPermissionsMask(mask: Int) { this.mask = mask }
+    }
+
+    private fun key32(fill: Int): ByteArray = ByteArray(32) { fill.toByte() }
+
+    @Test
+    fun defaultsLeaveSensitiveFeaturesOff() {
+        val trust = DesktopTrust(FakePermissionsStore())
+        trust.trust(key32(1))
+        assertTrue(trust.allows(key32(1), CAPABILITY_VIDEO))
+        assertTrue(trust.allows(key32(1), CAPABILITY_CONTROL))
+        assertFalse(trust.allows(key32(1), CAPABILITY_CLIPBOARD))
+        assertFalse(trust.allows(key32(1), CAPABILITY_NOTIFICATIONS))
+        assertFalse(trust.allows(key32(1), CAPABILITY_FILE_TRANSFER))
+        assertFalse(trust.allows(key32(1), CAPABILITY_AUDIO))
+        assertFalse(trust.allows(key32(2), CAPABILITY_CONTROL))
+    }
+
+    @Test
+    fun switchesPersistAndResetOnForgetOrReplacement() {
+        val store = FakePermissionsStore()
+        val trust = DesktopTrust(store)
+        trust.trust(key32(1))
+        trust.setPermissions(KNOWN_CAPABILITIES)
+        assertTrue(DesktopTrust(store).allows(key32(1), CAPABILITY_CLIPBOARD))
+        assertTrue(DesktopTrust(store).allows(key32(1), CAPABILITY_AUDIO))
+
+        trust.forget()
+        assertFalse(trust.allows(key32(1), CAPABILITY_CLIPBOARD))
+        trust.trust(key32(1))
+        assertFalse("forget resets switches to safe defaults", trust.allows(key32(1), CAPABILITY_CLIPBOARD))
+
+        trust.setPermissions(KNOWN_CAPABILITIES)
+        trust.trust(key32(2))
+        assertFalse("replacing the pinned desktop resets switches", trust.allows(key32(2), CAPABILITY_CLIPBOARD))
+        assertTrue(trust.allows(key32(2), CAPABILITY_VIDEO))
+        assertTrue(trust.allows(key32(2), CAPABILITY_CONTROL))
+    }
+
+    @Test
+    fun unknownCapabilityBitsFailClosed() {
+        val store = FakePermissionsStore()
+        val trust = DesktopTrust(store)
+        trust.trust(key32(1))
+        var threw = false
+        try {
+            trust.setPermissions(KNOWN_CAPABILITIES or (1 shl 12))
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue(threw)
+        store.setPermissionsMask(KNOWN_CAPABILITIES or (1 shl 12))
+        assertTrue(trust.allows(key32(1), CAPABILITY_VIDEO))
+        assertFalse(trust.allows(key32(1), CAPABILITY_CLIPBOARD))
+    }
+}

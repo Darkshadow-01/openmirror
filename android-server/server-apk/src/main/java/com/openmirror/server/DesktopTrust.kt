@@ -26,6 +26,8 @@ class DesktopTrust(private val store: TrustStore) {
         fun getTrustedPubKey(): ByteArray?
         fun trust(pubKey: ByteArray)
         fun forget()
+        fun getPermissionsMask(): Int = DEFAULT_PERMISSIONS
+        fun setPermissionsMask(mask: Int) {}
     }
 
     /** True when [peerPubKey] matches the persisted pin; false when absent, empty, or different. */
@@ -37,13 +39,31 @@ class DesktopTrust(private val store: TrustStore) {
 
     /** Pin [peerPubKey] as the trusted desktop — call ONLY after explicit user confirmation. */
     fun trust(peerPubKey: ByteArray) {
+        val replacing = !isTrusted(peerPubKey)
         store.trust(peerPubKey)
+        if (replacing) store.setPermissionsMask(DEFAULT_PERMISSIONS)
     }
 
     /** Remove the pin (forget this desktop). */
     fun forget() {
         store.forget()
+        store.setPermissionsMask(DEFAULT_PERMISSIONS)
     }
+
+    /** Persisted feature switches for the pinned desktop (sensitive defaults off). */
+    fun permissions(): Int {
+        val mask = store.getPermissionsMask()
+        return if ((mask and KNOWN_CAPABILITIES.inv()) == 0) mask else DEFAULT_PERMISSIONS
+    }
+
+    fun setPermissions(mask: Int) {
+        require((mask and KNOWN_CAPABILITIES.inv()) == 0) { "unknown capability in permissions" }
+        store.setPermissionsMask(mask)
+    }
+
+    /** A trusted peer is allowed inbound for [capability] only if its switch is on. */
+    fun allows(peerPubKey: ByteArray?, capability: Int): Boolean =
+        isTrusted(peerPubKey) && (permissions() and capability != 0)
 
     /** SharedPreferences-backed store for the TOFU pin. */
     class PrefsTrustStore(context: Context) : TrustStore {
@@ -61,12 +81,26 @@ class DesktopTrust(private val store: TrustStore) {
         }
 
         override fun forget() {
-            prefs.edit().remove(KEY_TRUSTED_DESKTOP).apply()
+            prefs.edit().remove(KEY_TRUSTED_DESKTOP).remove(KEY_PERMISSIONS_MASK).apply()
+        }
+
+        override fun getPermissionsMask(): Int =
+            prefs.getInt(KEY_PERMISSIONS_MASK, DEFAULT_PERMISSIONS)
+
+        override fun setPermissionsMask(mask: Int) {
+            prefs.edit().putInt(KEY_PERMISSIONS_MASK, mask).apply()
         }
 
         companion object {
             const val PREFS_NAME = "openmirror_trusted"
             const val KEY_TRUSTED_DESKTOP = "trusted_desktop_pubkey"
+            const val KEY_PERMISSIONS_MASK = "permissions_mask"
         }
+    }
+
+    companion object {
+        /** Screen + control stay on for a new desktop; clipboard, notifications,
+         *  file transfer and audio are sensitive and default off (#92). */
+        const val DEFAULT_PERMISSIONS: Int = CAPABILITY_VIDEO or CAPABILITY_CONTROL
     }
 }

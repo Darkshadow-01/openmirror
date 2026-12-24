@@ -44,6 +44,9 @@ async fn send_control_events(
     if continuity.send_control(events).await? {
         return Ok(());
     }
+    if !continuity.usb_allows(openmirror_core::protocol::continuity::CAPABILITY_CONTROL) {
+        return Err("control is disabled for this device".into());
+    }
     let sender = state.control_sender.lock().await;
     let sender = sender.as_ref().ok_or("no active session")?;
     for event in events {

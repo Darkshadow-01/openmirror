@@ -300,9 +300,17 @@ internal class QuicLanServer(
         if (capabilityType != FRAME_TYPE_CAPABILITY_NEGOTIATION) return
         val remote = decodeCapabilityNegotiation(capabilityFrame.copyOfRange(4, capabilityFrame.size))
             ?: return
+        // Untrusted peers only see the safe default advertisement; stored
+        // per-device switches apply after this desktop's pin is confirmed.
+        val permissions = if (trust?.isTrusted(peerPub) == true) {
+            trust.permissions()
+        } else {
+            DesktopTrust.DEFAULT_PERMISSIONS
+        }
         val local = androidCapabilityNegotiation(
             displayName,
             Build.VERSION.SDK_INT,
+            permissions,
             videoSupported = videoCapabilities.codecs.isNotEmpty(),
         ) ?: return
         val negotiated = negotiateCapabilities(local, remote) ?: return
@@ -428,6 +436,7 @@ internal class QuicLanServer(
         if (wire.streamId != channel) return
         if (wire.epoch != 0) return
         if (!session.canUse(channel)) return
+        if (!session.inboundAllowed(channel)) return
         val key = session.inboundKey() ?: return
         if (session.isReplay(channel, wire.seq)) return
         val plaintext = openLanPayload(
@@ -536,7 +545,7 @@ internal class QuicLanServer(
         }
 
         fun canSendChannel(channel: Int): Boolean =
-            authorized && canUse(channel) &&
+            authorized && canUse(channel) && localAllows(channel) &&
                 (streams.containsKey(channel) || writers.containsKey(channel))
 
         fun isAuthorized(): Boolean = authorized
@@ -564,18 +573,35 @@ internal class QuicLanServer(
             return true
         }
 
+        private fun channelCapability(channel: Int): Int = when (channel) {
+            LanChannel.VIDEO -> CAPABILITY_VIDEO
+            LanChannel.AUDIO -> CAPABILITY_AUDIO
+            LanChannel.CONTROL -> CAPABILITY_CONTROL
+            LanChannel.CLIPBOARD -> CAPABILITY_CLIPBOARD
+            LanChannel.NOTIFICATIONS -> CAPABILITY_NOTIFICATIONS
+            LanChannel.FILE_TRANSFER -> CAPABILITY_FILE_TRANSFER
+            else -> 0
+        }
+
+        private fun localAllows(channel: Int): Boolean {
+            val capability = channelCapability(channel)
+            if (capability == 0) return false
+            // Tests without a trust store exercise negotiation/transport only.
+            return trust == null || trust.allows(peerPubKey, capability)
+        }
+
         fun canUse(channel: Int): Boolean {
-            val bit = when (channel) {
-                LanChannel.HANDSHAKE -> return true
-                LanChannel.VIDEO -> CAPABILITY_VIDEO
-                LanChannel.AUDIO -> CAPABILITY_AUDIO
-                LanChannel.CONTROL -> CAPABILITY_CONTROL
-                LanChannel.CLIPBOARD -> CAPABILITY_CLIPBOARD
-                LanChannel.NOTIFICATIONS -> CAPABILITY_NOTIFICATIONS
-                LanChannel.FILE_TRANSFER -> CAPABILITY_FILE_TRANSFER
-                else -> return false
-            }
+            if (channel == LanChannel.HANDSHAKE) return true
+            val bit = channelCapability(channel)
+            if (bit == 0) return false
             return capabilities and bit != 0
+        }
+
+        /** Inbound channels also require this paired desktop's local switch. */
+        fun inboundAllowed(channel: Int): Boolean {
+            val capability = channelCapability(channel)
+            if (capability == 0) return false
+            return authorized && trust?.allows(peerPubKey, capability) == true
         }
 
         fun isReplay(channel: Int, seq: Long): Boolean = replayWindow.isReplay(channel, seq)
@@ -597,6 +623,7 @@ internal class QuicLanServer(
         fun send(channel: Int, frameType: Int, payload: ByteArray): Boolean {
             if (!authorized) return false
             if (!canUse(channel)) return false
+            if (!localAllows(channel)) return false
             val writer = writers[channel]
             val stream = streams[channel]
             if (writer == null && stream == null) return false
