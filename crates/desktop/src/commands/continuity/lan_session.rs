@@ -141,6 +141,7 @@ impl ContinuityState {
     /// Stop the LAN leg (reject SAS, or replace on a new pairing).
     pub async fn stop_lan(&self) {
         self.set_unlocked(false);
+        self.clear_lan_metrics();
         let Some(handle) = self.inner.lock().await.take() else {
             return;
         };
@@ -277,8 +278,10 @@ async fn send_audio_feedback(
     audio: &mut AudioSession,
     runtime: &AudioRuntime,
     rtt_us: u32,
+    continuity: &ContinuityState,
 ) {
     let feedback = audio.feedback(runtime, rtt_us);
+    continuity.set_abr_bitrate_kbps(feedback.target_bitrate_kbps);
     if let Err(error) = transport.send_abr_feedback(&feedback).await {
         tracing::debug!(%error, "[lan] ABR feedback send failed");
     }
@@ -303,6 +306,7 @@ async fn run_lan_session(
     send_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut pending_heartbeats: VecDeque<(u64, Instant)> = VecDeque::new();
     let mut last_rtt_us: u32 = 0;
+    continuity.clear_lan_metrics();
     let mut active: Option<ActiveSend> = None;
 
     loop {
@@ -354,6 +358,7 @@ async fn run_lan_session(
                                     last_rtt_us =
                                         sent_at.elapsed().as_micros().min(ABR_MAX_RTT_US as u128)
                                             as u32;
+                                    continuity.set_last_rtt_us(last_rtt_us);
                                 }
                             }
                         } else if let Err(error) =
@@ -366,8 +371,14 @@ async fn run_lan_session(
                 {
                     audio.accept_frame(&frame.payload, &continuity.audio);
                     if audio.wants_feedback() {
-                        send_audio_feedback(&transport, &mut audio, &continuity.audio, last_rtt_us)
-                            .await;
+                        send_audio_feedback(
+                            &transport,
+                            &mut audio,
+                            &continuity.audio,
+                            last_rtt_us,
+                            &continuity,
+                        )
+                        .await;
                     }
                 } else if frame.stream_id == STREAM_ID_VIDEO
                     && frame.frame_type == FrameType::VideoFrame as u32
@@ -455,8 +466,14 @@ async fn run_lan_session(
             },
             Step::Playback => {
                 if audio.play_tick(&continuity.audio) && audio.wants_feedback() {
-                    send_audio_feedback(&transport, &mut audio, &continuity.audio, last_rtt_us)
-                        .await;
+                    send_audio_feedback(
+                        &transport,
+                        &mut audio,
+                        &continuity.audio,
+                        last_rtt_us,
+                        &continuity,
+                    )
+                    .await;
                 }
             }
             Step::Send => {
@@ -478,6 +495,7 @@ async fn run_lan_session(
     if let Some(send) = active.take() {
         continuity.requeue_transfer(send.into_pending());
     }
+    continuity.clear_lan_metrics();
     let lost = {
         let mut machine = continuity.handoff.lock().unwrap_or_else(|e| e.into_inner());
         machine.lan_lost()

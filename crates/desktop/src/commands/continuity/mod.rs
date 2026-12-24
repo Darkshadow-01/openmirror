@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use base64::Engine;
@@ -150,6 +150,8 @@ pub struct ContinuityState {
     pending_files: StdMutex<VecDeque<transfers::PendingFile>>,
     /// True once the active LAN leg is trusted/unlocked for data channels.
     unlocked: Arc<AtomicBool>,
+    last_rtt_us: AtomicU32,
+    last_abr_bitrate_kbps: AtomicU32,
     incoming_files: StdMutex<HashMap<u64, FileTransferReceiver>>,
     transfer_dir: StdMutex<Option<PathBuf>>,
     audio: Arc<AudioRuntime>,
@@ -173,6 +175,8 @@ impl ContinuityState {
             paused_transfers: StdMutex::new(HashSet::new()),
             pending_files: StdMutex::new(VecDeque::new()),
             unlocked: Arc::new(AtomicBool::new(false)),
+            last_rtt_us: AtomicU32::new(0),
+            last_abr_bitrate_kbps: AtomicU32::new(0),
             incoming_files: StdMutex::new(HashMap::new()),
             transfer_dir: StdMutex::new(None),
             audio: Arc::new(AudioRuntime::new(sink)),
@@ -182,6 +186,11 @@ impl ContinuityState {
 
     pub fn audio(&self) -> &Arc<AudioRuntime> {
         &self.audio
+    }
+
+    /// True while a LAN session leg is installed.
+    pub async fn lan_active(&self) -> bool {
+        self.inner.lock().await.is_some()
     }
 
     #[cfg(any(feature = "ffmpeg", test))]
@@ -219,6 +228,37 @@ impl ContinuityState {
 
     pub(super) fn is_unlocked(&self) -> bool {
         self.unlocked.load(Ordering::Relaxed)
+    }
+
+    /// Current handoff route/state and key epoch for diagnostics.
+    pub fn handoff_snapshot(&self) -> (String, u64) {
+        let machine = self.handoff.lock().unwrap_or_else(|e| e.into_inner());
+        (machine.state().as_str().to_string(), machine.key_epoch())
+    }
+
+    pub(super) fn set_last_rtt_us(&self, rtt_us: u32) {
+        self.last_rtt_us.store(rtt_us, Ordering::Relaxed);
+    }
+
+    /// Most recent LAN heartbeat RTT in milliseconds, if measured.
+    pub fn last_rtt_ms(&self) -> Option<u32> {
+        let us = self.last_rtt_us.load(Ordering::Relaxed);
+        (us > 0).then_some(us.saturating_add(999) / 1000)
+    }
+
+    pub(super) fn set_abr_bitrate_kbps(&self, kbps: u32) {
+        self.last_abr_bitrate_kbps.store(kbps, Ordering::Relaxed);
+    }
+
+    /// Latest LAN ABR target bitrate reported to the device, if any.
+    pub fn abr_bitrate_kbps(&self) -> Option<u32> {
+        let kbps = self.last_abr_bitrate_kbps.load(Ordering::Relaxed);
+        (kbps > 0).then_some(kbps)
+    }
+
+    pub(super) fn clear_lan_metrics(&self) {
+        self.last_rtt_us.store(0, Ordering::Relaxed);
+        self.last_abr_bitrate_kbps.store(0, Ordering::Relaxed);
     }
 
     /// Override the incoming file directory (tests); defaults to
