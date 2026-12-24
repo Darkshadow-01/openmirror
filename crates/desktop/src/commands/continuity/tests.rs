@@ -768,7 +768,7 @@ async fn loopback_heartbeat_reply_and_abr_feedback_respect_bitrate_ceiling() {
     let (client, mut device) = loopback().await;
     let sink = Arc::new(RecordingSink::default());
     let continuity = Arc::new(ContinuityState::with_audio_sink(sink));
-    let values = openmirror_core::storage::settings::AppSettingsValues {
+    let mut values = openmirror_core::storage::settings::AppSettingsValues {
         audio_forwarding: true,
         audio_volume: 100,
         max_bitrate_kbps: 4_000,
@@ -830,6 +830,37 @@ async fn loopback_heartbeat_reply_and_abr_feedback_respect_bitrate_ceiling() {
         feedback.target_bitrate_kbps
     );
     assert!(feedback.rtt_us <= ABR_MAX_RTT_US);
+
+    // Changing the persisted ceiling live clamps the next emitted target.
+    values.max_bitrate_kbps = 2_500;
+    continuity
+        .audio()
+        .apply_settings(&values)
+        .expect("apply lowered ceiling");
+    for seq in 5..10 {
+        device
+            .transport
+            .send_audio(&opus_frame(seq))
+            .await
+            .expect("send audio");
+    }
+    let lowered = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let frame = device.transport.recv().await.expect("device recv");
+            if frame.frame_type == FRAME_TYPE_ABR_FEEDBACK {
+                return AbrFeedback::decode(&frame.payload).expect("feedback decode");
+            }
+        }
+    })
+    .await
+    .expect("ABR feedback timeout after ceiling change");
+    assert_eq!(lowered.seq, feedback.seq + 1);
+    assert!(
+        (openmirror_core::protocol::continuity::ABR_MIN_BITRATE_KBPS..=2_500)
+            .contains(&lowered.target_bitrate_kbps),
+        "lowered target {} exceeded new ceiling",
+        lowered.target_bitrate_kbps
+    );
     continuity.stop_lan().await;
 }
 

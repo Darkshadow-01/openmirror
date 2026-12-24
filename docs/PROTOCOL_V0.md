@@ -290,7 +290,10 @@ unnegotiated, replayed, and non-injection variants (`3`/`4`/`5`) fail closed.
 
 Sending on a LAN channel whose capability was not negotiated fails closed.
 ABR feedback targets are clamped to 1–25 Mbps and the persisted
-`max_bitrate_kbps` ceiling; default start 16,000 kbps.
+`max_bitrate_kbps` ceiling; default start 16,000 kbps. The Android LAN server
+applies accepted targets to a dedicated LAN H.264 encoder (resetting on session
+authorization and clamping live ceiling changes); invalid/replayed feedback is
+rejected and the separate USB encoder is never affected.
 
 ## 7. Capability negotiation and registry
 
@@ -396,8 +399,10 @@ table.
   gating; malformed, oversized, tampered, replayed and unauthenticated frames
   fail closed before render. Android LAN control receive/dispatch (#82) accepts
   authorized `Touch`/`Key`/`Scroll` events on channel `3` behind TOFU/SAS,
-  capability, epoch-0, and replay gates. The desktop LAN input-send path, the
-  LAN ABR actuator, and hardware cross-language verification remain pending.
+  capability, epoch-0, and replay gates. LAN ABR feedback (#84) drives a
+  dedicated Android LAN encoder clamped to 1–25 Mbps and the persisted ceiling
+  without touching the separate USB encoder. The desktop LAN input-send path and
+  hardware cross-language verification remain pending.
   `get_capabilities` reports `video` only on ffmpeg builds and keeps `rotate`
   and `ios_control` off; LAN video negotiation is also gated on the decoder
   sink being attached. USB video remains unchanged.

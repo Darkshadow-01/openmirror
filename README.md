@@ -28,7 +28,7 @@ Shipped today:
 - LAN transport: desktop QUIC peer, Android LAN server, mDNS discovery, TOFU pairing with OS-keychain pins, and the USB↔LAN handoff state machine
 - Continuity: desktop→phone clipboard send, notification mirroring with quick reply, and resumable SHA-256 file transfer
 - Audio: Opus 48 kHz desktop playback with jitter buffer, volume/mute, output-device selection, and closed-loop ABR feedback (48 kHz-only output; no resampling)
-- LAN video: Android encrypted QUIC stream-1 sender and desktop receive/render through the existing decoder/Canvas2D-or-native pipeline with strict fail-closed validation and truthful capability gating (USB mirroring unchanged)
+- LAN video: Android encrypted QUIC stream-1 sender from a dedicated LAN encoder with closed-loop ABR applied only to that encoder (#84), and desktop receive/render through the existing decoder/Canvas2D-or-native pipeline with strict fail-closed validation and truthful capability gating (USB mirroring unchanged)
 
 Pending / deferred:
 

@@ -24,8 +24,9 @@ continuity stack and Phase 3 desktop audio:
   transfer, and Android LAN control receive/dispatch to the shell-UID injector.
 - **Audio:** Opus 48 kHz desktop playback with jitter buffer/PLC, output-device,
   volume and mute controls, and closed-loop ABR feedback.
-- **LAN video:** Android encrypted QUIC stream-1 frames with bounded
-  non-blocking queue, and desktop receive/render (#81) through the existing
+- **LAN video:** Android encrypted QUIC stream-1 frames from a dedicated LAN
+  encoder with bounded non-blocking queue and closed-loop ABR (#84, isolated
+  from the USB encoder), and desktop receive/render (#81) through the existing
   decode/Canvas2D-or-native pipeline with strict fail-closed validation;
   desktop LAN input control pending.
 - **Headless CLI v0:** the `openmirror` binary links core for encrypted

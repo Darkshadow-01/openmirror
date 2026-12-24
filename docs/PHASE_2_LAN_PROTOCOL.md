@@ -9,7 +9,8 @@ discovery/pairing/persistence, Phase 2d desktop continuity runtime (#66), Phase 
 Android LAN runtime, Phase 2f desktop clipboard/notifications/file-transfer wiring
 (#68), Phase 2g integration/fault-injection/system tests + hardware smoke checklist
 (#69), Phase 3 desktop audio playback + closed-loop ABR (#70), Android LAN video
-sending (#80), and desktop LAN video receive/render (#81) implemented.** The
+sending (#80), desktop LAN video receive/render (#81), and the Android LAN ABR
+actuator (#84) implemented.** The
 append-only wire types, strict bounded codecs, Kotlin mirror, and cross-language
 golden vectors in §3.1 exist in the tree today.
 `crates/core/src/transport/quic` implements the desktop `quinn` peer (§3.3) against the
@@ -178,12 +179,13 @@ played through cpal when `audio_forwarding` is enabled. The runtime sends stream
 heartbeats (`FRAME_TYPE_HEARTBEAT`) to measure RTT and emits `FRAME_TYPE_ABR_FEEDBACK`
 every 5 decoded/played 20 ms frames or when queue congestion is detected; the target is
 clamped to 1–25 Mbps and the persisted `max_bitrate_kbps` ceiling. Android
-`QuicLanServer` consumes `FRAME_TYPE_ABR_FEEDBACK`, validates it and tracks the
-desktop-computed, ceiling-clamped target and resets it on session authorization
-(replay-guarded); it is not applied to the shared USB H.264 encoder because LAN
-ABR must not throttle USB streaming (the LAN ABR actuator is still pending).
-The desktop (`AudioSession`/Rust `AbrController`) owns the rate policy. Live
-on-device verification remains pending.
+`QuicLanServer` consumes `FRAME_TYPE_ABR_FEEDBACK`, validates it and applies the
+desktop-computed target clamped to 1–25 Mbps and the persisted ceiling to the
+dedicated LAN `H264Encoder` (`PARAMETER_KEY_VIDEO_BITRATE`), reset on session
+authorization and on ceiling changes; replay/out-of-range feedback fails closed.
+The USB `H264Encoder` is a separate instance and is never wired to LAN ABR, so
+LAN feedback cannot throttle USB streaming. The desktop (`AudioSession`/Rust
+`AbrController`) owns the rate policy. Live on-device verification remains pending.
 Desktop LAN video receive/render (#81) landed: stream-1 frames pass strict
 `QuicVideoFrame` bounds/layout validation matching Android `LanVideo.kt` before
 render, `DESKTOP_LAN_CAPABILITIES` includes `CAPABILITY_VIDEO` on ffmpeg builds
@@ -281,15 +283,17 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
   SharedPreferences, truncated to a 16-hex SHA-256 fingerprint. **Pending:** replace it
   with the device's X25519 identity-key fingerprint once identity-key storage lands; it
   is a discovery hint only and never authenticates.
-- **Video (stream `1`, #80):** the shared `H264Encoder` callback still sends to
-  the USB `SocketServer` first and then offers the same encoded frame to
-  `QuicLanServer` non-blockingly. A bounded `LanVideoPump` queue (drop-newest;
-  no blocking of the encoder thread) writes bincode `QuicVideoFrame` payloads
-  (`seq`, `timestamp_us`, `codec=0` H.264, `is_keyframe`, `width`, `height`,
-  `data` 1..=4,194,230 bytes) through the encrypted stream-1 envelope (`0x02`,
-  max 4 MiB frame). Sending requires authorization, negotiated
-  `CAPABILITY_VIDEO`, and an attached stream `1`. Keyframes still prepend
-  SPS/PPS from the shared encoder; USB behavior is unchanged.
+- **Video (stream `1`, #80/#84):** separate USB and LAN `H264Encoder`
+  instances are fed from two virtual displays. The USB encoder sends only to
+  `SocketServer.sendFrame`; the LAN encoder offers frames to `QuicLanServer`
+  non-blockingly and is the sole actuator target for LAN ABR feedback (1–25 Mbps
+  clamped to the persisted ceiling, reset on authorization). A bounded
+  `LanVideoPump` queue (drop-newest; no blocking of the encoder thread) writes
+  bincode `QuicVideoFrame` payloads (`seq`, `timestamp_us`, `codec=0` H.264,
+  `is_keyframe`, `width`, `height`, `data` 1..=4,194,230 bytes) through the
+  encrypted stream-1 envelope (`0x02`, max 4 MiB frame). Sending requires
+  authorization, negotiated `CAPABILITY_VIDEO`, and an attached stream `1`.
+  Keyframes prepend SPS/PPS from the encoder; USB behavior is unchanged.
 - **Audio (stream `2`):** API 29+ `AudioPlaybackCapture` → platform `audio/opus`
   MediaCodec encoder, 48 kHz mono, 20 ms/960-sample frames, sealed as `FRAME_TYPE_AUDIO`
   (`0x06`). Requires `RECORD_AUDIO` (requested in `PermissionActivity`; denial leaves
