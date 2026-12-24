@@ -433,7 +433,7 @@ Added after comparing OpenMirror with NectarLink and scrcpy. Existing phase numb
 - Full keyboard mapping, modifiers, key repeat, and Unicode text input.
 - Video quality and codec selection (H.264/H.265, max size, FPS, bitrate, hardware fallback, per-device preferences).
 - Device screen/power controls (screen off while mirroring, stay awake, power/volume keys).
-- Wireless ADB bootstrap via Android 11+ wireless debugging pairing (cable-free first setup).
+- Wireless ADB bootstrap via Android 11+ wireless debugging pairing (cable-free first setup) (implemented #103: pairing-code `adb pair`/`adb connect` bootstrap, desktop Connect popover flow into the normal encrypted session path, fake-ADB and Playwright coverage, actionable error handling; hardware verification pending).
 - Physical HID keyboard/mouse mode (UHID) with injection fallback.
 
 **Explicitly not borrowed:** session recording (OBS window capture replacement stays), camera/webcam mirroring, virtual displays, gamepad/OTG mode, SMS/RCS/calls/inbox, encrypted clipboard history vault, LocalSend interop, folder sync/photo backup, MCP server, deep theme/i18n work, telemetry/daily counts, and iroh/Qt rewrites.

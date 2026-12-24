@@ -15,7 +15,7 @@ Source of truth for the OpenMirror project, read in this order (per `AGENTS.md`)
 The current tree ships the Android-over-USB mirroring core plus the Phase 2 LAN
 continuity stack and Phase 3 desktop audio:
 
-- **USB core:** ADB deploy, X25519 + ChaCha20-Poly1305 E2E, H.264 mirroring,
+- **USB core:** ADB deploy (including Android 11+ wireless debugging pairing-code bootstrap), X25519 + ChaCha20-Poly1305 E2E, H.264 mirroring,
   touch/key/keycode/scroll/screenshot, SAS verify/reject, the single-surface desktop
   UI, and the local SQLite `app_settings` schema.
 - **LAN continuity:** desktop `quinn` peer and Android `kwik` server, mDNS discovery,

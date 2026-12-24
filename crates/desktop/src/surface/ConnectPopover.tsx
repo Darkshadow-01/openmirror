@@ -81,8 +81,12 @@ export function ConnectPopover({
   const pairWireless = async () => {
     const pairingPort = Number(wPairPort);
     const connectPort = Number(wConnectPort);
-    if (!Number.isInteger(pairingPort) || !Number.isInteger(connectPort)) {
-      setWError("Enter the pairing port and connect port shown on the phone.");
+    const validPort = (port: number) =>
+      Number.isInteger(port) && port >= 1 && port <= 65535;
+    if (!validPort(pairingPort) || !validPort(connectPort)) {
+      setWError(
+        "Enter the pairing port and connect port between 1 and 65535 (both are shown on the phone).",
+      );
       return;
     }
     setWBusy(true);

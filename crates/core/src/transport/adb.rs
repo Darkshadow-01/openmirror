@@ -118,6 +118,14 @@ async fn run_pair(
         return Ok(());
     }
     let base = format!("could not pair with {host}:{port}");
+    if lowered.contains("unknown command")
+        || lowered.contains("unknown subcommand")
+        || lowered.contains("not a valid adb command")
+    {
+        return Err(AdbError::Pairing(format!(
+            "{base}: this adb build does not support `adb pair`. Install or update Android SDK Platform Tools (the adb bundled with current Android Studio) and retry."
+        )));
+    }
     if lowered.contains("wrong password") || lowered.contains("password") {
         return Err(AdbError::Pairing(format!(
             "{base}: the pairing code was rejected. The 6-digit code changes every time the 'Pair device with pairing code' dialog opens - reopen it, enter the fresh code and retry."
@@ -1046,6 +1054,20 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(matches!(err, AdbError::Pairing(_)), "{err}");
+        }
+
+        #[tokio::test]
+        async fn adb_without_pair_command_is_actionable() {
+            let fake = FakeAdb::new(("adb: unknown command pair\n", 1), ("", 0), ("", 0));
+            let err = wireless_bootstrap_with(fake.path(), "192.168.1.50", 37123, "123456", 5555)
+                .await
+                .unwrap_err();
+            let msg = err.to_string();
+            assert!(
+                msg.contains("Platform Tools") || msg.contains("update"),
+                "outdated adb needs an update hint: {msg}"
+            );
+            assert_eq!(fake.calls(), vec!["pair 192.168.1.50:37123 123456"]);
         }
 
         // Trimming whitespace around pasted host/code is user-friendly and safe.
