@@ -9,8 +9,9 @@ discovery/pairing/persistence, Phase 2d desktop continuity runtime (#66), Phase 
 Android LAN runtime, Phase 2f desktop clipboard/notifications/file-transfer wiring
 (#68), Phase 2g integration/fault-injection/system tests + hardware smoke checklist
 (#69), Phase 3 desktop audio playback + closed-loop ABR (#70), Android LAN video
-sending (#80), desktop LAN video receive/render (#81), and the Android LAN ABR
-actuator (#84) implemented.** The
+sending (#80), desktop LAN video receive/render (#81), the Android LAN ABR
+actuator (#84), and dynamic orientation/rotation end-to-end over USB and LAN
+(#95) implemented.** The
 append-only wire types, strict bounded codecs, Kotlin mirror, and cross-language
 golden vectors in §3.1 exist in the tree today.
 `crates/core/src/transport/quic` implements the desktop `quinn` peer (§3.3) against the
@@ -26,14 +27,17 @@ tested Opus decoder/jitter/ABR core (`crates/core/src/audio`), cpal playback via
 PipeWire/ALSA/WASAPI/CoreAudio (`crates/desktop/src/audio.rs`), stream-0 heartbeats
 with RTT measurement, and `AbrFeedback` emission respecting the persisted 1–25 Mbps
 ceiling. `get_capabilities` turns on `lan`, `audio`, `video` (ffmpeg builds only),
-`clipboard_sync`, `notifications`, `file_transfer`, and `control`; `ios_control`
-and `rotate` stay off. The Android LAN video sender (#80) streams over encrypted QUIC stream
+`clipboard_sync`, `notifications`, `file_transfer`, `control`, and `rotate`;
+`ios_control` stays off. The Android LAN video sender (#80) streams over encrypted QUIC stream
 `1`, desktop LAN video receive/render (#81) validates and feeds those frames
 through the existing decoder/Canvas2D-or-native renderer only while the video
 sink and negotiated `CAPABILITY_VIDEO` are present, Android LAN control
 receive/dispatch (#82) accepts authorized control events behind TOFU/SAS,
 capability negotiation, epoch-0, and replay gates, and desktop LAN input send
-(#83) routes touch/key/scroll/raw keycodes over authorized channel `3`.
+(#83) routes touch/key/scroll/raw keycodes over authorized channel `3`, and
+dynamic orientation/rotation (#95) sends validated absolute quarter-turns over
+the active USB/LAN control path; Android applies them and resizes capture/encoders
+when display dimensions change.
 Hardware cross-language verification remains pending.
 QR-code LAN pairing (PRD F3.8) is implemented in core, desktop commands and the
 Android LAN service: the desktop generates a strict bounded `openmirror://pair?...`

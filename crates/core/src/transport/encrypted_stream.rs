@@ -339,4 +339,69 @@ mod tests {
         assert_eq!(plaintext, b"fake-h264");
         server.await.unwrap();
     }
+
+    /// USB Rotate path: `ControlWriter` (used by `ControlSender::Usb`) writes
+    /// an encrypted Rotate control event that the device-side key/parser
+    /// decrypts as `ControlEvent::Rotate` with the exact quarter-turn.
+    #[tokio::test]
+    async fn control_writer_sends_encrypted_rotate_event() {
+        use crate::crypto::aead::Ciphertext;
+        use crate::protocol::control::RotateEvent;
+        use crate::transport::common::{CONTROL_AAD, CONTROL_STREAM_ID};
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (client, accepted) =
+            tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept());
+        let (_client_read, client_write) = client.unwrap().into_split();
+        let (mut device_read, _device_write) = accepted.unwrap().0.into_split();
+
+        let shared = crate::crypto::kex::SharedSecret([7u8; 32]);
+        let d2s = EncryptionKey::from_bytes([9u8; 32]);
+        let s2d = EncryptionKey::from_bytes([8u8; 32]);
+        let key_state = Arc::new(Mutex::new(
+            KeyState::from_derived(shared, d2s.clone(), s2d).unwrap(),
+        ));
+        let writer = ControlWriter {
+            write_half: Arc::new(Mutex::new(client_write)),
+            key_state,
+            seq: AtomicU64::new(1),
+        };
+
+        let expected = ControlEvent::Rotate(RotateEvent {
+            rotation: 2,
+            timestamp_us: 123_456,
+        });
+        writer.send_control(&expected).await.unwrap();
+
+        let mut len_buf = [0u8; 4];
+        device_read.read_exact(&mut len_buf).await.unwrap();
+        let mut body = vec![0u8; u32::from_le_bytes(len_buf) as usize];
+        device_read.read_exact(&mut body).await.unwrap();
+
+        assert_eq!(u32::from_le_bytes(body[0..4].try_into().unwrap()), 0x03);
+        assert_eq!(u32::from_le_bytes(body[4..8].try_into().unwrap()), 0);
+        assert_eq!(u64::from_le_bytes(body[8..16].try_into().unwrap()), 1);
+        assert_eq!(
+            u32::from_le_bytes(body[16..20].try_into().unwrap()),
+            CONTROL_STREAM_ID
+        );
+        let cipher_len = u32::from_le_bytes(body[20..24].try_into().unwrap()) as usize;
+        let data = body[24..24 + cipher_len].to_vec();
+        let tag: [u8; 16] = body[24 + cipher_len..].try_into().unwrap();
+        let nonce = Nonce::from_seq_and_stream(1, CONTROL_STREAM_ID);
+        let plaintext =
+            aead::decrypt(&d2s, &nonce, CONTROL_AAD, &Ciphertext { data, tag }).unwrap();
+        let decoded: ControlEvent = bincode::deserialize(&plaintext).unwrap();
+        assert!(matches!(
+            decoded,
+            ControlEvent::Rotate(RotateEvent {
+                rotation: 2,
+                timestamp_us: 123_456
+            })
+        ));
+    }
 }

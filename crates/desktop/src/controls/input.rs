@@ -183,6 +183,31 @@ mod tests {
     }
 
     #[test]
+    fn test_map_touch_rotated_frames_preserve_proportional_edges() {
+        // Portrait canvas → landscape device (device rotated 90°): center and
+        // corners still map proportionally to the rotated frame dimensions.
+        let (x, y) = map_touch_coords(270.0, 480.0, 540, 960, 2400, 1080);
+        assert!((x - 1200.0).abs() < 1.0);
+        assert!((y - 540.0).abs() < 1.0);
+        let (x, y) = map_touch_coords(540.0, 0.0, 540, 960, 2400, 1080);
+        assert!((x - 2400.0).abs() < 1.0);
+        assert_eq!(y, 0.0);
+
+        // Landscape canvas → portrait device (rotation back): same contract.
+        let (x, y) = map_touch_coords(960.0, 540.0, 960, 540, 1080, 2400);
+        assert!((x - 1080.0).abs() < 1.0);
+        assert!((y - 2400.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn test_map_touch_extreme_finite_values_clamp_to_edges() {
+        // Out-of-range but finite coordinates must clamp, never overflow into
+        // NaN/±Inf on the control channel.
+        let (x, y) = map_touch_coords(f32::MAX, f32::MIN, 1, 1, 1080, 2400);
+        assert_eq!((x, y), (1080.0, 0.0));
+    }
+
+    #[test]
     fn test_map_touch_dpr_independent() {
         // Mapping is a pure CSS-px ratio: the same point expressed in CSS px
         // (DPR 1) and in backing-store px (DPR 3) scales identically — the

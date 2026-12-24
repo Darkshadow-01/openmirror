@@ -220,32 +220,68 @@ test.describe("HF 5 — scale state visible", () => {
   });
 });
 
-test.describe("HF 7 + 10 — success-gated actions, honest Rotate", () => {
-  test("screenshot arms with a live frame; Rotate stays honestly disabled", async ({
+test.describe("HF 7 + 10 — success-gated actions, Rotate", () => {
+  test("screenshot arms with a live frame; Rotate sends quarter-turns", async ({
     page,
   }) => {
     await openMirrorSession(page, "fit"); // no frame yet
     const shot = page.locator('[data-key="screenshot"]');
-    const rot = page.locator('[data-key="rotate"]');
     await expect(shot).toHaveAttribute("aria-disabled", "true");
-    await expect(rot).toHaveAttribute("aria-disabled", "true");
-
-    // force: Playwright's actionability check refuses aria-disabled elements
-    // — and forcing IS the point: a dead-looking control that still fires
-    // must be caught by the guard, not by the test framework.
     await shot.click({ force: true });
-    await rot.click({ force: true });
     let cmds = await page.evaluate(() => window.__TAURI_MOCK__.calls.map((c) => c.cmd));
     expect(cmds).not.toContain("take_screenshot"); // guard, not just styling
+
+    // Rotate lives in the session menu and is gated on a live frame.
+    await openSessionMenu(page);
+    const rot = page.locator(
+      '[role="dialog"][aria-label="Session menu"] [data-key="rotate"]',
+    );
+    await expect(rot).toHaveAttribute("aria-disabled", "true");
+    await expect(rot).toHaveAttribute("aria-label", /Waiting for a live frame/);
+    await rot.click({ force: true });
+    cmds = await page.evaluate(() => window.__TAURI_MOCK__.calls.map((c) => c.cmd));
     expect(cmds).not.toContain("send_rotate");
+    await page.keyboard.press("Escape");
 
     await feedFrame(page, FRAME_W, FRAME_H);
-    expect(await shot.getAttribute("aria-disabled")).not.toBe("true");
+    await expect(shot).not.toHaveAttribute("aria-disabled", "true");
     await shot.click();
     cmds = await page.evaluate(() => window.__TAURI_MOCK__.calls.map((c) => c.cmd));
     expect(cmds).toContain("take_screenshot");
-    // Rotate: BOTH APKs no-op it (G0) — the button must not lie about that.
+
+    await openSessionMenu(page);
+    await expect(rot).not.toHaveAttribute("aria-disabled", "true");
+    await rot.click();
+    await rot.click();
+    const rotations = await page.evaluate(() =>
+      window.__TAURI_MOCK__.calls
+        .filter((c) => c.cmd === "send_rotate")
+        .map((c) => c.args),
+    );
+    expect(rotations).toEqual([
+      { serial: "MOCKUSB1", rotation: 1 },
+      { serial: "MOCKUSB1", rotation: 2 },
+    ]);
+  });
+
+  test("Rotate stays honestly disabled when the capability is off", async ({
+    page,
+  }) => {
+    await openMirrorSession(page, "fit", { capabilities: { rotate: false } });
+    await feedFrame(page, FRAME_W, FRAME_H);
+    await openSessionMenu(page);
+    const rot = page.locator(
+      '[role="dialog"][aria-label="Session menu"] [data-key="rotate"]',
+    );
     await expect(rot).toHaveAttribute("aria-disabled", "true");
+    await expect(rot).toHaveAttribute(
+      "aria-label",
+      /Rotation control is not available in this build/,
+    );
+    await rot.click({ force: true });
+    const cmds = await page.evaluate(() =>
+      window.__TAURI_MOCK__.calls.map((c) => c.cmd),
+    );
     expect(cmds).not.toContain("send_rotate");
   });
 });

@@ -2206,7 +2206,5 @@ async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
     )
     .await
     .is_err());
-    assert!(send_rotate_command(3, &state, &continuity)
-        .await
-        .is_err());
+    assert!(send_rotate_command(3, &state, &continuity).await.is_err());
 }

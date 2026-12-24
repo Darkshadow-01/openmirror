@@ -11,6 +11,7 @@ import {
   PORTRAIT_RATIO,
   LANDSCAPE_RATIO,
   openMirrorSession,
+  openSessionMenu,
   waitForSessionPage,
   feedFrame,
   clickScaleButton,
@@ -227,6 +228,78 @@ test.describe("Mirror View — scale modes (D3)", () => {
     const lastScroll = (await readScrolls(page)).slice(-1)[0];
     expect(lastScroll.hscroll).toBeGreaterThan(0); // deltaX>0 → AXIS_HSCROLL>0
     expect(lastScroll.vscroll).toBeGreaterThan(0); // deltaY<0 → AXIS_VSCROLL>0
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("Rotate sends quarter-turns and rotated frames update layout and touch mapping", async ({ page }) => {
+    const pageErrors = await openMirrorSession(page, "fit");
+    await feedFrame(page, FRAME_W, FRAME_H);
+    await waitForFrameSettle(page);
+
+    await openSessionMenu(page);
+    const rot = page.locator(
+      '[role="dialog"][aria-label="Session menu"] [data-key="rotate"]',
+    );
+    await expect(rot).not.toHaveAttribute("aria-disabled", "true");
+    await rot.click();
+    await rot.click();
+    await page.keyboard.press("Escape");
+    const rotations = await page.evaluate(() =>
+      window.__TAURI_MOCK__.calls
+        .filter((c) => c.cmd === "send_rotate")
+        .map((c) => c.args),
+    );
+    expect(rotations).toEqual([
+      { serial: "MOCKUSB1", rotation: 1 },
+      { serial: "MOCKUSB1", rotation: 2 },
+    ]);
+
+    // Device applies the quarter-turn → landscape frame dimensions → layout
+    // aspect and canvas backing follow, with no distortion in fit mode.
+    await feedFrame(page, FRAME_H, FRAME_W);
+    await waitForFrameSettle(page);
+    const m = await getFrameMetrics(page);
+    expect(m.ratio).toBe(LANDSCAPE_RATIO);
+    expectFitFrame(m);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const f = document.querySelector(".device-frame")!;
+          const c = document.querySelector("#mirror-canvas") as HTMLCanvasElement;
+          const r = f.getBoundingClientRect();
+          return (
+            c.width === Math.floor(r.width * window.devicePixelRatio) &&
+            c.height === Math.floor(r.height * window.devicePixelRatio)
+          );
+        }),
+      )
+      .toBe(true);
+
+    // Touch payload carries the live canvas CSS size and rotated frame dims;
+    // proportional mapping lands at the matching landscape device point.
+    const EX = 180;
+    const EY = 220;
+    const live = await page.evaluate(() => {
+      const r = (
+        document.querySelector("#mirror-canvas") as HTMLCanvasElement
+      ).getBoundingClientRect();
+      return { w: r.width, h: r.height };
+    });
+    await clickCanvasAt(page, EX, EY);
+    const touches = await readTouches(page);
+    const down = touches.filter((t) => t.action === "down").pop();
+    expect(down).toBeTruthy();
+    expect(down!.frame_w).toBe(FRAME_H);
+    expect(down!.frame_h).toBe(FRAME_W);
+    expect(down!.width).toBe(Math.round(live.w));
+    expect(down!.height).toBe(Math.round(live.h));
+    expect(Math.abs(down!.x - EX)).toBeLessThanOrEqual(1.5);
+    expect(Math.abs(down!.y - EY)).toBeLessThanOrEqual(1.5);
+    const deviceX = (down!.x / down!.width) * down!.frame_w;
+    const deviceY = (down!.y / down!.height) * down!.frame_h;
+    expect(Math.abs(deviceX - (EX / live.w) * FRAME_H)).toBeLessThanOrEqual(2);
+    expect(Math.abs(deviceY - (EY / live.h) * FRAME_W)).toBeLessThanOrEqual(2);
 
     expect(pageErrors).toEqual([]);
   });

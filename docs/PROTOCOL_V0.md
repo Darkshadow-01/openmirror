@@ -414,9 +414,13 @@ table.
   touch/key/scroll/raw keycodes over authorized channel `3` (loopback-tested).
   LAN ABR feedback (#84) drives a dedicated Android LAN encoder clamped to
   1–25 Mbps and the persisted ceiling without touching the separate USB
-  encoder. Hardware cross-language verification remains pending.
-  `get_capabilities` reports `video` only on ffmpeg builds and `control` true,
-  and keeps `rotate` and `ios_control` off; LAN video negotiation is also gated
+  encoder. Dynamic orientation/rotation (#95) routes validated absolute
+  quarter-turns (`0..=3`) over the active USB/LAN control path; Android applies
+  the rotation through the shell-UID helper and resizes displays/encoders on
+  dimension changes while desktop frame layout and touch mapping follow.
+  Hardware cross-language verification remains pending.
+  `get_capabilities` reports `video` only on ffmpeg builds and `control` and
+  `rotate` true; `ios_control` stays off. LAN video negotiation is also gated
   on the decoder
   sink being attached. USB video remains unchanged.
 - iOS is a non-buildable skeleton and has no verified transport.
