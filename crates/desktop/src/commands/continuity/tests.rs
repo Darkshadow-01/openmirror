@@ -30,7 +30,8 @@ use super::lan_session::DISPLAY_NAME;
 use super::*;
 use crate::audio::AudioSink;
 use crate::commands::input::{
-    send_key_command, send_keycode_command, send_scroll_command, send_touch_command, TouchInput,
+    send_key_command, send_keycode_command, send_rotate_command, send_scroll_command,
+    send_touch_command, TouchInput,
 };
 use crate::commands::SessionState;
 use crate::controls::input::{map_keycode, map_touch_coords};
@@ -1975,6 +1976,19 @@ async fn verified_lan_session_sends_touch_key_scroll_and_keycode_end_to_end() {
         other => panic!("unexpected control event: {other:?}"),
     }
 
+    for rotation in 0..=3 {
+        send_rotate_command(rotation, &state, &continuity)
+            .await
+            .expect("rotate");
+        match recv_control(&mut device.transport).await {
+            ControlEvent::Rotate(event) => {
+                assert_eq!(event.rotation, rotation);
+                assert!(event.timestamp_us > 0);
+            }
+            other => panic!("unexpected control event: {other:?}"),
+        }
+    }
+
     // Invalid inputs fail closed before anything reaches the LAN channel.
     assert!(
         send_keycode_command(122, "down".into(), &state, &continuity)
@@ -1997,6 +2011,11 @@ async fn verified_lan_session_sends_touch_key_scroll_and_keycode_end_to_end() {
     )
     .await
     .is_err());
+    for rotation in [-1, 4, 90] {
+        assert!(send_rotate_command(rotation, &state, &continuity)
+            .await
+            .is_err());
+    }
     assert!(tokio::time::timeout(
         Duration::from_millis(250),
         next_data_frame(&mut device.transport)
@@ -2128,6 +2147,7 @@ async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
     assert!(send_scroll_command(0.0, 1.0, &state, &continuity)
         .await
         .is_err());
+    assert!(send_rotate_command(1, &state, &continuity).await.is_err());
 
     // Active LAN session, but SAS not verified for this session.
     let (client, mut device) = loopback().await;
@@ -2158,6 +2178,9 @@ async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
     )
     .await
     .is_err());
+    assert!(send_rotate_command(2, &unverified, &continuity)
+        .await
+        .is_err());
     assert!(
         tokio::time::timeout(
             Duration::from_millis(200),
@@ -2183,4 +2206,7 @@ async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
     )
     .await
     .is_err());
+    assert!(send_rotate_command(3, &state, &continuity)
+        .await
+        .is_err());
 }

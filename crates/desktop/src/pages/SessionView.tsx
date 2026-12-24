@@ -106,6 +106,8 @@ export default function SessionView() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const [frameSize, setFrameSize] = useState({ w: 0, h: 0 });
+  const [rotation, setRotation] = useState(0);
+  const rotatingRef = useRef(false);
   const [connStatus, setConnStatus] = useState<
     "connecting" | "connected" | "error"
   >("connecting");
@@ -152,6 +154,8 @@ export default function SessionView() {
   const frameSeenRef = useRef(false);
   useEffect(() => {
     frameSeenRef.current = false;
+    setRotation(0);
+    rotatingRef.current = false;
   }, [serial]);
 
   useEffect(() => {
@@ -460,20 +464,37 @@ export default function SessionView() {
   };
 
   // HF finding 7 (success-gated actions): capture runs only against a live
-  // connected frame — the Toolbar mirrors this as aria-disabled, and the
+  // connected frame — the controls mirror this as aria-disabled, and the
   // guard here is the actual enforcement (a dead control that still fires is
   // worse than no control).
   const captureEnabled = hasReceivedFrame && connStatus === "connected";
+  const navReason = controlEnabled
+    ? undefined
+    : "Input control is not available in this build";
+  const rotateReason = navReason
+    ? navReason
+    : !settings.capabilities.rotate
+      ? "Rotation control is not available in this build"
+      : !captureEnabled
+        ? "Waiting for a live frame"
+        : undefined;
 
-  // HF finding 10: BOTH APKs dispatch Rotate as an explicit no-op (G0 arm) —
-  // the old button lied (optimistic local rotation + a "successful"
-  // send_rotate + an honest-looking audit row for an action the phone
-  // ignores). Honest no-op until the deferred A/B rotation decision;
-  // presentation rotation still works when the DEVICE rotates itself (frame
-  // morph). The Toolbar carries the user-facing why (rotateDisabledReason).
+  // Desktop Rotate cycles absolute quarter-turns (0..=3); the backend routes
+  // the encrypted ControlEvent over the active LAN leg or the USB stream.
   const handleRotate = useCallback(() => {
-    // intentionally a no-op — see comment above
-  }, []);
+    if (!session || rotateReason || rotatingRef.current) return;
+    rotatingRef.current = true;
+    const next = (rotation + 1) % 4;
+    invoke("send_rotate", { serial: session.deviceSerial, rotation: next })
+      .then(() => setRotation(next))
+      .catch((e) => {
+        console.error("rotate:", e);
+        toast.error("Couldn't rotate device");
+      })
+      .finally(() => {
+        rotatingRef.current = false;
+      });
+  }, [session, rotateReason, rotation]);
 
   // U2: Android nav cluster — a tap is a down+up pair on the raw keycode
   // channel (no DOM code maps to BACK/APP_SWITCH): navDisabledReason carries
@@ -602,10 +623,6 @@ export default function SessionView() {
     [],
   );
 
-  const navReason = controlEnabled
-    ? undefined
-    : "Input control is not available in this build";
-  const rotateReason = "device-side rotation is not implemented yet";
   const shotReason = captureEnabled
     ? undefined
     : "Waiting for a live frame";
