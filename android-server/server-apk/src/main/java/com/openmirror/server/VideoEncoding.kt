@@ -185,6 +185,26 @@ internal fun planVideoSettings(
     )
 }
 
+/**
+ * Best-effort opposite-codec plan when a hardware codec fails to start/restart:
+ * clamp FPS/bitrate to the fallback profile and scale to its dimensions.
+ */
+internal fun fallbackVideoPlan(
+    sourceWidth: Int,
+    sourceHeight: Int,
+    settings: VideoSettings,
+    codec: Int,
+    profiles: List<VideoEncoderProfile>,
+): VideoEncodingPlan? {
+    val profile = profiles.firstOrNull { it.codec == codec } ?: return null
+    val clamped = settings.copy(
+        codec = codec,
+        maxFps = settings.maxFps.coerceIn(1, profile.maxFps),
+        bitrateKbps = settings.bitrateKbps.coerceIn(profile.minBitrateKbps, profile.maxBitrateKbps),
+    )
+    return planVideoSettings(sourceWidth, sourceHeight, clamped, profiles)
+}
+
 /** Startup plan for the machine's preferred codec, clamped to probe bounds. */
 internal fun initialVideoPlan(
     sourceWidth: Int,

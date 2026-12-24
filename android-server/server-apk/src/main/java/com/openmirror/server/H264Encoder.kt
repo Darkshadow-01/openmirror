@@ -19,8 +19,6 @@ internal class H264Encoder(
     private val sourceWidth = width
     private val sourceHeight = height
     private val initialCodec = if (validVideoCodec(codec)) codec else VIDEO_CODEC_H264
-    private val initialFrameRate = frameRate
-    private val initialBitrateKbps = bitrateKbps
     private val effectiveProfiles = if (profiles.isNotEmpty()) {
         profiles
     } else {
@@ -68,10 +66,11 @@ internal class H264Encoder(
             buildList {
                 planVideoSettings(sourceWidth, sourceHeight, pending, effectiveProfiles)?.let(::add)
                 if (pending.codec != VIDEO_CODEC_H264) {
-                    planVideoSettings(
+                    fallbackVideoPlan(
                         sourceWidth,
                         sourceHeight,
-                        pending.copy(codec = VIDEO_CODEC_H264),
+                        pending,
+                        VIDEO_CODEC_H264,
                         effectiveProfiles,
                     )?.let(::add)
                 }
@@ -81,18 +80,18 @@ internal class H264Encoder(
                 initialVideoPlan(
                     sourceWidth,
                     sourceHeight,
-                    initialCodec,
-                    initialFrameRate,
-                    initialBitrateKbps,
+                    plan.codec,
+                    plan.frameRate,
+                    plan.bitrateKbps,
                     effectiveProfiles,
                 )?.let(::add)
-                if (initialCodec != VIDEO_CODEC_H264) {
+                if (plan.codec != VIDEO_CODEC_H264) {
                     initialVideoPlan(
                         sourceWidth,
                         sourceHeight,
                         VIDEO_CODEC_H264,
-                        initialFrameRate,
-                        initialBitrateKbps,
+                        plan.frameRate,
+                        plan.bitrateKbps,
                         effectiveProfiles,
                     )?.let(::add)
                 }
@@ -188,17 +187,20 @@ internal class H264Encoder(
                 }
 
                 override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
-                    // Capture SPS/PPS from codec-specific data
-                    val csd0 = format.getByteBuffer("csd-0")  // SPS
-                    val csd1 = format.getByteBuffer("csd-1")  // PPS
-                    if (csd0 != null && csd1 != null) {
-                        val spsLen = csd0.remaining()
-                        val ppsLen = csd1.remaining()
-                        val cfg = ByteArray(spsLen + ppsLen)
-                        csd0.get(cfg, 0, spsLen)
-                        csd1.get(cfg, spsLen, ppsLen)
+                    // H.264 delivers SPS/PPS as csd-0/csd-1; HEVC VPS/SPS/PPS is
+                    // commonly combined in csd-0 only, so accept any CSD buffers.
+                    val buffers = listOf("csd-0", "csd-1", "csd-2")
+                        .mapNotNull { format.getByteBuffer(it) }
+                    if (buffers.isNotEmpty()) {
+                        val cfg = ByteArray(buffers.sumOf { it.remaining() })
+                        var offset = 0
+                        for (buffer in buffers) {
+                            val len = buffer.remaining()
+                            buffer.get(cfg, offset, len)
+                            offset += len
+                        }
                         codecConfig = cfg
-                        Log.i(TAG, "Captured codec config (SPS+PPS): ${cfg.size} bytes")
+                        Log.i(TAG, "Captured codec config: ${cfg.size} bytes")
                     }
                 }
             })
@@ -239,8 +241,9 @@ internal class H264Encoder(
     }
 
     /**
-     * Live video bitrate control for a dedicated encoder instance (LAN ABR)
-     * or quality settings. Applies immediately through MediaCodec setParameters.
+     * Live video bitrate control for a dedicated encoder instance (LAN ABR).
+     * Clamped to the 1–25 Mbps wire/profile range and applied immediately
+     * through MediaCodec setParameters when running.
      */
     @Synchronized
     fun updateBitrateKbps(kbps: Int): Int {
@@ -248,18 +251,25 @@ internal class H264Encoder(
         val min = maxOf(ABR_MIN_BITRATE_KBPS, profile?.minBitrateKbps ?: ABR_MIN_BITRATE_KBPS)
         val max = minOf(ABR_MAX_BITRATE_KBPS, profile?.maxBitrateKbps ?: ABR_MAX_BITRATE_KBPS)
         val clamped = kbps.coerceIn(min, max)
-        plan = plan.copy(bitrateKbps = clamped)
-        val c = mediaCodec
-        if (c != null) {
-            try {
-                val bundle = android.os.Bundle()
-                bundle.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, clamped * 1000)
-                c.setParameters(bundle)
-            } catch (e: Exception) {
-                Log.w(TAG, "bitrate update failed: ${e.javaClass.simpleName}: ${e.message}")
-            }
+        if (setMediaCodecBitrate(clamped)) {
+            plan = plan.copy(bitrateKbps = clamped)
+            pendingSettings = pendingSettings?.copy(bitrateKbps = clamped)
         }
         return clamped
+    }
+
+    /** Returns false if a running MediaCodec rejects the live parameter update. */
+    private fun setMediaCodecBitrate(kbps: Int): Boolean {
+        val c = mediaCodec ?: return true
+        return try {
+            val bundle = android.os.Bundle()
+            bundle.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, kbps * 1000)
+            c.setParameters(bundle)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "bitrate update failed: ${e.javaClass.simpleName}: ${e.message}")
+            false
+        }
     }
 
     /**
@@ -285,17 +295,19 @@ internal class H264Encoder(
             candidate.height == plan.height &&
             candidate.frameRate == plan.frameRate
         ) {
-            updateBitrateKbps(candidate.bitrateKbps)
-            return plan.bitrateKbps == candidate.bitrateKbps
+            if (!setMediaCodecBitrate(candidate.bitrateKbps)) return false
+            plan = plan.copy(bitrateKbps = candidate.bitrateKbps)
+            return true
         }
 
         val previousPlan = plan
         if (restartWith(candidate)) return true
         if (candidate.codec != VIDEO_CODEC_H264) {
-            val fallback = planVideoSettings(
+            val fallback = fallbackVideoPlan(
                 sourceWidth,
                 sourceHeight,
-                settings.copy(codec = VIDEO_CODEC_H264),
+                settings,
+                VIDEO_CODEC_H264,
                 effectiveProfiles,
             )
             if (fallback != null && restartWith(fallback)) return true

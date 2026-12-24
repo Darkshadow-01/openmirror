@@ -91,7 +91,10 @@ fn video_encode_matches_android_bincode_layout_and_roundtrips() {
     };
     let encoded_h265 = h265.encode().expect("encode h265");
     assert_eq!(encoded_h265[16], VIDEO_CODEC_H265);
-    assert_eq!(QuicVideoFrame::decode(&encoded_h265).expect("decode h265"), h265);
+    assert_eq!(
+        QuicVideoFrame::decode(&encoded_h265).expect("decode h265"),
+        h265
+    );
 }
 
 #[test]

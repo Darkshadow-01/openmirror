@@ -768,9 +768,7 @@ impl Validate for VideoSettings {
         if self.max_fps == 0 || self.max_fps > VIDEO_MAX_FPS {
             return Err(invalid("video max_fps out of bounds"));
         }
-        if self.bitrate_kbps < ABR_MIN_BITRATE_KBPS
-            || self.bitrate_kbps > ABR_MAX_BITRATE_KBPS
-        {
+        if self.bitrate_kbps < ABR_MIN_BITRATE_KBPS || self.bitrate_kbps > ABR_MAX_BITRATE_KBPS {
             return Err(invalid("video bitrate out of bounds"));
         }
         Ok(())
@@ -1004,22 +1002,48 @@ mod tests {
         assert!(VideoSettings::decode(&trailing).is_err());
 
         for bad in [
-            VideoSettings { codec: 2, ..settings.clone() },
-            VideoSettings { max_size: 1, ..settings.clone() },
-            VideoSettings { max_size: VIDEO_MAX_DIMENSION + 1, ..settings.clone() },
-            VideoSettings { max_fps: 0, ..settings.clone() },
-            VideoSettings { max_fps: VIDEO_MAX_FPS + 1, ..settings.clone() },
-            VideoSettings { bitrate_kbps: 999, ..settings.clone() },
-            VideoSettings { bitrate_kbps: 25_001, ..settings.clone() },
+            VideoSettings {
+                codec: 2,
+                ..settings.clone()
+            },
+            VideoSettings {
+                max_size: 1,
+                ..settings.clone()
+            },
+            VideoSettings {
+                max_size: VIDEO_MAX_DIMENSION + 1,
+                ..settings.clone()
+            },
+            VideoSettings {
+                max_fps: 0,
+                ..settings.clone()
+            },
+            VideoSettings {
+                max_fps: VIDEO_MAX_FPS + 1,
+                ..settings.clone()
+            },
+            VideoSettings {
+                bitrate_kbps: 999,
+                ..settings.clone()
+            },
+            VideoSettings {
+                bitrate_kbps: 25_001,
+                ..settings.clone()
+            },
         ] {
-            assert!(bad.validate().is_err(), "accepted invalid settings: {bad:?}");
+            assert!(
+                bad.validate().is_err(),
+                "accepted invalid settings: {bad:?}"
+            );
             assert!(bad.encode().is_err());
         }
-        let native = VideoSettings { max_size: 0, ..settings };
+        let native = VideoSettings {
+            max_size: 0,
+            ..settings
+        };
         assert_eq!(
             VideoSettings::decode(&native.encode().unwrap()).unwrap(),
             native
         );
     }
-
 }

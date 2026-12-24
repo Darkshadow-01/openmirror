@@ -16,10 +16,10 @@ use openmirror_core::discovery::qr_pairing::{
 use openmirror_core::protocol::continuity::{
     AbrFeedback, AudioFrame, CapabilityNegotiation, FileChunk, FileHashHeader, FileResume,
     FileTransferHeader, Heartbeat, NotificationMessage, QuickReply as QuickReplyFrame,
-    VideoCapabilities, VideoCodecSupport, VideoSettings, AUDIO_OPUS_SAMPLE_RATE_HZ, CAPABILITY_AUDIO,
-    CAPABILITY_CLIPBOARD, CAPABILITY_CONTROL, CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS,
-    CAPABILITY_VIDEO, FILE_CHUNK_DEFAULT_BYTES, FILE_SHA256_LEN, PROTOCOL_VERSION, VIDEO_CODEC_H264,
-    VIDEO_CODEC_H265,
+    VideoCapabilities, VideoCodecSupport, VideoSettings, AUDIO_OPUS_SAMPLE_RATE_HZ,
+    CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD, CAPABILITY_CONTROL, CAPABILITY_FILE_TRANSFER,
+    CAPABILITY_NOTIFICATIONS, CAPABILITY_VIDEO, FILE_CHUNK_DEFAULT_BYTES, FILE_SHA256_LEN,
+    PROTOCOL_VERSION, VIDEO_CODEC_H264, VIDEO_CODEC_H265,
 };
 use openmirror_core::protocol::control::{ClipboardEvent, ControlEvent, TouchAction, TouchEvent};
 use openmirror_core::protocol::frame::{Frame, FramePayload, FrameType, VideoFrame};

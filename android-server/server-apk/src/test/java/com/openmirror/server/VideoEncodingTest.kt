@@ -142,6 +142,31 @@ class VideoEncodingTest {
     }
 
     @Test
+    fun hardwareFallbackClampsToH264Bounds() {
+        val profiles = listOf(
+            profile(VIDEO_CODEC_H264, "sw-h264", false, 1920, 1080, 30, 1_000, 8_000),
+            profile(VIDEO_CODEC_H265, "hw-h265", true, 3840, 2160, 60, 2_000, 16_000),
+        )
+        assertEquals(
+            VideoEncodingPlan(VIDEO_CODEC_H264, 1280, 720, 30, 8_000),
+            fallbackVideoPlan(
+                3840, 2160,
+                VideoSettings(VIDEO_CODEC_H265, 1280, 60, 16_000),
+                VIDEO_CODEC_H264,
+                profiles,
+            ),
+        )
+        assertNull(
+            fallbackVideoPlan(
+                3840, 2160,
+                VideoSettings(VIDEO_CODEC_H264, 1280, 60, 8_000),
+                VIDEO_CODEC_H265,
+                listOf(profiles[0]),
+            )
+        )
+    }
+
+    @Test
     fun initialPlanUsesProfileBoundsAndRejectsMissingCodec() {
         val profiles = listOf(
             profile(VIDEO_CODEC_H264, "hw-h264", true, 1920, 1080),
