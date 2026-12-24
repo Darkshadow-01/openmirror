@@ -20,6 +20,7 @@ use openmirror_core::protocol::control::{
 use openmirror_core::transport::adb;
 use openmirror_core::transport::encrypted_stream::{connect_and_split, ControlWriter, VideoReader};
 use openmirror_core::transport::quic::{connect as quic_connect, QuicConfig, QuicTransport};
+use openmirror_core::transport::handoff::HandoffMachine;
 use openmirror_core::transport::Transport;
 use tokio::io::BufReader;
 use tokio::sync::{mpsc, oneshot, Notify};
@@ -106,6 +107,9 @@ pub struct SessionMeta {
     pub port: u16,
     pub sas: String,
     pub sas_verified: bool,
+    pub route: Option<String>,
+    pub key_epoch: Option<u64>,
+    pub last_error: Option<String>,
 }
 
 impl SessionMeta {
@@ -117,7 +121,16 @@ impl SessionMeta {
             port: Some(self.port),
             sas: Some(self.sas.clone()),
             sas_verified: self.sas_verified,
+            route: self.route.clone(),
+            key_epoch: self.key_epoch,
+            rtt_ms: None,
+            abr_bitrate_kbps: None,
+            last_error: self.last_error.clone(),
         }
+    }
+
+    pub fn note_error(&mut self, code: &str) {
+        self.last_error = Some(code.to_string());
     }
 
     pub fn require_trusted(&self) -> Result<(), AppError> {
@@ -154,6 +167,21 @@ impl SessionMeta {
             ))
         }
     }
+}
+
+/// Route/epoch for the freshly established CLI leg. The CLI has no live
+/// handoff loop yet, so this only names the active leg through the same core
+/// state machine the desktop uses; it never claims a fallback happened.
+fn initial_route(transport: TransportKind) -> (&'static str, u64) {
+    let mut machine = HandoffMachine::new(0);
+    let transition = match transport {
+        TransportKind::Usb => machine.usb_connected(),
+        TransportKind::Wifi => machine.lan_established(),
+    };
+    (
+        transition.map(|t| t.to.as_str()).unwrap_or("idle"),
+        machine.key_epoch(),
+    )
 }
 
 enum SessionTransport {
@@ -375,6 +403,9 @@ async fn run_session_loop(
                 written,
             })) => {
                 let (response, stop) = handle_command(meta, transport, command).await;
+                if let Some(code) = &response.error_code {
+                    meta.note_error(code);
+                }
                 let _ = reply.send(response);
                 if stop {
                     // Let the client's response flush before the socket and
@@ -574,12 +605,16 @@ async fn daemon_inner(
     ready: &mut bool,
 ) -> Result<(), AppError> {
     let (transport, sas, trusted) = SessionTransport::connect(target, transport_kind, port).await?;
+    let (route, key_epoch) = initial_route(transport_kind);
     let meta = SessionMeta {
         target: target.to_string(),
         transport: transport_kind,
         port,
         sas,
         sas_verified: trusted,
+        route: Some(route.to_string()),
+        key_epoch: Some(key_epoch),
+        last_error: None,
     };
 
     let state_dir = ipc::state_dir();
@@ -813,6 +848,9 @@ mod tests {
             port: 7100,
             sas: "one two three".into(),
             sas_verified: false,
+            route: Some("usb_active".into()),
+            key_epoch: Some(1),
+            last_error: None,
         };
         let error = meta
             .require_trusted()
@@ -834,6 +872,11 @@ mod tests {
                 port: Some(7100),
                 sas: Some("one two three".into()),
                 sas_verified: true,
+                route: Some("usb_active".into()),
+                key_epoch: Some(1),
+                rtt_ms: None,
+                abr_bitrate_kbps: None,
+                last_error: None,
             }
         );
         meta.require_android_command("input").unwrap();
@@ -844,6 +887,9 @@ mod tests {
             port: 7200,
             sas: "one two three".into(),
             sas_verified: true,
+            route: Some("lan_fallback".into()),
+            key_epoch: Some(1),
+            last_error: None,
         };
         let error = wifi
             .require_android_command("input")
@@ -892,6 +938,9 @@ mod tests {
             port: 7200,
             sas: pairing.sas().to_string(),
             sas_verified: false,
+            route: Some("lan_fallback".into()),
+            key_epoch: Some(1),
+            last_error: None,
         };
         meta.check_sas(pairing.sas()).unwrap();
         let pins = MemPins::default();
@@ -927,6 +976,31 @@ mod tests {
         assert!(!response.ok);
         assert_eq!(response.error_code.as_deref(), Some("unauthorized"));
         task.await.unwrap();
+    }
+
+    #[test]
+    fn connected_status_carries_route_epoch_and_error_but_not_fake_metrics() {
+        let (route, epoch) = initial_route(TransportKind::Usb);
+        let mut meta = SessionMeta {
+            target: "SER".into(),
+            transport: TransportKind::Usb,
+            port: 7100,
+            sas: "one two three".into(),
+            sas_verified: false,
+            route: Some(route.into()),
+            key_epoch: Some(epoch),
+            last_error: None,
+        };
+        meta.note_error("send_failed");
+        let status = meta.status();
+        assert_eq!(status.route.as_deref(), Some("usb_active"));
+        assert_eq!(status.key_epoch, Some(1));
+        assert_eq!(status.last_error.as_deref(), Some("send_failed"));
+        assert_eq!(status.rtt_ms, None);
+        assert_eq!(status.abr_bitrate_kbps, None);
+        let (wifi_route, wifi_epoch) = initial_route(TransportKind::Wifi);
+        assert_eq!(wifi_route, "lan_fallback");
+        assert_eq!(wifi_epoch, 1);
     }
 
     #[test]

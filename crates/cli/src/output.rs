@@ -209,6 +209,11 @@ mod tests {
             port: Some(7100),
             sas: Some("one two three four five six".into()),
             sas_verified: false,
+            route: Some("usb_active".into()),
+            key_epoch: Some(1),
+            rtt_ms: None,
+            abr_bitrate_kbps: None,
+            last_error: None,
         };
         let value = serde_json::to_value(SessionOutput::new(connected)).unwrap();
         assert_eq!(
@@ -221,6 +226,8 @@ mod tests {
                 "port": 7100,
                 "sas": "one two three four five six",
                 "sas_verified": false,
+                "route": "usb_active",
+                "key_epoch": 1,
             })
         );
 
