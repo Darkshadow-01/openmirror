@@ -63,6 +63,15 @@ export interface MockSeed {
     nickname: string;
     platform: "android" | "ios";
     lastSeenAt?: number;
+    /** Per-device feature switches (#92); omitted keys default safe. */
+    permissions?: Partial<{
+      clipboard: boolean;
+      notifications: boolean;
+      file_transfer: boolean;
+      control: boolean;
+      audio: boolean;
+      screen: boolean;
+    }>;
   }>;
   /** Seed local session history (#91). */
   sessionHistory?: Array<{

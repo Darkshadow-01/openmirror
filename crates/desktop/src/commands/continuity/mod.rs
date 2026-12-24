@@ -18,7 +18,7 @@ use base64::Engine;
 use openmirror_core::protocol::continuity::{
     validate_file_name, HandoffAck, NotificationMessage, CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD,
     CAPABILITY_CONTROL, CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, CAPABILITY_VIDEO,
-    FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_NOTIFICATION, KNOWN_CAPABILITIES, STREAM_ID_CLIPBOARD,
+    FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_NOTIFICATION, STREAM_ID_CLIPBOARD,
     STREAM_ID_HANDSHAKE, STREAM_ID_NOTIFICATIONS, STREAM_ID_VIDEO,
 };
 use openmirror_core::protocol::control::parse_clipboard_event;
@@ -177,7 +177,7 @@ impl ContinuityState {
             paused_transfers: StdMutex::new(HashSet::new()),
             pending_files: StdMutex::new(VecDeque::new()),
             unlocked: Arc::new(AtomicBool::new(false)),
-            active_permissions: Arc::new(AtomicU32::new(KNOWN_CAPABILITIES)),
+            active_permissions: Arc::new(AtomicU32::new(DEFAULT_DEVICE_PERMISSIONS)),
             active_fingerprint: StdMutex::new(None),
             incoming_files: StdMutex::new(HashMap::new()),
             transfer_dir: StdMutex::new(None),
@@ -202,9 +202,7 @@ impl ContinuityState {
             .clone()
     }
 
-    /// Capabilities advertised to the peer; video stays off until a decoder
-    /// sink is attached (the renderer on ffmpeg builds).
-    pub(crate) fn lan_capabilities(&self) -> u32 {
+    fn supported_lan_capabilities(&self) -> u32 {
         let mut capabilities = DESKTOP_LAN_CAPABILITIES;
         if self
             .video_sink
@@ -216,7 +214,20 @@ impl ContinuityState {
         } else {
             capabilities &= !CAPABILITY_VIDEO;
         }
-        capabilities & self.active_permissions.load(Ordering::Relaxed)
+        capabilities
+    }
+
+    /// Capabilities advertised to the peer; video stays off until a decoder
+    /// sink is attached (the renderer on ffmpeg builds).
+    #[cfg(test)]
+    pub(crate) fn lan_capabilities(&self) -> u32 {
+        self.supported_lan_capabilities()
+            & self.active_permissions.load(Ordering::Relaxed)
+    }
+
+    /// Capabilities for a connecting paired device before its session installs.
+    pub(crate) fn lan_capabilities_for_permissions(&self, permissions: u32) -> u32 {
+        self.supported_lan_capabilities() & permissions
     }
 
     pub(super) fn set_unlocked(&self, unlocked: bool) {
@@ -254,7 +265,7 @@ impl ContinuityState {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
         self.active_permissions
-            .store(KNOWN_CAPABILITIES, Ordering::Relaxed);
+            .store(DEFAULT_DEVICE_PERMISSIONS, Ordering::Relaxed);
     }
 
     /// Inbound/outbound feature gate for the active paired device.

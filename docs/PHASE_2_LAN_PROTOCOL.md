@@ -513,11 +513,47 @@ Windows/macOS, and on-device Android audio and live ABR), and
 the known file-transfer limit that base64 still crosses IPC (files are held in RAM
 while queued or in flight; nothing is persisted across app restarts).
 
+### 3.4 Per-device feature permissions (#92)
+
+Each paired device carries independent switches for screen, control, clipboard,
+notifications, file transfer, and audio. The persisted mask is a capability
+bitmask with safe defaults `CAPABILITY_VIDEO | CAPABILITY_CONTROL`; clipboard,
+notifications, file transfer, and audio default **off**.
+
+- **Desktop:** SQLite `device_permissions` (003, metadata only) stores the mask
+  keyed by paired-device fingerprint. `list_paired_devices` returns the
+  effective permission object, `set_paired_device_permissions` persists it and
+  applies it live to the active LAN leg, and forgetting a device deletes the
+  row and resets the mask to safe defaults. LAN reconnect negotiation masks the
+  desktop's advertised capabilities with the stored per-device mask before
+  opening QUIC, and every runtime send/receive path re-checks the live switch
+  (clipboard, notifications, file transfer plus `FileResume`, control
+  touch/key/scroll/keycode/rotate, audio, and video). A disabled capability is
+  rejected on the desktop even if the peer requested or sent it.
+- **Android:** the same capability mask persists in app-private SharedPreferences
+  alongside the single pinned desktop (`DesktopTrust.permissions()`). LAN
+  capability negotiation masks Android's advertisement by the switch set
+  (untrusted peers see only safe defaults); `QuicLanServer` gates both outbound
+  channel sends and inbound channel dispatch (control/clipboard/notifications/
+  file transfer/audio/video), and `SocketServer` gates USB video/audio sends,
+  inbound control/clipboard events, and the USB capability report. Replacing
+  the pinned desktop or forgetting it resets switches to safe defaults; unknown
+  bits fail closed.
+- **USB limitation (technical debt):** desktop USB has no stable
+  device-to-paired-device fingerprint mapping, so it uses the safe default mask
+  (`VIDEO | CONTROL`); per-device USB overrides need a persistent Android device
+  identity key. Android has one pinned desktop, so its mask is effectively that
+  desktop's switch set (no multi-device Android UI yet).
+- **UI:** Settings → Devices renders the six switches per paired device, shows
+  the effective persisted state, saves through
+  `set_paired_device_permissions`, and reverts/reports errors honestly.
+
 ## 4. Continuity Safeguards
 
 - **Clipboard echo-loop guard**: Both peers compute `SHA-256(utf8(payload))`. Incoming payloads matching `lastClipboardHash` are ignored and never re-broadcast.
 - **Clipboard privacy**: History is strictly volatile (RAM only, never written to SQLite). Pausing stops both read and write sync immediately.
 - **Notification privacy**: Mirrored notifications are volatile in-memory only; forwarding to OS notifications requires explicit user permission (`Notification.requestPermission()` / XDG portal).
+- **Per-device permissions**: Clipboard, notifications, file transfer, control, audio, and screen are independently switchable per paired device; sensitive switches default off and disabled capabilities are rejected inbound on the receiving peer over LAN and USB (desktop USB uses the safe default mask until a stable device identity exists).
 - **File transfer isolation**: Chunked file transfers run on background QUIC streams with rate limiting so active video and input remain tear-free and responsive.
 
 ## 5. Desktop Backend Event Names (UI Contract)
@@ -542,8 +578,9 @@ while queued or in flight; nothing is persisted across app restarts).
 | `save_lan_endpoint` | UI → Rust | `{ fingerprint, label, platform, capabilities, host, port }` (implemented #65) |
 | `delete_saved_lan_endpoint` | UI → Rust | `{ fingerprint }` → `bool` (implemented #65) |
 | `list_audio_output_devices` | UI → Rust | `[]` → `[{ name, is_default }]` (implemented #70) |
-| `list_paired_devices` | UI → Rust | `[]` → `[{ fingerprint, nickname, platform, last_seen_at, preferred_resolution, preferred_bitrate_kbps, preferred_codec }]` (implemented #91) |
+| `list_paired_devices` | UI → Rust | `[]` → `[{ fingerprint, nickname, platform, last_seen_at, preferred_resolution, preferred_bitrate_kbps, preferred_codec, permissions: { clipboard, notifications, file_transfer, control, audio, screen } }]` (implemented #91/#92) |
 | `rename_paired_device` | UI → Rust | `{ fingerprint, nickname }` → paired device (implemented #91) |
 | `set_paired_device_prefs` | UI → Rust | `{ fingerprint, resolution, bitrateKbps, codec }` → paired device (implemented #91) |
-| `forget_paired_device` | UI → Rust | `{ fingerprint }` → `bool`; removes the OS-keychain trust pin first, then the registry row (implemented #91) |
+| `set_paired_device_permissions` | UI → Rust | `{ fingerprint, permissions: { clipboard, notifications, file_transfer, control, audio, screen } }` → paired device; persists SQLite mask and applies live to the active LAN leg (implemented #92) |
+| `forget_paired_device` | UI → Rust | `{ fingerprint }` → `bool`; removes the OS-keychain trust pin first, then the registry row and permission row (implemented #91/#92) |
 | `list_session_history` | UI → Rust | `{ limit? }` → `[{ id, device_id, transport, started_at, ended_at, disconnect_reason }]` (implemented #91) |

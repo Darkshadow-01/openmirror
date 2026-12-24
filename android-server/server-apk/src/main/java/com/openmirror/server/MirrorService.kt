@@ -223,7 +223,8 @@ class MirrorService : Service() {
                     this,
                     LanAdvertisement(
                         fingerprintHex = identity.fingerprintHex(),
-                        capabilities = androidCapabilities(Build.VERSION.SDK_INT),
+                        capabilities = androidCapabilities(Build.VERSION.SDK_INT) and
+                            trustStore.permissions(),
                     ),
                 )
                 if (mdns.start()) advertiser = mdns

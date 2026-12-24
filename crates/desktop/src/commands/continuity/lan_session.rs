@@ -17,10 +17,11 @@ use openmirror_core::error::TransportError;
 use openmirror_core::protocol::continuity::{
     validate_file_name, FileResume, Heartbeat, QuickReply, ABR_MAX_RTT_US, CAPABILITY_AUDIO,
     CAPABILITY_CLIPBOARD, CAPABILITY_CONTROL, CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS,
-    FRAME_TYPE_AUDIO, FRAME_TYPE_FILE_RESUME, FRAME_TYPE_HEARTBEAT,
-    KNOWN_CAPABILITIES, STREAM_ID_AUDIO, STREAM_ID_FILE_TRANSFER, STREAM_ID_HANDSHAKE,
-    STREAM_ID_VIDEO,
+    FRAME_TYPE_AUDIO, FRAME_TYPE_FILE_RESUME, FRAME_TYPE_HEARTBEAT, STREAM_ID_AUDIO,
+    STREAM_ID_FILE_TRANSFER, STREAM_ID_HANDSHAKE, STREAM_ID_VIDEO,
 };
+#[cfg(test)]
+use openmirror_core::protocol::continuity::KNOWN_CAPABILITIES;
 use openmirror_core::protocol::control::{validate_clipboard_text, ControlEvent};
 use openmirror_core::protocol::frame::FrameType;
 use openmirror_core::storage::paired_devices::DEFAULT_DEVICE_PERMISSIONS;
@@ -116,6 +117,7 @@ impl ContinuityState {
 
     /// Install the single active LAN leg: spawns its runtime task and stores
     /// the command handle. The caller stops any previous leg first.
+    #[cfg(test)]
     pub(crate) async fn install_lan(
         self: &Arc<Self>,
         transport: QuicTransport,
@@ -179,13 +181,13 @@ impl ContinuityState {
     /// control sender; a failed LAN send is returned as `Err` (no silent
     /// fallback across transports).
     pub async fn send_control(&self, events: &[ControlEvent]) -> Result<bool, String> {
+        if !self.allows(CAPABILITY_CONTROL) {
+            return Err("control is disabled for this device".into());
+        }
         let guard = self.inner.lock().await;
         let Some(handle) = guard.as_ref() else {
             return Ok(false);
         };
-        if !self.allows(CAPABILITY_CONTROL) {
-            return Err("control is disabled for this device".into());
-        }
         let (tx, rx) = oneshot::channel();
         handle
             .cmd_tx
@@ -420,6 +422,9 @@ async fn run_lan_session(
                 } else if frame.stream_id == STREAM_ID_FILE_TRANSFER
                     && frame.frame_type == FRAME_TYPE_FILE_RESUME
                 {
+                    if !continuity.allows(CAPABILITY_FILE_TRANSFER) {
+                        continue;
+                    }
                     if let (Some(send), Ok(resume)) =
                         (active.as_mut(), FileResume::decode(&frame.payload))
                     {
@@ -678,11 +683,24 @@ async fn pair_lan_device_inner(
         .transpose()
         .map_err(|e| e.to_string())?;
 
+    let connect_permissions = {
+        let guard = db_state.db.lock().await;
+        match saved.as_ref() {
+            Some(endpoint) => guard
+                .as_ref()
+                .and_then(|db| {
+                    db.get_paired_device_permissions(&endpoint.fingerprint_hex)
+                        .ok()
+                })
+                .unwrap_or(DEFAULT_DEVICE_PERMISSIONS),
+            None => DEFAULT_DEVICE_PERMISSIONS,
+        }
+    };
     let addr = resolve_addr(&host, port).await?;
     let config = QuicConfig {
         identity: identity.clone(),
         expected_peer: expected.flatten(),
-        capabilities: continuity.lan_capabilities(),
+        capabilities: continuity.lan_capabilities_for_permissions(connect_permissions),
         display_name: DISPLAY_NAME.to_string(),
         pairing: pairing_mode,
     };

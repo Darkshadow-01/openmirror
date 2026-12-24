@@ -538,9 +538,17 @@ class SocketServer(
             }
             3 -> { // Rotate — Rust sends Rotate at variant 3; device-side
                 // screen rotation is not implemented (G0: explicit no-op arm)
+                if (!inboundAllows(CAPABILITY_CONTROL)) {
+                    Log.w(TAG, "Rotate refused: control disabled for this desktop")
+                    return
+                }
                 Log.d(TAG, "Rotate control event (not handled on device)")
             }
             4 -> { // Rekey
+                if (!inboundAllows(CAPABILITY_CONTROL)) {
+                    Log.w(TAG, "Rekey refused: control disabled for this desktop")
+                    return
+                }
                 if (data.size < 8) return
                 val newEpoch = ByteBuffer.wrap(data, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
                 handleRekey(newEpoch)
@@ -671,8 +679,20 @@ class SocketServer(
         return buf
     }
 
+    private fun localAllows(capability: Int): Boolean {
+        // Untrusted USB peers get the safe defaults (screen + control) until
+        // the desktop pin is confirmed; tests without a trust store allow all.
+        val mask = when {
+            trust == null -> KNOWN_CAPABILITIES
+            controlAuthorized -> trust.permissions()
+            else -> DesktopTrust.DEFAULT_PERMISSIONS
+        }
+        return mask and capability != 0
+    }
+
     fun sendFrame(seq: Long, ts: Long, w: Int, h: Int, keyframe: Boolean, nalData: ByteArray) {
         if (clientSocket == null) return
+        if (!localAllows(CAPABILITY_VIDEO)) return
         if (awaitingKeyframe && !keyframe) return
         if (keyframe) awaitingKeyframe = false
 
@@ -690,6 +710,7 @@ class SocketServer(
      */
     internal fun sendAudio(frame: AudioFrame): Boolean {
         if (clientSocket == null) return false
+        if (!localAllows(CAPABILITY_AUDIO)) return false
         val payload = encodeAudioFrame(frame) ?: return false
         val encrypted = encryptSealedPayload(payload, frame.seq, STREAM_ID_AUDIO, AUDIO_AAD)
             ?: return false
@@ -715,7 +736,12 @@ class SocketServer(
      */
     @Synchronized
     private fun sendCapabilities() {
-        val mask = androidCapabilities(Build.VERSION.SDK_INT).let {
+        val permissions = when {
+            trust == null -> KNOWN_CAPABILITIES
+            controlAuthorized -> trust.permissions()
+            else -> DesktopTrust.DEFAULT_PERMISSIONS
+        }
+        val mask = (androidCapabilities(Build.VERSION.SDK_INT) and permissions).let {
             if (audioAvailable) it else it and CAPABILITY_AUDIO.inv()
         }
         val caps = CapabilityNegotiation(PROTOCOL_VERSION, mask, "Android")

@@ -81,6 +81,56 @@ test.describe("Paired-device registry (#91)", () => {
     });
   });
 
+
+  test("permission switches default sensitive features off and save toggles", async ({
+    page,
+  }) => {
+    const pageErrors = await openMirrorSession(page, "fit", seed);
+    const sheet = await openDevicesTab(page);
+    const switchFor = (name: string) =>
+      sheet.getByRole("switch", { name: `${name} for Pixel 8` });
+
+    for (const [name, checked] of [
+      ["Screen", true],
+      ["Control", true],
+      ["Clipboard", false],
+      ["Notifications", false],
+      ["File transfer", false],
+      ["Audio", false],
+    ] as const) {
+      await expect(switchFor(name)).toHaveAttribute(
+        "data-state",
+        checked ? "checked" : "unchecked",
+      );
+    }
+
+    await switchFor("Clipboard").click();
+    await expect(switchFor("Clipboard")).toHaveAttribute("data-state", "checked");
+    await switchFor("Audio").click();
+    await expect(switchFor("Audio")).toHaveAttribute("data-state", "checked");
+    await switchFor("Screen").click();
+    await expect(switchFor("Screen")).toHaveAttribute("data-state", "unchecked");
+
+    const calls = await page.evaluate(() =>
+      window.__TAURI_MOCK__.calls.filter(
+        (c) => c.cmd === "set_paired_device_permissions",
+      ),
+    );
+    expect(calls).toHaveLength(3);
+    expect(calls[2].args).toEqual({
+      fingerprint: FP,
+      permissions: {
+        clipboard: true,
+        notifications: false,
+        file_transfer: false,
+        control: true,
+        audio: true,
+        screen: false,
+      },
+    });
+    expect(pageErrors).toEqual([]);
+  });
+
   test("forget requires confirmation, revokes trust and keeps history local", async ({
     page,
   }) => {

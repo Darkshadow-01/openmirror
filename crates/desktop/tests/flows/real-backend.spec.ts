@@ -91,6 +91,27 @@ async function bridgeGet(url: string, path: string): Promise<any> {
   return res.json();
 }
 
+async function setBridgePermissions(
+  url: string,
+  permissions: Partial<Record<
+    "clipboard" | "notifications" | "file_transfer" | "control" | "audio" | "screen",
+    boolean
+  >>,
+) {
+  await bridgePost(url, "/invoke/set_paired_device_permissions", {
+    fingerprint: "0011223344556677",
+    permissions: {
+      clipboard: false,
+      notifications: false,
+      file_transfer: false,
+      control: true,
+      audio: false,
+      screen: true,
+      ...permissions,
+    },
+  });
+}
+
 async function openRealBackend(
   page: Page,
   url: string,
@@ -212,6 +233,60 @@ test.describe("Phase 2g real desktop backend system flows (#69)", () => {
     expect(pageErrors).toEqual([]);
   });
 
+  test("real SQLite paired-device permissions default safe and persist across reload", async ({
+    page,
+  }) => {
+    const url = bridge!.url;
+    const pageErrors = await openRealBackend(page, url);
+    const fp = "0011223344556677";
+    const sheet = await openSettingsDevices(page);
+    const row = sheet.locator(`[data-testid="paired-device-${fp}"]`);
+    await expect(row).toBeVisible();
+
+    const switchFor = (name: string) =>
+      sheet.getByRole("switch", { name: `${name} for Fake Phone` });
+    await expect(switchFor("Screen")).toHaveAttribute("data-state", "checked");
+    await expect(switchFor("Control")).toHaveAttribute("data-state", "checked");
+    for (const name of [
+      "Clipboard",
+      "Notifications",
+      "File transfer",
+      "Audio",
+    ]) {
+      await expect(switchFor(name)).toHaveAttribute("data-state", "unchecked");
+    }
+
+    await switchFor("Clipboard").click();
+    await expect(switchFor("Clipboard")).toHaveAttribute("data-state", "checked");
+    await expect
+      .poll(async () => bridgePost(url, "/invoke/list_paired_devices"))
+      .toMatchObject([
+        {
+          fingerprint: fp,
+          permissions: {
+            clipboard: true,
+            notifications: false,
+            file_transfer: false,
+            control: true,
+            audio: false,
+            screen: true,
+          },
+        },
+      ]);
+
+    // Reload: switches come from SQLite (device_permissions), not page state.
+    await page.reload();
+    await waitForRealBackendReady(page);
+    const sheetAfter = await openSettingsDevices(page);
+    await expect(
+      sheetAfter.getByRole("switch", { name: "Clipboard for Fake Phone" }),
+    ).toHaveAttribute("data-state", "checked");
+    await expect(
+      sheetAfter.getByRole("switch", { name: "Audio for Fake Phone" }),
+    ).toHaveAttribute("data-state", "unchecked");
+    expect(pageErrors).toEqual([]);
+  });
+
   test("real SQLite settings persist across reload through the desktop IPC contract", async ({
     page,
   }) => {
@@ -280,6 +355,11 @@ test.describe("Phase 2g real desktop backend system flows (#69)", () => {
   }) => {
     const url = bridge!.url;
     const pageErrors = await openRealBackend(page, url, { waitSession: true });
+    await setBridgePermissions(url, {
+      clipboard: true,
+      notifications: true,
+      file_transfer: true,
+    });
     for (const name of [
       "Clipboard sync",
       "Mirror phone notifications",
@@ -397,6 +477,7 @@ test.describe("Phase 2g real desktop backend system flows (#69)", () => {
       browser: { rejectClipboardRead: true, rejectClipboardWrite: true },
       waitSession: true,
     });
+    await setBridgePermissions(url, { clipboard: true });
     await setContinuitySwitch(page, "Clipboard sync");
 
     const hub = await openContinuityHub(page);
@@ -493,6 +574,7 @@ test.describe("Phase 2g real desktop backend system flows (#69)", () => {
   }) => {
     const url = bridge!.url;
     const pageErrors = await openRealBackend(page, url, { waitSession: true });
+    await setBridgePermissions(url, { file_transfer: true });
     await setContinuitySwitch(page, "Drag-and-drop file transfer");
 
     const contents = "openmirror-multichunk-".repeat(13_000);

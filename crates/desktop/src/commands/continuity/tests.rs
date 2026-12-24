@@ -7,10 +7,12 @@ use openmirror_core::discovery::{LanEndpoint, Platform};
 use openmirror_core::protocol::continuity::{
     AbrFeedback, AudioFrame, CapabilityNegotiation, FileChunk, FileHashHeader, FileResume,
     FileTransferHeader, HandoffAck, HandoffTransport, Heartbeat, NotificationMessage, QuickReply,
-    ABR_MAX_RTT_US, CAPABILITY_VIDEO, FRAME_TYPE_ABR_FEEDBACK, FRAME_TYPE_FILE_CHUNK,
-    FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_RESUME, FRAME_TYPE_FILE_TRANSFER_HEADER,
-    FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_HEARTBEAT, PROTOCOL_VERSION, STREAM_ID_FILE_TRANSFER,
-    STREAM_ID_INPUT_CONTROL, STREAM_ID_VIDEO,
+    ABR_MAX_RTT_US, CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD, CAPABILITY_CONTROL,
+    CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, CAPABILITY_VIDEO, FRAME_TYPE_ABR_FEEDBACK,
+    FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_RESUME,
+    FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_HEARTBEAT,
+    KNOWN_CAPABILITIES, PROTOCOL_VERSION, STREAM_ID_FILE_TRANSFER, STREAM_ID_INPUT_CONTROL,
+    STREAM_ID_VIDEO,
 };
 use openmirror_core::protocol::control::{
     clipboard_text_sha256_hex, parse_clipboard_event, ControlEvent, KeyAction, KeyEvent,
@@ -30,7 +32,8 @@ use super::lan_session::DISPLAY_NAME;
 use super::*;
 use crate::audio::AudioSink;
 use crate::commands::input::{
-    send_key_command, send_keycode_command, send_scroll_command, send_touch_command, TouchInput,
+    send_key_command, send_keycode_command, send_rotate_command, send_scroll_command,
+    send_touch_command, TouchInput,
 };
 use crate::commands::SessionState;
 use crate::controls::input::{map_keycode, map_touch_coords};
@@ -122,6 +125,25 @@ fn clipboard_sync_requires_a_matching_sha256() {
 #[test]
 fn dispatch_decodes_remote_clipboard_and_drops_malformed_frames() {
     let continuity = ContinuityState::new();
+    assert_eq!(
+        dispatch_incoming(
+            IncomingFrame {
+                stream_id: STREAM_ID_CLIPBOARD,
+                frame_type: FrameType::ControlEvent as u32,
+                seq: 0,
+                payload: bincode::serialize(&ControlEvent::Clipboard(
+                    openmirror_core::protocol::control::ClipboardEvent { text: "clip".into() }
+                ))
+                .unwrap(),
+            },
+            &StdMutex::new(HandoffMachine::new(1)),
+            "fp",
+            &continuity,
+        ),
+        None,
+        "clipboard is off by default"
+    );
+    continuity.set_active_permissions("fp", KNOWN_CAPABILITIES);
     let handoff = StdMutex::new(HandoffMachine::new(1));
     let event = ControlEvent::Clipboard(openmirror_core::protocol::control::ClipboardEvent {
         text: "clip".into(),
@@ -202,6 +224,22 @@ fn dispatch_decodes_notifications_and_drops_invalid_ones() {
         seq: 0,
         payload: notification.encode().unwrap(),
     };
+    assert_eq!(
+        dispatch_incoming(
+            IncomingFrame {
+                stream_id: STREAM_ID_NOTIFICATIONS,
+                frame_type: FRAME_TYPE_NOTIFICATION,
+                seq: 0,
+                payload: notification.encode().unwrap(),
+            },
+            &handoff,
+            "fp",
+            &continuity,
+        ),
+        None,
+        "notifications are off by default"
+    );
+    continuity.set_active_permissions("fp", KNOWN_CAPABILITIES);
     let event = dispatch_incoming(frame, &handoff, "fp", &continuity).expect("notification");
     assert_eq!(
         event,
@@ -318,6 +356,11 @@ async fn no_lan_session_rejects_clipboard_and_notification_reply() {
 async fn send_file_rejects_bad_ids_and_names_and_queues_offline() {
     let continuity = ContinuityState::new();
     let digest = file_sha256(b"hi");
+    assert!(continuity
+        .send_file("ui-denied".into(), "a.txt".into(), b"hi".to_vec(), digest)
+        .await
+        .is_err());
+    continuity.set_active_permissions("fp", KNOWN_CAPABILITIES);
     assert!(continuity
         .send_file(String::new(), "a.txt".into(), b"hi".to_vec(), digest)
         .await
@@ -613,9 +656,16 @@ async fn negotiated_capabilities_are_the_desktop_intersection() {
     };
     assert!(negotiation.validate().is_ok());
 
-    // Video is not advertised until a decode/render sink is attached.
+    // New devices default to screen + control only, and video is not
+    // advertised until a decode/render sink is attached.
     let continuity = ContinuityState::new();
     let without_video = DESKTOP_LAN_CAPABILITIES & !CAPABILITY_VIDEO;
+    assert_eq!(continuity.lan_capabilities(), CAPABILITY_CONTROL);
+    assert_eq!(
+        continuity.lan_capabilities_for_permissions(DEFAULT_DEVICE_PERMISSIONS),
+        CAPABILITY_CONTROL
+    );
+    continuity.set_active_permissions("fp", KNOWN_CAPABILITIES);
     assert_eq!(continuity.lan_capabilities(), without_video);
     let (client, _device) = loopback_with_capabilities(without_video).await;
     assert_eq!(client.capabilities(), without_video);
@@ -1279,6 +1329,7 @@ async fn loopback_unplug_during_mirror_falls_back_to_lan_then_reports_idle() {
 #[tokio::test]
 async fn queued_file_transfer_starts_when_a_lan_session_installs() {
     let continuity = Arc::new(ContinuityState::new());
+    continuity.set_active_permissions("fp", KNOWN_CAPABILITIES);
     let data = b"queued while offline".to_vec();
     let digest = file_sha256(&data);
     continuity
@@ -2186,4 +2237,175 @@ async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
     )
     .await
     .is_err());
+}
+
+#[test]
+fn default_device_permissions_leave_sensitive_features_off() {
+    let continuity = ContinuityState::new();
+    for capability in [CAPABILITY_VIDEO, CAPABILITY_CONTROL] {
+        assert!(continuity.allows(capability));
+        assert!(continuity.usb_allows(capability));
+    }
+    for capability in [
+        CAPABILITY_CLIPBOARD,
+        CAPABILITY_NOTIFICATIONS,
+        CAPABILITY_FILE_TRANSFER,
+        CAPABILITY_AUDIO,
+    ] {
+        assert!(!continuity.allows(capability), "LAN default {capability}");
+        assert!(!continuity.usb_allows(capability), "USB default {capability}");
+    }
+
+    continuity.set_active_permissions("fp", KNOWN_CAPABILITIES);
+    assert!(continuity.allows(CAPABILITY_AUDIO));
+    continuity.clear_active_permissions();
+    assert!(continuity.allows(CAPABILITY_CONTROL));
+    assert!(!continuity.allows(CAPABILITY_CLIPBOARD));
+    assert!(continuity.usb_allows(CAPABILITY_CONTROL));
+    assert!(!continuity.usb_allows(CAPABILITY_AUDIO));
+}
+
+#[test]
+fn disabled_video_and_inbound_features_never_reach_the_runtime() {
+    let continuity = ContinuityState::new();
+    let sink = Arc::new(RecordingVideoSink::default());
+    continuity.set_video_sink(sink.clone());
+    continuity.set_active_permissions("fp", CAPABILITY_CONTROL);
+    let frame = IncomingFrame {
+        stream_id: STREAM_ID_VIDEO,
+        frame_type: FrameType::VideoFrame as u32,
+        seq: 0,
+        payload: valid_video_frame().encode().unwrap(),
+    };
+    dispatch_video_frame(&frame, &continuity);
+    assert!(!continuity.allows(CAPABILITY_VIDEO));
+    assert!(sink.frames.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn paired_device_permission_switches_apply_live_and_gate_both_directions() {
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, _event_rx) = mpsc::channel(32);
+    continuity
+        .install_lan_with_permissions(
+            client,
+            pairing,
+            true,
+            "fp".into(),
+            DEFAULT_DEVICE_PERMISSIONS,
+            event_tx,
+        )
+        .await;
+
+    assert!(continuity.send_clipboard("blocked".into()).await.is_err());
+    assert!(continuity
+        .send_notification_reply(1, "blocked".into())
+        .await
+        .is_err());
+    assert!(continuity
+        .send_file(
+            "ui-denied".into(),
+            "denied.txt".into(),
+            b"no".to_vec(),
+            file_sha256(b"no"),
+        )
+        .await
+        .is_err());
+
+    let sender = FileTransferSender::new(77, "inbound.txt", b"no".to_vec(), Some(4), None)
+        .unwrap();
+    device
+        .transport
+        .send_file_header(&sender.header(0).unwrap())
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(250),
+            next_data_frame(&mut device.transport)
+        )
+        .await
+        .is_err(),
+        "disabled file transfer must reject inbound headers"
+    );
+
+    // Enabling the switch applies to the live leg without reconnecting.
+    continuity.apply_device_permissions("fp", KNOWN_CAPABILITIES);
+    continuity
+        .send_clipboard("allowed".into())
+        .await
+        .expect("clipboard enabled");
+    let frame = next_data_frame(&mut device.transport).await;
+    assert_eq!(parse_clipboard_event(&frame.payload).unwrap(), "allowed");
+
+    // Disabling clipboard again blocks outbound immediately; a switch for a
+    // different device does not leak into this session.
+    continuity.apply_device_permissions("fp", CAPABILITY_VIDEO | CAPABILITY_CONTROL);
+    assert!(continuity.send_clipboard("blocked again".into()).await.is_err());
+    continuity.apply_device_permissions("other", KNOWN_CAPABILITIES);
+    assert!(continuity.send_clipboard("still blocked".into()).await.is_err());
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn disabled_control_is_rejected_over_lan_and_usb_paths() {
+    let (client, _device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, _event_rx) = mpsc::channel(16);
+    continuity
+        .install_lan_with_permissions(
+            client,
+            pairing,
+            true,
+            "fp".into(),
+            CAPABILITY_VIDEO,
+            event_tx,
+        )
+        .await;
+    let state = SessionState::new();
+    *state.sas_verified.lock().await = true;
+
+    assert!(
+        send_touch_command(
+            "device".into(),
+            touch_input("down", 1.0, 1.0, 1),
+            &state,
+            &continuity,
+        )
+        .await
+        .is_err()
+    );
+    assert!(send_key_command("KeyA".into(), "down".into(), &state, &continuity)
+        .await
+        .is_err());
+    assert!(send_keycode_command(3, "down".into(), &state, &continuity)
+        .await
+        .is_err());
+    assert!(send_scroll_command(0.0, 1.0, &state, &continuity)
+        .await
+        .is_err());
+    assert!(send_rotate_command(90, &state, &continuity)
+        .await
+        .is_err());
+
+    // USB fallback uses the same permission gate; no silent send when off.
+    continuity.stop_lan().await;
+    continuity.set_active_permissions("fp", CAPABILITY_VIDEO);
+    assert!(!continuity.usb_allows(CAPABILITY_CONTROL));
+    assert!(
+        send_touch_command(
+            "device".into(),
+            touch_input("down", 1.0, 1.0, 1),
+            &state,
+            &continuity,
+        )
+        .await
+        .is_err()
+    );
+    assert!(send_rotate_command(90, &state, &continuity)
+        .await
+        .is_err());
 }

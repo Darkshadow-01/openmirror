@@ -42,6 +42,9 @@ async fn send_control_events(
     if continuity.send_control(events).await? {
         return Ok(());
     }
+    if !continuity.usb_allows(openmirror_core::protocol::continuity::CAPABILITY_CONTROL) {
+        return Err("control is disabled for this device".into());
+    }
     let sender = state.control_sender.lock().await;
     let sender = sender.as_ref().ok_or("no active session")?;
     for event in events {
@@ -335,23 +338,32 @@ pub async fn send_scroll(
     send_scroll_command(hscroll, vscroll, state.inner(), continuity.inner()).await
 }
 
+pub(crate) async fn send_rotate_command(
+    rotation: i32,
+    state: &SessionState,
+    continuity: &ContinuityState,
+) -> Result<(), String> {
+    require_sas_verified(state).await?;
+    send_control_events(
+        state,
+        continuity,
+        &[ControlEvent::Rotate(RotateEvent {
+            rotation,
+            timestamp_us: now_us(),
+        })],
+    )
+    .await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn send_rotate(
     _serial: String,
     rotation: i32,
     state: State<'_, SessionState>,
+    continuity: State<'_, Arc<ContinuityState>>,
 ) -> Result<(), String> {
-    require_sas_verified(&state).await?;
-
-    let sender = state.control_sender.lock().await;
-    let sender = sender.as_ref().ok_or("no active session")?;
-    sender
-        .send_control_event(&ControlEvent::Rotate(RotateEvent {
-            rotation,
-            timestamp_us: now_us(),
-        }))
-        .await
+    send_rotate_command(rotation, state.inner(), continuity.inner()).await
 }
 
 #[tauri::command]
