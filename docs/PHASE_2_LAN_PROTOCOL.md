@@ -9,8 +9,9 @@ discovery/pairing/persistence, Phase 2d desktop continuity runtime (#66), Phase 
 Android LAN runtime, Phase 2f desktop clipboard/notifications/file-transfer wiring
 (#68), Phase 2g integration/fault-injection/system tests + hardware smoke checklist
 (#69), Phase 3 desktop audio playback + closed-loop ABR (#70), Android LAN video
-sending (#80), desktop LAN video receive/render (#81), and the Android LAN ABR
-actuator (#84) implemented.** The
+sending (#80), desktop LAN video receive/render (#81), the Android LAN ABR
+actuator (#84), and selectable H.264/H.265 quality capabilities (#100)
+implemented.** The
 append-only wire types, strict bounded codecs, Kotlin mirror, and cross-language
 golden vectors in §3.1 exist in the tree today.
 `crates/core/src/transport/quic` implements the desktop `quinn` peer (§3.3) against the
@@ -163,7 +164,7 @@ idle ──► usb_active ──(USB unplugged + LAN reachable)──► lan_fal
 | `6+` | File Transfer | Bidirectional | Chunked (`256 KiB` default), resumable, SHA-256 verified, background priority |
 
 Phase 2e Android runtime status: stream `0` handshake/control (capability
-negotiation, heartbeat, handoff ack), `1` video, `2` audio, `3` input control
+negotiation, video capability/settings frames, heartbeat, handoff ack), `1` video, `2` audio, `3` input control
 (authorized `Touch`/`Key`/`Scroll`/`Text` events forwarded to the shell-UID injector;
 see §3.2), `4` clipboard, `5` notifications/reply, and `6` file transfer are
 wired in the Android agent. Stream `1` video is gated on TOFU authorization,
@@ -222,6 +223,8 @@ New envelope frame types are append-only:
 | `0x0E` | `FRAME_TYPE_HEARTBEAT` | `seq: u64`, `timestamp_us: u64`, `reply_to: Option<u64>` |
 | `0x0F` | `FRAME_TYPE_ABR_FEEDBACK` | `seq: u64`, `rtt_us: u32` (≤ 60_000_000), `decode_p50_us: u32` (≤ 60_000_000), `target_bitrate_kbps: u32` (1000..=25000) |
 | `0x10` | `FRAME_TYPE_HANDOFF_ACK` | `[1B version=1][1B transport 0=USB/1=LAN][1B accepted 0/1][8B LE session_id]` (11 bytes; `session_id` non-negative) |
+| `0x13` | `FRAME_TYPE_VIDEO_CAPABILITIES` | `VideoCapabilities { codecs: Vec<VideoCodecSupport> }` (0..=2 unique codecs); each support `{ codec: u8 (0=H.264, 1=H.265), max_width: u32 (1..=8192), max_height: u32 (1..=8192), max_fps: u16 (1..=120), min_bitrate_kbps: u32 (1000..=25000), max_bitrate_kbps: u32 (1000..=25000, ≥ min) }`. Device → desktop on stream `0` after capability negotiation/QR ack and only when `CAPABILITY_VIDEO` negotiated; H.265 only when hardware-supported |
+| `0x14` | `FRAME_TYPE_VIDEO_SETTINGS` | `VideoSettings { codec: u8 (0=H.264, 1=H.265), max_size: u32 (0 = native, or 64..=8192 long-edge cap), max_fps: u16 (1..=120), bitrate_kbps: u32 (1000..=25000) }`. Desktop → device on stream `0` only when authorized and `CAPABILITY_VIDEO` negotiated; malformed/out-of-range/unsupported settings fail closed |
 
 Known capability bits: `VIDEO = 1 << 0`, `AUDIO = 1 << 1`, `CONTROL = 1 << 2`,
 `CLIPBOARD = 1 << 3`, `NOTIFICATIONS = 1 << 4`, `FILE_TRANSFER = 1 << 5`.
@@ -278,26 +281,40 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
   the shared USB fingerprint over both keys, and `DesktopTrust` TOFU gating applies.
   Until the peer key is pinned/trusted, every non-handshake channel is refused.
   Capability negotiation (`0x0D`) validates both sides and intersects masks fail-closed;
-  the Android mask gates `audio` on API 29+. Computed keys and the first 6 fingerprint
-  bytes match the Rust peer; Android renders the fingerprint as 12 hex digits while the
-  Rust desktop renders the same bytes as 6 words.
+  the Android mask gates `audio` on API 29+ and omits `video` when no encoder probe
+  succeeds. Computed keys and the first 6 fingerprint bytes match the Rust peer;
+  Android renders the fingerprint as 12 hex digits while the Rust desktop renders the
+  same bytes as 6 words. After QR proof/ack (or immediately without QR), the device
+  reports `VideoCapabilities` (`0x13`) on stream `0` only when `CAPABILITY_VIDEO`
+  was negotiated; desktop `VideoSettings` (`0x14`) is accepted only from an
+  authorized session with negotiated `CAPABILITY_VIDEO`.
 - **mDNS:** `NsdManager` advertises `_openmirror._tcp.` on port `7200` with TXT keys
   `v=2`, `plat=android`, `fp`, `caps` (`video,audio,control,clip,notif,file`).
   `fp` is a stable placeholder: a random 32-byte seed stored in app-private
   SharedPreferences, truncated to a 16-hex SHA-256 fingerprint. **Pending:** replace it
   with the device's X25519 identity-key fingerprint once identity-key storage lands; it
   is a discovery hint only and never authenticates.
-- **Video (stream `1`, #80/#84):** separate USB and LAN `H264Encoder`
-  instances are fed from two virtual displays. The USB encoder sends only to
-  `SocketServer.sendFrame`; the LAN encoder offers frames to `QuicLanServer`
-  non-blockingly and is the sole actuator target for LAN ABR feedback (1–25 Mbps
-  clamped to the persisted ceiling, reset on authorization). A bounded
-  `LanVideoPump` queue (drop-newest; no blocking of the encoder thread) writes
-  bincode `QuicVideoFrame` payloads (`seq`, `timestamp_us`, `codec=0` H.264,
-  `is_keyframe`, `width`, `height`, `data` 1..=4,194,230 bytes) through the
-  encrypted stream-1 envelope (`0x02`, max 4 MiB frame). Sending requires
-  authorization, negotiated `CAPABILITY_VIDEO`, and an attached stream `1`.
-  Keyframes prepend SPS/PPS from the encoder; USB behavior is unchanged.
+- **Video (stream `1`, #80/#84/#100):** separate USB and LAN `H264Encoder`
+  instances are fed from two virtual displays and share the probed encoder
+  profiles. `VideoEncoderProbe` scans surface-input encoders: H.265 is reported
+  only for hardware encoders, H.264 prefers a hardware encoder and keeps a
+  software H.264 fallback. `VideoEncoding` clamps ranges to the wire bounds,
+  plans startup/config settings, scales resolution to `max_size` (long edge)
+  within probed max dimensions/alignment, and rejects unsupported
+  codec/FPS/bitrate settings fail-closed. The USB encoder sends only to
+  `SocketServer.sendFrame(..., usbEnc.codec)`; the LAN encoder offers frames to
+  `QuicLanServer` non-blockingly and is the sole actuator target for LAN ABR
+  feedback (1–25 Mbps clamped to the persisted ceiling, reset on authorization).
+  A bounded `LanVideoPump` queue (drop-newest; no blocking of the encoder thread)
+  writes bincode `QuicVideoFrame` payloads (`seq`, `timestamp_us`, actual
+  `codec` 0/1, `is_keyframe`, `width`, `height`, `data` 1..=4,194,230 bytes)
+  through the encrypted stream-1 envelope (`0x02`, max 4 MiB frame). Sending
+  requires authorization, negotiated `CAPABILITY_VIDEO`, and an attached stream
+  `1`. Keyframes prepend SPS/PPS from the encoder. Bitrate settings/ABR apply
+  live via `MediaCodec.PARAMETER_KEY_VIDEO_BITRATE`; codec/resolution/FPS changes
+  restart the `MediaCodec` and resize/reattach the `VirtualDisplay` surface
+  (Android exposes no standard live FPS parameter). USB behavior remains
+  isolated from LAN ABR.
 - **Audio (stream `2`):** API 29+ `AudioPlaybackCapture` → platform `audio/opus`
   MediaCodec encoder, 48 kHz mono, 20 ms/960-sample frames, sealed as `FRAME_TYPE_AUDIO`
   (`0x06`). Requires `RECORD_AUDIO` (requested in `PermissionActivity`; denial leaves
@@ -339,7 +356,10 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
 
 **Verification:** pure-JVM JUnit tests cover framing, AEAD round trip/tampering,
 discovery TXT contract, capability negotiation, LAN video framing/bounds and
-authorization/capability gating, clipboard echo guard, resumable
+authorization/capability gating, video capability/settings wire vectors and
+authorization/range rejection, encoder profile selection (hardware H.265 only,
+hardware H.264 preferred/software fallback), resolution scaling, settings
+planning and encoder pending/live apply bounds, clipboard echo guard, resumable
 file transfer, handoff codec/state machine, LAN control dispatch
 gates/bounds, and shared HKDF/SAS vectors; Gradle
 `:server-apk:testDebugUnitTest` and `:server-apk:assembleDebug` pass. **Not yet verified
@@ -380,10 +400,14 @@ USB. It follows the §3.2 contract; Phase 2a wire types and codecs are unchanged
   capability was not negotiated fails closed; file/audio/notification/clipboard payloads
   use the Phase 2a codecs and `ControlEvent::Clipboard`.
 - **Stream-0 control.** Capability negotiation (`0x0D`), `Heartbeat` (`0x0E`),
-  `AbrFeedback` (`0x0F`), and `HandoffAck` (`0x10`) travel as plaintext
+  `AbrFeedback` (`0x0F`), `HandoffAck` (`0x10`), `VideoCapabilities` (`0x13`),
+  and `VideoSettings` (`0x14`) travel as plaintext
   `[4B len][4B type][payload]` frames on stream `0` (the §3.2 Android contract);
-  `send_bitrate_hint` clamps targets to the 1–25 Mbps range. Stream 0 carries only
-  protocol control, never mirror/input/clipboard/notification/file payloads.
+  `send_bitrate_hint` clamps targets to the 1–25 Mbps range. The Rust transport
+  exposes `send_video_capabilities`/`send_video_settings` helpers with strict
+  payload validation; full desktop per-device settings/UI controls are a
+  separate follow-up. Stream 0 carries only protocol control, never
+  mirror/input/clipboard/notification/file payloads.
 - **TLS role.** QUIC TLS uses an ephemeral self-signed certificate and accepts any
   server certificate because the certificate is not the identity; peer identity and
   end-to-end keys come from the app-layer X25519 handshake. Each transport transition

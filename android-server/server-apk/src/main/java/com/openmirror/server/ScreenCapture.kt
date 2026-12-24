@@ -8,12 +8,13 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Surface
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Manages the MediaProjection + VirtualDisplay capture pipeline.
  * Feeds frames to the separate USB and LAN encoders via their input surfaces.
  */
-class ScreenCapture(
+internal class ScreenCapture(
     private val app: Application,
     private val mediaProjection: MediaProjection,
     private val encoders: List<H264Encoder>,
@@ -22,7 +23,8 @@ class ScreenCapture(
     private val densityDpi: Int,
     private val onProjectionStopped: () -> Unit,
 ) {
-    private val virtualDisplays = mutableListOf<VirtualDisplay>()
+    private val virtualDisplays = ConcurrentHashMap<H264Encoder, VirtualDisplay>()
+    private val handler = Handler(Looper.getMainLooper())
 
     // API 34+ throws unless a callback is registered before createVirtualDisplay();
     // it also delivers projection-state changes (system "Stop sharing" / revocation).
@@ -35,19 +37,43 @@ class ScreenCapture(
     }
 
     fun start() {
-        Log.i(TAG, "VirtualDisplay x${encoders.size}: ${width}x${height} dpi=$densityDpi")
-        mediaProjection.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
-        val handler = Handler(Looper.getMainLooper())
+        Log.i(TAG, "VirtualDisplay x${encoders.size}: source ${width}x${height} dpi=$densityDpi")
+        mediaProjection.registerCallback(projectionCallback, handler)
         for (encoder in encoders) {
-            virtualDisplays += mediaProjection.createVirtualDisplay(
+            val surface = try {
+                encoder.encoderSurface
+            } catch (_: IllegalStateException) {
+                Log.w(TAG, "skipping capture for encoder that failed to start")
+                continue
+            }
+            virtualDisplays[encoder] = mediaProjection.createVirtualDisplay(
                 "OpenMirrorCapture",
-                width, height, densityDpi,
+                encoder.width, encoder.height, densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR or
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC,
-                encoder.encoderSurface,
+                surface,
                 null, // callback
                 handler,
             )
+        }
+    }
+
+    /** Reattach an encoder's new input surface after live settings reconfiguration. */
+    fun updateSurface(encoder: H264Encoder, width: Int, height: Int) {
+        val display = virtualDisplays[encoder] ?: return
+        handler.post {
+            if (virtualDisplays[encoder] !== display) return@post
+            val surface = try {
+                encoder.encoderSurface
+            } catch (_: IllegalStateException) {
+                return@post
+            }
+            try {
+                display.resize(width, height, densityDpi)
+                display.setSurface(surface)
+            } catch (e: Exception) {
+                Log.w(TAG, "VirtualDisplay resize failed: ${e.javaClass.simpleName}: ${e.message}")
+            }
         }
     }
 
@@ -57,7 +83,7 @@ class ScreenCapture(
     }
 
     private fun releaseDisplays() {
-        for (display in virtualDisplays) display.release()
+        for (display in virtualDisplays.values) display.release()
         virtualDisplays.clear()
         mediaProjection.unregisterCallback(projectionCallback)
     }

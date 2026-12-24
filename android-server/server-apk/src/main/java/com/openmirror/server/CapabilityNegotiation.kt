@@ -7,8 +7,8 @@ package com.openmirror.server
  */
 
 /** Capabilities the Android agent can offer on a given SDK level. */
-internal fun androidCapabilities(sdkInt: Int): Int =
-    CAPABILITY_VIDEO or
+internal fun androidCapabilities(sdkInt: Int, videoSupported: Boolean = true): Int =
+    (if (videoSupported) CAPABILITY_VIDEO else 0) or
         CAPABILITY_CONTROL or
         CAPABILITY_CLIPBOARD or
         CAPABILITY_NOTIFICATIONS or
@@ -16,8 +16,12 @@ internal fun androidCapabilities(sdkInt: Int): Int =
         (if (sdkInt >= 29) CAPABILITY_AUDIO else 0)
 
 /** Full local advertisement used by the handshake stream. */
-internal fun androidCapabilityNegotiation(displayName: String, sdkInt: Int): CapabilityNegotiation? =
-    CapabilityNegotiation(PROTOCOL_VERSION, androidCapabilities(sdkInt), displayName)
+internal fun androidCapabilityNegotiation(
+    displayName: String,
+    sdkInt: Int,
+    videoSupported: Boolean = true,
+): CapabilityNegotiation? =
+    CapabilityNegotiation(PROTOCOL_VERSION, androidCapabilities(sdkInt, videoSupported), displayName)
         .takeIf { validCapabilityNegotiation(it) }
 
 /**

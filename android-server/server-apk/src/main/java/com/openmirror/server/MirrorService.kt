@@ -103,8 +103,18 @@ class MirrorService : Service() {
         val densityDpi = intent.getIntExtra(EXTRA_DENSITY, 320)
         Log.i(TAG, "onStartCommand: display ${width}x${height} dpi=$densityDpi (from Activity)")
 
-        val usbEnc = H264Encoder(width, height)
-        val lanEnc = H264Encoder(width, height, bitrateKbps = ABR_START_KBPS)
+        val videoProfiles = VideoEncoderProbe.probe()
+        val videoCapabilities = VideoCapabilities(
+            videoProfiles.map { it.toProtocolSupport() }
+        )
+        Log.i(TAG, "video profiles: ${videoCapabilities.codecs.map { it.codec to "${it.maxWidth}x${it.maxHeight}@${it.maxFps}" }}")
+        val usbEnc = H264Encoder(width, height, profiles = videoProfiles)
+        val lanEnc = H264Encoder(
+            width,
+            height,
+            bitrateKbps = ABR_START_KBPS,
+            profiles = videoProfiles,
+        )
         val trustStore = DesktopTrust(DesktopTrust.PrefsTrustStore(this))
         val sock = SocketServer(port = 7100, trust = trustStore)
         val cap = ScreenCapture(
@@ -118,17 +128,19 @@ class MirrorService : Service() {
             // Projection ended externally (system UI) — tear the pipeline down with it.
             stopSelf()
         }
+        usbEnc.onSurfaceChanged = { w, h -> cap.updateSurface(usbEnc, w, h) }
+        lanEnc.onSurfaceChanged = { w, h -> cap.updateSurface(lanEnc, w, h) }
 
         usbEnc.onEncodedFrame = { seq, ts, w, h, keyframe, data ->
             Log.d(TAG, "onEncodedFrame: seq=$seq, ts=$ts, ${w}x${h}, keyframe=$keyframe, size=${data.size}")
-            sock.sendFrame(seq, ts, w, h, keyframe, data)
+            sock.sendFrame(seq, ts, w, h, keyframe, data, usbEnc.codec)
         }
         lanEnc.onEncodedFrame = { seq, ts, w, h, keyframe, data ->
             lan?.offerVideo(
                 QuicVideoFrame(
                     seq = seq,
                     timestampUs = ts,
-                    codec = VIDEO_CODEC_H264,
+                    codec = lanEnc.codec,
                     isKeyframe = keyframe,
                     width = w,
                     height = h,
@@ -184,6 +196,7 @@ class MirrorService : Service() {
                 trust = trustStore,
                 displayName = "Android",
                 fileStore = { header -> openIncomingFile(header) },
+                videoCapabilities = videoCapabilities,
             )
             lanServer.onConnected = { fingerprint, trusted ->
                 Log.i(TAG, "LAN desktop connected (trusted=$trusted)")
@@ -205,6 +218,11 @@ class MirrorService : Service() {
             // LAN ABR drives only the dedicated LAN encoder; the USB encoder
             // stays independent so LAN feedback never throttles USB streaming.
             lanServer.onBitrateTarget = { kbps -> lanEnc.updateBitrateKbps(kbps) }
+            lanServer.onVideoSettings = { settings ->
+                val usbApplied = usbEnc.applyVideoSettings(settings)
+                val lanApplied = lanEnc.applyVideoSettings(settings)
+                usbApplied && lanApplied
+            }
             lanServer.onNotificationReply = { reply ->
                 NotificationRelay.replyTo(reply.notificationId, reply.text)
             }
@@ -217,7 +235,10 @@ class MirrorService : Service() {
                     this,
                     LanAdvertisement(
                         fingerprintHex = identity.fingerprintHex(),
-                        capabilities = androidCapabilities(Build.VERSION.SDK_INT),
+                        capabilities = androidCapabilities(
+                            Build.VERSION.SDK_INT,
+                            videoSupported = videoProfiles.isNotEmpty(),
+                        ),
                     ),
                 )
                 if (mdns.start()) advertiser = mdns
@@ -240,8 +261,8 @@ class MirrorService : Service() {
 
         // Trust receiver is registered once in onCreate (G1④) — not here.
         Log.i(TAG, "onStartCommand: SocketServer started, starting encoders")
-        usbEnc.start()
-        lanEnc.start()
+        if (!usbEnc.start()) Log.e(TAG, "USB encoder failed to start")
+        if (!lanEnc.start()) Log.e(TAG, "LAN encoder failed to start")
         Log.i(TAG, "onStartCommand: encoders started, starting capture")
         cap.start()
         Log.i(TAG, "onStartCommand: all components started")

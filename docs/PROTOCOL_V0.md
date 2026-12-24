@@ -75,6 +75,13 @@ Source of truth for code-level constants:
   desktop replies with `FRAME_TYPE_PAIRING_ACK` (`0x12`) on stream `0` after
   capability negotiation. A verified proof unlocks both sides without the SAS
   prompt; without a pairing mode the handshake is byte-for-byte unchanged.
+- After capability negotiation (and after QR proof/ack when pairing mode is
+  active), the Android device reports its probed encoder bounds on stream `0`
+  with `FRAME_TYPE_VIDEO_CAPABILITIES` (`0x13`) only when `CAPABILITY_VIDEO`
+  was negotiated. The desktop selects codec/quality on stream `0` with
+  `FRAME_TYPE_VIDEO_SETTINGS` (`0x14`) only when the session is authorized and
+  `CAPABILITY_VIDEO` was negotiated. Malformed, out-of-range, or unsupported
+  settings fail closed without changing the running encoder.
 - Known limit: one X25519 key per peer per connection (identity-key driven),
   so app-layer forward secrecy relies on the QUIC TLS ephemeral ECDHE; a
   dual-key handshake would be a protocol revision.
@@ -175,9 +182,10 @@ connection), and max body `MAX_ENVELOPE_BYTES` = 4 MiB.
 Stream `0` after the public-key exchange carries plaintext
 `[4B len][4B frame_type][payload]` control frames only: capability
 negotiation (`0x0D`), heartbeat (`0x0E`), ABR feedback (`0x0F`), handoff ack
-(`0x10`), and during a pairing-mode handshake QR pairing proof/ack
-(`0x11`/`0x12`). Stream `0` never carries mirror, input, clipboard,
-notification, or file payloads.
+(`0x10`), during a pairing-mode handshake QR pairing proof/ack
+(`0x11`/`0x12`), device video capability report (`0x13`), and authorized
+desktop video settings (`0x14`). Stream `0` never carries mirror, input,
+clipboard, notification, or file payloads.
 
 Stream `1` (video) envelopes are `0x02` with an AEAD-sealed bincode
 `QuicVideoFrame` payload (layout and bounds in §4); the sealed envelope must
@@ -220,7 +228,7 @@ Raw envelope `frame_type` values are append-only.
 
 | Type | Constant | Payload and bounds |
 |---|---|---|
-| `0x02` | `VideoFrame` | USB (§3.1): bincode `Frame` with `VideoFrame { seq: u64, timestamp_us: u64, codec: u8, is_keyframe: bool, width: u32, height: u32, data: Ciphertext }`. LAN stream `1` (§3.2): AEAD-sealed bincode `QuicVideoFrame { seq: u64, timestamp_us: u64, codec: u8, is_keyframe: bool, width: u32, height: u32, data: Vec<u8> }`; `codec 0` = H.264; width/height > 0; `data` and payload bounds in §10. Device → desktop. |
+| `0x02` | `VideoFrame` | USB (§3.1): bincode `Frame` with `VideoFrame { seq: u64, timestamp_us: u64, codec: u8, is_keyframe: bool, width: u32, height: u32, data: Ciphertext }`. LAN stream `1` (§3.2): AEAD-sealed bincode `QuicVideoFrame { seq: u64, timestamp_us: u64, codec: u8, is_keyframe: bool, width: u32, height: u32, data: Vec<u8> }`; `codec 0` = H.264, `codec 1` = H.265/HEVC (reported only when supported by the device/hardware); width/height > 0; `data` and payload bounds in §10. Device → desktop. |
 | `0x03` | `ControlEvent` | bincode `ControlEvent` (see §5), AEAD-sealed on the control stream. |
 | `0x05` | `SESSION_INFO_FRAME_TYPE` | UTF-8 display name, 1..=64 bytes, non-blank, no control chars; plaintext is the name itself, encrypted under the control key/stream/AAD. Sent once by desktop. |
 | `0x06` | `FRAME_TYPE_AUDIO` | `seq: u64`, `timestamp_us: u64`, `sample_rate_hz: u32` (= 48000), `channels: u8` (1..=2), `opus: Vec<u8>` (1..=8192 bytes). |
@@ -236,6 +244,8 @@ Raw envelope `frame_type` values are append-only.
 | `0x10` | `FRAME_TYPE_HANDOFF_ACK` | Fixed 11 bytes: `[1B version=1][1B transport: 0=USB, 1=LAN][1B accepted: 0/1][8B LE session_id]`; `session_id ≤ i64::MAX`. Plaintext on stream `0`. |
 | `0x11` | `FRAME_TYPE_PAIRING_PROOF` | QR pairing only, stream `0` during handshake: fixed 33 bytes `[1B version=1][32B HMAC-SHA256]` (§2.3). |
 | `0x12` | `FRAME_TYPE_PAIRING_ACK` | QR pairing only, stream `0` during handshake: fixed 1 byte `[1B version=1]`. |
+| `0x13` | `FRAME_TYPE_VIDEO_CAPABILITIES` | Stream `0`, device → desktop, plaintext inside QUIC TLS; sent only after capability negotiation/QR ack and only when `CAPABILITY_VIDEO` was negotiated. Bincode `VideoCapabilities { codecs: Vec<VideoCodecSupport> }` with 0..=2 unique codecs; each support is `{ codec: u8 (0=H.264, 1=H.265), max_width: u32 (1..=8192), max_height: u32 (1..=8192), max_fps: u16 (1..=120), min_bitrate_kbps: u32 (1000..=25000), max_bitrate_kbps: u32 (1000..=25000, ≥ min) }`. H.265 is advertised only for a hardware encoder; unsupported codecs/configs are omitted rather than mis-reported. |
+| `0x14` | `FRAME_TYPE_VIDEO_SETTINGS` | Stream `0`, desktop → device; accepted only after authorization and only when `CAPABILITY_VIDEO` was negotiated. Bincode `VideoSettings { codec: u8 (0=H.264, 1=H.265), max_size: u32 (0 = native/no scaling, or 64..=8192 long-edge cap), max_fps: u16 (1..=120), bitrate_kbps: u32 (1000..=25000) }`. Settings must fit the reported `VideoCapabilities` for the selected codec; invalid, unsupported, truncated, or trailing-byte payloads fail closed and leave the running encoder unchanged. |
 
 `KNOWN_CAPABILITIES` currently equals `0x3F` (all six bits below).
 
@@ -292,7 +302,7 @@ remains pending.
 | Stream / channel | Type | Direction | Priority | Capability |
 |---|---|---|---|---|
 | `0` | Handshake & control | Bidirectional | 0 | — |
-| `1` | Video (H.264 NAL units, `codec = 0`, CBR, 0 B-frames, 1–25 Mbps) | Device → Desktop | 1 | `CAPABILITY_VIDEO` |
+| `1` | Video (H.264/H.265 NAL units, `codec` 0/1, CBR, 0 B-frames, 1–25 Mbps, probed max dimensions/FPS) | Device → Desktop | 1 | `CAPABILITY_VIDEO` |
 | `2` | Audio (Opus 48 kHz, 20 ms frames, jitter buffer) | Device → Desktop | 2 | `CAPABILITY_AUDIO` |
 | `3` | Input control | Desktop → Device | 0 | `CAPABILITY_CONTROL` |
 | `4` | Clipboard | Bidirectional | 4 | `CAPABILITY_CLIPBOARD` |
@@ -302,7 +312,7 @@ remains pending.
 Sending on a LAN channel whose capability was not negotiated fails closed.
 ABR feedback targets are clamped to 1–25 Mbps and the persisted
 `max_bitrate_kbps` ceiling; default start 16,000 kbps. The Android LAN server
-applies accepted targets to a dedicated LAN H.264 encoder (resetting on session
+applies accepted targets to a dedicated LAN video encoder (resetting on session
 authorization and clamping live ceiling changes); invalid/replayed feedback is
 rejected and the separate USB encoder is never affected.
 
@@ -365,7 +375,9 @@ table.
 |---|---|
 | USB frame body | 4 MiB (`MAX_FRAME_SIZE`); decoder buffer 8 MiB |
 | LAN envelope body | 4 MiB (`MAX_ENVELOPE_BYTES`) |
-| LAN video payload | bincode `QuicVideoFrame` `data` 1..=4,194,230 bytes (34 B header + data = 1..=4,194,264 B plaintext), sealed envelope ≤ 4 MiB; `codec` 0; width/height > 0 |
+| LAN video payload | bincode `QuicVideoFrame` `data` 1..=4,194,230 bytes (34 B header + data = 1..=4,194,264 B plaintext), sealed envelope ≤ 4 MiB; `codec` 0/1; width/height > 0 |
+| Video capabilities (`0x13`) | 0..=2 unique codecs (0/1); max width/height 1..=8192; max FPS 1..=120; bitrate bounds 1,000..=25,000 kbps with min ≤ max |
+| Video settings (`0x14`) | codec 0/1; `max_size` 0 or 64..=8192; `max_fps` 1..=120; `bitrate_kbps` 1,000..=25,000 kbps; must fit reported per-codec `VideoCapabilities` |
 | Session-info / negotiation display name | 1..=64 UTF-8 bytes, non-blank, no controls |
 | Clipboard text | 1..=262,144 UTF-8 bytes |
 | Text input (`ControlEvent::Text`) | 1..=4,096 UTF-8 bytes (`TEXT_INPUT_MAX_BYTES`) |
@@ -386,12 +398,13 @@ table.
 
 - `crates/core/tests/crypto-vectors.json` pins X25519/HKDF/AEAD outputs, the
   6-word SAS and Android hex SAS, USB video/control/session-info frames,
-  bincode payloads for `0x06`..`0x0F` and clipboard variant `5`, QR
-  pairing vectors (`qr_pairing_uri`, `qr_pairing_proof_hex`,
-  `qr_pairing_ack_hex`), and Android text-input bounds
+  bincode payloads for `0x06`..`0x0F` and clipboard variant `5`, video
+  capabilities/settings vectors (`video_capabilities_hex`,
+  `video_settings_hex`), QR pairing vectors (`qr_pairing_uri`,
+  `qr_pairing_proof_hex`, `qr_pairing_ack_hex`), and Android text-input bounds
   (`TEXT_INPUT_MAX_BYTES = 4096`). `gen_vectors.rs` verifies the payloads in
-  Rust; Android `WireVectorTest.kt` and `QrPairingTest.kt` assert the same
-  bytes.
+  Rust; Android `WireVectorTest.kt`, `VideoCapabilitiesWireTest.kt`, and
+  `QrPairingTest.kt` assert the same bytes.
 - `crates/core/tests/wire-constants.json` pins numeric constants (including
   QR pairing and `TEXT_INPUT_MAX_BYTES = 4096`); Rust
   `verify_wire_constants` and Android `WireConstantsTest.kt` assert them.
@@ -419,6 +432,15 @@ table.
   and keeps `rotate` and `ios_control` off; LAN video negotiation is also gated
   on the decoder
   sink being attached. USB video remains unchanged.
+- Ticket #100 adds the append-only `VideoCapabilities` (`0x13`) /
+  `VideoSettings` (`0x14`) protocol and Android runtime foundation: runtime
+  probe selects hardware H.265 only when present, prefers hardware H.264 with
+  software H.264 fallback, scales output to `max_size` within probed
+  dimensions/alignment, validates FPS/bitrate against reported bounds, applies
+  bitrate live via `MediaCodec` parameters, and restarts/resizes the encoder
+  surface for codec/resolution/FPS changes. Desktop per-device settings,
+  persistence, and UI controls are tracked separately and are not part of
+  #100.
 - iOS is a non-buildable skeleton and has no verified transport.
 - Hardware cross-language verification remains pending; see
   [`PHASE_2_HARDWARE_SMOKE.md`](PHASE_2_HARDWARE_SMOKE.md).
