@@ -229,15 +229,14 @@ export function SessionMenu({ onSecurity, onClose }: SessionMenuProps) {
 
       <div className="dock-rule mx-2 my-1 h-px w-auto" aria-hidden="true" />
 
-      {/* Presentation (§2.3). Rotate is a DELIBERATE no-op (HF-10, both APKs
-          dispatch it as a G0 no-op) and was dead in every state, so its
-          reason is surfaced pre-click as a chip badge — the row stays per §2,
-          but the dead-end is known BEFORE the click, not after. */}
+      {/* Presentation (§2.3). Rotate cycles the device's absolute
+          quarter-turn (0..=3); honest-disabled until a live frame exists or
+          when the rotation capability is off. */}
       <MenuRow
+        data-key="rotate"
         icon={<RotateCw className="h-4 w-4" />}
         label="Rotate screen"
         reason={rotateDisabledReason}
-        badge="Soon"
         onClick={() => rotate?.()}
       />
       {/* Scale cycle (HF 5 pin): label carries current + next, the chip is

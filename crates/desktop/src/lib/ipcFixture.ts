@@ -55,7 +55,7 @@ export const BACKEND_CAPABILITIES_WIRE: CapabilitiesPayload = {
   file_transfer: true,
   control: true,
   ios_control: false,
-  rotate: false,
+  rotate: true,
 };
 
 export const SAFE_CAPABILITIES: BackendCapabilities = {

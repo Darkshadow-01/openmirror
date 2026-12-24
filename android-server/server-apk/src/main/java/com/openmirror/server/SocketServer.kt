@@ -522,16 +522,12 @@ class SocketServer(
         val variant = ByteBuffer.wrap(data, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
 
         when (variant) {
-            0, 1, 2, 6, 7, 8 -> { // Touch / Key / Scroll / Text / MultiTouch / DeviceControl — validated then forwarded to the shell-UID injector
+            0, 1, 2, 3, 6, 7, 8 -> { // Touch / Key / Scroll / Rotate / Text / MultiTouch / DeviceControl — validated then forwarded to the shell-UID injector
                 val command = parseInjectionCommand(data) ?: run {
                     Log.w(TAG, "Malformed control event dropped: variant=$variant size=${data.size}")
                     return
                 }
                 InjectorBridge.send(command)
-            }
-            3 -> { // Rotate — Rust sends Rotate at variant 3; device-side
-                // screen rotation is not implemented (G0: explicit no-op arm)
-                Log.d(TAG, "Rotate control event (not handled on device)")
             }
             4 -> { // Rekey
                 if (data.size < 8) return

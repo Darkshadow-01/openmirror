@@ -87,6 +87,8 @@ object InjectorMain {
                                 InputInjector.injectText(command.text)
                             is InjectionCommand.DeviceControl ->
                                 InputInjector.applyDeviceControl(command.action)
+                            is InjectionCommand.Rotate ->
+                                DisplayRotation.apply(command.rotation)
                         }
                     }
                 } catch (_: EOFException) {

@@ -462,7 +462,11 @@ pending.
   touch/key/scroll/raw keycodes over authorized channel `3` (loopback-tested).
   LAN ABR feedback (#84) drives a dedicated Android LAN encoder clamped to
   1–25 Mbps and the persisted ceiling without touching the separate USB
-  encoder. Trusted device controls (#102) add append-only `ControlEvent`
+  encoder. Dynamic orientation/rotation (#95) routes validated absolute
+  quarter-turns (`0..=3`) over the active USB/LAN control path; Android applies
+  the rotation through the shell-UID helper and resizes displays/encoders on
+  dimension changes while desktop frame layout and touch mapping follow.
+  Trusted device controls (#102) add append-only `ControlEvent`
   variant `8` and desktop `send_device_control` (screen off, stay awake on/off,
   power, volume up/down) over the same authorized control path; the session
   menu honest-disables them when `control` is false or the session is iOS
@@ -471,8 +475,8 @@ pending.
   cross-language verification remains pending; no session-pause runtime or
   `control_events` audit table exists in this tree, so pause gating and
   kind-only audit rows must be re-audited if those subsystems return.
-  `get_capabilities` reports `video` only on ffmpeg builds and `control` true,
-  and keeps `rotate` and `ios_control` off; LAN video negotiation is also gated
+  `get_capabilities` reports `video` only on ffmpeg builds and `control` and
+  `rotate` true; `ios_control` stays off; LAN video negotiation is also gated
   on the decoder
   sink being attached. USB video remains unchanged.
 - Ticket #100 adds the append-only `VideoCapabilities` (`0x13`) /

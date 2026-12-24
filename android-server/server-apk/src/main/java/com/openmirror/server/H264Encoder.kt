@@ -16,8 +16,8 @@ internal class H264Encoder(
     codec: Int = VIDEO_CODEC_H264,
     private val profiles: List<VideoEncoderProfile> = emptyList(),
 ) {
-    private val sourceWidth = width
-    private val sourceHeight = height
+    private var sourceWidth = width
+    private var sourceHeight = height
     private val initialCodec = if (validVideoCodec(codec)) codec else VIDEO_CODEC_H264
     private val effectiveProfiles = if (profiles.isNotEmpty()) {
         profiles
@@ -145,6 +145,13 @@ internal class H264Encoder(
                 override fun onOutputBufferAvailable(
                     codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo,
                 ) {
+                    // A reconfigure replaced this codec: drop stale output.
+                    if (codec !== this@H264Encoder.mediaCodec) {
+                        try {
+                            codec.releaseOutputBuffer(index, false)
+                        } catch (_: Exception) {}
+                        return
+                    }
                     // Copy data and release buffer BEFORE callback to avoid
                     // blocking the MediaCodec thread on socket writes.
                     val output = codec.getOutputBuffer(index) ?: return
@@ -185,10 +192,12 @@ internal class H264Encoder(
                 }
 
                 override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
+                    if (codec !== this@H264Encoder.mediaCodec) return
                     onEncoderError?.invoke(e)
                 }
 
                 override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
+                    if (codec !== this@H264Encoder.mediaCodec) return
                     // H.264 delivers SPS/PPS as csd-0/csd-1; HEVC VPS/SPS/PPS is
                     // commonly combined in csd-0 only, so accept any CSD buffers.
                     val buffers = listOf("csd-0", "csd-1", "csd-2")
@@ -222,6 +231,23 @@ internal class H264Encoder(
             try { created?.stop() } catch (_: Exception) {}
             try { created?.release() } catch (_: Exception) {}
             return false
+        }
+    }
+
+    /**
+     * Resize the encoder for a device rotation. Preserves callbacks and the
+     * current (ABR-clamped) bitrate; the next keyframe carries fresh SPS/PPS.
+     */
+    @Synchronized
+    fun reconfigure(newWidth: Int, newHeight: Int) {
+        val w = evenDimension(newWidth)
+        val h = evenDimension(newHeight)
+        if (w == sourceWidth && h == sourceHeight && mediaCodec != null) return
+        sourceWidth = w
+        sourceHeight = h
+        releaseCodec()
+        if (start()) {
+            onSurfaceChanged?.invoke(plan.width, plan.height)
         }
     }
 

@@ -130,8 +130,8 @@ fn phase2a_kotlin_mirror_and_dispatch_match_rust_contract() {
 
     assert!(
         server
-            .contains("0, 1, 2, 6, 7, 8 -> { // Touch / Key / Scroll / Text / MultiTouch / DeviceControl"),
-        "USB dispatch must forward Text variant 6, MultiTouch variant 7, and DeviceControl variant 8 to the shell-UID injector"
+            .contains("0, 1, 2, 3, 6, 7, 8 -> { // Touch / Key / Scroll / Rotate / Text / MultiTouch / DeviceControl"),
+        "USB dispatch must forward Rotate variant 3, Text variant 6, MultiTouch variant 7, and DeviceControl variant 8 to the shell-UID injector"
     );
 
     // Clipboard is dispatched inside the P1 trust gate and parsed fail-closed.
@@ -443,8 +443,8 @@ fn android_and_swift_multi_touch_contract_matches_rust() {
     .unwrap();
 
     assert!(
-        server.contains("0, 1, 2, 6, 7, 8 ->"),
-        "SocketServer: MultiTouch variant 7 and DeviceControl variant 8 must share the authorized injection arm"
+        server.contains("0, 1, 2, 3, 6, 7, 8 ->"),
+        "SocketServer: Rotate variant 3, MultiTouch variant 7, and DeviceControl variant 8 must share the authorized injection arm"
     );
     assert!(
         injector_main.contains("is InjectionCommand.MultiTouch ->")

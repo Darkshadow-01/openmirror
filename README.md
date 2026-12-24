@@ -11,9 +11,10 @@ Open-source, end-to-end encrypted screen mirroring and control for Android over 
 The current tree ships the Android-over-USB mirroring core plus the Phase 2 LAN
 continuity stack, Phase 3 desktop audio, and a headless CLI v0. Mirroring
 itself is still USB-only: the LAN session carries clipboard, notifications, file
-transfer, audio, Android encrypted video sending with desktop receive/render, and
+transfer, audio, Android encrypted video sending with desktop receive/render,
 end-to-end authorized input control (desktop send over channel 3, Android receive
-to the shell injector). Automatic USB↔LAN switchover, hardware cross-language
+to the shell injector), and dynamic orientation/rotation across USB and LAN.
+Automatic USB↔LAN switchover, hardware cross-language
 verification, the iOS companion, and the relay server remain pending or deferred.
 
 Shipped today:
@@ -21,19 +22,19 @@ Shipped today:
 - USB deploy and launch of the Android server APK over ADB
 - Encrypted video streaming (X25519 + ChaCha20-Poly1305)
 - SAS fingerprint verification and rejection in the desktop UI
-- Touch, key, keycode, scroll, and screenshot controls, plus trusted device controls (screen off while mirroring, stay awake, power/volume keys) where the Android helper/OEM supports them; device-side rotate is not implemented yet
+- Touch, key, keycode, scroll, Rotate, and screenshot controls, plus trusted device controls (screen off while mirroring, stay awake, power/volume keys) where the Android helper/OEM supports them (Rotate sends absolute quarter-turns over USB or LAN; device rotation updates capture/encoder dimensions, desktop frame layout, and proportional touch mapping)
 - Headless `openmirror` CLI v0 ([docs/CLI.md](docs/CLI.md)): connect/disconnect/status, SAS-gated input tap/key/scroll/device (over USB), screenshot, stable `--json`, and shell completions
 - Local desktop database (`app.db`) initialized with `app_settings` schema, exposed via validated `get_app_settings` / `set_app_setting` IPC commands
-- Backend capability flags (`get_capabilities`) gating unimplemented features honestly (`video` only on ffmpeg builds, `control` with the LAN input path; `ios_control` and `rotate` stay off)
+- Backend capability flags (`get_capabilities`) gating unimplemented features honestly (`video` only on ffmpeg builds, `control` with the LAN input path, `rotate` enabled for USB/LAN device rotation, `ios_control` off)
 - Device-frame mirror view (true aspect, rounded bezel, theme backdrop)
 - LAN transport: desktop QUIC peer, Android LAN server, mDNS discovery, TOFU pairing with OS-keychain pins, and live automatic USB↔LAN handoff (USB unplug falls back to a live or saved pinned LAN leg without dropping the session; USB reconnect attempts promotion; failed promotion returns to LAN; successful promotion re-keys; hardware smoke pending)
-- Continuity: desktop→phone clipboard send, notification mirroring with quick reply, resumable SHA-256 file transfer, and desktop→Android LAN input control (touch, key, scroll, raw keycodes; loopback-tested, hardware verification pending)
+- Continuity: desktop→phone clipboard send, notification mirroring with quick reply, resumable SHA-256 file transfer, and desktop→Android LAN input control (touch, key, scroll, raw keycodes, rotate; loopback-tested, hardware verification pending)
 - Audio: Opus 48 kHz desktop playback with jitter buffer, volume/mute, output-device selection, and closed-loop ABR feedback (48 kHz-only output; no resampling)
 - LAN video: Android encrypted QUIC stream-1 sender from a dedicated LAN encoder with closed-loop ABR applied only to that encoder (#84), and desktop receive/render through the existing decoder/Canvas2D-or-native pipeline with strict fail-closed validation and truthful capability gating (USB mirroring unchanged)
 
 Pending / deferred:
 
-- Hardware verification of end-to-end LAN video and input control (Android sends encrypted video over QUIC stream 1 for desktop receive/render, desktop sends touch/key/scroll/raw keycodes over authorized channel 3, and Android receives/dispatches authorized control events; USB mirroring is unchanged)
+- Hardware verification of end-to-end LAN video, input control, and dynamic device rotation (Android sends encrypted video over QUIC stream 1 for desktop receive/render, desktop sends touch/key/scroll/raw keycodes/rotate over authorized channel 3, and Android receives/dispatches authorized control events; USB mirroring is unchanged)
 - Hardware smoke verification across the OS/device matrix (`docs/PHASE_2_HARDWARE_SMOKE.md`, all rows pending), including real USB unplug/replug promotion/fallback
 - iOS read-only companion (Swift modules only, no Xcode project yet) and the Year-2 relay server
 

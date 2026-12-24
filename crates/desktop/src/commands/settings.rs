@@ -26,10 +26,10 @@ pub struct CapabilitiesPayload {
 impl CapabilitiesPayload {
     // Phase 2d (#66) LAN discovery/pairing/handoff, Phase 2f (#68) clipboard,
     // notifications and file transfer, Phase 3 (#70) desktop audio + ABR, and
-    // LAN input control (#83), and Phase 2 desktop LAN video receive/render
-    // (#81, ffmpeg builds only) are wired end-to-end, so their flags are
-    // truthfully on. iOS control is read-only Year 1; rotate is still a no-op
-    // on device.
+    // LAN input control (#83), Phase 2 desktop LAN video receive/render
+    // (#81, ffmpeg builds only), and dynamic orientation/rotation (#95) are
+    // wired end-to-end, so their flags are truthfully on. iOS control is
+    // read-only Year 1.
     pub const fn current() -> Self {
         Self {
             lan: true,
@@ -40,7 +40,7 @@ impl CapabilitiesPayload {
             file_transfer: true,
             control: true,
             ios_control: false,
-            rotate: false,
+            rotate: true,
         }
     }
 }
@@ -118,7 +118,7 @@ mod tests {
         assert!(caps.file_transfer);
         assert!(caps.control);
         assert!(!caps.ios_control);
-        assert!(!caps.rotate);
+        assert!(caps.rotate);
     }
 
     #[tokio::test]

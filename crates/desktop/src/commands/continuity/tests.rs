@@ -32,7 +32,8 @@ use super::*;
 use crate::audio::AudioSink;
 use crate::commands::input::{
     send_device_control_command, send_key_command, send_key_with_meta_command,
-    send_keycode_command, send_scroll_command, send_text_command, send_touch_command, TouchInput,
+    send_keycode_command, send_rotate_command, send_scroll_command, send_text_command,
+    send_touch_command, TouchInput,
 };
 use crate::commands::SessionState;
 use crate::controls::input::{map_keycode, map_touch_coords};
@@ -2211,6 +2212,19 @@ async fn verified_lan_session_sends_touch_key_scroll_and_keycode_end_to_end() {
         other => panic!("unexpected control event: {other:?}"),
     }
 
+    for rotation in 0..=3 {
+        send_rotate_command(rotation, &state, &continuity)
+            .await
+            .expect("rotate");
+        match recv_control(&mut device.transport).await {
+            ControlEvent::Rotate(event) => {
+                assert_eq!(event.rotation, rotation);
+                assert!(event.timestamp_us > 0);
+            }
+            other => panic!("unexpected control event: {other:?}"),
+        }
+    }
+
     for (name, expected) in [
         ("screen_off", DeviceControlAction::ScreenOff),
         ("stay_awake_on", DeviceControlAction::StayAwakeOn),
@@ -2249,6 +2263,11 @@ async fn verified_lan_session_sends_touch_key_scroll_and_keycode_end_to_end() {
             .await
             .is_err()
     );
+    for rotation in [-1, 4, 90] {
+        assert!(send_rotate_command(rotation, &state, &continuity)
+            .await
+            .is_err());
+    }
     assert!(send_touch_command(
         "device".into(),
         touch_input("down", 1.0, 1.0, -1),
@@ -2564,6 +2583,7 @@ async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
             .await
             .is_err()
     );
+    assert!(send_rotate_command(1, &state, &continuity).await.is_err());
 
     // Active LAN session, but SAS not verified for this session.
     let (client, mut device) = loopback().await;
@@ -2607,6 +2627,9 @@ async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
     )
     .await
     .is_err());
+    assert!(send_rotate_command(2, &unverified, &continuity)
+        .await
+        .is_err());
     assert!(
         send_device_control_command("power".into(), &unverified, &continuity)
             .await
@@ -2642,4 +2665,5 @@ async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
             .await
             .is_err()
     );
+    assert!(send_rotate_command(3, &state, &continuity).await.is_err());
 }

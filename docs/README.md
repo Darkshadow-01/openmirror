@@ -16,8 +16,13 @@ The current tree ships the Android-over-USB mirroring core plus the Phase 2 LAN
 continuity stack and Phase 3 desktop audio:
 
 - **USB core:** ADB deploy, X25519 + ChaCha20-Poly1305 E2E, H.264 mirroring,
-  touch/key/keycode/scroll/screenshot, SAS verify/reject, the single-surface desktop
-  UI, and the local SQLite `app_settings` schema.
+  touch/key/keycode/scroll/Rotate/screenshot, SAS verify/reject, the single-surface
+  desktop UI, and the local SQLite `app_settings` schema.
+- **Dynamic orientation/rotation:** physical device rotation and the desktop
+  Rotate action update frame dimensions, layout, and proportional touch mapping
+  over USB and LAN; the Android helper applies absolute quarter-turns and
+  resizes capture/encoders on display changes, and `get_capabilities` reports
+  `rotate: true` (hardware cross-language verification pending).
 - **LAN continuity:** desktop `quinn` peer and Android `kwik` server, mDNS discovery,
   TOFU pairing with OS-keychain pins, live automatic USB↔LAN handoff (USB unplug
   falls back to a live or saved pinned LAN leg without dropping the session, USB
@@ -38,10 +43,11 @@ continuity stack and Phase 3 desktop audio:
   screenshot, stable `--json`, and shell completions; see [CLI.md](CLI.md).
 
 `get_capabilities` reports `lan`, `audio`, `video` (ffmpeg builds),
-`clipboard_sync`, `notifications`, `file_transfer`, and `control` true;
-`ios_control` and `rotate` false. USB mirroring remains the active desktop
+`clipboard_sync`, `notifications`, `file_transfer`, `control`, and `rotate` true;
+`ios_control` remains false. USB mirroring remains the active desktop
 path; desktop LAN video receive/render, desktop LAN input send over authorized
-channel 3, and Android LAN control receive/dispatch are implemented.
+channel 3, Android LAN control receive/dispatch, and dynamic orientation/rotation
+are implemented.
 Pending/deferred: hardware smoke verification (including real USB unplug/replug
 promotion/fallback), the iOS read-only companion (Swift modules only, no Xcode
 project), the rest of the Phase 9 CLI surface (gRPC, devices/sessions/diagnose),
