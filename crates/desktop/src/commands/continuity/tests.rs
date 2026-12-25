@@ -39,7 +39,7 @@ use crate::commands::input::{
     send_relative_mouse_command, send_rotate_command, send_scroll_command, send_text_command,
     send_touch_command, MultiTouchInput, MultiTouchPointerInput, TouchInput,
 };
-use crate::commands::SessionState;
+use crate::commands::{DatabaseState, SessionState};
 use crate::controls::input::{map_keycode, map_touch_coords};
 use crate::render::{compute_render_rect, VideoSink};
 
@@ -545,6 +545,14 @@ fn pair_session(client: &QuicTransport) -> PairingSession {
         peer,
     )
     .unwrap()
+}
+
+async fn test_db_state() -> (tempfile::TempDir, Arc<DatabaseState>) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = openmirror_core::storage::Database::new(dir.path().join("test.db")).unwrap();
+    let state = Arc::new(DatabaseState::new());
+    *state.db.lock().await = Some(db);
+    (dir, state)
 }
 
 #[tokio::test]
@@ -3045,11 +3053,192 @@ fn default_device_permissions_leave_sensitive_features_off() {
 
     continuity.set_active_permissions("fp", KNOWN_CAPABILITIES);
     assert!(continuity.allows(CAPABILITY_AUDIO));
+    assert!(!continuity.usb_allows(CAPABILITY_AUDIO));
     continuity.clear_active_permissions();
     assert!(continuity.allows(CAPABILITY_CONTROL));
     assert!(!continuity.allows(CAPABILITY_CLIPBOARD));
     assert!(continuity.usb_allows(CAPABILITY_CONTROL));
     assert!(!continuity.usb_allows(CAPABILITY_AUDIO));
+}
+
+const USB_DEVICE_FP: &str = "0011223344556677";
+const OTHER_DEVICE_FP: &str = "8899aabbccddeeff";
+
+#[tokio::test]
+async fn usb_permissions_loaded_from_db_drive_allows() {
+    let (_dir, db_state) = test_db_state().await;
+    {
+        let guard = db_state.db.lock().await;
+        let db = guard.as_ref().unwrap();
+        db.upsert_paired_device(USB_DEVICE_FP, "Phone", "android")
+            .unwrap();
+        db.set_paired_device_permissions(USB_DEVICE_FP, CAPABILITY_VIDEO | CAPABILITY_CONTROL)
+            .unwrap();
+    }
+
+    let continuity = ContinuityState::new();
+    // Unknown identity keeps safe defaults (video + control, audio off).
+    assert!(continuity.usb_allows(CAPABILITY_VIDEO));
+    assert!(continuity.usb_allows(CAPABILITY_CONTROL));
+    assert!(!continuity.usb_allows(CAPABILITY_AUDIO));
+    continuity.store_usb_video_identity("SERIAL", USB_DEVICE_FP);
+    crate::commands::session::apply_usb_identity_permissions(&continuity, &db_state, USB_DEVICE_FP)
+        .await;
+    assert!(continuity.usb_allows(CAPABILITY_VIDEO));
+    assert!(continuity.usb_allows(CAPABILITY_CONTROL));
+    assert!(!continuity.usb_allows(CAPABILITY_AUDIO));
+
+    // DB mask with audio on and video/control off drives the next session.
+    {
+        let guard = db_state.db.lock().await;
+        guard
+            .as_ref()
+            .unwrap()
+            .set_paired_device_permissions(USB_DEVICE_FP, CAPABILITY_AUDIO)
+            .unwrap();
+    }
+    let continuity = ContinuityState::new();
+    continuity.store_usb_video_identity("SERIAL", USB_DEVICE_FP);
+    crate::commands::session::apply_usb_identity_permissions(&continuity, &db_state, USB_DEVICE_FP)
+        .await;
+    assert!(!continuity.usb_allows(CAPABILITY_VIDEO));
+    assert!(!continuity.usb_allows(CAPABILITY_CONTROL));
+    assert!(continuity.usb_allows(CAPABILITY_AUDIO));
+}
+
+#[tokio::test]
+async fn usb_and_lan_permission_masks_stay_isolated() {
+    let (_dir, db_state) = test_db_state().await;
+    {
+        let guard = db_state.db.lock().await;
+        let db = guard.as_ref().unwrap();
+        db.upsert_paired_device(USB_DEVICE_FP, "Phone", "android")
+            .unwrap();
+        db.set_paired_device_permissions(USB_DEVICE_FP, CAPABILITY_VIDEO | CAPABILITY_CONTROL)
+            .unwrap();
+    }
+
+    let continuity = ContinuityState::new();
+    continuity.set_active_permissions(OTHER_DEVICE_FP, KNOWN_CAPABILITIES);
+    continuity.store_usb_video_identity("SERIAL", USB_DEVICE_FP);
+    crate::commands::session::apply_usb_identity_permissions(&continuity, &db_state, USB_DEVICE_FP)
+        .await;
+
+    // LAN decisions use the active LAN device mask; USB decisions use only
+    // the USB device's stored mask.
+    assert!(continuity.allows(CAPABILITY_AUDIO));
+    assert!(continuity.allows(CAPABILITY_CLIPBOARD));
+    assert!(continuity.usb_allows(CAPABILITY_VIDEO));
+    assert!(continuity.usb_allows(CAPABILITY_CONTROL));
+    assert!(!continuity.usb_allows(CAPABILITY_AUDIO));
+    assert!(!continuity.usb_allows(CAPABILITY_CLIPBOARD));
+
+    continuity.set_active_permissions(OTHER_DEVICE_FP, CAPABILITY_VIDEO | CAPABILITY_AUDIO);
+    assert!(!continuity.allows(CAPABILITY_CONTROL));
+    assert!(continuity.allows(CAPABILITY_AUDIO));
+    assert!(continuity.usb_allows(CAPABILITY_CONTROL));
+    assert!(!continuity.usb_allows(CAPABILITY_AUDIO));
+}
+
+#[tokio::test]
+async fn live_usb_permission_update_applies_without_reconnect_and_cleanup_clears_it() {
+    let continuity = ContinuityState::new();
+    continuity.store_usb_video_identity("SERIAL", USB_DEVICE_FP);
+    assert!(continuity.usb_allows(CAPABILITY_CONTROL));
+
+    continuity.apply_device_permissions(USB_DEVICE_FP, CAPABILITY_VIDEO);
+    assert!(!continuity.usb_allows(CAPABILITY_CONTROL));
+    assert!(continuity.usb_allows(CAPABILITY_VIDEO));
+
+    continuity.apply_device_permissions(
+        USB_DEVICE_FP,
+        CAPABILITY_VIDEO | CAPABILITY_CONTROL | CAPABILITY_AUDIO,
+    );
+    assert!(continuity.usb_allows(CAPABILITY_CONTROL));
+    assert!(continuity.usb_allows(CAPABILITY_AUDIO));
+
+    continuity.apply_device_permissions(OTHER_DEVICE_FP, 0);
+    assert!(continuity.usb_allows(CAPABILITY_CONTROL));
+
+    continuity.apply_device_permissions(USB_DEVICE_FP, CAPABILITY_VIDEO);
+    assert!(!continuity.usb_allows(CAPABILITY_CONTROL));
+
+    // USB session cleanup drops the cached mask; a new session starts from
+    // safe defaults instead of inheriting the previous device's switches.
+    continuity.clear_usb_video_capabilities("SERIAL");
+    assert_eq!(continuity.usb_video_fingerprint(), None);
+    assert!(continuity.usb_allows(CAPABILITY_CONTROL));
+    continuity.store_usb_video_identity("SERIAL2", OTHER_DEVICE_FP);
+    assert!(continuity.usb_allows(CAPABILITY_CONTROL));
+    assert!(!continuity.usb_allows(CAPABILITY_AUDIO));
+}
+
+#[tokio::test]
+async fn saved_lan_reconnect_uses_stored_permissions_mask() {
+    let (_dir, db_state) = test_db_state().await;
+    let stored_mask = CAPABILITY_VIDEO | CAPABILITY_CLIPBOARD;
+    let endpoint = LanEndpoint {
+        fingerprint_hex: USB_DEVICE_FP.into(),
+        label: "phone".into(),
+        platform: Platform::Android,
+        capabilities: DESKTOP_LAN_CAPABILITIES,
+        host: "127.0.0.1".into(),
+        port: 7200,
+    };
+    {
+        let guard = db_state.db.lock().await;
+        let db = guard.as_ref().unwrap();
+        db.upsert_paired_device(USB_DEVICE_FP, "Phone", "android")
+            .unwrap();
+        db.set_paired_device_permissions(USB_DEVICE_FP, stored_mask)
+            .unwrap();
+        db.save_lan_endpoint(&endpoint).unwrap();
+    }
+    let endpoint = {
+        let guard = db_state.db.lock().await;
+        guard
+            .as_ref()
+            .unwrap()
+            .list_lan_endpoints()
+            .unwrap()
+            .remove(0)
+    };
+
+    let permissions = super::lan_session::saved_endpoint_permissions(&db_state, &endpoint).await;
+    assert_eq!(permissions, stored_mask);
+
+    let continuity = Arc::new(ContinuityState::new());
+    let negotiated = continuity.lan_capabilities_for_permissions(permissions);
+    assert_eq!(
+        negotiated & CAPABILITY_CONTROL,
+        0,
+        "control is denied in the stored mask before negotiation"
+    );
+    assert_ne!(
+        continuity.lan_capabilities_for_permissions(DEFAULT_DEVICE_PERMISSIONS)
+            & CAPABILITY_CONTROL,
+        0
+    );
+
+    let (client, _device) = loopback_with_capabilities(negotiated).await;
+    let pairing = pair_session(&client);
+    let (event_tx, _event_rx) = mpsc::channel(16);
+    continuity
+        .install_lan_with_permissions(
+            client,
+            pairing,
+            true,
+            USB_DEVICE_FP.into(),
+            permissions,
+            event_tx,
+        )
+        .await;
+    assert!(continuity.allows(CAPABILITY_CLIPBOARD));
+    assert!(!continuity.allows(CAPABILITY_CONTROL));
+    assert!(
+        continuity.send_control(&[]).await.is_err(),
+        "disabled control is rejected on the installed leg"
+    );
 }
 
 #[test]
@@ -3178,9 +3367,11 @@ async fn disabled_control_is_rejected_over_lan_and_usb_paths() {
         .await
         .is_err());
 
-    // USB fallback uses the same permission gate; no silent send when off.
+    // USB fallback uses the USB device's own permission gate; no silent send
+    // when off.
     continuity.stop_lan().await;
-    continuity.set_active_permissions("fp", CAPABILITY_VIDEO);
+    continuity.store_usb_video_identity("MOCKUSB1", "fp");
+    continuity.apply_device_permissions("fp", CAPABILITY_VIDEO);
     assert!(!continuity.usb_allows(CAPABILITY_CONTROL));
     assert!(
         send_touch_command(

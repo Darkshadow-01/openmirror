@@ -245,6 +245,9 @@ pub struct ContinuityState {
     lan_video_prefs: StdMutex<HashMap<String, VideoSettings>>,
     /// Active USB session's advertised identity/capabilities (#101).
     usb_video: StdMutex<Option<UsbVideoTrack>>,
+    /// Persisted permissions for the active USB device, keyed by the
+    /// fingerprint reported in `DeviceIdentity`.
+    usb_permissions: StdMutex<Option<(String, u32)>>,
 }
 
 #[derive(Clone, Debug)]
@@ -284,6 +287,7 @@ impl ContinuityState {
             video_capabilities: StdMutex::new(HashMap::new()),
             lan_video_prefs: StdMutex::new(HashMap::new()),
             usb_video: StdMutex::new(None),
+            usb_permissions: StdMutex::new(None),
         }
     }
 
@@ -391,9 +395,16 @@ impl ContinuityState {
             });
         }
         let track = guard.as_mut().expect("just inserted");
-        track.fingerprint = Some(fingerprint.to_string());
-        let caps = track.capabilities.clone()?;
+        let changed_fingerprint = track.fingerprint.as_deref() != Some(fingerprint);
+        if changed_fingerprint {
+            track.fingerprint = Some(fingerprint.to_string());
+        }
+        let caps = track.capabilities.clone();
         drop(guard);
+        if changed_fingerprint {
+            self.clear_usb_device_permissions();
+        }
+        let caps = caps?;
         self.store_video_capabilities(fingerprint, caps.clone());
         let mut payload = VideoCapabilitiesPayload::from(&caps);
         payload.serial = Some(serial.to_string());
@@ -402,12 +413,20 @@ impl ContinuityState {
     }
 
     pub(crate) fn clear_usb_video_capabilities(&self, serial: &str) {
-        let mut guard = self.usb_video.lock().unwrap_or_else(|e| e.into_inner());
-        if guard
-            .as_ref()
-            .is_some_and(|track| track.serial == serial)
-        {
-            *guard = None;
+        let cleared = {
+            let mut guard = self.usb_video.lock().unwrap_or_else(|e| e.into_inner());
+            if guard
+                .as_ref()
+                .is_some_and(|track| track.serial == serial)
+            {
+                *guard = None;
+                true
+            } else {
+                false
+            }
+        };
+        if cleared {
+            self.clear_usb_device_permissions();
         }
     }
 
@@ -449,6 +468,7 @@ impl ContinuityState {
 
     /// Capabilities advertised to the peer; video stays off until a decoder
     /// sink is attached (the renderer on ffmpeg builds).
+    #[cfg(test)]
     pub(crate) fn lan_capabilities(&self) -> u32 {
         self.supported_lan_capabilities()
             & self.active_permissions.load(Ordering::Relaxed)
@@ -535,7 +555,26 @@ impl ContinuityState {
         self.active_permissions.store(mask, Ordering::Relaxed);
     }
 
-    /// Apply an updated paired-device permission mask to the live LAN leg.
+    fn clear_usb_device_permissions(&self) {
+        *self
+            .usb_permissions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Cache persisted permissions for the active USB device once its
+    /// reported fingerprint matches the session identity.
+    pub(crate) fn set_usb_device_permissions(&self, fingerprint: &str, mask: u32) {
+        if self.usb_video_fingerprint().as_deref() == Some(fingerprint) {
+            *self
+                .usb_permissions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some((fingerprint.to_string(), mask));
+        }
+    }
+
+    /// Apply an updated paired-device permission mask to the live LAN or USB
+    /// leg when it belongs to `fingerprint`.
     pub fn apply_device_permissions(&self, fingerprint: &str, mask: u32) {
         if self
             .active_fingerprint
@@ -546,6 +585,7 @@ impl ContinuityState {
         {
             self.active_permissions.store(mask, Ordering::Relaxed);
         }
+        self.set_usb_device_permissions(fingerprint, mask);
     }
 
     pub(super) fn clear_active_permissions(&self) {
@@ -562,18 +602,20 @@ impl ContinuityState {
         self.active_permissions.load(Ordering::Relaxed) & capability != 0
     }
 
-    /// USB sessions fall back to the safe defaults (only screen + control)
-    /// until a paired-device LAN session has loaded explicit switches.
+    /// USB sessions use the active USB device's persisted mask once its
+    /// fingerprint is known, and safe defaults until then; never the active
+    /// LAN leg's mask.
     pub fn usb_allows(&self, capability: u32) -> bool {
-        let active = self
-            .active_fingerprint
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some();
-        let mask = if active {
-            self.active_permissions.load(Ordering::Relaxed)
-        } else {
-            DEFAULT_DEVICE_PERMISSIONS
+        let mask = match self.usb_video_fingerprint() {
+            Some(fingerprint) => self
+                .usb_permissions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .filter(|(cached, _)| cached == &fingerprint)
+                .map(|(_, mask)| *mask)
+                .unwrap_or(DEFAULT_DEVICE_PERMISSIONS),
+            None => DEFAULT_DEVICE_PERMISSIONS,
         };
         mask & capability != 0
     }
