@@ -62,7 +62,7 @@ Part 6: the 12-phase, 48-week build sequence for OpenMirror — per-phase delive
 
 #### Database Deliverables (Local)
 
-- SQLite database initialization via sqlx migrate
+- SQLite database initialization via rusqlite and versioned migrations (`PRAGMA user_version`)
 - Migration files for all 6 local tables (users, devices, mirror_sessions, control_events, key_pairs, notifications, app_settings)
 - core/src/db/ module: CRUD functions for each table
 - Private key storage in OS keychain (keyring crate)
