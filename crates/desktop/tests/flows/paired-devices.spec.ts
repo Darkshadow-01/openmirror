@@ -172,4 +172,79 @@ test.describe("Paired-device registry (#91)", () => {
     await expect(sheet.getByText(/LAN ·/)).toBeVisible();
     await expect(sheet.getByText(new RegExp(FP))).toBeVisible();
   });
+
+  test("per-device video settings honor capability disabled states and persist", async ({
+    page,
+  }) => {
+    await openMirrorSession(page, "fit", {
+      pairedDevices: [
+        {
+          fingerprint: FP,
+          nickname: "Pixel 8",
+          platform: "android",
+          videoCapabilities: [
+            {
+              codec: "h264",
+              maxWidth: 1920,
+              maxHeight: 1080,
+              maxFps: 30,
+              minBitrateKbps: 1000,
+              maxBitrateKbps: 8000,
+            },
+          ],
+        },
+      ],
+    });
+    const sheet = await openDevicesTab(page);
+    await sheet
+      .getByRole("button", { name: "Edit video settings for Pixel 8" })
+      .click();
+    const dialog = page.getByRole("dialog", {
+      name: "Video quality for Pixel 8",
+    });
+    await dialog.waitFor();
+
+    await expect(
+      dialog.getByText(/H\.264 up to 1920×1080, 30 fps/),
+    ).toBeVisible();
+    const h265 = dialog.getByRole("button", { name: /H\.265/ });
+    await expect(h265).toBeDisabled();
+    await expect(
+      dialog.getByText(/H\.265 is disabled because this device did not advertise/),
+    ).toBeVisible();
+
+    // Unsupported FPS fails closed before any IPC write.
+    await dialog.getByLabel("Max FPS").fill("60");
+    await dialog.getByRole("button", { name: "Save video settings" }).click();
+    await expect(dialog.getByRole("alert")).toHaveText(
+      "This device supports up to 30 FPS.",
+    );
+    expect(
+      await page.evaluate(() =>
+        window.__TAURI_MOCK__.calls.filter(
+          (c) => c.cmd === "set_paired_device_prefs",
+        ),
+      ),
+    ).toHaveLength(0);
+
+    await dialog.getByLabel("Max size (px)").fill("1280");
+    await dialog.getByLabel("Max FPS").fill("30");
+    await dialog.getByLabel("Bitrate (kbps)").fill("6000");
+    await dialog.getByRole("button", { name: "Save video settings" }).click();
+    await expect(dialog).toBeHidden();
+
+    const row = sheet.locator(`[data-testid="paired-device-${FP}"]`);
+    await expect(row.getByText("H264 · max 1280px · 30 fps · 6 Mbps")).toBeVisible();
+    const calls = await page.evaluate(() =>
+      window.__TAURI_MOCK__.calls.filter((c) => c.cmd === "set_paired_device_prefs"),
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args).toEqual({
+      fingerprint: FP,
+      codec: "h264",
+      maxSize: 1280,
+      maxFps: 30,
+      bitrateKbps: 6000,
+    });
+  });
 });

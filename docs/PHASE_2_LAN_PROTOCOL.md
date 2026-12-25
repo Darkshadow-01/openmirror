@@ -11,8 +11,9 @@ Android LAN runtime, Phase 2f desktop clipboard/notifications/file-transfer wiri
 (#69), Phase 3 desktop audio playback + closed-loop ABR (#70), Android LAN video
 sending (#80), desktop LAN video receive/render (#81), the Android LAN ABR
 actuator (#84), selectable H.264/H.265 quality capabilities (#100), dynamic
-orientation/rotation end-to-end over USB and LAN (#95), and live automatic
-USB↔LAN handoff (#85) implemented.** The
+orientation/rotation end-to-end over USB and LAN (#95), live automatic
+USB↔LAN handoff (#85), and desktop per-device video quality/codec controls
+(#101) implemented.** The
 append-only wire types, strict bounded codecs, Kotlin mirror, and cross-language
 golden vectors in §3.1 exist in the tree today.
 `crates/core/src/transport/quic` implements the desktop `quinn` peer (§3.3) against the
@@ -105,9 +106,12 @@ transport/runtime composition is the handoff ticket (#66).
   Writes validate and fail closed; corrupt rows are skipped on list and error on get.
   #91 adds `paired_devices` (nickname, platform, `last_seen_at`, connection
   preferences — metadata only) and `session_history` (`device_id`, `transport`,
-  timestamps, disconnect reason); peer keys remain keychain-only, and forgetting
-  a device unpins its keychain entry before deleting the row so the next
-  connection must verify SAS again.
+  timestamps, disconnect reason); #101 replaces the old resolution preset with
+  validated protocol video prefs (`preferred_codec`, `preferred_max_size`,
+  `preferred_max_fps`, `preferred_bitrate_kbps`) — still metadata only, with no
+  reported capability snapshots or keys — and migrates legacy `preferred_resolution`
+  rows. Peer keys remain keychain-only, and forgetting a device unpins its keychain
+  entry before deleting the row so the next connection must verify SAS again.
 - **Desktop commands:** `discover_lan_devices` (timeout clamped to 500..=10000 ms),
   `list_saved_lan_endpoints`, `save_lan_endpoint`, `delete_saved_lan_endpoint`.
 - **Phase 2d desktop runtime (#66):** `commands::continuity` owns one active
@@ -182,7 +186,7 @@ idle ──► usb_active ──(USB unplugged + LAN reachable)──► lan_fal
 
 | Stream ID | Type | Direction | Payload |
 |---|---|---|---|
-| `0` | Handshake & Control | Bidirectional | X25519 KEX, `SESSION_INFO`, ABR hints, handoff ack |
+| `0` | Handshake & Control | Bidirectional | X25519 KEX, `SESSION_INFO`, ABR hints, handoff ack, video capabilities/settings (`0x13`/`0x14`) |
 | `1` | Video | Device → Desktop | H.264 / H.265 NAL units, CBR, 0 B-frames, adaptive 1–25 Mbps |
 | `2` | Audio | Device → Desktop | Opus 48 kHz, 20 ms frames, 20 ms jitter buffer |
 | `3` | Input Control | Desktop → Device | Touch/key/keycode/scroll/text/multi-touch/device control/nav (blocked until SAS verified) |
@@ -250,7 +254,7 @@ New envelope frame types are append-only:
 | `0x0E` | `FRAME_TYPE_HEARTBEAT` | `seq: u64`, `timestamp_us: u64`, `reply_to: Option<u64>` |
 | `0x0F` | `FRAME_TYPE_ABR_FEEDBACK` | `seq: u64`, `rtt_us: u32` (≤ 60_000_000), `decode_p50_us: u32` (≤ 60_000_000), `target_bitrate_kbps: u32` (1000..=25000) |
 | `0x10` | `FRAME_TYPE_HANDOFF_ACK` | `[1B version=1][1B transport 0=USB/1=LAN][1B accepted 0/1][8B LE session_id]` (11 bytes; `session_id` non-negative) |
-| `0x13` | `FRAME_TYPE_VIDEO_CAPABILITIES` | `VideoCapabilities { codecs: Vec<VideoCodecSupport> }` (0..=2 unique codecs); each support `{ codec: u8 (0=H.264, 1=H.265), max_width: u32 (1..=8192), max_height: u32 (1..=8192), max_fps: u16 (1..=120), min_bitrate_kbps: u32 (1000..=25000), max_bitrate_kbps: u32 (1000..=25000, ≥ min) }`. Device → desktop on stream `0` after capability negotiation/QR ack and only when `CAPABILITY_VIDEO` negotiated; H.265 only when hardware-supported |
+| `0x13` | `FRAME_TYPE_VIDEO_CAPABILITIES` | `VideoCapabilities { codecs: Vec<VideoCodecSupport> }` (0..=2 unique codecs); each support `{ codec: u8 (0=H.264, 1=H.265), max_width: u32 (1..=8192), max_height: u32 (1..=8192), max_fps: u16 (1..=120), min_bitrate_kbps: u32 (1000..=25000), max_bitrate_kbps: u32 (1000..=25000, ≥ min) }`. Device → desktop on stream `0` after capability negotiation/QR ack, authorization, and only when `CAPABILITY_VIDEO` negotiated (resent on first-pairing trust); H.265 only when hardware-supported |
 | `0x14` | `FRAME_TYPE_VIDEO_SETTINGS` | `VideoSettings { codec: u8 (0=H.264, 1=H.265), max_size: u32 (0 = native, or 64..=8192 long-edge cap), max_fps: u16 (1..=120), bitrate_kbps: u32 (1000..=25000) }`. Desktop → device on stream `0` only when authorized and `CAPABILITY_VIDEO` negotiated; malformed/out-of-range/unsupported settings fail closed |
 
 Known capability bits: `VIDEO = 1 << 0`, `AUDIO = 1 << 1`, `CONTROL = 1 << 2`,
@@ -328,8 +332,23 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
   Android renders the fingerprint as 12 hex digits while the Rust desktop renders the
   same bytes as 6 words. After QR proof/ack (or immediately without QR), the device
   reports `VideoCapabilities` (`0x13`) on stream `0` only when `CAPABILITY_VIDEO`
-  was negotiated; desktop `VideoSettings` (`0x14`) is accepted only from an
-  authorized session with negotiated `CAPABILITY_VIDEO`.
+  was negotiated and the session is authorized; first-pairing sessions resend the
+  report after trust confirmation. Desktop `VideoSettings` (`0x14`) is accepted only
+  from an authorized session with negotiated `CAPABILITY_VIDEO`.
+- **USB video settings parity (#101):** `SocketServer` sends sealed
+  `VideoCapabilities` and 16-hex `DeviceIdentity` frames after the USB handshake
+  (bincode `FrameType` declaration indices `13`/`14`, `FramePayload` variants
+  `4`/`5`, stream `0`, AAD `openmirror-caps`; empty capabilities are not sent).
+  It accepts `0x14` `VideoSettings` on the encrypted USB control envelope only
+  when `controlAuthorized` (TOFU-authorized desktop), after replay/AEAD
+  validation, payload decode, and `videoCapabilitiesSupportSettings` against the
+  advertised capabilities; `MirrorService` applies accepted USB settings to the
+  USB encoder only, while LAN settings apply only to the dedicated LAN encoder
+  (separate from the USB encoder/ABR). Malformed, unauthorized, or unsupported
+  settings fail closed without changing the running encoder. Known
+  limits: `DeviceIdentity` remains the stable random per-install discovery seed
+  (`DeviceIdentity.kt`), not the X25519 identity-key fingerprint; the #101
+  Kotlin test/build and on-device behavior were not run on the build host.
 - **mDNS:** `NsdManager` advertises `_openmirror._tcp.` on port `7200` with TXT keys
   `v=2`, `plat=android`, `fp`, `caps` (`video,audio,control,clip,notif,file`).
   `fp` is a stable placeholder: a random 32-byte seed stored in app-private
@@ -419,8 +438,10 @@ authorization/range rejection, encoder profile selection (hardware H.265 only,
 hardware H.264 preferred/software fallback), resolution scaling, settings
 planning and encoder pending/live apply bounds, clipboard echo guard, resumable
 file transfer, handoff codec/state machine, LAN control dispatch
-gates/bounds, and shared HKDF/SAS vectors; Gradle
-`:server-apk:testDebugUnitTest` and `:server-apk:assembleDebug` pass. **Not yet verified
+gates/bounds, and shared HKDF/SAS vectors; `VideoCapabilitiesWireTest` also
+adds the #101 settings-vs-capability support case. Earlier #100 Gradle
+`:server-apk:testDebugUnitTest` and `:server-apk:assembleDebug` passed; the
+#101 Kotlin test/build was not run on the build host. **Not yet verified
 on hardware or cross-language against the Rust peer** (both sides have unit/loopback
 coverage against the same pinned contract): kwik on Android/TLS ECDHE behavior,
 NsdManager registration, AudioPlaybackCapture/Opus encoder availability,
@@ -463,8 +484,16 @@ USB. It follows the §3.2 contract; Phase 2a wire types and codecs are unchanged
   `[4B len][4B type][payload]` frames on stream `0` (the §3.2 Android contract);
   `send_bitrate_hint` clamps targets to the 1–25 Mbps range. The Rust transport
   exposes `send_video_capabilities`/`send_video_settings` helpers with strict
-  payload validation; full desktop per-device settings/UI controls are a
-  separate follow-up. Stream 0 carries only protocol control, never
+  payload validation. #101 wires these into the desktop runtime: stream-0
+  `VideoCapabilities` (`0x13`) are decoded fail-closed; reports received before
+  desktop SAS confirmation are held in the session task and committed only after
+  unlock, then stored per paired-device fingerprint in `ContinuityState`, emitted
+  as `session:video-capabilities`, and answered with persisted per-device
+  `VideoSettings` clamped via `VideoCapabilities::clamp_settings`; live pref
+  changes go through `send_lan_video_settings` and clamp/fail closed against the
+  known capabilities. Unauthenticated, malformed, or unsupported
+  capability/settings frames never mutate shared state or reach the UI. Stream 0
+  carries only protocol control, never
   mirror/input/clipboard/notification/file payloads.
 - **TLS role.** QUIC TLS uses an ephemeral self-signed certificate and accepts any
   server certificate because the certificate is not the identity; peer identity and
@@ -496,6 +525,26 @@ reply with `FileResume`, write to a `.part` file, verify whole-file SHA-256 and 
 only on match, and emit `transfer:update`
 (`{ id, name, size, transferred, status, error, path }`, incoming ids `recv-<id>`).
 Chunks are paced by `TransferRate` (default 16 Mbps, clamped 1..=25 Mbps).
+
+**Per-device video quality controls (#101):** SQLite `paired_devices` stores
+validated `preferred_codec` (`h264`/`h265`), `preferred_max_size` (0 native or
+64..=8192 long-edge cap), `preferred_max_fps` (1..=120), and
+`preferred_bitrate_kbps` (1,000..=25,000). `set_paired_device_prefs` validates
+protocol ranges, fails closed against known `VideoCapabilities` (protocol-valid
+prefs can still be saved when the device has not reported capabilities in this
+run and are negotiated on connect), persists, and applies live to the active
+matching USB or LAN leg. LAN clamps persisted prefs against stream-0
+capabilities on connect and live changes; USB reads sealed capabilities/identity
+and applies clamped persisted prefs over the `0x14` control envelope, while
+Android applies only TOFU-authorized, validated settings to the USB encoder and
+applies LAN settings only to the dedicated LAN encoder.
+`get_device_video_capabilities` returns the last in-memory capability report
+(never persisted); Settings → Devices provides the per-device "Edit video
+settings" dialog (H.264/H.265 selector, max size/FPS/bitrate inputs, capability
+fetch plus `session:video-capabilities` listener, unsupported codecs honestly
+disabled with reasons, validation/backend errors shown), and the Settings global
+default codec row was removed. CLI flags/commands for video settings are
+deferred (`docs/CLI.md`) and hardware smoke rows remain pending.
 
 **Resumable/queued transfers (#86):** `send_file` validates the name, base64 and
 caller SHA-256, then queues the file in RAM and returns; queued files start
@@ -581,9 +630,11 @@ reason when the device reports audio unavailable. Existing LAN audio frames and
 settings are unchanged; no plaintext transport or custom crypto was added.
 
 **Still pending:** hardware cross-language verification
-(including desktop↔Android LAN control and video smoke, real USB unplug/replug
-promotion/fallback, cpal output on Windows/macOS, and on-device Android audio
-and live ABR), and
+(including desktop↔Android LAN control and video smoke, #101 per-device video
+settings live USB/LAN apply, persistence and disabled states, real USB
+unplug/replug promotion/fallback, cpal output on Windows/macOS, and on-device
+Android audio and live ABR), the #101 Gradle test/APK build and CLI
+video-setting flags/commands, and
 the known file-transfer limit that base64 still crosses IPC (files are held in RAM
 while queued or in flight; nothing is persisted across app restarts).
 
@@ -652,9 +703,11 @@ notifications, file transfer, and audio default **off**.
 | `save_lan_endpoint` | UI → Rust | `{ fingerprint, label, platform, capabilities, host, port }` (implemented #65) |
 | `delete_saved_lan_endpoint` | UI → Rust | `{ fingerprint }` → `bool` (implemented #65) |
 | `list_audio_output_devices` | UI → Rust | `[]` → `[{ name, is_default }]` (implemented #70) |
-| `list_paired_devices` | UI → Rust | `[]` → `[{ fingerprint, nickname, platform, last_seen_at, preferred_resolution, preferred_bitrate_kbps, preferred_codec, permissions: { clipboard, notifications, file_transfer, control, audio, screen } }]` (implemented #91/#92) |
+| `list_paired_devices` | UI → Rust | `[]` → `[{ fingerprint, nickname, platform, last_seen_at, preferred_codec, preferred_max_size, preferred_max_fps, preferred_bitrate_kbps, permissions: { clipboard, notifications, file_transfer, control, audio, screen } }]` (implemented #91/#92/#101) |
 | `rename_paired_device` | UI → Rust | `{ fingerprint, nickname }` → paired device (implemented #91) |
-| `set_paired_device_prefs` | UI → Rust | `{ fingerprint, resolution, bitrateKbps, codec }` → paired device (implemented #91) |
+| `set_paired_device_prefs` | UI → Rust | `{ fingerprint, codec, maxSize, maxFps, bitrateKbps }` → paired device; validates ranges and known capabilities fail-closed, persists, applies live on the matching active leg (implemented #91/#101) |
 | `set_paired_device_permissions` | UI → Rust | `{ fingerprint, permissions: { clipboard, notifications, file_transfer, control, audio, screen } }` → paired device; persists SQLite mask and applies live to the active LAN leg (implemented #92) |
+| `get_device_video_capabilities` | UI → Rust | `{ fingerprint }` → `{ fingerprint, serial, codecs: [{ codec, maxWidth, maxHeight, maxFps, minBitrateKbps, maxBitrateKbps }] } \| null` (in-memory last report; implemented #101) |
+| `session:video-capabilities` | Rust → UI | `{ fingerprint \| null, serial \| null, codecs: [...] }` emitted on USB/LAN capability report (implemented #101) |
 | `forget_paired_device` | UI → Rust | `{ fingerprint }` → `bool`; removes the OS-keychain trust pin first, then the registry row and permission row (implemented #91/#92) |
 | `list_session_history` | UI → Rust | `{ limit? }` → `[{ id, device_id, transport, started_at, ended_at, disconnect_reason }]` (implemented #91) |

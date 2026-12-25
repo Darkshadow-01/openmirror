@@ -223,13 +223,54 @@ test.describe("Phase 2g real desktop backend system flows (#69)", () => {
       .poll(async () => bridgePost(url, "/invoke/list_paired_devices"))
       .toMatchObject([{ fingerprint: fp, nickname: "Studio Phone", platform: "android" }]);
 
-    // Reload: the rename comes from real SQLite, not page state.
+    // #101: per-device video settings persist through the real SQLite
+    // registry, and invalid values fail closed without overwriting them.
+    await sheet
+      .getByRole("button", { name: "Edit video settings for Studio Phone" })
+      .click();
+    const prefsDialog = page.getByRole("dialog", {
+      name: "Video quality for Studio Phone",
+    });
+    await prefsDialog.getByLabel("Max size (px)").fill("1280");
+    await prefsDialog.getByLabel("Max FPS").fill("30");
+    await prefsDialog.getByLabel("Bitrate (kbps)").fill("6000");
+    await prefsDialog.getByRole("button", { name: "Save video settings" }).click();
+    await expect(prefsDialog).toBeHidden();
+    await expect
+      .poll(async () => bridgePost(url, "/invoke/list_paired_devices"))
+      .toMatchObject([
+        {
+          fingerprint: fp,
+          preferred_codec: "h264",
+          preferred_max_size: 1280,
+          preferred_max_fps: 30,
+          preferred_bitrate_kbps: 6000,
+        },
+      ]);
+
+    const rejected = await fetch(`${url}/invoke/set_paired_device_prefs`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        fingerprint: fp,
+        codec: "h265",
+        maxSize: 1280,
+        maxFps: 30,
+        bitrateKbps: 500,
+      }),
+    }).then((res) => res.json());
+    expect(rejected).toMatchObject({ ok: false });
+    await expect
+      .poll(async () => bridgePost(url, "/invoke/list_paired_devices"))
+      .toMatchObject([{ fingerprint: fp, preferred_bitrate_kbps: 6000 }]);
+
+    // Reload: the rename and prefs come from real SQLite, not page state.
     await page.reload();
     await waitForRealBackendReady(page);
     const sheetAfter = await openSettingsDevices(page);
-    await expect(
-      sheetAfter.locator(`[data-testid="paired-device-${fp}"]`).getByText("Studio Phone"),
-    ).toBeVisible();
+    const rowAfter = sheetAfter.locator(`[data-testid="paired-device-${fp}"]`);
+    await expect(rowAfter.getByText("Studio Phone")).toBeVisible();
+    await expect(rowAfter.getByText("H264 · max 1280px · 30 fps · 6 Mbps")).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
 

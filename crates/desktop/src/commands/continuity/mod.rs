@@ -16,10 +16,11 @@ use std::sync::{Arc, Mutex as StdMutex};
 use base64::Engine;
 
 use openmirror_core::protocol::continuity::{
-    validate_file_name, HandoffAck, NotificationMessage, CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD,
-    CAPABILITY_CONTROL, CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, CAPABILITY_VIDEO,
-    FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_NOTIFICATION, STREAM_ID_CLIPBOARD,
-    STREAM_ID_HANDSHAKE, STREAM_ID_NOTIFICATIONS, STREAM_ID_VIDEO,
+    validate_file_name, HandoffAck, NotificationMessage, VideoCapabilities, VideoSettings,
+    CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD, CAPABILITY_CONTROL, CAPABILITY_FILE_TRANSFER,
+    CAPABILITY_NOTIFICATIONS, CAPABILITY_VIDEO, FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_NOTIFICATION,
+    STREAM_ID_CLIPBOARD, STREAM_ID_HANDSHAKE, STREAM_ID_NOTIFICATIONS, STREAM_ID_VIDEO,
+    VIDEO_CODEC_H264, VIDEO_CODEC_H265,
 };
 use openmirror_core::protocol::control::parse_clipboard_event;
 use openmirror_core::protocol::frame::FrameType;
@@ -52,6 +53,7 @@ pub const EVENT_TRANSPORT_HANDOFF: &str = "transport:handoff";
 pub const EVENT_CLIPBOARD_REMOTE: &str = "clipboard:remote";
 pub const EVENT_NOTIFICATION_RECEIVED: &str = "notification:received";
 pub const EVENT_TRANSFER_UPDATE: &str = "transfer:update";
+pub const EVENT_VIDEO_CAPABILITIES: &str = "session:video-capabilities";
 
 // Video is gated on the ffmpeg decoder feature.
 #[cfg(feature = "ffmpeg")]
@@ -130,6 +132,79 @@ pub struct LanPairingPayload {
     pub trusted: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoCodecSupportPayload {
+    pub codec: String,
+    pub max_width: u32,
+    pub max_height: u32,
+    pub max_fps: u16,
+    pub min_bitrate_kbps: u32,
+    pub max_bitrate_kbps: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoCapabilitiesPayload {
+    /// Paired-device fingerprint when the capability report is bound to a
+    /// registry row (LAN, or a sole paired device over USB).
+    pub fingerprint: Option<String>,
+    /// Active USB ADB serial when the report arrived over USB.
+    pub serial: Option<String>,
+    pub codecs: Vec<VideoCodecSupportPayload>,
+}
+
+fn codec_name(codec: u8) -> &'static str {
+    match codec {
+        VIDEO_CODEC_H264 => "h264",
+        VIDEO_CODEC_H265 => "h265",
+        _ => "unknown",
+    }
+}
+
+impl From<&VideoCapabilities> for VideoCapabilitiesPayload {
+    fn from(caps: &VideoCapabilities) -> Self {
+        Self {
+            fingerprint: None,
+            serial: None,
+            codecs: caps
+                .codecs
+                .iter()
+                .map(|support| VideoCodecSupportPayload {
+                    codec: codec_name(support.codec).to_string(),
+                    max_width: support.max_width,
+                    max_height: support.max_height,
+                    max_fps: support.max_fps,
+                    min_bitrate_kbps: support.min_bitrate_kbps,
+                    max_bitrate_kbps: support.max_bitrate_kbps,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Build a validated wire `VideoSettings` from stored registry prefs.
+pub(crate) fn video_settings_from_prefs(
+    codec: &str,
+    max_size: u32,
+    max_fps: u16,
+    bitrate_kbps: u32,
+) -> Result<VideoSettings, String> {
+    let codec = match codec {
+        "h264" => VIDEO_CODEC_H264,
+        "h265" => VIDEO_CODEC_H265,
+        other => return Err(format!("unknown codec: {other}")),
+    };
+    let settings = VideoSettings {
+        codec,
+        max_size,
+        max_fps,
+        bitrate_kbps,
+    };
+    settings.validate().map_err(|e| e.to_string())?;
+    Ok(settings)
+}
+
 /// Event waiting to be emitted by the forwarding task (keeps the runtime
 /// testable without a Tauri `AppHandle`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,6 +213,7 @@ pub enum LanEvent {
     Clipboard(ClipboardRemotePayload),
     Notification(NotificationReceivedPayload),
     Transfer(TransferUpdatePayload),
+    VideoCapabilities(VideoCapabilitiesPayload),
 }
 
 /// Managed continuity state: the active LAN leg plus the handoff machine.
@@ -163,6 +239,19 @@ pub struct ContinuityState {
     transfer_dir: StdMutex<Option<PathBuf>>,
     audio: Arc<AudioRuntime>,
     video_sink: StdMutex<Option<Arc<dyn VideoSink>>>,
+    /// Last advertised encoder capabilities per paired-device fingerprint.
+    video_capabilities: StdMutex<HashMap<String, VideoCapabilities>>,
+    /// Persisted per-device prefs loaded for the active LAN leg (#101).
+    lan_video_prefs: StdMutex<HashMap<String, VideoSettings>>,
+    /// Active USB session's advertised identity/capabilities (#101).
+    usb_video: StdMutex<Option<UsbVideoTrack>>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct UsbVideoTrack {
+    pub serial: String,
+    pub fingerprint: Option<String>,
+    pub capabilities: Option<VideoCapabilities>,
 }
 
 impl ContinuityState {
@@ -192,6 +281,9 @@ impl ContinuityState {
             transfer_dir: StdMutex::new(None),
             audio: Arc::new(AudioRuntime::new(sink)),
             video_sink: StdMutex::new(None),
+            video_capabilities: StdMutex::new(HashMap::new()),
+            lan_video_prefs: StdMutex::new(HashMap::new()),
+            usb_video: StdMutex::new(None),
         }
     }
 
@@ -221,6 +313,125 @@ impl ContinuityState {
             .clone()
     }
 
+    pub(crate) fn store_video_capabilities(&self, fingerprint: &str, caps: VideoCapabilities) {
+        self.video_capabilities
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(fingerprint.to_string(), caps);
+    }
+
+    pub fn video_capabilities_for(&self, fingerprint: &str) -> Option<VideoCapabilities> {
+        self.video_capabilities
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(fingerprint)
+            .cloned()
+    }
+
+    pub(crate) fn set_lan_video_prefs(&self, fingerprint: &str, settings: VideoSettings) {
+        self.lan_video_prefs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(fingerprint.to_string(), settings);
+    }
+
+    fn lan_video_prefs_for(&self, fingerprint: &str) -> Option<VideoSettings> {
+        self.lan_video_prefs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(fingerprint)
+            .cloned()
+    }
+
+    pub(crate) fn store_usb_video_capabilities(
+        &self,
+        serial: &str,
+        caps: VideoCapabilities,
+    ) -> VideoCapabilitiesPayload {
+        let mut guard = self.usb_video.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard
+            .as_ref()
+            .is_some_and(|track| track.serial == serial)
+        {
+            *guard = Some(UsbVideoTrack {
+                serial: serial.to_string(),
+                fingerprint: None,
+                capabilities: None,
+            });
+        }
+        let track = guard.as_mut().expect("just inserted");
+        track.capabilities = Some(caps.clone());
+        if let Some(fingerprint) = track.fingerprint.clone() {
+            self.store_video_capabilities(&fingerprint, caps.clone());
+        }
+        let fingerprint = track.fingerprint.clone();
+        drop(guard);
+        let mut payload = VideoCapabilitiesPayload::from(&caps);
+        payload.serial = Some(serial.to_string());
+        payload.fingerprint = fingerprint;
+        payload
+    }
+
+    /// Bind the active USB session to its paired-device fingerprint. Returns
+    /// the capability payload once both identity and capabilities are known.
+    pub(crate) fn store_usb_video_identity(
+        &self,
+        serial: &str,
+        fingerprint: &str,
+    ) -> Option<VideoCapabilitiesPayload> {
+        let mut guard = self.usb_video.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard
+            .as_ref()
+            .is_some_and(|track| track.serial == serial)
+        {
+            *guard = Some(UsbVideoTrack {
+                serial: serial.to_string(),
+                fingerprint: None,
+                capabilities: None,
+            });
+        }
+        let track = guard.as_mut().expect("just inserted");
+        track.fingerprint = Some(fingerprint.to_string());
+        let caps = track.capabilities.clone()?;
+        drop(guard);
+        self.store_video_capabilities(fingerprint, caps.clone());
+        let mut payload = VideoCapabilitiesPayload::from(&caps);
+        payload.serial = Some(serial.to_string());
+        payload.fingerprint = Some(fingerprint.to_string());
+        Some(payload)
+    }
+
+    pub(crate) fn clear_usb_video_capabilities(&self, serial: &str) {
+        let mut guard = self.usb_video.lock().unwrap_or_else(|e| e.into_inner());
+        if guard
+            .as_ref()
+            .is_some_and(|track| track.serial == serial)
+        {
+            *guard = None;
+        }
+    }
+
+    pub(crate) fn usb_video_capabilities(&self) -> Option<(String, VideoCapabilities)> {
+        let guard = self.usb_video.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().and_then(|track| {
+            track
+                .capabilities
+                .clone()
+                .map(|caps| (track.serial.clone(), caps))
+        })
+    }
+
+    /// Fingerprint bound to the active USB session, if identity was reported.
+    pub(crate) fn usb_video_fingerprint(&self) -> Option<String> {
+        let guard = self.usb_video.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().and_then(|track| track.fingerprint.clone())
+    }
+
+    pub(crate) fn usb_video_serial(&self) -> Option<String> {
+        let guard = self.usb_video.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().map(|track| track.serial.clone())
+    }
+
     fn supported_lan_capabilities(&self) -> u32 {
         let mut capabilities = DESKTOP_LAN_CAPABILITIES;
         if self
@@ -238,7 +449,6 @@ impl ContinuityState {
 
     /// Capabilities advertised to the peer; video stays off until a decoder
     /// sink is attached (the renderer on ffmpeg builds).
-    #[cfg(test)]
     pub(crate) fn lan_capabilities(&self) -> u32 {
         self.supported_lan_capabilities()
             & self.active_permissions.load(Ordering::Relaxed)
@@ -523,6 +733,21 @@ pub async fn resume_file_transfer_command(
     continuity.resume_transfer(&transfer_id);
     continuity.pump_lan().await;
     Ok(())
+}
+
+/// Last advertised video encoder capabilities for a paired device (#101).
+/// `None` means the device has not connected in this app run yet; the UI
+/// then allows saving protocol-valid prefs but cannot prove support.
+#[tauri::command]
+#[specta::specta]
+pub fn get_device_video_capabilities(
+    fingerprint: String,
+    continuity: State<'_, Arc<ContinuityState>>,
+) -> Option<VideoCapabilitiesPayload> {
+    let caps = continuity.video_capabilities_for(&fingerprint)?;
+    let mut payload = VideoCapabilitiesPayload::from(&caps);
+    payload.fingerprint = Some(fingerprint);
+    Some(payload)
 }
 
 /// Send UTF-8 clipboard text to the paired device over the encrypted LAN

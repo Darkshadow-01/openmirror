@@ -71,7 +71,7 @@ OpenMirror Desktop App
 │   │   └── Update channel
 │   ├── /settings/devices
 │   │   ├── Device list with nicknames
-│   │   ├── Per-device resolution/bitrate
+│   │   ├── Per-device video settings (codec, max size, FPS, bitrate)
 │   │   └── Remove device
 │   ├── /settings/security
 │   │   ├── Key fingerprint display
@@ -217,7 +217,10 @@ OpenMirror Desktop App
 - Show in menu bar / system tray: toggle (macOS/Windows)
 - Auto-connect to known USB devices: toggle
 - Default scale mode: Fit / Native 1:1 / Integer 2x (select; applies to new sessions)
-- Default codec: H.264 / H.265 (select)
+
+**Devices settings:**
+
+- Per-device video quality and codec controls under Settings → Devices: each paired device exposes an **Edit video settings** dialog (Radix) with H.264/H.265 selection, max size (0 = native or 64–8192 px long-edge cap), max FPS (1–120), and bitrate (1,000–25,000 kbps). The dialog fetches the device's last reported encoder capabilities (`get_device_video_capabilities`) and listens for `session:video-capabilities`; unsupported codecs are honestly disabled with a reason (and a device that reported no encoder shows the save disabled), and validation/backend errors are shown inline. Saved values persist in SQLite `paired_devices` (metadata only) and are negotiated/clamped on connect and applied live over the active USB or LAN session.
 
 **Security settings:**
 

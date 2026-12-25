@@ -328,8 +328,13 @@ internal class QuicLanServer(
             return
         }
         // QR proof/ack (or capability negotiation when no QR) completes first;
-        // then report the probed codec/quality bounds on plaintext stream 0.
-        if ((negotiated and CAPABILITY_VIDEO) != 0 && !sendVideoCapabilities(session)) {
+        // then report the probed codec/quality bounds on plaintext stream 0
+        // once the session is authorized. First-pairing sessions resend this
+        // report from trustCurrentDesktop after the user confirms the SAS.
+        if (session.isAuthorized() &&
+            (negotiated and CAPABILITY_VIDEO) != 0 &&
+            !sendVideoCapabilities(session)
+        ) {
             return
         }
         if (session.isAuthorized()) onSessionInfo?.invoke(remote.displayName)
@@ -372,6 +377,7 @@ internal class QuicLanServer(
     }
 
     internal fun sendVideoCapabilities(session: Session): Boolean {
+        if (!session.isAuthorized()) return false
         if (session.negotiatedCapabilities() and CAPABILITY_VIDEO == 0) return false
         val payload = encodeVideoCapabilities(videoCapabilities) ?: return false
         return session.writeHandshake(FRAME_TYPE_VIDEO_CAPABILITIES, payload)
@@ -570,6 +576,9 @@ internal class QuicLanServer(
             val store = trust ?: return false
             store.trust(peer)
             setAuthorized(true)
+            // #101: first-pairing capability reports are withheld until trust;
+            // send them now so the desktop can apply persisted video prefs.
+            sendVideoCapabilities(this)
             return true
         }
 

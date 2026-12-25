@@ -241,6 +241,10 @@ class LanVideoTest {
         val out = ByteArrayOutputStream()
         session.attachHandshake(fakeStream(out, ByteArrayInputStream(ByteArray(0))))
         session.setCapabilities(CAPABILITY_VIDEO)
+        // Capability reports are withheld until the desktop is authorized.
+        assertFalse(server.sendVideoCapabilities(session))
+        assertEquals(0, out.size())
+        session.setAuthorized(true)
         assertTrue(server.sendVideoCapabilities(session))
 
         val input = ByteArrayInputStream(out.toByteArray())
@@ -261,6 +265,7 @@ class LanVideoTest {
         val noVideoOut = ByteArrayOutputStream()
         unnegotiated.attachHandshake(fakeStream(noVideoOut, ByteArrayInputStream(ByteArray(0))))
         unnegotiated.setCapabilities(CAPABILITY_CONTROL)
+        unnegotiated.setAuthorized(true)
         assertFalse(server.sendVideoCapabilities(unnegotiated))
         assertEquals(0, noVideoOut.size())
 
@@ -270,6 +275,7 @@ class LanVideoTest {
         val invalidOut = ByteArrayOutputStream()
         invalidSession.attachHandshake(fakeStream(invalidOut, ByteArrayInputStream(ByteArray(0))))
         invalidSession.setCapabilities(CAPABILITY_VIDEO)
+        invalidSession.setAuthorized(true)
         assertFalse(invalid.sendVideoCapabilities(invalidSession))
         assertEquals(0, invalidOut.size())
     }

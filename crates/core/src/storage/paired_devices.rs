@@ -13,13 +13,14 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_NICKNAME_BYTES: usize = 64;
-pub const ALLOWED_RESOLUTIONS: &[&str] = &["auto", "1080p", "720p", "480p"];
 pub const ALLOWED_CODECS: &[&str] = &["h264", "h265"];
 pub const ALLOWED_TRANSPORTS: &[&str] = &["usb", "lan"];
 pub const MAX_SESSION_HISTORY: usize = 500;
 /// Screen + control stay on for a new pairing; clipboard, notifications, file
 /// transfer and audio are sensitive and default off (#92).
 pub const DEFAULT_DEVICE_PERMISSIONS: u32 = CAPABILITY_VIDEO | CAPABILITY_CONTROL;
+pub const DEFAULT_MAX_FPS: u16 = 60;
+pub const DEFAULT_BITRATE_KBPS: u32 = 16_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct PairedDevice {
@@ -28,9 +29,10 @@ pub struct PairedDevice {
     pub platform: String,
     pub created_at: i64,
     pub last_seen_at: i64,
-    pub preferred_resolution: String,
-    pub preferred_bitrate_kbps: u32,
     pub preferred_codec: String,
+    pub preferred_max_size: u32,
+    pub preferred_max_fps: u16,
+    pub preferred_bitrate_kbps: u32,
     pub permissions_mask: u32,
 }
 
@@ -76,22 +78,26 @@ pub fn validate_platform(platform: &str) -> Result<String, StorageError> {
 }
 
 pub fn validate_prefs(
-    resolution: &str,
-    bitrate_kbps: u32,
     codec: &str,
+    max_size: u32,
+    max_fps: u16,
+    bitrate_kbps: u32,
 ) -> Result<(), StorageError> {
-    if !ALLOWED_RESOLUTIONS.contains(&resolution) {
-        return Err(StorageError::InvalidData("unknown resolution".into()));
-    }
-    if bitrate_kbps != 0
-        && !(crate::protocol::continuity::ABR_MIN_BITRATE_KBPS
-            ..=crate::protocol::continuity::ABR_MAX_BITRATE_KBPS)
-            .contains(&bitrate_kbps)
-    {
-        return Err(StorageError::InvalidData("bitrate out of range".into()));
-    }
+    use crate::protocol::continuity::{
+        ABR_MAX_BITRATE_KBPS, ABR_MIN_BITRATE_KBPS, VIDEO_MAX_DIMENSION, VIDEO_MAX_FPS,
+        VIDEO_MIN_MAX_SIZE,
+    };
     if !ALLOWED_CODECS.contains(&codec) {
         return Err(StorageError::InvalidData("unknown codec".into()));
+    }
+    if max_size != 0 && !(VIDEO_MIN_MAX_SIZE..=VIDEO_MAX_DIMENSION).contains(&max_size) {
+        return Err(StorageError::InvalidData("max_size out of range".into()));
+    }
+    if !(1..=VIDEO_MAX_FPS).contains(&max_fps) {
+        return Err(StorageError::InvalidData("max_fps out of range".into()));
+    }
+    if !(ABR_MIN_BITRATE_KBPS..=ABR_MAX_BITRATE_KBPS).contains(&bitrate_kbps) {
+        return Err(StorageError::InvalidData("bitrate out of range".into()));
     }
     Ok(())
 }
@@ -120,9 +126,10 @@ struct RawRow {
     platform: String,
     created_at: i64,
     last_seen_at: i64,
-    preferred_resolution: String,
-    preferred_bitrate_kbps: i64,
     preferred_codec: String,
+    preferred_max_size: i64,
+    preferred_max_fps: i64,
+    preferred_bitrate_kbps: i64,
     permissions_mask: i64,
 }
 
@@ -130,9 +137,13 @@ impl RawRow {
     fn into_device(self) -> Result<PairedDevice, StorageError> {
         let platform = validate_platform(&self.platform)?;
         let nickname = validate_nickname(&self.nickname)?;
+        let max_size = u32::try_from(self.preferred_max_size)
+            .map_err(|_| StorageError::InvalidData("max_size out of range".into()))?;
+        let max_fps = u16::try_from(self.preferred_max_fps)
+            .map_err(|_| StorageError::InvalidData("max_fps out of range".into()))?;
         let bitrate = u32::try_from(self.preferred_bitrate_kbps)
             .map_err(|_| StorageError::InvalidData("bitrate out of range".into()))?;
-        validate_prefs(&self.preferred_resolution, bitrate, &self.preferred_codec)?;
+        validate_prefs(&self.preferred_codec, max_size, max_fps, bitrate)?;
         let permissions_mask = u32::try_from(self.permissions_mask)
             .map_err(|_| StorageError::InvalidData("permissions out of range".into()))?;
         validate_permissions(permissions_mask)?;
@@ -142,9 +153,10 @@ impl RawRow {
             platform,
             created_at: self.created_at,
             last_seen_at: self.last_seen_at,
-            preferred_resolution: self.preferred_resolution,
-            preferred_bitrate_kbps: bitrate,
             preferred_codec: self.preferred_codec,
+            preferred_max_size: max_size,
+            preferred_max_fps: max_fps,
+            preferred_bitrate_kbps: bitrate,
             permissions_mask,
         })
     }
@@ -157,16 +169,17 @@ fn row_to_raw(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawRow> {
         platform: row.get(2)?,
         created_at: row.get(3)?,
         last_seen_at: row.get(4)?,
-        preferred_resolution: row.get(5)?,
-        preferred_bitrate_kbps: row.get(6)?,
-        preferred_codec: row.get(7)?,
-        permissions_mask: row.get(8)?,
+        preferred_codec: row.get(5)?,
+        preferred_max_size: row.get(6)?,
+        preferred_max_fps: row.get(7)?,
+        preferred_bitrate_kbps: row.get(8)?,
+        permissions_mask: row.get(9)?,
     })
 }
 
 const SELECT_DEVICE: &str = "SELECT p.fingerprint_hex, p.nickname, p.platform, p.created_at, \
-    p.last_seen_at, p.preferred_resolution, p.preferred_bitrate_kbps, p.preferred_codec, \
-    COALESCE(d.permissions_mask, 5) FROM paired_devices p \
+    p.last_seen_at, p.preferred_codec, p.preferred_max_size, p.preferred_max_fps, \
+    p.preferred_bitrate_kbps, COALESCE(d.permissions_mask, 5) FROM paired_devices p \
     LEFT JOIN device_permissions d ON d.fingerprint_hex = p.fingerprint_hex";
 
 fn row_to_history(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionHistoryEntry> {
@@ -274,23 +287,24 @@ impl Database {
             .ok_or_else(|| StorageError::NotFound(fingerprint_hex.to_string()))
     }
 
-    /// Update a paired device's connection preferences.
+    /// Update a paired device's protocol #100 video quality preferences.
     pub fn set_paired_device_prefs(
         &self,
         fingerprint_hex: &str,
-        resolution: &str,
-        bitrate_kbps: u32,
         codec: &str,
+        max_size: u32,
+        max_fps: u16,
+        bitrate_kbps: u32,
     ) -> Result<PairedDevice, StorageError> {
         validate_fingerprint(fingerprint_hex)?;
-        validate_prefs(resolution, bitrate_kbps, codec)?;
+        validate_prefs(codec, max_size, max_fps, bitrate_kbps)?;
         {
             let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             let updated = conn.execute(
-                "UPDATE paired_devices SET preferred_resolution = ?2, \
-                 preferred_bitrate_kbps = ?3, preferred_codec = ?4 \
-                 WHERE fingerprint_hex = ?1",
-                params![fingerprint_hex, resolution, bitrate_kbps, codec],
+                "UPDATE paired_devices SET preferred_codec = ?2, \
+                 preferred_max_size = ?3, preferred_max_fps = ?4, \
+                 preferred_bitrate_kbps = ?5 WHERE fingerprint_hex = ?1",
+                params![fingerprint_hex, codec, max_size, max_fps, bitrate_kbps],
             )?;
             if updated == 0 {
                 return Err(StorageError::NotFound(fingerprint_hex.to_string()));
@@ -472,9 +486,10 @@ mod tests {
                 .unwrap();
             assert_eq!(device.nickname, "Pixel 8");
             assert_eq!(device.platform, "android");
-            assert_eq!(device.preferred_resolution, "auto");
-            assert_eq!(device.preferred_bitrate_kbps, 0);
             assert_eq!(device.preferred_codec, "h264");
+            assert_eq!(device.preferred_max_size, 0);
+            assert_eq!(device.preferred_max_fps, DEFAULT_MAX_FPS);
+            assert_eq!(device.preferred_bitrate_kbps, DEFAULT_BITRATE_KBPS);
             assert_eq!(device.permissions_mask, DEFAULT_DEVICE_PERMISSIONS);
             assert_eq!(device.permissions_mask & CAPABILITY_VIDEO, CAPABILITY_VIDEO);
             assert_eq!(device.permissions_mask & CAPABILITY_CONTROL, CAPABILITY_CONTROL);
@@ -484,7 +499,7 @@ mod tests {
             assert_eq!(device.permissions_mask & CAPABILITY_AUDIO, 0);
             assert!(device.created_at > 0);
             assert_eq!(device.created_at, device.last_seen_at);
-            db.set_paired_device_prefs(FP, "720p", 8_000, "h265")
+            db.set_paired_device_prefs(FP, "h265", 1280, 30, 8_000)
                 .unwrap();
             device
         };
@@ -496,9 +511,10 @@ mod tests {
         assert_eq!(device.fingerprint_hex, FP);
         assert_eq!(device.nickname, "Pixel 8");
         assert_eq!(device.platform, "android");
-        assert_eq!(device.preferred_resolution, "720p");
-        assert_eq!(device.preferred_bitrate_kbps, 8_000);
         assert_eq!(device.preferred_codec, "h265");
+        assert_eq!(device.preferred_max_size, 1280);
+        assert_eq!(device.preferred_max_fps, 30);
+        assert_eq!(device.preferred_bitrate_kbps, 8_000);
         assert_eq!(device.created_at, created.created_at);
         assert_eq!(device.last_seen_at, created.last_seen_at);
     }
@@ -533,21 +549,36 @@ mod tests {
             Err(StorageError::NotFound(_))
         ));
         assert!(matches!(
-            db.set_paired_device_prefs(FP2, "auto", 0, "h264"),
+            db.set_paired_device_prefs(FP2, "h264", 0, 60, 16_000),
             Err(StorageError::NotFound(_))
         ));
-        for (res, bitrate, codec) in [
-            ("8k", 0, "h264"),
-            ("auto", 999, "h264"),
-            ("auto", 25_001, "h264"),
-            ("auto", 0, "vp9"),
+        for (codec, max_size, max_fps, bitrate) in [
+            ("vp9", 0, 60, 16_000),
+            ("h264", 63, 60, 16_000),
+            ("h264", 8_193, 60, 16_000),
+            ("h264", 0, 0, 16_000),
+            ("h264", 0, 121, 16_000),
+            ("h264", 0, 60, 999),
+            ("h264", 0, 60, 25_001),
         ] {
-            assert!(db.set_paired_device_prefs(FP, res, bitrate, codec).is_err());
+            assert!(
+                db.set_paired_device_prefs(FP, codec, max_size, max_fps, bitrate)
+                    .is_err(),
+                "{codec} {max_size} {max_fps} {bitrate}"
+            );
         }
+        // Valid boundary values are accepted.
+        db.set_paired_device_prefs(FP, "h264", 64, 1, 1_000)
+            .unwrap();
+        db.set_paired_device_prefs(FP, "h265", 8_192, 120, 25_000)
+            .unwrap();
         // Device and settings remain untouched after rejected writes.
         let stored = db.get_paired_device(FP).unwrap().unwrap();
         assert_eq!(stored.nickname, "Living Room");
-        assert_eq!(stored.preferred_resolution, "auto");
+        assert_eq!(stored.preferred_codec, "h265");
+        assert_eq!(stored.preferred_max_size, 8_192);
+        assert_eq!(stored.preferred_max_fps, 120);
+        assert_eq!(stored.preferred_bitrate_kbps, 25_000);
 
         assert!(db
             .upsert_paired_device("not-hex", "Phone", "android")
@@ -635,8 +666,15 @@ mod tests {
             .unwrap();
             conn.execute(
                 "INSERT INTO paired_devices (fingerprint_hex, nickname, platform, created_at, \
-                 last_seen_at, preferred_resolution, preferred_codec) \
-                 VALUES ('1122334455667788', 'Bad2', 'android', 1, 1, '8k', 'h264')",
+                 last_seen_at, preferred_max_size, preferred_max_fps, preferred_codec) \
+                 VALUES ('1122334455667788', 'Bad2', 'android', 1, 1, 63, 60, 'h264')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO paired_devices (fingerprint_hex, nickname, platform, created_at, \
+                 last_seen_at, preferred_max_fps) \
+                 VALUES ('33445566778899aa', 'Bad4', 'android', 1, 1, 121)",
                 [],
             )
             .unwrap();
@@ -663,6 +701,7 @@ mod tests {
         // Reading a corrupt row directly is an error, not silently dropped.
         assert!(db.get_paired_device(FP2).is_err());
         assert!(db.get_paired_device("1122334455667788").is_err());
+        assert!(db.get_paired_device("33445566778899aa").is_err());
         assert!(db.get_paired_device("2233445566778899").is_err());
 
         let id = db.record_session_start(FP, "lan").unwrap();
@@ -765,6 +804,63 @@ mod tests {
     }
 
     #[test]
+    fn legacy_91_schema_migrates_video_prefs_without_data_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy-paired.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE paired_devices (
+                    fingerprint_hex        TEXT PRIMARY KEY,
+                    nickname               TEXT NOT NULL,
+                    platform               TEXT NOT NULL,
+                    created_at             INTEGER NOT NULL,
+                    last_seen_at           INTEGER NOT NULL,
+                    preferred_resolution   TEXT NOT NULL DEFAULT 'auto',
+                    preferred_bitrate_kbps INTEGER NOT NULL DEFAULT 0,
+                    preferred_codec        TEXT NOT NULL DEFAULT 'h264'
+                );
+                INSERT INTO paired_devices VALUES
+                    ('0011223344556677', 'Phone', 'android', 10, 20, '720p', 8000, 'h265'),
+                    ('8899aabbccddeeff', 'Tablet', 'android', 11, 21, 'auto', 0, 'h264'),
+                    ('1122334455667788', 'Odd', 'android', 12, 22, '8k', 99999, 'vp9');",
+            )
+            .unwrap();
+        }
+        let db = Database::new(&path).unwrap();
+        let phone = db.get_paired_device(FP).unwrap().unwrap();
+        assert_eq!(phone.nickname, "Phone");
+        assert_eq!(phone.preferred_codec, "h265");
+        assert_eq!(phone.preferred_max_size, 1280);
+        assert_eq!(phone.preferred_max_fps, 60);
+        assert_eq!(phone.preferred_bitrate_kbps, 8_000);
+        let tablet = db.get_paired_device(FP2).unwrap().unwrap();
+        assert_eq!(tablet.preferred_codec, "h264");
+        assert_eq!(tablet.preferred_max_size, 0);
+        assert_eq!(tablet.preferred_max_fps, 60);
+        assert_eq!(tablet.preferred_bitrate_kbps, 16_000);
+        // Corrupt legacy rows (unknown codec) are migrated with valid ranges
+        // and remain rejected on direct read.
+        assert!(db.get_paired_device("1122334455667788").is_err());
+        // Re-opening is idempotent and keeps migrated values.
+        let reopened = Database::new(&path).unwrap();
+        assert_eq!(
+            reopened.get_paired_device(FP).unwrap().unwrap(),
+            phone
+        );
+        let conn = reopened.conn.lock().unwrap();
+        let legacy: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
+                 AND name = 'paired_devices_legacy'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy, 0);
+    }
+
+    #[test]
     fn schema_stores_no_secret_columns() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::new(dir.path().join("schema.db")).unwrap();
@@ -787,9 +883,10 @@ mod tests {
                 "platform",
                 "created_at",
                 "last_seen_at",
-                "preferred_resolution",
-                "preferred_bitrate_kbps",
                 "preferred_codec",
+                "preferred_max_size",
+                "preferred_max_fps",
+                "preferred_bitrate_kbps",
             ]
         );
         let history = columns("session_history");

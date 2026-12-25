@@ -15,7 +15,10 @@ use openmirror_core::transport::encrypted_stream::{ControlWriter, UsbIncoming};
 use crate::audio::{AudioRuntime, AudioSession};
 use crate::render::Renderer;
 
-use super::continuity::{reconnect_saved_lan, ContinuityState, EVENT_TRANSPORT_HANDOFF};
+use super::continuity::{
+    reconnect_saved_lan, video_settings_from_prefs, ContinuityState, VideoCapabilitiesPayload,
+    EVENT_TRANSPORT_HANDOFF, EVENT_VIDEO_CAPABILITIES,
+};
 use super::{ControlSender, DatabaseState, SessionState, ACTIVE_SERIALS};
 
 /// 20 ms Opus playback cadence, same as the LAN session.
@@ -41,6 +44,56 @@ fn emit_session_capabilities(
         audio: audio_allowed && caps.capabilities & CAPABILITY_AUDIO != 0,
     };
     let _ = app.emit("session:capabilities", payload);
+}
+
+fn emit_video_capabilities(app: &tauri::AppHandle, payload: VideoCapabilitiesPayload) {
+    let _ = app.emit(EVENT_VIDEO_CAPABILITIES, payload);
+}
+
+/// Apply persisted per-device prefs over the active USB session (#101),
+/// clamped into the device's advertised support. No-op until both device
+/// identity and video capabilities have arrived.
+pub(super) async fn apply_usb_video_prefs(
+    continuity: &ContinuityState,
+    db_state: &DatabaseState,
+    writer: &ControlWriter,
+    serial: &str,
+) {
+    let Some(fingerprint) = continuity.usb_video_fingerprint() else {
+        return;
+    };
+    let Some((active_serial, caps)) = continuity.usb_video_capabilities() else {
+        return;
+    };
+    if active_serial != serial {
+        return;
+    }
+    let prefs = {
+        let guard = db_state.db.lock().await;
+        guard
+            .as_ref()
+            .and_then(|db| db.get_paired_device(&fingerprint).ok().flatten())
+            .and_then(|device| {
+                video_settings_from_prefs(
+                    &device.preferred_codec,
+                    device.preferred_max_size,
+                    device.preferred_max_fps,
+                    device.preferred_bitrate_kbps,
+                )
+                .ok()
+            })
+    };
+    let Some(prefs) = prefs else {
+        return;
+    };
+    match caps.clamp_settings(&prefs) {
+        Ok(effective) => {
+            if let Err(error) = writer.send_video_settings(&effective).await {
+                tracing::warn!(%error, "[video] USB video settings send failed");
+            }
+        }
+        Err(error) => tracing::warn!(%error, "[video] USB video settings negotiation failed"),
+    }
 }
 
 /// Send one audio-derived ABR sample over the USB control envelope. USB has no
@@ -133,6 +186,7 @@ pub async fn stop_session(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&serial);
+    continuity.clear_usb_video_capabilities(&serial);
 
     continuity.stop_lan().await;
     for payload in continuity.usb_lost(&serial, false) {
@@ -250,6 +304,20 @@ pub async fn start_raw_session(
                             continuity.usb_allows(CAPABILITY_AUDIO),
                         );
                     }
+                    UsbIncoming::VideoCapabilities(caps) => {
+                        let payload = continuity
+                            .inner()
+                            .store_usb_video_capabilities(&serial, caps);
+                        emit_video_capabilities(&app, payload);
+                    }
+                    UsbIncoming::DeviceIdentity(fingerprint) => {
+                        if let Some(payload) = continuity
+                            .inner()
+                            .store_usb_video_identity(&serial, &fingerprint)
+                        {
+                            emit_video_capabilities(&app, payload);
+                        }
+                    }
                     UsbIncoming::Audio(_) => {
                         tracing::debug!("[audio] USB audio arrived before the first video frame");
                     }
@@ -271,6 +339,7 @@ pub async fn start_raw_session(
                     state.set_last_error("protocol_error").await;
                     return Err(format!("feed_nal: {e}"));
                 }
+                apply_usb_video_prefs(continuity.inner(), &db_state, &writer, &serial).await;
                 *state.control_sender.lock().await = Some(ControlSender::Usb(writer.clone()));
                 let _keep_writer_alive = writer;
 
@@ -302,12 +371,13 @@ pub async fn start_raw_session(
                 let caps_serial = serial.clone();
                 let app_handle = app.clone();
                 let app_caps = app.clone();
-                let continuity_audio = continuity.inner().clone();
+                let continuity_reader = continuity.inner().clone();
                 let continuity_task = continuity_arc.clone();
                 let reader_permissions = continuity.inner().clone();
+                let db_reader = db_state.inner().clone();
                 let reader_handle = tokio::spawn(async move {
                     let writer = _keep_writer_alive;
-                    let runtime = continuity_audio.audio();
+                    let runtime = continuity_reader.audio();
                     let mut audio = AudioSession::new();
                     let mut playback = tokio::time::interval(USB_PLAYBACK_TICK);
                     playback.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -358,6 +428,32 @@ pub async fn start_raw_session(
                                     reader_permissions.usb_allows(CAPABILITY_AUDIO),
                                 );
                             }
+                            Some(Ok(UsbIncoming::VideoCapabilities(caps))) => {
+                                let payload = continuity_reader
+                                    .store_usb_video_capabilities(&caps_serial, caps);
+                                emit_video_capabilities(&app_caps, payload);
+                                apply_usb_video_prefs(
+                                    &continuity_reader,
+                                    &db_reader,
+                                    &writer,
+                                    &caps_serial,
+                                )
+                                .await;
+                            }
+                            Some(Ok(UsbIncoming::DeviceIdentity(fingerprint))) => {
+                                if let Some(payload) = continuity_reader
+                                    .store_usb_video_identity(&caps_serial, &fingerprint)
+                                {
+                                    emit_video_capabilities(&app_caps, payload);
+                                }
+                                apply_usb_video_prefs(
+                                    &continuity_reader,
+                                    &db_reader,
+                                    &writer,
+                                    &caps_serial,
+                                )
+                                .await;
+                            }
                             Some(Err(e)) => {
                                 tracing::error!("[diag] raw video read error: {e}");
                                 break;
@@ -374,6 +470,7 @@ pub async fn start_raw_session(
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&serial_clone);
+                    continuity_reader.clear_usb_video_capabilities(&serial_clone);
                     let session_state = app_handle.state::<SessionState>();
                     *session_state.control_sender.lock().await = None;
                     let mut lan_live = continuity_task.has_live_lan().await;
@@ -451,14 +548,81 @@ pub async fn verify_fingerprint(
 ) -> Result<(), String> {
     // Also confirms the SAS of a pending first LAN pairing and pins its key.
     if let Some(endpoint) = continuity.inner().confirm_sas().await? {
-        let guard = db_state.db.lock().await;
-        if let Some(db) = guard.as_ref() {
-            if let Err(e) = db.upsert_paired_device(
-                &endpoint.fingerprint_hex,
-                &endpoint.label,
-                endpoint.platform.as_str(),
-            ) {
-                tracing::warn!("[db] failed to register paired device: {e}");
+        let saved_prefs = {
+            let guard = db_state.db.lock().await;
+            if let Some(db) = guard.as_ref() {
+                if let Err(e) = db.upsert_paired_device(
+                    &endpoint.fingerprint_hex,
+                    &endpoint.label,
+                    endpoint.platform.as_str(),
+                ) {
+                    tracing::warn!("[db] failed to register paired device: {e}");
+                }
+                db.get_paired_device(&endpoint.fingerprint_hex)
+                    .ok()
+                    .flatten()
+                    .and_then(|device| {
+                        video_settings_from_prefs(
+                            &device.preferred_codec,
+                            device.preferred_max_size,
+                            device.preferred_max_fps,
+                            device.preferred_bitrate_kbps,
+                        )
+                        .ok()
+                    })
+            } else {
+                None
+            }
+        };
+        if let Some(prefs) = saved_prefs {
+            if let Err(error) = continuity
+                .inner()
+                .send_lan_video_settings(&endpoint.fingerprint_hex, prefs)
+                .await
+            {
+                tracing::warn!(%error, "[lan] video settings send after SAS failed");
+            }
+        }
+    } else if let Some(fingerprint) = continuity.inner().usb_video_fingerprint() {
+        // USB identity report (#101): register/refresh the device row after
+        // SAS verification, then push its persisted prefs if capabilities
+        // already arrived.
+        let label = continuity
+            .inner()
+            .usb_video_serial()
+            .unwrap_or_else(|| "USB device".to_string());
+        let saved_prefs = {
+            let guard = db_state.db.lock().await;
+            if let Some(db) = guard.as_ref() {
+                if let Err(e) = db.upsert_paired_device(&fingerprint, &label, "android") {
+                    tracing::warn!("[db] failed to register USB paired device: {e}");
+                }
+                db.get_paired_device(&fingerprint)
+                    .ok()
+                    .flatten()
+                    .and_then(|device| {
+                        video_settings_from_prefs(
+                            &device.preferred_codec,
+                            device.preferred_max_size,
+                            device.preferred_max_fps,
+                            device.preferred_bitrate_kbps,
+                        )
+                        .ok()
+                    })
+            } else {
+                None
+            }
+        };
+        if let (Some(prefs), Some(caps)) = (
+            saved_prefs,
+            continuity.inner().video_capabilities_for(&fingerprint),
+        ) {
+            if let Ok(effective) = caps.clamp_settings(&prefs) {
+                if let Some(sender) = state.control_sender.lock().await.as_ref() {
+                    if let Err(error) = sender.send_video_settings(&effective).await {
+                        tracing::warn!(%error, "[video] USB settings send after SAS failed");
+                    }
+                }
             }
         }
     }

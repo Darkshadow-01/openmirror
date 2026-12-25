@@ -35,6 +35,12 @@ pub enum FrameType {
     CapabilityNegotiation = 0x0D,
     Heartbeat = 0x0E,
     AbrFeedback = 0x0F,
+    /// USB device→desktop sealed `VideoCapabilities` report (#101);
+    /// declaration index 13 preserves all existing bincode discriminants.
+    VideoCapabilities = 0x13,
+    /// USB device→desktop sealed 16-hex discovery fingerprint (#101) so
+    /// per-device registry prefs apply over USB too; index 14 appended.
+    DeviceIdentity = 0x15,
 }
 
 impl TryFrom<u8> for FrameType {
@@ -55,6 +61,8 @@ impl TryFrom<u8> for FrameType {
             0x0D => Ok(FrameType::CapabilityNegotiation),
             0x0E => Ok(FrameType::Heartbeat),
             0x0F => Ok(FrameType::AbrFeedback),
+            0x13 => Ok(FrameType::VideoCapabilities),
+            0x15 => Ok(FrameType::DeviceIdentity),
             _ => Err(CryptoError::InvalidFrameType(value)),
         }
     }
@@ -107,4 +115,8 @@ pub enum FramePayload {
     /// USB device→desktop sealed `CapabilityNegotiation::encode()` bytes
     /// (ticket #87): the honest audio-capture availability report.
     Capabilities(Ciphertext),
+    /// USB device→desktop sealed `VideoCapabilities::encode()` bytes (#101).
+    VideoCapabilities(Ciphertext),
+    /// USB device→desktop sealed discovery fingerprint bytes (#101).
+    DeviceIdentity(Ciphertext),
 }

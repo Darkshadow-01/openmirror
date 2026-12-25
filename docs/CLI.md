@@ -221,4 +221,6 @@ with `OPENMIRROR_CLI_STATE_DIR` (useful for isolated automation/tests).
 
 `crates/cli` intentionally covers only the Headless CLI v0 slice. Commands in
 the longer Phase 9 plan (`devices`, `input swipe`, `input text`, `sessions`,
-and the gRPC API) are deferred.
+`diagnose`, and the gRPC API) are deferred. Per-device video quality/codec
+settings (#101) are desktop-only in this tree; CLI flags and commands for video
+settings are deferred.

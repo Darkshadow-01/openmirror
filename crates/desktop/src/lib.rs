@@ -52,6 +52,7 @@ pub fn run() {
             rename_paired_device,
             set_paired_device_prefs,
             set_paired_device_permissions,
+            get_device_video_capabilities,
             forget_paired_device,
             list_session_history,
             pair_lan_device,
@@ -87,6 +88,7 @@ pub fn run() {
         .typ::<AudioOutputDevice>()
         .typ::<PairedDevicePermissionsPayload>()
         .typ::<PairedDevicePayload>()
+        .typ::<VideoCapabilitiesPayload>()
         .typ::<SessionHistoryPayload>()
         .typ::<DiagnosticsReport>();
 
@@ -312,6 +314,7 @@ mod tests {
                 rename_paired_device,
                 set_paired_device_prefs,
                 set_paired_device_permissions,
+                get_device_video_capabilities,
                 forget_paired_device,
                 list_session_history,
                 pair_lan_device,
@@ -347,6 +350,7 @@ mod tests {
             .typ::<AudioOutputDevice>()
             .typ::<PairedDevicePermissionsPayload>()
             .typ::<PairedDevicePayload>()
+            .typ::<VideoCapabilitiesPayload>()
             .typ::<SessionHistoryPayload>()
             .typ::<DiagnosticsReport>();
 

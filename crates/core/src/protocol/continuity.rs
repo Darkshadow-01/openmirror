@@ -717,6 +717,62 @@ impl VideoCapabilities {
         Validate::validate(self)
     }
 
+    /// Support entry for one wire codec id, if the device advertises it.
+    pub fn support_for(&self, codec: u8) -> Option<&VideoCodecSupport> {
+        self.codecs.iter().find(|support| support.codec == codec)
+    }
+
+    /// Fail-closed negotiation check (#101): the selected settings must fit
+    /// one advertised encoder. `max_size == 0` (native) is always in bounds.
+    pub fn supports_settings(&self, settings: &VideoSettings) -> Result<(), ProtocolError> {
+        settings.validate()?;
+        let support = self
+            .support_for(settings.codec)
+            .ok_or_else(|| invalid("video codec not supported by device"))?;
+        if settings.max_fps > support.max_fps {
+            return Err(invalid("video fps not supported by device"));
+        }
+        if settings.bitrate_kbps < support.min_bitrate_kbps
+            || settings.bitrate_kbps > support.max_bitrate_kbps
+        {
+            return Err(invalid("video bitrate not supported by device"));
+        }
+        if settings.max_size != 0
+            && settings.max_size > support.max_width.max(support.max_height)
+        {
+            return Err(invalid("video max_size exceeds device encoder"));
+        }
+        Ok(())
+    }
+
+    /// Connect-time negotiation (#101): clamp a persisted protocol-valid
+    /// selection into one advertised encoder. Prefer the requested codec,
+    /// fall back to the first advertised codec; oversize fps/bitrate/size are
+    /// clamped rather than silently dropped.
+    pub fn clamp_settings(&self, requested: &VideoSettings) -> Result<VideoSettings, ProtocolError> {
+        requested.validate()?;
+        let support = self
+            .support_for(requested.codec)
+            .or_else(|| self.codecs.first())
+            .ok_or_else(|| invalid("device advertised no video codec"))?;
+        let max_edge = support.max_width.max(support.max_height);
+        let max_size = if requested.max_size == 0 || max_edge < VIDEO_MIN_MAX_SIZE {
+            0
+        } else {
+            requested.max_size.clamp(VIDEO_MIN_MAX_SIZE, max_edge)
+        };
+        let clamped = VideoSettings {
+            codec: support.codec,
+            max_size,
+            max_fps: requested.max_fps.min(support.max_fps),
+            bitrate_kbps: requested
+                .bitrate_kbps
+                .clamp(support.min_bitrate_kbps, support.max_bitrate_kbps),
+        };
+        debug_assert!(self.supports_settings(&clamped).is_ok());
+        Ok(clamped)
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
         encode(self)
     }
@@ -1045,5 +1101,99 @@ mod tests {
             VideoSettings::decode(&native.encode().unwrap()).unwrap(),
             native
         );
+    }
+
+    #[test]
+    fn video_capabilities_negotiate_settings_fail_closed() {
+        let caps = VideoCapabilities {
+            codecs: vec![VideoCodecSupport {
+                codec: VIDEO_CODEC_H264,
+                max_width: 1920,
+                max_height: 1080,
+                max_fps: 30,
+                min_bitrate_kbps: 1_000,
+                max_bitrate_kbps: 8_000,
+            }],
+        };
+        let ok = VideoSettings {
+            codec: VIDEO_CODEC_H264,
+            max_size: 1920,
+            max_fps: 30,
+            bitrate_kbps: 8_000,
+        };
+        assert!(caps.supports_settings(&ok).is_ok());
+        assert!(caps
+            .supports_settings(&VideoSettings {
+                max_size: 0,
+                ..ok.clone()
+            })
+            .is_ok());
+        // Codec not advertised.
+        assert!(caps
+            .supports_settings(&VideoSettings {
+                codec: VIDEO_CODEC_H265,
+                ..ok.clone()
+            })
+            .is_err());
+        // FPS above the device encoder ceiling.
+        assert!(caps
+            .supports_settings(&VideoSettings {
+                max_fps: 31,
+                ..ok.clone()
+            })
+            .is_err());
+        // Bitrate outside the codec's advertised range.
+        assert!(caps
+            .supports_settings(&VideoSettings {
+                bitrate_kbps: 999,
+                ..ok.clone()
+            })
+            .is_err());
+        assert!(caps
+            .supports_settings(&VideoSettings {
+                bitrate_kbps: 8_001,
+                ..ok.clone()
+            })
+            .is_err());
+        // Long edge above the encoder's larger dimension.
+        assert!(caps
+            .supports_settings(&VideoSettings {
+                max_size: 1921,
+                ..ok.clone()
+            })
+            .is_err());
+        // Invalid wire settings still fail validation even with matching codec.
+        assert!(caps
+            .supports_settings(&VideoSettings {
+                max_fps: 0,
+                ..ok.clone()
+            })
+            .is_err());
+
+        // Connect-time negotiation clamps codec/fps/bitrate/size into caps.
+        let requested = VideoSettings {
+            codec: VIDEO_CODEC_H265,
+            max_size: 4096,
+            max_fps: 120,
+            bitrate_kbps: 20_000,
+        };
+        let negotiated = caps.clamp_settings(&requested).unwrap();
+        assert_eq!(
+            negotiated,
+            VideoSettings {
+                codec: VIDEO_CODEC_H264,
+                max_size: 1920,
+                max_fps: 30,
+                bitrate_kbps: 8_000,
+            }
+        );
+        assert!(caps.clamp_settings(&VideoSettings {
+            bitrate_kbps: 500,
+            ..ok
+        })
+        .is_err());
+        assert!(VideoCapabilities { codecs: vec![] }
+            .clamp_settings(&requested)
+            .is_err());
     }
 }

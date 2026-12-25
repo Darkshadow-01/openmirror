@@ -9,12 +9,15 @@ use crate::crypto::fingerprint::{compute_combined_fingerprint, fingerprint_to_sa
 use crate::crypto::kdf::derive_session_keys;
 use crate::crypto::kex::compute_shared_secret;
 use crate::error::{ProtocolError, TransportError};
-use crate::protocol::continuity::{AbrFeedback, CapabilityNegotiation};
+use crate::protocol::continuity::{
+    AbrFeedback, CapabilityNegotiation, VideoCapabilities, VideoSettings,
+};
 use crate::protocol::control::ControlEvent;
 use crate::protocol::frame_codec::FrameDecoder;
 use crate::transport::common::{
-    decrypt_audio_frame, decrypt_capabilities_frame, decrypt_video_frame, send_abr_feedback_frame,
-    send_control_frame, send_session_info, PUBKEY_LEN,
+    decrypt_audio_frame, decrypt_capabilities_frame, decrypt_device_identity_frame,
+    decrypt_video_capabilities_frame, decrypt_video_frame, send_abr_feedback_frame,
+    send_control_frame, send_session_info, send_video_settings_frame, PUBKEY_LEN,
 };
 use crate::transport::key_state::KeyState;
 use crate::transport::VideoFrameData;
@@ -26,6 +29,10 @@ pub enum UsbIncoming {
     Audio(Vec<u8>),
     /// The device's honest capability advertisement (audio availability).
     Capabilities(CapabilityNegotiation),
+    /// The device's probed video codec/quality support (#101).
+    VideoCapabilities(VideoCapabilities),
+    /// The device's 16-hex discovery fingerprint (#101).
+    DeviceIdentity(String),
 }
 
 /// Video frame reader — reads encrypted H.264 frames from the Android device.
@@ -80,6 +87,28 @@ impl VideoReader {
                             .map_err(|e| {
                                 TransportError::Protocol(ProtocolError::InvalidFrame(e.to_string()))
                             })
+                    }
+                    crate::protocol::frame::FrameType::VideoCapabilities => {
+                        let plaintext = decrypt_video_capabilities_frame(
+                            &frame,
+                            &rx_key,
+                            epoch,
+                            &mut self.replay_guard,
+                        )?;
+                        VideoCapabilities::decode(&plaintext)
+                            .map(UsbIncoming::VideoCapabilities)
+                            .map_err(|e| {
+                                TransportError::Protocol(ProtocolError::InvalidFrame(e.to_string()))
+                            })
+                    }
+                    crate::protocol::frame::FrameType::DeviceIdentity => {
+                        decrypt_device_identity_frame(
+                            &frame,
+                            &rx_key,
+                            epoch,
+                            &mut self.replay_guard,
+                        )
+                        .map(UsbIncoming::DeviceIdentity)
                     }
                     other => {
                         return Err(TransportError::Protocol(ProtocolError::InvalidFrame(
@@ -148,6 +177,17 @@ impl ControlWriter {
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
         let mut writer = self.write_half.lock().await;
         send_abr_feedback_frame(&mut *writer, feedback, &self.key_state, seq).await
+    }
+
+    /// Ticket #101: send live video quality settings on the USB control
+    /// envelope (frame type 0x14), same seq/replay space as control frames.
+    pub async fn send_video_settings(
+        &self,
+        settings: &VideoSettings,
+    ) -> Result<(), TransportError> {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        let mut writer = self.write_half.lock().await;
+        send_video_settings_frame(&mut *writer, settings, &self.key_state, seq).await
     }
 
     async fn do_rekey(&self) -> Result<(), TransportError> {

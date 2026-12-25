@@ -103,14 +103,16 @@ type ArgsMap = {
   rename_paired_device: { fingerprint: string; nickname: string };
   set_paired_device_prefs: {
     fingerprint: string;
-    resolution: string;
-    bitrateKbps: number;
     codec: string;
+    maxSize: number;
+    maxFps: number;
+    bitrateKbps: number;
   };
   set_paired_device_permissions: {
     fingerprint: string;
     permissions: import("../bindings").PairedDevicePermissionsPayload;
   };
+  get_device_video_capabilities: { fingerprint: string };
   forget_paired_device: { fingerprint: string };
   list_session_history: { limit?: number | null };
   sync_clipboard: { text: string; sha256: string };

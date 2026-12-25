@@ -6,7 +6,8 @@ use crate::crypto::aead::{decrypt, encrypt, Ciphertext, Nonce};
 use crate::crypto::kdf::EncryptionKey;
 use crate::error::{CryptoError, ProtocolError, TransportError};
 use crate::protocol::continuity::{
-    AbrFeedback, FRAME_TYPE_ABR_FEEDBACK, STREAM_ID_AUDIO, STREAM_ID_HANDSHAKE,
+    AbrFeedback, VideoSettings, FRAME_TYPE_ABR_FEEDBACK, FRAME_TYPE_VIDEO_SETTINGS,
+    STREAM_ID_AUDIO, STREAM_ID_HANDSHAKE,
 };
 use crate::protocol::control::ControlEvent;
 use crate::protocol::frame::{Frame, FramePayload, FrameType, SESSION_INFO_MAX_BYTES};
@@ -172,6 +173,45 @@ pub fn build_abr_feedback_frame(ciphertext: &Ciphertext, seq: u64, epoch: u32) -
     )
 }
 
+/// Build the binary wire frame for desktop→device video quality settings
+/// (#101): raw control-envelope frame type 0x14 on the frozen control stream.
+pub fn build_video_settings_frame(ciphertext: &Ciphertext, seq: u64, epoch: u32) -> Vec<u8> {
+    build_encrypted_frame(
+        FRAME_TYPE_VIDEO_SETTINGS,
+        ciphertext,
+        seq,
+        epoch,
+        CONTROL_STREAM_ID,
+    )
+}
+
+/// Encrypt and write one video settings frame on the USB control envelope.
+pub async fn send_video_settings_frame(
+    writer: &mut (impl AsyncWriteExt + Unpin),
+    settings: &VideoSettings,
+    key_state: &Mutex<KeyState>,
+    seq: u64,
+) -> Result<(), TransportError> {
+    settings.validate().map_err(TransportError::Protocol)?;
+    let plaintext = settings
+        .encode()
+        .map_err(|e| TransportError::Protocol(ProtocolError::InvalidFrame(e.to_string())))?;
+    let (nonce, tx_key, epoch) = {
+        let ks = key_state.lock().await;
+        (
+            ks.tx_nonce(seq, CONTROL_STREAM_ID),
+            ks.tx_keys.current.clone(),
+            ks.epoch,
+        )
+    };
+    let ciphertext =
+        encrypt(&tx_key, &nonce, CONTROL_AAD, &plaintext).map_err(TransportError::Crypto)?;
+    let buf = build_video_settings_frame(&ciphertext, seq, epoch);
+    writer.write_all(&buf).await.map_err(TransportError::Io)?;
+    writer.flush().await.map_err(TransportError::Io)?;
+    Ok(())
+}
+
 /// Encrypt and write one ABR feedback sample on the USB control envelope.
 pub async fn send_abr_feedback_frame(
     writer: &mut (impl AsyncWriteExt + Unpin),
@@ -310,6 +350,60 @@ pub fn decrypt_capabilities_frame(
     )
 }
 
+/// Decrypt one USB device→desktop video capability report (#101). Returns
+/// the sealed `VideoCapabilities::encode()` plaintext (stream 0, caps AAD).
+pub fn decrypt_video_capabilities_frame(
+    frame: &Frame,
+    rx_key: &EncryptionKey,
+    epoch: u32,
+    replay_guard: &mut ReplayGuard,
+) -> Result<Vec<u8>, TransportError> {
+    if frame.frame_type != FrameType::VideoCapabilities {
+        return Err(TransportError::Connection(
+            "expected video capabilities frame".into(),
+        ));
+    }
+    decrypt_sealed(
+        frame,
+        rx_key,
+        epoch,
+        replay_guard,
+        STREAM_ID_HANDSHAKE,
+        CAPABILITIES_AAD,
+    )
+}
+
+/// Decrypt one USB device→desktop identity report (#101). The payload is the
+/// device's 16-hex discovery fingerprint; anything else fails closed.
+pub fn decrypt_device_identity_frame(
+    frame: &Frame,
+    rx_key: &EncryptionKey,
+    epoch: u32,
+    replay_guard: &mut ReplayGuard,
+) -> Result<String, TransportError> {
+    if frame.frame_type != FrameType::DeviceIdentity {
+        return Err(TransportError::Connection(
+            "expected device identity frame".into(),
+        ));
+    }
+    let plaintext = decrypt_sealed(
+        frame,
+        rx_key,
+        epoch,
+        replay_guard,
+        STREAM_ID_HANDSHAKE,
+        CAPABILITIES_AAD,
+    )?;
+    let fingerprint = std::str::from_utf8(&plaintext)
+        .map_err(|_| TransportError::Protocol(ProtocolError::InvalidFrame("identity not UTF-8".into())))?;
+    if !crate::discovery::is_discovery_fingerprint(fingerprint) {
+        return Err(TransportError::Protocol(ProtocolError::InvalidFrame(
+            "invalid device identity fingerprint".into(),
+        )));
+    }
+    Ok(fingerprint.to_string())
+}
+
 /// Replay-check then open one sealed `Audio`/`Capabilities` payload.
 fn decrypt_sealed(
     frame: &Frame,
@@ -335,7 +429,10 @@ fn decrypt_sealed(
         )));
     }
     let ciphertext = match &frame.payload {
-        FramePayload::Audio(c) | FramePayload::Capabilities(c) => c,
+        FramePayload::Audio(c)
+        | FramePayload::Capabilities(c)
+        | FramePayload::VideoCapabilities(c)
+        | FramePayload::DeviceIdentity(c) => c,
         _ => {
             return Err(TransportError::Connection(
                 "expected sealed audio/capabilities payload".into(),
@@ -498,6 +595,8 @@ mod tests {
         let ciphertext = encrypt(&key, &nonce, aad, plaintext).unwrap();
         let payload = match frame_type {
             FrameType::AudioFrame => FramePayload::Audio(ciphertext),
+            FrameType::VideoCapabilities => FramePayload::VideoCapabilities(ciphertext),
+            FrameType::DeviceIdentity => FramePayload::DeviceIdentity(ciphertext),
             _ => FramePayload::Capabilities(ciphertext),
         };
         Frame {
@@ -557,6 +656,79 @@ mod tests {
         let mut guard = ReplayGuard::new();
         let got = decrypt_capabilities_frame(&caps_frame, &key, 0, &mut guard).unwrap();
         assert_eq!(CapabilityNegotiation::decode(&got).unwrap(), caps);
+    }
+
+    #[test]
+    fn usb_video_capabilities_and_identity_decrypt_under_caps_aad() {
+        use crate::crypto::kdf::EncryptionKey;
+        use crate::protocol::continuity::{VideoCapabilities, VideoCodecSupport};
+
+        let key = EncryptionKey::from_bytes([5u8; 32]);
+        let caps = VideoCapabilities {
+            codecs: vec![VideoCodecSupport {
+                codec: crate::protocol::continuity::VIDEO_CODEC_H264,
+                max_width: 1920,
+                max_height: 1080,
+                max_fps: 30,
+                min_bitrate_kbps: 1_000,
+                max_bitrate_kbps: 8_000,
+            }],
+        };
+        let caps_frame = sealed(
+            FrameType::VideoCapabilities,
+            0,
+            STREAM_ID_HANDSHAKE,
+            CAPABILITIES_AAD,
+            &caps.encode().unwrap(),
+        );
+        let id_frame = sealed(
+            FrameType::DeviceIdentity,
+            1,
+            STREAM_ID_HANDSHAKE,
+            CAPABILITIES_AAD,
+            b"0011223344556677",
+        );
+        let mut guard = ReplayGuard::new();
+        let got = decrypt_video_capabilities_frame(&caps_frame, &key, 0, &mut guard).unwrap();
+        assert_eq!(VideoCapabilities::decode(&got).unwrap(), caps);
+        assert_eq!(
+            decrypt_device_identity_frame(&id_frame, &key, 0, &mut guard).unwrap(),
+            "0011223344556677"
+        );
+        // Replaying the identity frame on the same stream is rejected.
+        assert!(decrypt_device_identity_frame(&id_frame, &key, 0, &mut guard).is_err());
+
+        let bad = sealed(
+            FrameType::DeviceIdentity,
+            2,
+            STREAM_ID_HANDSHAKE,
+            CAPABILITIES_AAD,
+            b"not-a-fingerprint",
+        );
+        assert!(decrypt_device_identity_frame(&bad, &key, 0, &mut guard).is_err());
+
+        // Wrong stream/AAD fails closed for identity.
+        let wrong = sealed(
+            FrameType::DeviceIdentity,
+            3,
+            STREAM_ID_AUDIO,
+            AUDIO_AAD,
+            b"0011223344556677",
+        );
+        assert!(decrypt_device_identity_frame(&wrong, &key, 0, &mut guard).is_err());
+
+        let ct = Ciphertext {
+            data: vec![0xAB; 11],
+            tag: [0x44; 16],
+        };
+        let buf = build_video_settings_frame(&ct, 7, 0);
+        assert_eq!(
+            u32::from_le_bytes(buf[4..8].try_into().unwrap()),
+            crate::protocol::continuity::FRAME_TYPE_VIDEO_SETTINGS
+        );
+        assert_eq!(buf[8..12], 0u32.to_le_bytes());
+        assert_eq!(u64::from_le_bytes(buf[12..20].try_into().unwrap()), 7);
+        assert_eq!(u32::from_le_bytes(buf[20..24].try_into().unwrap()), 2);
     }
 
     #[test]

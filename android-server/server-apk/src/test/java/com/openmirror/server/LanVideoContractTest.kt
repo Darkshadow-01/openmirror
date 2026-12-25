@@ -109,6 +109,29 @@ class LanVideoContractTest {
         assertTrue("video capabilities report missing from handshake", capsCall >= 0)
         assertTrue("video capabilities must wait for QR proof/ack", qrCall < capsCall)
         assertTrue("video capabilities must precede session-info callback", capsCall < sessionInfo)
+        assertTrue(
+            "video capabilities are withheld until authorization",
+            quic.contains("if (!session.isAuthorized()) return false"),
+        )
+        assertTrue(
+            "manual trust resends video capabilities for first pairing",
+            quic.contains("sendVideoCapabilities(this)"),
+        )
+    }
+
+    @Test
+    fun lanVideoSettingsDriveOnlyTheLanEncoder() {
+        val callback = mirrorService
+            .substringAfter("lanServer.onVideoSettings = { settings ->")
+            .substringBefore("}")
+        assertTrue(
+            "LAN video settings must apply to the dedicated LAN encoder",
+            callback.contains("lanEnc.applyVideoSettings(settings)"),
+        )
+        assertFalse(
+            "LAN video settings must not retune the USB encoder",
+            callback.contains("usbEnc"),
+        )
     }
 
     @Test

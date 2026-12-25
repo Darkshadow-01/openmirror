@@ -78,10 +78,18 @@ Source of truth for code-level constants:
 - After capability negotiation (and after QR proof/ack when pairing mode is
   active), the Android device reports its probed encoder bounds on stream `0`
   with `FRAME_TYPE_VIDEO_CAPABILITIES` (`0x13`) only when `CAPABILITY_VIDEO`
-  was negotiated. The desktop selects codec/quality on stream `0` with
-  `FRAME_TYPE_VIDEO_SETTINGS` (`0x14`) only when the session is authorized and
-  `CAPABILITY_VIDEO` was negotiated. Malformed, out-of-range, or unsupported
-  settings fail closed without changing the running encoder.
+  was negotiated and the session is authorized; first-pairing sessions resend
+  the report after the user confirms trust. The desktop selects codec/quality
+  on stream `0` with `FRAME_TYPE_VIDEO_SETTINGS` (`0x14`) only when the session
+  is authorized and `CAPABILITY_VIDEO` was negotiated. Malformed, out-of-range,
+  or unsupported settings fail closed without changing the running encoder.
+  The desktop stores `VideoCapabilities` per device fingerprint, emits
+  `session:video-capabilities`, and sends negotiated persisted per-device
+  prefs after authorization; live pref edits are clamped against the known
+  capabilities and fail closed. Capability reports received before desktop SAS
+  confirmation are held in the session task and committed only after unlock;
+  unauthenticated, malformed, or unsupported capability/settings frames never
+  mutate shared state or reach the UI.
 - Known limit: one X25519 key per peer per connection (identity-key driven),
   so app-layer forward secrecy relies on the QUIC TLS ephemeral ECDHE; a
   dual-key handshake would be a protocol revision.
@@ -155,8 +163,19 @@ Video (device → desktop):  [4B LE len][bincode Frame]
 
 `Frame` is `{ frame_type: FrameType, seq: u64, timestamp_us: u64,
 stream_id: u32, payload: FramePayload }`; `FrameType` bincode discriminants
-stay declaration-order (`VideoFrame = 0`, `ControlEvent = 1`). Maximum frame
-body `MAX_FRAME_SIZE` = 4 MiB; decoder buffer cap 8 MiB.
+stay declaration-order (`VideoFrame = 0`, `ControlEvent = 1`, existing variants
+unchanged). Ticket #101 appends `VideoCapabilities` at declaration index `13`
+(raw enum value `0x13`) with `FramePayload::VideoCapabilities` variant `4`, and
+`DeviceIdentity` at declaration index `14` (raw enum value `0x15`) with
+`FramePayload::DeviceIdentity` variant `5`. Both are device → desktop bincode
+`Frame`s carrying one sealed `Ciphertext`; the payload is sealed with the s2d
+key/epoch on stream id `0` (`STREAM_ID_HANDSHAKE`), AAD `openmirror-caps`, and
+the stream-0 replay guard. `VideoCapabilities` decodes the bincode
+`VideoCapabilities` payload (§4); `DeviceIdentity` reveals strict UTF-8 exactly
+16 lowercase hex characters (a discovery fingerprint, never an authentication
+credential). Malformed, wrong-stream, replayed, non-hex/non-UTF-8, unsupported,
+truncated, or trailing-byte payloads fail closed. Maximum frame body
+`MAX_FRAME_SIZE` = 4 MiB; decoder buffer cap 8 MiB.
 
 Encrypted desktop ↔ device envelopes (control, session info, and LAN data
 streams) use:
@@ -169,7 +188,11 @@ streams) use:
 `total_len` counts every byte after the length prefix; `ct_len` is the
 ciphertext length without the tag. The legacy USB control envelope keeps
 `stream_id = 2` (`CONTROL_STREAM_ID`); video uses `stream_id = 1`
-(`VIDEO_STREAM_ID`).
+(`VIDEO_STREAM_ID`). Ticket #101 desktop → device live video settings use raw
+control-envelope frame type `0x14` (`FRAME_TYPE_VIDEO_SETTINGS`) on that
+control stream (`stream_id = 2`), with the control key/epoch, AAD
+`openmirror-control`, and the same monotonic sequence/replay space as desktop
+control frames; the payload is bincode `VideoSettings` (§4).
 
 ### 3.2 LAN streams and framing
 
@@ -205,6 +228,8 @@ invalid fields is dropped before render.
 - Associated data:
   - USB video: `openmirror-video`.
   - USB control/session-info: `openmirror-control`.
+  - USB audio and sealed capability/identity frames: `openmirror-audio` and
+    `openmirror-caps` (stream id `0`).
   - LAN data channels: `openmirror-lan-v1:<channel>`.
 - Replay protection: per `(epoch, stream_id)` monotonic sequence numbers;
   duplicate or out-of-order frames are rejected before decryption. LAN
@@ -244,8 +269,28 @@ Raw envelope `frame_type` values are append-only.
 | `0x10` | `FRAME_TYPE_HANDOFF_ACK` | Fixed 11 bytes: `[1B version=1][1B transport: 0=USB, 1=LAN][1B accepted: 0/1][8B LE session_id]`; `session_id ≤ i64::MAX`. Plaintext on stream `0`. |
 | `0x11` | `FRAME_TYPE_PAIRING_PROOF` | QR pairing only, stream `0` during handshake: fixed 33 bytes `[1B version=1][32B HMAC-SHA256]` (§2.3). |
 | `0x12` | `FRAME_TYPE_PAIRING_ACK` | QR pairing only, stream `0` during handshake: fixed 1 byte `[1B version=1]`. |
-| `0x13` | `FRAME_TYPE_VIDEO_CAPABILITIES` | Stream `0`, device → desktop, plaintext inside QUIC TLS; sent only after capability negotiation/QR ack and only when `CAPABILITY_VIDEO` was negotiated. Bincode `VideoCapabilities { codecs: Vec<VideoCodecSupport> }` with 0..=2 unique codecs; each support is `{ codec: u8 (0=H.264, 1=H.265), max_width: u32 (1..=8192), max_height: u32 (1..=8192), max_fps: u16 (1..=120), min_bitrate_kbps: u32 (1000..=25000), max_bitrate_kbps: u32 (1000..=25000, ≥ min) }`. H.265 is advertised only for a hardware encoder; unsupported codecs/configs are omitted rather than mis-reported. |
-| `0x14` | `FRAME_TYPE_VIDEO_SETTINGS` | Stream `0`, desktop → device; accepted only after authorization and only when `CAPABILITY_VIDEO` was negotiated. Bincode `VideoSettings { codec: u8 (0=H.264, 1=H.265), max_size: u32 (0 = native/no scaling, or 64..=8192 long-edge cap), max_fps: u16 (1..=120), bitrate_kbps: u32 (1000..=25000) }`. Settings must fit the reported `VideoCapabilities` for the selected codec; invalid, unsupported, truncated, or trailing-byte payloads fail closed and leave the running encoder unchanged. |
+| `0x13` | `FRAME_TYPE_VIDEO_CAPABILITIES` | Stream `0`, device → desktop, plaintext inside QUIC TLS; sent only after capability negotiation/QR ack, authorization, and only when `CAPABILITY_VIDEO` was negotiated (resent on first-pairing trust). Bincode `VideoCapabilities { codecs: Vec<VideoCodecSupport> }` with 0..=2 unique codecs; each support is `{ codec: u8 (0=H.264, 1=H.265), max_width: u32 (1..=8192), max_height: u32 (1..=8192), max_fps: u16 (1..=120), min_bitrate_kbps: u32 (1000..=25000), max_bitrate_kbps: u32 (1000..=25000, ≥ min) }`. H.265 is advertised only for a hardware encoder; unsupported codecs/configs are omitted rather than mis-reported. |
+| `0x14` | `FRAME_TYPE_VIDEO_SETTINGS` | Stream `0` on LAN, desktop → device; accepted only after authorization and only when `CAPABILITY_VIDEO` was negotiated. On USB this same raw frame type is carried on the encrypted control envelope (§3.1) and accepted only when the desktop is TOFU-authorized and the payload passes replay/AEAD validation, decoding, and the advertised-capabilities check. Bincode `VideoSettings { codec: u8 (0=H.264, 1=H.265), max_size: u32 (0 = native/no scaling, or 64..=8192 long-edge cap), max_fps: u16 (1..=120), bitrate_kbps: u32 (1000..=25000) }`. Settings must fit the reported `VideoCapabilities` for the selected codec; invalid, unauthorized, unsupported, truncated, or trailing-byte payloads fail closed and leave the running encoder unchanged. |
+
+Ticket #101 USB bincode `Frame` additions (append-only, declaration indices
+`13`/`14`; payload variants `4`/`5`): `FrameType::VideoCapabilities` /
+`FramePayload::VideoCapabilities` carries `VideoCapabilities::encode()` bytes
+(device → desktop), and `FrameType::DeviceIdentity` /
+`FramePayload::DeviceIdentity` carries the strict UTF-8 16-lowercase-hex
+discovery fingerprint so per-device registry prefs apply over USB. Both are
+sealed with `openmirror-caps` on stream `0` (s2d key/epoch, replay-guarded);
+Android `SocketServer` sends them after the USB handshake and omits the
+capability frame when its probed capability list is empty. Connect-time and
+live-apply negotiation: the desktop reads persisted prefs and clamps them via
+`VideoCapabilities` (`max_size` stays native when requested as `0` or when the
+encoder edge is below `64`, otherwise it is clamped to
+`64..=max(width,height)`; FPS clamped to the selected codec's `max_fps`;
+bitrate clamped to `min..=max_bitrate_kbps`; requested codec falls back to the
+first advertised codec when unsupported).
+Protocol-invalid persisted values are rejected; a settings update is validated
+against known capabilities before persistence and then sent live only to the
+active matching USB/LAN leg; the device applies validated settings fail-closed,
+so rejected updates leave the running encoder unchanged.
 
 `KNOWN_CAPABILITIES` currently equals `0x3F` (all six bits below).
 
@@ -467,8 +512,9 @@ pending.
 | USB frame body | 4 MiB (`MAX_FRAME_SIZE`); decoder buffer 8 MiB |
 | LAN envelope body | 4 MiB (`MAX_ENVELOPE_BYTES`) |
 | LAN video payload | bincode `QuicVideoFrame` `data` 1..=4,194,230 bytes (34 B header + data = 1..=4,194,264 B plaintext), sealed envelope ≤ 4 MiB; `codec` 0/1; width/height > 0 |
+| USB video capabilities/identity | bincode `FrameType` indices 13/14, `FramePayload` variants 4/5; stream 0 sealed `openmirror-caps`; identity exactly 16 lowercase hex UTF-8 |
 | Video capabilities (`0x13`) | 0..=2 unique codecs (0/1); max width/height 1..=8192; max FPS 1..=120; bitrate bounds 1,000..=25,000 kbps with min ≤ max |
-| Video settings (`0x14`) | codec 0/1; `max_size` 0 or 64..=8192; `max_fps` 1..=120; `bitrate_kbps` 1,000..=25,000 kbps; must fit reported per-codec `VideoCapabilities` |
+| Video settings (`0x14`) | codec 0/1; `max_size` 0 or 64..=8192; `max_fps` 1..=120; `bitrate_kbps` 1,000..=25,000 kbps; must fit reported per-codec `VideoCapabilities`; USB requires TOFU-authorized replay/AEAD validation, LAN requires authorization and negotiated `CAPABILITY_VIDEO` |
 | Session-info / negotiation display name | 1..=64 UTF-8 bytes, non-blank, no controls |
 | Clipboard text | 1..=262,144 UTF-8 bytes |
 | Text input (`ControlEvent::Text`) | 1..=4,096 UTF-8 bytes (`TEXT_INPUT_MAX_BYTES`) |
@@ -552,7 +598,8 @@ pending.
   `get_capabilities` reports `video` only on ffmpeg builds and `control` and
   `rotate` true; `ios_control` stays off; LAN video negotiation is also gated
   on the decoder
-  sink being attached. USB video remains unchanged.
+  sink being attached. USB video parity (`0x13`/`0x14` plus sealed
+  capabilities/identity) is added by #101 below.
 - Ticket #100 adds the append-only `VideoCapabilities` (`0x13`) /
   `VideoSettings` (`0x14`) protocol and Android runtime foundation: runtime
   probe selects hardware H.265 only when present, prefers hardware H.264 with
@@ -562,7 +609,23 @@ pending.
   emitting the actual codec, applies bitrate live via `MediaCodec` parameters
   (failing closed on rejection), and restarts/resizes the encoder surface for
   codec/resolution/FPS changes. Desktop per-device settings, persistence, and
-  UI controls are tracked separately and are not part of #100.
+  UI controls landed in #101.
+- Ticket #101 adds desktop per-device video quality/codec controls with
+  SQLite persistence in `paired_devices` (`preferred_codec`, `preferred_max_size`,
+  `preferred_max_fps`, `preferred_bitrate_kbps`; old `preferred_resolution` rows
+  migrate). Desktop Settings → Devices edits prefs with capability fetch and
+  `session:video-capabilities`, honestly disables unsupported codecs with
+  reasons, and shows validation/backend errors; the global default codec row is
+  removed. Persisted prefs are negotiated/clamped on connect and applied live
+  over USB (`0x14` control envelope) and LAN (stream-0 `0x14`); unauthenticated,
+  unsupported, malformed, or rejected updates fail closed with the encoder
+  unchanged. Android USB `SocketServer` advertises sealed capabilities/identity
+  and applies gated `0x14` settings through the USB encoder only; LAN settings
+  apply only to the dedicated LAN encoder. Known limits:
+  Android USB identity is still the placeholder discovery fingerprint, not the
+  X25519 identity key; reported capability snapshots are in-memory only; Gradle
+  test/build and hardware verification for #101 remain pending; CLI video
+  settings flags/commands are deferred (`docs/CLI.md`).
 - iOS is a non-buildable skeleton and has no verified transport.
 - Hardware cross-language verification remains pending; see
   [`PHASE_2_HARDWARE_SMOKE.md`](PHASE_2_HARDWARE_SMOKE.md).

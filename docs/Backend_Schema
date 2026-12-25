@@ -2,23 +2,24 @@
 
 Part 5 of the OpenMirror documentation: local SQLite tables for the desktop app, relay server PostgreSQL tables (planned — not yet implemented, Year 2), relationship diagrams, auth flows, and schema tech stack.
 
-> **Current scope (2026-12-24):** the current tree creates `app_settings` (`crates/core/migrations/001_init.sql`), plus `lan_endpoints`, `paired_devices` and `session_history` (`002_paired_devices.sql` / #65, #91), and `device_permissions` (`003_device_permissions.sql` / #92). Pre-cleanup legacy tables (`devices`, `mirror_sessions`, etc.) are dropped on init. The legacy `devices`/`mirror_sessions` and relay tables below remain planned/deferred and are not the shipped schema.
+> **Current scope (2026-12-25):** the current tree creates `app_settings` (`crates/core/migrations/001_init.sql`), plus `lan_endpoints`, `paired_devices` and `session_history` (`002_paired_devices.sql` / #65, #91, #101), and `device_permissions` (`003_device_permissions.sql` / #92). Pre-cleanup legacy tables (`devices`, `mirror_sessions`, etc.) are dropped on init. The legacy `devices`/`mirror_sessions` and relay tables below remain planned/deferred and are not the shipped schema.
 
-### Shipped local tables (2026-12-24)
+### Shipped local tables (2026-12-25)
 
 ```sql
--- 002_paired_devices.sql (#91): metadata only. Peer public keys live in the OS
--- keychain (discovery::pairing KeychainPeerPins); no private keys, session
--- keys, or clipboard content are ever stored in SQLite.
+-- 002_paired_devices.sql (#91/#101): metadata only. Peer public keys live in
+-- the OS keychain (discovery::pairing KeychainPeerPins); no private keys,
+-- session keys, clipboard content, or capability snapshots are stored in SQLite.
 CREATE TABLE IF NOT EXISTS paired_devices (
     fingerprint_hex         TEXT PRIMARY KEY,   -- 16 lowercase hex discovery fingerprint
     nickname                TEXT NOT NULL,      -- user-editable, trimmed, <=64 bytes
     platform                TEXT NOT NULL,      -- 'android' | 'ios'
     created_at              INTEGER NOT NULL,   -- Unix ms
     last_seen_at            INTEGER NOT NULL,   -- Unix ms, refreshed on reconnect/SAS confirm
-    preferred_resolution    TEXT NOT NULL DEFAULT 'auto', -- 'auto'|'1080p'|'720p'|'480p'
-    preferred_bitrate_kbps  INTEGER NOT NULL DEFAULT 0,   -- 0=auto or 1000..25000
-    preferred_codec         TEXT NOT NULL DEFAULT 'h264'  -- 'h264'|'h265'
+    preferred_codec         TEXT NOT NULL DEFAULT 'h264',    -- 'h264' | 'h265'
+    preferred_max_size      INTEGER NOT NULL DEFAULT 0,      -- 0=native or 64..=8192 long-edge cap
+    preferred_max_fps       INTEGER NOT NULL DEFAULT 60,     -- 1..=120
+    preferred_bitrate_kbps  INTEGER NOT NULL DEFAULT 16000   -- 1000..=25000
 );
 
 CREATE TABLE IF NOT EXISTS session_history (
@@ -43,7 +44,7 @@ CREATE TABLE IF NOT EXISTS device_permissions (
 );
 ```
 
-`lan_endpoints` (#65) stores discovery metadata only (`fingerprint_hex`, `label`, `platform`, `capabilities`, `host`, `port`, `last_seen_at`). `device_permissions` (#92) stores only the per-device feature bitmask for a `paired_devices` fingerprint; it contains no keys, session secrets, or content. Unknown bits and invalid rows fail closed to the safe default (`VIDEO | CONTROL`), and a missing row means the default. Forgetting a paired device deletes its `paired_devices`/`device_permissions` rows and removes its OS-keychain pin first (`forget_paired_device`); `session_history` is retained locally. Written rows are validated fail-closed; corrupt rows are skipped on list and error on direct get.
+`lan_endpoints` (#65) stores discovery metadata only (`fingerprint_hex`, `label`, `platform`, `capabilities`, `host`, `port`, `last_seen_at`). `device_permissions` (#92) stores only the per-device feature bitmask for a `paired_devices` fingerprint; it contains no keys, session secrets, or content. Unknown bits and invalid rows fail closed to the safe default (`VIDEO | CONTROL`), and a missing row means the default. Forgetting a paired device deletes its `paired_devices`/`device_permissions` rows and removes its OS-keychain pin first (`forget_paired_device`); `session_history` is retained locally. Written rows are validated fail-closed; corrupt rows are skipped on list and error on direct get. For #101 video prefs, `validate_prefs` requires `preferred_codec` in `h264`/`h265`, `preferred_max_size` `0` or `64..=8192`, `preferred_max_fps` `1..=120`, and `preferred_bitrate_kbps` `1,000..=25,000`; `set_paired_device_prefs` also rejects protocol-valid values that conflict with the device's known `VideoCapabilities` before persisting, and persisted prefs are metadata only (reported capabilities stay in memory and are never stored). Legacy #91 databases with `preferred_resolution` are migrated in place (`1080p`→`1920`, `720p`→`1280`, `480p`→`854`, other→`0`; FPS `60`; out-of-range bitrate→`16,000`), with corrupt legacy codecs still rejected on direct read.
 
 ## 5.1 Core Tables (Local SQLite — Desktop App)
 
@@ -63,7 +64,7 @@ CREATE TABLE users (
 );
 ```
 
-### Devices Table (planned — legacy shape; shipped metadata lives in `paired_devices`)
+### Devices Table (planned — legacy shape; shipped metadata and #101 video prefs live in `paired_devices`)
 
 ```sql
 CREATE TABLE devices (

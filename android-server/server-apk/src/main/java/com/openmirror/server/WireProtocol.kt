@@ -614,6 +614,16 @@ internal fun validVideoSettings(s: VideoSettings): Boolean =
         s.maxFps in 1..VIDEO_MAX_FPS &&
         s.bitrateKbps in ABR_MIN_BITRATE_KBPS..ABR_MAX_BITRATE_KBPS
 
+/** #101 fail-closed negotiation: settings must fit one advertised encoder. */
+internal fun videoCapabilitiesSupportSettings(c: VideoCapabilities, s: VideoSettings): Boolean {
+    if (!validVideoCapabilities(c) || !validVideoSettings(s)) return false
+    val support = c.codecs.firstOrNull { it.codec == s.codec } ?: return false
+    if (s.maxFps > support.maxFps) return false
+    if (s.bitrateKbps !in support.minBitrateKbps..support.maxBitrateKbps) return false
+    if (s.maxSize != 0 && s.maxSize > maxOf(support.maxWidth, support.maxHeight)) return false
+    return true
+}
+
 internal fun encodeVideoCapabilities(c: VideoCapabilities): ByteArray? {
     if (!validVideoCapabilities(c)) return null
     return WireWriter().apply {
