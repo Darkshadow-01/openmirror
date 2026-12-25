@@ -15,10 +15,30 @@ android {
         versionName = "0.1.0"
     }
 
+    // Release signing comes from the CI/operator environment (keystore never
+    // checked in). Without these vars Gradle produces an unsigned release APK
+    // and build-apk.sh release refuses to use it.
+    val releaseKeystore = System.getenv("OPENMIRROR_ANDROID_KEYSTORE")
+    val releaseSigning =
+        if (!releaseKeystore.isNullOrBlank()) {
+            signingConfigs.create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("OPENMIRROR_ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("OPENMIRROR_ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("OPENMIRROR_ANDROID_KEY_PASSWORD")
+            }
+        } else {
+            null
+        }
+
     buildTypes {
         release {
             isMinifyEnabled = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            signingConfig = releaseSigning
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 

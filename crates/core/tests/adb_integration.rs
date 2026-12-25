@@ -50,14 +50,27 @@ fn test_deploy_and_stream_100_frames() {
     let rt = tokio::runtime::Runtime::new().unwrap();
 
     rt.block_on(async {
-        let apk =
-            "android-server/server-apk/build/outputs/apk/release/server-apk-release-unsigned.apk";
+        let candidates = [
+            "android-server/server-apk/build/outputs/apk/debug/server-apk-debug.apk",
+            "android-server/server-apk/build/outputs/apk/release/server-apk-release.apk",
+        ];
+        let apk = std::env::var("OPENMIRROR_APK_PATH")
+            .ok()
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .find(|path| std::path::Path::new(path).is_file())
+                    .map(|path| path.to_string())
+            })
+            .unwrap_or_else(|| candidates[0].to_string());
 
         // deploy
-        let result = adb::deploy_and_launch(&device.serial, apk, 7100).await;
+        let result = adb::deploy_and_launch(&device.serial, &apk, 7100).await;
         if let Err(e) = &result {
             eprintln!("deploy failed (APK may need building first): {e}");
-            eprintln!("build: cd android-server && ./gradlew assembleServerRelease");
+            eprintln!(
+                "build: cd android-server && bash build-apk.sh debug (or set OPENMIRROR_APK_PATH)"
+            );
             return;
         }
 

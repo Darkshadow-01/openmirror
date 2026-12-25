@@ -30,6 +30,12 @@ pub mod surface;
 // app crate with no stable library API.
 pub use frame_queue::{DecodedFrame, FrameQueue};
 
+/// Headless release smoke seam: real software H.264 decode of the known vector.
+#[cfg(feature = "ffmpeg")]
+pub(crate) fn release_smoke_decode() -> Result<(u32, u32), String> {
+    decoder::decode_smoke_frame()
+}
+
 #[cfg(feature = "ffmpeg")]
 use decoder::FfmpegDecoder;
 use gpu_convert::GpuConvert;

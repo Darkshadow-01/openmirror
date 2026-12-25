@@ -47,8 +47,8 @@ Pending / deferred:
 ### Desktop
 - **OS**: Linux (X11/Wayland), macOS 12+, or Windows 10+
 - **OS keychain**: the desktop identity is stored in the OS keychain; on Linux this requires Secret Service (GNOME Keyring or KWallet). If unavailable, the session fails instead of silently regenerating the TOFU identity.
-- **Linux build deps**: `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `libdbus-1-dev` (Debian/Ubuntu names)
-- **ffmpeg test deps** (for `--features ffmpeg`): `clang`, `libclang-dev`, `libavcodec-dev`, `libavformat-dev`, `libavutil-dev`, `libswscale-dev`, `libswresample-dev`, `libavfilter-dev`, `libavdevice-dev` (Debian/Ubuntu names). If ffmpeg lives in a non-system prefix, set `FFMPEG_DIR`, `LIBRARY_PATH`, `LD_LIBRARY_PATH`, `LIBCLANG_PATH`, and `BINDGEN_EXTRA_CLANG_ARGS` as needed.
+- **Linux build deps**: `pkg-config`, `libasound2-dev`, `libxdo-dev`, `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `libdbus-1-dev` (Debian/Ubuntu names); `patchelf` for standalone `packaging/linux/build-deb.sh`
+- **ffmpeg build deps** (for `--features ffmpeg` release builds and tests): `clang`, `libclang-dev`, `libavcodec-dev`, `libavformat-dev`, `libavutil-dev`, `libswscale-dev`, `libswresample-dev`, `libavfilter-dev`, `libavdevice-dev` (Debian/Ubuntu names). If ffmpeg lives in a non-system prefix, set `FFMPEG_DIR`, `LIBRARY_PATH`, `LD_LIBRARY_PATH`, `LIBCLANG_PATH`, and `BINDGEN_EXTRA_CLANG_ARGS` as needed.
 - **ADB**: Android Platform Tools (`adb`) installed and in PATH. Wireless debugging pairing requires a platform-tools build with `adb pair` (the one bundled with Android Studio / current SDK Platform Tools).
 - **Rust**: stable toolchain (pinned in `rust-toolchain.toml`)
 - **Node.js**: 20+ for building the desktop frontend and running Playwright
@@ -64,8 +64,13 @@ Run `./scripts/check.sh` for local checks mirroring CI (see [CONTRIBUTING.md](./
 
 ### Pre-built Binaries
 
-No tagged release has been published yet. The release workflow builds unsigned
-installers on a `v*` tag and attaches them to a draft GitHub release:
+No stable release has been published yet. On a `v*` tag,
+`.github/workflows/release.yml` builds a signed Android server APK from release
+secrets, bundles it with dynamically linked FFmpeg into each desktop installer,
+runs the packaged `--release-smoke` check (capability, APK lookup, real H.264
+software decode), writes `SHA256SUMS`, and attaches everything to a **draft**
+GitHub release for review. Desktop code signing/notarization secrets are still
+pending, so review installers and signing status before publishing.
 
 | Platform | Package |
 |----------|---------|
@@ -73,16 +78,19 @@ installers on a `v*` tag and attaches them to a draft GitHub release:
 | Windows | `.msi` / `.nsis` |
 | Linux | `.AppImage`, `.deb` |
 
-Until then, build from source.
+Until then, build from source. Release packaging recipes and target-OS
+verification steps live in [docs/PHASE_3_DESKTOP_PACKAGING.md](docs/PHASE_3_DESKTOP_PACKAGING.md).
 
 ### Build from Source
 
 ```bash
-# Build the desktop app
-cargo build --release -p openmirror-desktop
+# Build the desktop app (FFmpeg is dynamically linked; requires the ffmpeg build deps)
+cargo build --release -p openmirror-desktop --features "gpu,ffmpeg"
 
-# Build the Android server APK
-cd android-server && ./gradlew :server-apk:assembleDebug
+# Build the Android server APK (debug: android-server/server-apk/build/outputs/apk/debug/)
+cd android-server && bash build-apk.sh debug
+# Signed release APK for installer staging (keystore env vars required):
+# bash build-apk.sh release
 ```
 
 ## Quick Start

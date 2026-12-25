@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 use specta::Type;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 use openmirror_core::transport::adb;
 
@@ -81,9 +81,11 @@ pub async fn forward_port(
     serial: String,
     port: u16,
     state: State<'_, SessionState>,
+    app: AppHandle,
 ) -> Result<(), String> {
     tracing::info!("[DEBUG-d1] forward_port called, serial={serial}, port={port}");
-    let apk = resolve_apk_path()?;
+    let resource_dir = app.path().resource_dir().ok();
+    let apk = resolve_apk_path(resource_dir.as_deref())?;
     tracing::info!("[DEBUG-d1] apk_path={:?}", apk);
     let mut injector = state.injector_child.lock().await;
     if let Some(mut old) = injector.take() {

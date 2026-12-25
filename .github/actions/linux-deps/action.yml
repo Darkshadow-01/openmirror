@@ -25,13 +25,13 @@ runs:
         set -euo pipefail
         packages=(libdbus-1-dev)
         if [[ "$DESKTOP" == "true" ]]; then
-          packages+=(libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev)
+          packages+=(pkg-config libasound2-dev libxdo-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev)
         fi
         if [[ "$FFMPEG" == "true" ]]; then
           packages+=(clang libclang-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libavfilter-dev libavdevice-dev)
         fi
         if [[ "$RELEASE" == "true" ]]; then
-          packages+=(build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev)
+          packages+=(build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev librsvg2-bin patchelf)
         fi
         sudo apt-get update
         sudo apt-get install -y "${packages[@]}"

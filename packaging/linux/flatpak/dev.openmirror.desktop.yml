@@ -31,6 +31,8 @@ modules:
       - install -Dm755 openmirror-desktop /app/bin/openmirror-desktop
       - install -Dm644 openmirror.desktop /app/share/applications/dev.openmirror.desktop.desktop
       - install -Dm644 openmirror.svg /app/share/icons/hicolor/scalable/apps/dev.openmirror.desktop.svg
+      - install -Dm644 server-apk.apk /app/lib/OpenMirror/android/server-apk.apk
+      - install -Dm755 -t /app/lib ffmpeg/*.so*
     sources:
       - type: file
         path: ../../../target/release/openmirror-desktop
@@ -38,3 +40,9 @@ modules:
         path: ../openmirror.desktop
       - type: file
         path: ../icons/openmirror.svg
+      - type: file
+        path: ../../../crates/desktop/release-resources/android/server-apk.apk
+        dest-filename: server-apk.apk
+      - type: dir
+        path: ../../../crates/desktop/release-resources/linux/ffmpeg
+        dest: ffmpeg

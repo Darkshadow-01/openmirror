@@ -149,33 +149,71 @@ impl DatabaseState {
     }
 }
 
+/// Bundled APK path relative to Tauri's `resource_dir()` in release installers
+/// (matches `bundle.resources` in `tauri.release.*.conf.json`).
+pub const BUNDLED_APK_REL: &str = "android/server-apk.apk";
+
 /// Resolve the Android server APK path.
-/// Priority: OPENMIRROR_APK_PATH env var → bundled path relative to manifest.
-pub fn resolve_apk_path() -> Result<std::path::PathBuf, String> {
-    if let Ok(path) = std::env::var("OPENMIRROR_APK_PATH") {
-        let p = std::path::PathBuf::from(&path);
-        if p.exists() {
-            return Ok(p);
-        }
-        return Err(format!(
-            "OPENMIRROR_APK_PATH set to '{path}' but file not found"
-        ));
-    }
+/// Priority: `OPENMIRROR_APK_PATH` override → installed resource (signed
+/// release APK) → local dev build outputs (debug, then signed release).
+pub fn resolve_apk_path(
+    resource_dir: Option<&std::path::Path>,
+) -> Result<std::path::PathBuf, String> {
+    let env_path = std::env::var("OPENMIRROR_APK_PATH")
+        .ok()
+        .map(std::path::PathBuf::from);
+    let bundled = resource_dir.map(|dir| dir.join(BUNDLED_APK_REL));
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let apk = manifest_dir
-        .join("../../android-server/server-apk/build/outputs/apk/debug/server-apk-debug.apk");
-    if apk.exists() {
-        return Ok(apk);
+    let dev = [
+        manifest_dir
+            .join("../../android-server/server-apk/build/outputs/apk/debug/server-apk-debug.apk"),
+        manifest_dir.join(
+            "../../android-server/server-apk/build/outputs/apk/release/server-apk-release.apk",
+        ),
+    ];
+    resolve_apk_path_from(env_path, bundled, &dev)
+}
+
+fn resolve_apk_path_from(
+    env_path: Option<std::path::PathBuf>,
+    bundled: Option<std::path::PathBuf>,
+    dev_candidates: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, String> {
+    if let Some(path) = env_path {
+        return if path.is_file() {
+            Ok(path)
+        } else {
+            Err(format!(
+                "OPENMIRROR_APK_PATH set to '{}' but file not found",
+                path.display()
+            ))
+        };
+    }
+    if let Some(path) = bundled {
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    if let Some(path) = dev_candidates.iter().find(|p| p.is_file()) {
+        return Ok(path.clone());
     }
     Err(format!(
-        "APK not found at {}. Build: cd android-server && bash build-apk.sh, \
+        "APK not found as bundled resource or dev build (tried {}). \
+         Build: cd android-server && bash build-apk.sh release, \
          or set OPENMIRROR_APK_PATH env var",
-        apk.display()
+        dev_candidates
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
     ))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::fs;
+
     #[test]
     fn test_backoff_calculation() {
         let cases = [(1, 1), (2, 2), (3, 4), (4, 4), (5, 4)];
@@ -183,5 +221,45 @@ mod tests {
             let backoff = std::cmp::min(1u64 << ((attempt - 1).min(2) as u32), 4);
             assert_eq!(backoff, expected, "attempt {attempt}");
         }
+    }
+
+    #[test]
+    fn resolve_apk_prefers_env_then_bundled_then_dev() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_apk = dir.path().join("env.apk");
+        let bundled = dir.path().join(BUNDLED_APK_REL);
+        let dev = dir.path().join("dev.apk");
+        fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        fs::write(&env_apk, b"env").unwrap();
+        fs::write(&bundled, b"release").unwrap();
+        fs::write(&dev, b"dev").unwrap();
+
+        assert_eq!(
+            resolve_apk_path_from(Some(env_apk.clone()), Some(bundled.clone()), &[dev.clone()])
+                .unwrap(),
+            env_apk
+        );
+        assert_eq!(
+            resolve_apk_path_from(None, Some(bundled.clone()), &[dev.clone()]).unwrap(),
+            bundled
+        );
+        assert_eq!(
+            resolve_apk_path_from(None, Some(dir.path().join("missing.apk")), &[dev.clone()])
+                .unwrap(),
+            dev
+        );
+        let missing_env = dir.path().join("missing-env.apk");
+        assert!(
+            resolve_apk_path_from(Some(missing_env), Some(bundled), &[dev])
+                .unwrap_err()
+                .contains("OPENMIRROR_APK_PATH")
+        );
+        let err = resolve_apk_path_from(
+            None,
+            Some(dir.path().join("missing.apk")),
+            &[dir.path().join("no-debug.apk")],
+        )
+        .unwrap_err();
+        assert!(err.contains("no-debug.apk"), "{err}");
     }
 }

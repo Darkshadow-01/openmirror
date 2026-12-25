@@ -11,11 +11,23 @@ For mDNS discovery and encrypted QUIC LAN mirroring on private networks:
 - Allow inbound **UDP `7200`** (QUIC mirror & continuity transport).
 - Allow inbound **UDP `5353`** (mDNS `_openmirror._tcp.local` discovery).
 
-## Building the Signed MSI Installer
+## Building the Release MSI Installer
+On Windows with Node 20, Rust MSVC, and a bootstrapped vcpkg (`VCPKG_ROOT` or
+`VCPKG_INSTALLATION_ROOT`), after staging the signed Android release APK
+(`bash scripts/stage-release-resources.sh <signed-release-apk>` from Git Bash
+or WSL):
+
 ```powershell
-cargo build --release -p openmirror-desktop --features "gpu,ffmpeg"
-npm run tauri build -- --bundles msi
+pwsh packaging/windows/build-release.ps1
 ```
+
+The script installs/uses vcpkg `ffmpeg:x64-windows`, stages the FFmpeg DLL
+closure beside the executable, builds with `--features "gpu,ffmpeg"` and the
+release config (`android/server-apk.apk` resource), produces MSI + NSIS
+installers, and runs `--release-smoke` on the raw binary, the MSI-extracted
+layout, and a silent NSIS install layout. Installers are copied to `dist/`; the release workflow generates
+`SHA256SUMS`. Desktop code signing remains pending until signing secrets are
+configured.
 
 ## Publishing the winget Manifest
 The checked-in `dev.openmirror.OpenMirror.yaml` deliberately carries a

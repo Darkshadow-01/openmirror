@@ -91,9 +91,7 @@ function MenuRow({
       }}
       data-tip={reason}
       aria-disabled={reason ? true : undefined}
-      aria-label={
-        reason ? `${label}${badge ? ` ${badge}` : ""} — ${reason}` : label
-      }
+      aria-label={`${label}${badge ? ` ${badge}` : ""}${reason ? ` — ${reason}` : ""}`}
       className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] transition-colors ${
         reason
           ? "cursor-not-allowed text-[rgb(var(--color-text-secondary))] opacity-60"

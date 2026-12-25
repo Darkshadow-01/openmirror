@@ -645,8 +645,17 @@ export async function feedNativeFrame(page: Page, w: number, h: number): Promise
  * create it), so this returns immediately on instant-layout paths. */
 export async function waitForFrameSettle(page: Page): Promise<void> {
   await page.waitForFunction(() => {
-    const f = document.querySelector(".device-frame");
-    return !!f && f.getAnimations().length === 0;
+    const f = document.querySelector(".device-frame") as HTMLElement | null;
+    const c = document.querySelector("#mirror-canvas") as HTMLCanvasElement | null;
+    if (!f || !c || f.getAnimations().length !== 0) return false;
+    // The transition can disappear before its transitionend handler syncs
+    // the backing; wait for the actual canvas invariant, not just the clock.
+    const r = f.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    return (
+      c.width === Math.floor(r.width * dpr) &&
+      c.height === Math.floor(r.height * dpr)
+    );
   });
 }
 

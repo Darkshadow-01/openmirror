@@ -14,8 +14,10 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 ## 2. Build the Flatpak bundle (inside a Fedora Toolbox/Distrobox or CI)
 
 ```bash
-cargo build --release --locked -p openmirror-desktop --features "gpu,ffmpeg"
+scripts/stage-release-resources.sh <signed-release-apk>
 (cd crates/desktop && npm ci && npm run build)
+cargo build --release --locked -p openmirror-desktop --features "gpu,ffmpeg"
+packaging/linux/stage-ffmpeg.sh target/release/openmirror-desktop
 flatpak-builder --user --install --force-clean build-flatpak \
   packaging/linux/flatpak/dev.openmirror.desktop.yml
 
@@ -26,10 +28,12 @@ scripts/generate-checksums.sh dist
 ```
 
 Manifest source paths are resolved relative to `packaging/linux/flatpak/`; the
-binary path points at the repo-root `target/release/openmirror-desktop`
-(validated by `scripts/check-packaging.sh`). The Flatpak ships the app only —
-install the host udev rule below separately (Flatpak's USB sandbox is
-documented as a known limitation).
+binary path points at the repo-root `target/release/openmirror-desktop` and the
+manifest bundles the staged signed APK (`/app/lib/OpenMirror/android/server-apk.apk`)
+plus the staged FFmpeg shared-library closure (`/app/lib`) (validated by
+`scripts/check-packaging.sh`). Run the build steps before `flatpak-builder`;
+the release-resources directory is gitignored. Flatpak's USB sandbox is a known
+limitation, so install the host udev rule below separately.
 
 ## 3. Wayland, VAAPI & NVIDIA notes
 

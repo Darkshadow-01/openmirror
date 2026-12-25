@@ -11,7 +11,13 @@ on:
       - "packaging/**"
       - "scripts/**"
       - ".github/workflows/packaging.yml"
+      - ".github/workflows/release.yml"
+      - ".github/actions/linux-deps/action.yml"
       - "crates/desktop/tauri.conf.json"
+      - "crates/desktop/tauri.release.conf.json"
+      - "crates/desktop/src/commands/mod.rs"
+      - "android-server/build-apk.sh"
+      - "android-server/server-apk/build.gradle.kts"
       - "Cargo.toml"
   pull_request:
     branches: [master, main, "integration/**"]
@@ -19,7 +25,13 @@ on:
       - "packaging/**"
       - "scripts/**"
       - ".github/workflows/packaging.yml"
+      - ".github/workflows/release.yml"
+      - ".github/actions/linux-deps/action.yml"
       - "crates/desktop/tauri.conf.json"
+      - "crates/desktop/tauri.release.conf.json"
+      - "crates/desktop/src/commands/mod.rs"
+      - "android-server/build-apk.sh"
+      - "android-server/server-apk/build.gradle.kts"
       - "Cargo.toml"
   workflow_dispatch:
 

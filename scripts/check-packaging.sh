@@ -53,10 +53,14 @@ while IFS= read -r script; do
 done <<'EOF'
 packaging/linux/build-deb.sh
 packaging/linux/build-appimage.sh
+packaging/linux/build-release.sh
+packaging/linux/stage-ffmpeg.sh
 packaging/macos/build-dmg.sh
+packaging/macos/stage-ffmpeg.sh
 packaging/linux/arch/PKGBUILD
 packaging/linux/arch/openmirror.install
 scripts/generate-checksums.sh
+scripts/stage-release-resources.sh
 scripts/update-winget-manifest.sh
 EOF
 
@@ -83,6 +87,25 @@ else
   fail "YAML parse"
 fi
 
+# 1b. Scripts documented as directly executable keep their executable bit.
+for script in \
+  android-server/build-apk.sh \
+  android-server/gradlew \
+  packaging/linux/build-deb.sh \
+  packaging/linux/build-appimage.sh \
+  packaging/linux/build-release.sh \
+  packaging/linux/stage-ffmpeg.sh \
+  packaging/macos/build-dmg.sh \
+  packaging/macos/stage-ffmpeg.sh \
+  scripts/generate-checksums.sh \
+  scripts/stage-release-resources.sh; do
+  if [[ -x "$script" ]]; then
+    ok "executable $script"
+  else
+    fail "not executable: $script"
+  fi
+done
+
 # 3. Flatpak manifest: id matches the app, every source path exists.
 if python3 - "$app_id" <<'PY'
 import os
@@ -96,6 +119,9 @@ assert data["id"] == sys.argv[1], (
 )
 base = os.path.dirname(manifest)
 repo_root = os.path.normpath(os.path.join(base, "..", "..", ".."))
+release_root = os.path.normpath(
+    os.path.join(repo_root, "crates", "desktop", "release-resources")
+)
 for module in data["modules"]:
     for source in module.get("sources", []):
         if "path" not in source:
@@ -107,6 +133,10 @@ for module in data["modules"]:
             os.path.join(repo_root, "target/release/openmirror-desktop")
         ):
             continue
+        # Release resources (signed APK + staged FFmpeg libs) are generated
+        # by scripts/stage-release-resources.sh and stage-ffmpeg.sh.
+        if path == release_root or path.startswith(release_root + os.sep):
+            continue
         assert os.path.exists(path), (
             f"flatpak source missing: {source['path']} -> {path}"
         )
@@ -115,6 +145,145 @@ then
   ok "flatpak manifest"
 else
   fail "flatpak manifest"
+fi
+
+# 3b. Release P0 wiring: signed APK staging, dynamic FFmpeg build/smoke,
+# per-OS release scripts and draft release workflow.
+if python3 - <<'PY'
+import json
+import yaml
+
+cfg = json.load(open("crates/desktop/tauri.release.conf.json"))
+resources = cfg["bundle"]["resources"]
+assert resources["release-resources/android/server-apk.apk"] == "android/server-apk.apk"
+depends = cfg["bundle"]["linux"]["deb"]["depends"]
+assert "ffmpeg" in depends
+assert "libasound2 | libasound2t64" in depends
+
+commands = open("crates/desktop/src/commands/mod.rs").read()
+assert 'pub const BUNDLED_APK_REL: &str = "android/server-apk.apk";' in commands
+
+workflow_text = open(".github/workflows/release.yml").read()
+workflow = yaml.safe_load(workflow_text)
+jobs = workflow["jobs"]
+assert {"android-apk", "build", "publish"} <= set(jobs)
+assert "signed-release-apk" in workflow_text
+assert "scripts/stage-release-resources.sh" in workflow_text
+assert "pattern: release-*" in workflow_text
+assert "scripts/generate-checksums.sh dist" in workflow_text
+assert "--draft" in workflow_text
+for secret in (
+    "OPENMIRROR_ANDROID_KEYSTORE_BASE64",
+    "OPENMIRROR_ANDROID_KEYSTORE_PASSWORD",
+    "OPENMIRROR_ANDROID_KEY_ALIAS",
+    "OPENMIRROR_ANDROID_KEY_PASSWORD",
+):
+    assert secret in workflow_text, f"release workflow missing secret {secret}"
+platforms = {
+    entry["platform"]
+    for entry in jobs["build"]["strategy"]["matrix"]["include"]
+}
+assert "ubuntu-22.04" in platforms
+assert "windows-latest" in platforms
+assert any(p.startswith("macos") for p in platforms)
+
+checks = {
+    "android-server/build-apk.sh": [
+        "assembleRelease",
+        "apksigner",
+        "verify --verbose",
+    ],
+    "android-server/server-apk/build.gradle.kts": [
+        "OPENMIRROR_ANDROID_KEYSTORE",
+        "signingConfigs.create(\"release\")",
+        "proguard-rules.pro",
+    ],
+    "android-server/server-apk/proguard-rules.pro": [
+        "-dontwarn javax.crypto.spec.ChaCha20ParameterSpec",
+    ],
+    "scripts/stage-release-resources.sh": [
+        "crates/desktop/release-resources/android",
+        "server-apk.apk",
+    ],
+    "packaging/linux/build-release.sh": [
+        '--features "gpu,ffmpeg"',
+        "--no-bundle",
+        "--release-smoke",
+        "tauri.release.conf.json",
+        "tauri.release.gen.json",
+        "stage-ffmpeg.sh",
+        "$ORIGIN/../lib/OpenMirror/ffmpeg",
+        "libavcodec.so",
+        "ffmpeg",
+    ],
+    "packaging/linux/build-deb.sh": [
+        "ffmpeg",
+        "libasound2 | libasound2t64",
+        "patchelf",
+        "stage-ffmpeg.sh",
+        "android/server-apk.apk",
+    ],
+    "packaging/linux/build-appimage.sh": [
+        "APP_ID=\"dev.openmirror.desktop\"",
+        "stage-ffmpeg.sh",
+        "server-apk.apk",
+        "${APP_ID}.png",
+    ],
+    "packaging/linux/stage-ffmpeg.sh": [
+        "libavcodec.so",
+        "libswscale.so",
+    ],
+    "packaging/macos/build-dmg.sh": [
+        '--features "gpu,ffmpeg"',
+        "--release-smoke",
+        "stage-ffmpeg.sh",
+        "bundle.macOS.frameworks",
+        "--bundles dmg",
+    ],
+    "packaging/macos/stage-ffmpeg.sh": [
+        "@rpath",
+        "@loader_path",
+        "install_name_tool",
+        "codesign",
+    ],
+    "packaging/windows/build-release.ps1": [
+        '--features "gpu,ffmpeg"',
+        "--release-smoke",
+        "vcpkg",
+        "msiexec",
+        "/S /D=",
+        r"android\server-apk.apk",
+    ],
+    "packaging/linux/arch/PKGBUILD": [
+        "'ffmpeg'",
+        "server-apk.apk",
+        "OPENMIRROR_RELEASE_APK",
+    ],
+    "packaging/linux/flatpak/dev.openmirror.desktop.yml": [
+        "server-apk.apk",
+        "/app/lib/OpenMirror/android/server-apk.apk",
+        "ffmpeg/*.so*",
+    ],
+    ".github/actions/linux-deps/action.yml": [
+        "pkg-config",
+        "libasound2-dev",
+        "libxdo-dev",
+        "libavcodec-dev",
+        "librsvg2-bin",
+        "patchelf",
+    ],
+}
+for path, needles in checks.items():
+    text = open(path).read()
+    for needle in needles:
+        assert needle in text, f"{path}: missing {needle!r}"
+# macOS stock Bash is 3.2: no associative arrays in macOS scripts.
+assert "declare -A" not in open("packaging/macos/stage-ffmpeg.sh").read()
+PY
+then
+  ok "release packaging wiring (signed APK, FFmpeg, smoke, workflow)"
+else
+  fail "release packaging wiring (signed APK, FFmpeg, smoke, workflow)"
 fi
 
 # 4. udev rules stay seat-scoped: uaccess only, never world-writable.

@@ -188,7 +188,7 @@ test.describe("U2 — trusted device controls", () => {
     expect(await deviceCalls(page)).toEqual(rows.map((r) => r.action));
 
     const stayAwake = page.locator('[data-key="device-stay-awake"]');
-    await expect(stayAwake).toHaveAccessibleName("Allow device to sleep");
+    await expect(stayAwake).toHaveAccessibleName("Allow device to sleep On");
     await expect(stayAwake).toContainText("On");
     await stayAwake.click();
     await expect(stayAwake).toHaveAccessibleName("Keep device awake");
@@ -515,10 +515,10 @@ test.describe("UHID input mode", () => {
     await openSessionMenu(page);
 
     const row = page.locator('[data-key="input-mode"]');
-    await expect(row).toHaveAccessibleName("Use physical HID input");
+    await expect(row).toHaveAccessibleName("Use physical HID input Injected");
     await expect(row).toContainText("Injected");
     await row.click();
-    await expect(row).toHaveAccessibleName("Use injected input");
+    await expect(row).toHaveAccessibleName("Use injected input UHID");
     await expect(row).toContainText("UHID");
     expect(
       await page.evaluate(() =>

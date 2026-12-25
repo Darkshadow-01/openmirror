@@ -22,6 +22,48 @@ use specta_typescript::{BigIntExportBehavior, Typescript};
 use tauri::{Listener, Manager};
 use tauri_specta::{collect_commands, Builder};
 
+/// Headless release smoke check (`openmirror-desktop --release-smoke <resource-dir>`):
+/// verifies the FFmpeg capability, bundled signed APK in the packaged resource
+/// directory and a real H.264 software decode without opening a WebView. Used
+/// on release artifacts; never falls back to dev build outputs.
+pub fn run_release_smoke(resource_dir: std::path::PathBuf) -> Result<String, String> {
+    if !CapabilitiesPayload::current().video {
+        return Err("video capability is false (built without the ffmpeg feature)".into());
+    }
+    #[cfg(feature = "ffmpeg")]
+    {
+        let apk = resource_dir.join(commands::BUNDLED_APK_REL);
+        let meta = std::fs::metadata(&apk)
+            .map_err(|e| format!("bundled APK {} unreadable: {e}", apk.display()))?;
+        if !meta.is_file() {
+            return Err(format!("bundled APK {} is not a file", apk.display()));
+        }
+        let mut magic = [0u8; 4];
+        use std::io::Read;
+        std::fs::File::open(&apk)
+            .and_then(|mut f| f.read_exact(&mut magic))
+            .map_err(|e| format!("bundled APK {} unreadable: {e}", apk.display()))?;
+        if &magic != b"PK\x03\x04" {
+            return Err(format!(
+                "bundled APK {} is not a ZIP/APK archive",
+                apk.display()
+            ));
+        }
+        let (width, height) = render::release_smoke_decode()?;
+        Ok(serde_json::json!({
+            "video": true,
+            "decoded": { "width": width, "height": height },
+            "apk": apk.to_string_lossy(),
+        })
+        .to_string())
+    }
+    #[cfg(not(feature = "ffmpeg"))]
+    {
+        let _ = resource_dir;
+        Err("built without the ffmpeg feature".into())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::fmt()

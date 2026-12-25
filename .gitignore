@@ -17,6 +17,8 @@ build/
 
 # Tauri
 crates/desktop/src-tauri/target/
+# Release-only staged resources (signed APK, FFmpeg libs, generated configs)
+crates/desktop/release-resources/
 
 # IDE
 .vscode/settings.json

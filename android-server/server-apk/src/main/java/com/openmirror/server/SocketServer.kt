@@ -152,7 +152,7 @@ internal fun buildWireNonce(epoch: Int, seq: Long, streamId: Int): ByteArray {
     return nonce
 }
 
-class SocketServer(
+internal class SocketServer(
     private val port: Int = 7100,
     private val trust: DesktopTrust? = null,
     audioAvailable: Boolean = false,
