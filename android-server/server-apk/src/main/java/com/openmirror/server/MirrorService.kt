@@ -13,6 +13,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
@@ -62,7 +63,6 @@ class MirrorService : Service() {
         super.onCreate()
         Log.i(TAG, "onCreate")
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification())
         // G1④ + F1: register ONCE per service instance — onStartCommand runs on
         // every (re)start, and re-registering the same receiver double-delivers
         // or throws IllegalArgumentException. Pre-API 33 has no
@@ -76,7 +76,6 @@ class MirrorService : Service() {
         } else {
             registerReceiver(trustReceiver, filter, TRUST_PERMISSION, null)
         }
-        Log.i(TAG, "onCreate: foreground started")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -93,9 +92,32 @@ class MirrorService : Service() {
         }
 
         Log.i(TAG, "onStartCommand: starting pipeline")
-        val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val mediaProjection = mpm.getMediaProjection(resultCode, data)
+        // Android 14 requires a running foreground service of type mediaProjection
+        // before getMediaProjection (which validates the FGS type inside start()),
+        // and consent tokens cannot be reused after a process restart.
+        val mediaProjection = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    buildNotification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, buildNotification())
+            }
+            Log.i(TAG, "onStartCommand: foreground started")
+            val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            mpm.getMediaProjection(resultCode, data)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "onStartCommand: projection start failed: ${e.javaClass.simpleName}: ${e.message}")
+            null
+        }
         Log.i(TAG, "onStartCommand: mediaProjection=${mediaProjection != null}")
+        if (mediaProjection == null) {
+            Log.w(TAG, "onStartCommand: no MediaProjection, stopping")
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         // Use display metrics passed from PermissionActivity (Activity context)
         // instead of getRealMetrics in Service context (unreliable on newer Android)
@@ -289,15 +311,20 @@ class MirrorService : Service() {
         if (!usbEnc.start()) Log.e(TAG, "USB encoder failed to start")
         if (!lanEnc.start()) Log.e(TAG, "LAN encoder failed to start")
         Log.i(TAG, "onStartCommand: encoders started, starting capture")
-        cap.start()
-        Log.i(TAG, "onStartCommand: all components started")
-
         encoder = usbEnc
         lanEncoder = lanEnc
         socket = sock
         capture = cap
+        if (!cap.start()) {
+            Log.e(TAG, "onStartCommand: capture start failed, stopping")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        Log.i(TAG, "onStartCommand: all components started")
 
-        return START_STICKY
+        // A restarted sticky service would receive a stale consent token, which
+        // Android 14 rejects; the user reopens the app to grant a new session.
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {

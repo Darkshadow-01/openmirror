@@ -44,8 +44,20 @@ class RotationContractTest {
         assertTrue(src.contains("unregisterDisplayListener(displayListener"))
         assertTrue(src.contains("getRealMetrics(metrics)"))
         assertTrue(src.contains("encoder.reconfigure(width, height)"))
-        assertTrue(src.contains("display.resize(width, height, densityDpi)"))
-        assertTrue(src.contains("display.setSurface(encoder.encoderSurface)"))
+        assertTrue(src.contains("virtualDisplay?.resize(width, height, densityDpi)"))
+        assertTrue(src.contains("f.setTarget(encoder, encoder.encoderSurface, encoder.width, encoder.height)"))
+    }
+
+    @Test
+    fun android14ProjectionUsesOneVirtualDisplayAndFailsClosed() {
+        val capture = serverApkSource("src/main/java/com/openmirror/server/ScreenCapture.kt")
+        assertEquals(1, Regex("mediaProjection\\.createVirtualDisplay\\(").findAll(capture).count())
+        val service = serverApkSource("src/main/java/com/openmirror/server/MirrorService.kt")
+        assertTrue(service.contains("if (!cap.start())"))
+        val fg = service.indexOf("FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION")
+        val projection = service.indexOf("getMediaProjection(resultCode, data)")
+        assertTrue(fg in 0 until projection)
+        assertTrue(service.contains("return START_NOT_STICKY"))
     }
 
     @Test

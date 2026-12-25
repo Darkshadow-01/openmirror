@@ -9,12 +9,11 @@ import android.os.Looper
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
-import android.view.Surface
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Manages the MediaProjection + VirtualDisplay capture pipeline.
- * Feeds frames to the separate USB and LAN encoders via their input surfaces.
+ * A single VirtualDisplay (Android 14 allows one per projection token) feeds
+ * the separate USB and LAN encoder input surfaces through SurfaceFanout.
  */
 internal class ScreenCapture(
     private val app: Application,
@@ -29,7 +28,8 @@ internal class ScreenCapture(
     private var height = evenDimension(height)
     private var started = false
     private var displayListenerRegistered = false
-    private val virtualDisplays = ConcurrentHashMap<H264Encoder, VirtualDisplay>()
+    private var fanout: SurfaceFanout? = null
+    private var virtualDisplay: VirtualDisplay? = null
     private val handler = Handler(Looper.getMainLooper())
     private val displayManager = app.getSystemService(DisplayManager::class.java)
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -58,13 +58,22 @@ internal class ScreenCapture(
     }
 
     @Synchronized
-    fun start() {
-        if (started) return
+    fun start(): Boolean {
+        if (started) return true
         started = true
-        Log.i(TAG, "VirtualDisplay x${encoders.size}: source ${width}x${height} dpi=$densityDpi")
+        Log.i(TAG, "VirtualDisplay x1 -> ${encoders.size} encoders: source ${width}x${height} dpi=$densityDpi")
         mediaProjection.registerCallback(projectionCallback, handler)
         displayManager.registerDisplayListener(displayListener, handler)
         displayListenerRegistered = true
+        val newFanout = try {
+            SurfaceFanout(width, height)
+        } catch (t: Throwable) {
+            Log.e(TAG, "SurfaceFanout init failed: ${t.javaClass.simpleName}: ${t.message}")
+            releaseDisplays()
+            started = false
+            return false
+        }
+        var attached = 0
         for (encoder in encoders) {
             val surface = try {
                 encoder.encoderSurface
@@ -72,33 +81,53 @@ internal class ScreenCapture(
                 Log.w(TAG, "skipping capture for encoder that failed to start")
                 continue
             }
-            virtualDisplays[encoder] = mediaProjection.createVirtualDisplay(
+            if (newFanout.setTarget(encoder, surface, encoder.width, encoder.height)) {
+                attached++
+            }
+        }
+        if (attached == 0) {
+            Log.w(TAG, "no encoder input surface available for capture")
+            newFanout.release()
+            releaseDisplays()
+            started = false
+            return false
+        }
+        fanout = newFanout
+        virtualDisplay = try {
+            mediaProjection.createVirtualDisplay(
                 "OpenMirrorCapture",
-                encoder.width, encoder.height, densityDpi,
+                width, height, densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR or
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC,
-                surface,
+                newFanout.inputSurface,
                 null, // callback
                 handler,
             )
+        } catch (t: Throwable) {
+            Log.e(TAG, "createVirtualDisplay failed: ${t.javaClass.simpleName}: ${t.message}")
+            null
         }
+        if (virtualDisplay == null) {
+            Log.w(TAG, "createVirtualDisplay returned null")
+            releaseDisplays()
+            started = false
+            return false
+        }
+        return true
     }
 
     /** Reattach an encoder's new input surface after live settings reconfiguration. */
     fun updateSurface(encoder: H264Encoder, width: Int, height: Int) {
-        val display = virtualDisplays[encoder] ?: return
         handler.post {
-            if (virtualDisplays[encoder] !== display) return@post
+            val f = fanout ?: return@post
             val surface = try {
                 encoder.encoderSurface
             } catch (_: IllegalStateException) {
+                f.removeTarget(encoder)
                 return@post
             }
-            try {
-                display.resize(width, height, densityDpi)
-                display.setSurface(surface)
-            } catch (e: Exception) {
-                Log.w(TAG, "VirtualDisplay resize failed: ${e.javaClass.simpleName}: ${e.message}")
+            if (!f.setTarget(encoder, surface, width, height)) {
+                Log.w(TAG, "fanout reattach rejected encoder surface")
             }
         }
     }
@@ -116,11 +145,18 @@ internal class ScreenCapture(
         width = w
         height = h
         Log.i(TAG, "display resized: ${w}x${h} dpi=$densityDpi")
+        fanout?.resize(width, height)
+        virtualDisplay?.resize(width, height, densityDpi)
         for (encoder in encoders) {
             encoder.reconfigure(width, height)
-            val display = virtualDisplays[encoder] ?: continue
-            display.resize(width, height, densityDpi)
-            display.setSurface(encoder.encoderSurface)
+            val f = fanout ?: continue
+            try {
+                if (!f.setTarget(encoder, encoder.encoderSurface, encoder.width, encoder.height)) {
+                    Log.w(TAG, "fanout resize target rejected")
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "fanout resize target failed: ${e.javaClass.simpleName}: ${e.message}")
+            }
         }
     }
 
@@ -133,8 +169,10 @@ internal class ScreenCapture(
 
     @Synchronized
     private fun releaseDisplays() {
-        for (display in virtualDisplays.values) display.release()
-        virtualDisplays.clear()
+        virtualDisplay?.release()
+        virtualDisplay = null
+        fanout?.release()
+        fanout = null
         if (displayListenerRegistered) {
             displayManager.unregisterDisplayListener(displayListener)
             displayListenerRegistered = false
