@@ -1,11 +1,15 @@
 # Phase 2 Hardware Smoke Verification Record
 
-Status: **36/36 hardware checklist rows are PENDING (not run)**. This host has no
+Status: **50/50 hardware checklist rows are PENDING (not run)**. This host has no
 physical Android device, no macOS/Windows/iOS host, no live LAN peer, and no
 display-session hardware run. Nothing below marks a hardware row as passed. It
-records the automated/loopback evidence that was runnable on 2026-12-24 plus the
-exact prerequisites still blocking each row in
-[PHASE_2_HARDWARE_SMOKE.md](PHASE_2_HARDWARE_SMOKE.md).
+records the automated/loopback evidence that was runnable on 2026-12-24 against
+the then-current 36-row snapshot, plus the exact prerequisites still blocking
+each of the current 50 rows in
+[PHASE_2_HARDWARE_SMOKE.md](PHASE_2_HARDWARE_SMOKE.md). Rows added when syncing
+to the 50-row checklist (L11, L12, M6, W6, A12–A15, P8–P10 and the renumbered
+A9/A10/A11 and P5/P6/P7 entries) were not part of that run's results; all remain
+PENDING with host-only evidence listed where it exists.
 
 Executable evidence runner: [`scripts/hardware-smoke-evidence.sh`](../scripts/hardware-smoke-evidence.sh)
 (writes its transcript to `target/hardware-smoke-evidence.log`; exits non-zero
@@ -54,9 +58,12 @@ moderate, 1 critical); no dependency changes were made here.
 
 ## Hardware checklist results
 
-Date for every row: **2026-12-24**. "Linux host" means the environment above; a
-Linux row is not a hardware pass because no Android device was attached and the
-real Tauri/WebView/display path was not exercised end-to-end.
+Date for every row: **2026-12-24** (the prior 36-row snapshot run). Rows added
+for checklist parity were not part of that run and carry no run-specific
+host/device result beyond the host-only automated evidence named in each row.
+"Linux host" means the environment above; a Linux row is not a hardware pass
+because no Android device was attached and the real Tauri/WebView/display path
+was not exercised end-to-end.
 
 ### Linux — Wayland (KDE Plasma) and X11
 
@@ -72,6 +79,8 @@ real Tauri/WebView/display path was not exercised end-to-end.
 | L8 | Unplug / reconnect during mirror | Linux host | none attached | PENDING | Physical USB cable + Android device + live LAN AP. Host-only: desktop loopback USB unplug fallback/saved-pin reconnect/failed promotion/successful promotion rekey/idle on LAN loss; `fault_injection.rs` abrupt close fails `recv` promptly; Android `HandoffTest`. |
 | L9 | Lossy Wi-Fi | Linux host | none attached | PENDING | Physical Android device over real lossy Wi-Fi. Host-only: `fault_injection.rs` drops every 4th UDP relay datagram in both directions while clipboard/heartbeat/16 KiB file chunk still arrive. |
 | L10 | Permission denied | Linux host | none attached | PENDING | Physical device + real desktop notification/clipboard denial prompts. Host-only: `real-backend.spec.ts` clipboard denial keeps RAM-only history; `continuity-flows.spec.ts` notification/clipboard denials fail honestly; Android `PermissionDeniedContractTest`. |
+| L11 | Per-device video settings UI + persistence (#101) | Linux host | none attached | PENDING | Physical Android device reporting real codecs + desktop display dialog + SQLite restart. Host-only: JVM `VideoCapabilitiesWireTest` settings-vs-advertised-support cases; desktop `video_settings_from_prefs` validation/rejection tests; `real-backend.spec.ts` real SQLite video prefs persistence/rejection; Playwright `paired-devices.spec.ts` capability disabled states/limits and prefs persistence with mocked IPC; no real hardware capability report or settings dialog session. |
+| L12 | Live USB + LAN video settings apply/clamp (#101) | Linux host | none attached | PENDING | Physical Android device over USB + live LAN with hardware encoders. Host-only: desktop loopback `loopback_lan_video_capabilities_negotiate_and_apply_live_settings` (0x13/0x14 clamp/live apply) and `lan_video_capabilities_are_ignored_until_sas_confirmed`; `video_prefs_map_fail_closed_and_usb_identity_binds_capabilities`; core `lan_video.rs` stream-0 `0x13`/`0x14` exchange and `android_wire_contract.rs` USB video parity markers; JVM `VideoCapabilitiesWireTest`/`LanVideoContractTest`; no real encoder apply or USB/LAN cross-wiring run. |
 
 ### macOS
 
@@ -82,6 +91,7 @@ real Tauri/WebView/display path was not exercised end-to-end.
 | M3 | Clipboard + notifications | Linux host only; macOS host required | none attached | PENDING | macOS host + physical device + OS permission prompts. No macOS run. |
 | M4 | File transfer | Linux host only; macOS host required | none attached | PENDING | macOS host + physical device + real storage. No macOS run. |
 | M5 | Unplug / LAN drop | Linux host only; macOS host required | none attached | PENDING | macOS host + physical USB/LAN hardware. No macOS run. |
+| M6 | Per-device video settings UI + live USB/LAN apply (#101) | Linux host only; macOS host required | none attached | PENDING | macOS host + physical Android device + real codec reports/SQLite restart. Host-only shared coverage listed for L11/L12; no macOS run. |
 
 ### Windows
 
@@ -92,6 +102,7 @@ real Tauri/WebView/display path was not exercised end-to-end.
 | W3 | Clipboard + notifications + quick reply | Linux host only; Windows host required | none attached | PENDING | Windows host + physical device + OS notification/clipboard permissions. No Windows run. |
 | W4 | File transfer | Linux host only; Windows host required | none attached | PENDING | Windows host + physical device + real storage. No Windows run. |
 | W5 | Unplug / LAN drop | Linux host only; Windows host required | none attached | PENDING | Windows host + physical USB/LAN hardware. No Windows run. |
+| W6 | Per-device video settings UI + live USB/LAN apply (#101) | Linux host only; Windows host required | none attached | PENDING | Windows host + physical Android device + real codec reports/SQLite restart. Host-only shared coverage listed for L11/L12; no Windows run. |
 
 ### Android 13+ (stock, runtime notification permission)
 
@@ -105,8 +116,13 @@ real Tauri/WebView/display path was not exercised end-to-end.
 | A6 | LAN audio (Phase 3) | Linux host (build/JVM only) | none attached | PENDING | Physical Android 13+ device; observe audio state with capture allowed/denied and API constraint. Host-only: JVM capability/audio wiring tests; Rust loopback audio decode/ABR tests. Runtime availability on real capture hardware is unverified. |
 | A7 | Reconnect / unplug | Linux host (build/JVM only) | none attached | PENDING | Physical Android 13+ device + USB + live Wi-Fi. Host-only: Rust handoff/fallback/rekey tests, `fault_injection.rs`; JVM `HandoffTest`. |
 | A8 | Keyboard, modifiers, repeat, Unicode | Linux host (build/JVM/browser mocks) | none attached | PENDING | Physical Android 13+ device + focused app over USB/LAN. Host-only: JVM `KeyInjectionTest`, `InjectorProtocolTest`; Rust encrypted USB/LAN modifier/character/repeat/text tests; Playwright `keyboard-input.spec.ts` with mocked IPC. |
-| A9 | Video codec/quality settings | Linux host (build/JVM only) | none attached | PENDING | Physical Android 13+ device + hardware codecs; real MediaCodec probe/live apply. Host-only: JVM `VideoEncodingTest`, `VideoCapabilitiesWireTest`, `CapabilityNegotiationTest`; Rust golden-vector/contract tests; no hardware encode/decode. |
-| A10 | USB audio parity | Linux host (build/JVM only) | none attached | PENDING | Physical Android 11+ device with `RECORD_AUDIO` granted (and denied/API<29 path). Host-only: JVM `UsbAudioWireTest`; Rust encrypted USB audio reader/Opus/ABR tests; no real capture playback. |
+| A9 | Trusted device controls | Linux host (build/JVM/browser mocks) | none attached | PENDING | Physical Android device + OEM/API support for screen-off, stay-awake, power/volume; controls denied before SAS. Host-only: desktop `send_device_control` SAS/unverified/unknown-action/missing-session tests in `commands/input.rs`; Playwright `u2-controls.spec.ts` menu rows/stay-awake toggle/capability-off disable/forced-click drop; JVM `LanControlDispatchTest`; no physical OEM/API effect. |
+| A10 | Video codec/quality settings | Linux host (build/JVM only) | none attached | PENDING | Physical Android 13+ device + hardware codecs; real MediaCodec probe/live apply. Host-only: JVM `VideoEncodingTest`, `VideoCapabilitiesWireTest`, `CapabilityNegotiationTest`; Rust golden-vector/contract tests; no hardware encode/decode. |
+| A11 | USB audio parity | Linux host (build/JVM only) | none attached | PENDING | Physical Android 11+ device with `RECORD_AUDIO` granted (and denied/API<29 path). Host-only: JVM `UsbAudioWireTest`; Rust encrypted USB audio reader/Opus/ABR tests; no real capture playback. |
+| A12 | Wireless ADB first setup | Linux host (build/JVM/browser mocks) | none attached | PENDING | Physical Android 11+ phone + same-LAN Wi-Fi + real `adb pair`/`adb connect` and server APK deploy. Host-only: `crates/core/src/transport/adb.rs` `wireless_fake_adb` unit tests (fake adb success, wrong/expired code, unreachable device/pairing dialog, connect failure + cleanup, missing/outdated adb, invalid host/ports/code, flag-injection guard, already connected); Playwright `wireless-debugging.spec.ts` pairing form/error paths with mocked IPC; no real phone or wireless ADB. |
+| A13 | Optional physical HID (UHID) | Linux host (build/JVM/browser mocks) | none attached | PENDING | Physical Android kernel/OEM with `/dev/uhid` + session toggle + focused app/game. Host-only: JVM `UhidInputTest` (no device before enable, rollback when `/dev/uhid` missing, keyboard/relative-mouse reports, keymap, destroy), `InjectorProtocolTest`, `LanControlDispatchTest`; `android_wire_contract.rs` variant 9/10 and `commands/input.rs` `send_input_mode`/`send_relative_mouse` SAS/range tests; Playwright `u2-controls.spec.ts` mode toggle/relative mouse/disable; no real HID enumeration. |
+| A14 | USB per-device video settings (#101) | Linux host (build/JVM only) | none attached | PENDING | Physical Android device over USB + SAS + sealed capabilities/identity + real encoder. Host-only: desktop `video_prefs_map_fail_closed_and_usb_identity_binds_capabilities` (prefs validation, USB capabilities/identity bind/clear); core `android_wire_contract.rs` `usb_video_parity_markers_are_wired` plus sealed capability/identity wire tests; JVM `VideoCapabilitiesWireTest`; `real-backend.spec.ts` real SQLite prefs persistence/rejection; no live USB encoder or malformed sealed frame on device. |
+| A15 | LAN per-device video settings (#101) | Linux host (build/JVM only) | none attached | PENDING | Physical Android device over live LAN + capabilities event + SAS unlock. Host-only: desktop loopback `loopback_lan_video_capabilities_negotiate_and_apply_live_settings` and `lan_video_capabilities_are_ignored_until_sas_confirmed`; core `lan_video.rs` stream-0 `0x13`/`0x14` exchange; JVM `VideoCapabilitiesWireTest`/`LanVideoContractTest`; no real LAN leg or hardware H.265. |
 
 ### Android 11–12 (pre-13 notification permission)
 
@@ -116,7 +132,12 @@ real Tauri/WebView/display path was not exercised end-to-end.
 | P2 | Trust receiver | Linux host (build/JVM only) | none attached | PENDING | Physical Android 11–12 device + live LAN; JVM `TrustReceiverContractTest` only covers source contract/wire, not the runtime receiver path. |
 | P3 | Clipboard/notifications/files | Linux host (build/JVM only) | none attached | PENDING | Physical Android 11–12 device + desktop; host-only loopback/JVM coverage listed for A3–A5. |
 | P4 | Keyboard/modifiers/Unicode | Linux host (build/JVM only) | none attached | PENDING | Physical Android 11–12 device; host-only injection coverage listed for A8. |
-| P5 | Video codec/quality settings | Linux host (build/JVM only) | none attached | PENDING | Physical Android 11–12 device + hardware codecs; host-only codec-planning/wire coverage listed for A9. |
+| P5 | Trusted device controls | Linux host (build/JVM only) | none attached | PENDING | Physical Android 11–12 device; same as A9; record OEM/API support for screen-off and `svc power stayon`. Host-only control coverage listed for A9. |
+| P6 | Video codec/quality settings | Linux host (build/JVM only) | none attached | PENDING | Physical Android 11–12 device + hardware codecs; host-only codec-planning/wire coverage listed for A10. |
+| P7 | USB audio parity | Linux host (build/JVM only) | none attached | PENDING | Physical Android 11–12 device with `RECORD_AUDIO` granted (and denied/API<29 path); host-only USB audio coverage listed for A11. |
+| P8 | Wireless ADB first setup | Linux host (build/JVM/browser mocks) | none attached | PENDING | Physical Android 11–12 device + same-LAN Wi-Fi; host-only fake-adb/Playwright coverage listed for A12; no real phone. |
+| P9 | Optional physical HID (UHID) | Linux host (build/JVM/browser mocks) | none attached | PENDING | Physical Android 11–12 device/kernel; host-only UHID coverage listed for A13; record OEM `/dev/uhid` availability. |
+| P10 | USB + LAN per-device video settings (#101) | Linux host (build/JVM only) | none attached | PENDING | Physical Android 11–12 device over USB + LAN; host-only per-device video settings coverage listed for A14/A15. |
 
 ### iOS
 
@@ -175,7 +196,8 @@ claimed from these host-only tables.
 
 ## Remaining unverified hardware claims
 
-- All 36 checklist rows above; real cross-language QUIC (`quinn` desktop ↔ `kwik` Android),
+- All 50 checklist rows above (the 2026-12-24 host run covered the prior 36-row
+  snapshot; added rows have no hardware run); real cross-language QUIC (`quinn` desktop ↔ `kwik` Android),
   live mDNS across hosts/interfaces, OS keychain persistence, OS clipboard/notification
   prompts/focus, Android runtime permissions/capture, MediaCodec H.264/H.265
   encode/decode and hardware fallback, live ABR/bitrate apply, real USB unplug/replug
