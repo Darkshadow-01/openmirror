@@ -12,6 +12,7 @@ import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import tech.kwik.core.QuicConnection
 import tech.kwik.core.QuicStream
+import tech.kwik.core.log.NullLogger
 import tech.kwik.core.server.ApplicationProtocolConnection
 import tech.kwik.core.server.ApplicationProtocolConnectionFactory
 import tech.kwik.core.server.ServerConnectionConfig
@@ -24,6 +25,7 @@ import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.Certificate
+import java.security.spec.ECGenParameterSpec
 import java.util.Date
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
@@ -93,8 +95,9 @@ internal class QuicLanServer(
             val keyStore = generateKeyStore()
             val built = ServerConnector.builder()
                 .withPort(port)
-                .withKeyStore(keyStore, KEY_ALIAS, KEY_PASSWORD)
+                .withKeyStore(keyStore, KEY_ALIAS, KEY_PASSWORD, KEY_EC_CURVE)
                 .withConfiguration(config)
+                .withLogger(NullLogger())
                 .build()
             built.registerApplicationProtocol(LAN_PROTOCOL_ALPN, ConnectionFactory())
             built.start()
@@ -678,7 +681,7 @@ internal class QuicLanServer(
 
     private fun generateKeyStore(): KeyStore {
         val generator = KeyPairGenerator.getInstance("EC")
-        generator.initialize(256)
+        generator.initialize(ECGenParameterSpec(KEY_EC_CURVE))
         val keyPair = generator.generateKeyPair()
         val now = System.currentTimeMillis()
         val name = X500Name("CN=OpenMirror Android")
@@ -707,6 +710,9 @@ internal class QuicLanServer(
         private const val TAG = "OpenMirrorLan"
         private const val MAX_STREAMS = 16
         private const val KEY_ALIAS = "server"
+        // agent15 infers the curve from ECParameterSpec.toString(), which has no
+        // curve name on Android Conscrypt; pass it explicitly to kwik instead.
+        private const val KEY_EC_CURVE = "secp256r1"
         private val KEY_PASSWORD = "openmirror".toCharArray()
         private val SESSION_SALT = "openmirror-v1".toByteArray()
         private const val DAY_MS = 24L * 60 * 60 * 1000
