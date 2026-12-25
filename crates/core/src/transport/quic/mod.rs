@@ -874,8 +874,18 @@ fn server_config() -> Result<quinn::ServerConfig, TransportError> {
     Ok(config)
 }
 
+#[allow(deprecated)]
+fn client_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    // Android kwik/agent15 supports only secp256r1 key shares and has no
+    // HelloRetryRequest; rustls defaults lead with X25519/P-384 and the
+    // handshake fails with TLS alert 47.
+    let mut provider = rustls::crypto::ring::default_provider();
+    provider.kx_groups = vec![rustls::crypto::ring::kx_group::SECP256R1];
+    Arc::new(provider)
+}
+
 fn client_config() -> Result<quinn::ClientConfig, TransportError> {
-    let provider = crypto_provider();
+    let provider = client_crypto_provider();
     let mut crypto = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|e| connection_error("rustls client config failed", e))?
@@ -1395,6 +1405,16 @@ mod tests {
         assert_eq!(hint_kbps(0), ABR_MIN_BITRATE_KBPS);
         assert_eq!(hint_kbps(8_000_000), 8_000);
         assert_eq!(hint_kbps(100_000_000), ABR_MAX_BITRATE_KBPS);
+    }
+
+    #[test]
+    fn client_uses_only_kwik_supported_key_share() {
+        let names: Vec<_> = client_crypto_provider()
+            .kx_groups
+            .iter()
+            .map(|group| group.name())
+            .collect();
+        assert_eq!(names, vec![rustls::NamedGroup::secp256r1]);
     }
 
     #[test]
