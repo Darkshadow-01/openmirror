@@ -695,7 +695,7 @@ internal class SocketServer(
 
             // Compute SAS fingerprint (order-independent: sort keys lexicographically)
             val rawPub = ourPub.encoded
-            val sas = computeSasFingerprint(rawPub, peerRawPubKey)
+            val sas = computeSasWords(rawPub, peerRawPubKey)
 
             // Send our public key back
             val respLen = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(32).array()

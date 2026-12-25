@@ -289,7 +289,7 @@ internal class QuicLanServer(
         agreement.calculateAgreement(X25519PublicKeyParameters(peerPub, 0), secret, 0)
         session.installKeys(peerPub, secret)
 
-        val sas = computeSasFingerprint(ourPub, peerPub)
+        val sas = computeSasWords(ourPub, peerPub)
         if (!writeRawFrame(stream, ourPub)) return
 
         val authorized = trust != null && trust.isTrusted(peerPub)

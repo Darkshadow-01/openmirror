@@ -89,7 +89,7 @@ export function SecurityPanel() {
                 SAS Fingerprint
               </div>
               <div className="mb-4 select-all rounded-lg bg-[rgb(var(--color-bg-tertiary))] px-3 py-2 text-center font-mono text-lg tracking-widest">
-                {fp.match(/.{1,3}/g)?.join(" ") ?? fp}
+                {fp}
               </div>
               <p className="mb-4 text-xs text-[rgb(var(--color-text-secondary))]">
                 Verify this code matches what is displayed on your device.

@@ -94,7 +94,7 @@ test.describe("Session Flow - Security", () => {
     // block's ENCRYPTED line is what's under test, not the honest
     // "Not encrypted" fallback.
     await page.evaluate(() =>
-      window.__TAURI_MOCK__.emit("session:fingerprint", "ABCD EFGH IJKL MNOP"),
+      window.__TAURI_MOCK__.emit("session:fingerprint", "anger banner ability amazing amount arrive"),
     );
     await page.locator('[data-key="authenticate"]').click();
 
@@ -104,6 +104,8 @@ test.describe("Session Flow - Security", () => {
     await expect(sheet.locator("h2", { hasText: "Security" })).toBeVisible();
     // §4.1 fingerprint block: encryption line is present for the live session.
     await expect(sheet.locator("text=Encrypted session")).toBeVisible();
+    // Six-word SAS must render verbatim, not be rechunked into 3-char pieces.
+    await expect(sheet.locator("text=anger banner ability amazing amount arrive")).toBeVisible();
 
     // Esc closes the sheet — the session keeps running in the background.
     await page.keyboard.press("Escape");
@@ -116,13 +118,14 @@ test.describe("Session Flow - Security", () => {
     // updated with (k) — was "Open Security Panel").
     await openMirrorSession(page, "fit");
     await page.evaluate(() =>
-      window.__TAURI_MOCK__.emit("session:fingerprint", "ABCD EFGH IJKL MNOP"),
+      window.__TAURI_MOCK__.emit("session:fingerprint", "anger banner ability amazing amount arrive"),
     );
     await expect(page.locator('[data-overlay="sas"]')).toBeVisible();
 
     await page.getByRole("button", { name: "Verify now" }).click();
     const panel = page.getByRole("heading", { name: "Security" });
     await expect(panel).toBeVisible();
+    await expect(page.locator("text=anger banner ability amazing amount arrive")).toBeVisible();
 
     // Radix dialog closes on Escape (Esc = cancel convention app-wide).
     await page.keyboard.press("Escape");

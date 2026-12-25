@@ -449,7 +449,7 @@ function FingerprintBlock() {
       {established && fp ? (
         <>
           <div className="select-all rounded-lg bg-[rgb(var(--color-bg-tertiary))] px-3 py-2 text-center font-mono text-base tracking-widest">
-            {fp.match(/.{1,3}/g)?.join(" ") ?? fp}
+            {fp}
           </div>
           <p className="text-xs text-[rgb(var(--color-text-secondary))]">
             Verify this code matches what is displayed on your device.

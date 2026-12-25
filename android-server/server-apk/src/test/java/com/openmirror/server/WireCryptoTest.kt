@@ -38,5 +38,7 @@ class WireCryptoTest {
         val bob = b64("bob_public_base64")
         assertEquals(vectors.getString("android_sas_hex"), computeSasFingerprint(alice, bob))
         assertEquals(computeSasFingerprint(alice, bob), computeSasFingerprint(bob, alice))
+        assertEquals(vectors.getString("sas_words"), computeSasWords(alice, bob))
+        assertEquals(computeSasWords(alice, bob), computeSasWords(bob, alice))
     }
 }
