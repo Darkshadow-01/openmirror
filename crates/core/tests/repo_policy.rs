@@ -1,6 +1,6 @@
 //! Guards repo config/docs that are easy to drift out of sync.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
@@ -54,6 +54,68 @@ fn seed_keys(text: &str) -> BTreeSet<String> {
         }
     }
     keys
+}
+
+fn smoke_row_cells(line: &str) -> Option<Vec<&str>> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('|') {
+        return None;
+    }
+    let cells: Vec<&str> = trimmed
+        .trim_matches('|')
+        .split('|')
+        .map(str::trim)
+        .collect();
+    let id = cells.first()?;
+    let is_id = id.len() >= 2
+        && id.as_bytes()[0].is_ascii_uppercase()
+        && id[1..].chars().all(|c| c.is_ascii_digit());
+    is_id.then_some(cells)
+}
+
+#[test]
+fn hardware_smoke_checklist_and_results_rows_match() {
+    let root = repo_root();
+    let checklist = fs::read_to_string(root.join("docs/PHASE_2_HARDWARE_SMOKE.md"))
+        .expect("read hardware smoke checklist");
+    let results = fs::read_to_string(root.join("docs/PHASE_2_HARDWARE_SMOKE_RESULTS.md"))
+        .expect("read hardware smoke results");
+
+    let checklist_rows: BTreeMap<String, usize> = {
+        let mut counts = BTreeMap::new();
+        for line in checklist.lines() {
+            if let Some(cells) = smoke_row_cells(line) {
+                *counts.entry(cells[0].to_string()).or_insert(0) += 1;
+            }
+        }
+        counts
+    };
+    let mut result_rows: BTreeMap<String, usize> = BTreeMap::new();
+    for line in results.lines() {
+        if let Some(cells) = smoke_row_cells(line) {
+            let status = cells.get(4).expect("results row status column");
+            assert_eq!(
+                *status, "PENDING",
+                "hardware smoke result row {} must remain PENDING until a hardware run records it",
+                cells[0]
+            );
+            *result_rows.entry(cells[0].to_string()).or_insert(0) += 1;
+        }
+    }
+
+    assert!(!checklist_rows.is_empty(), "expected hardware smoke rows");
+    assert!(
+        checklist_rows.values().all(|&n| n == 1),
+        "duplicate checklist row IDs in docs/PHASE_2_HARDWARE_SMOKE.md"
+    );
+    assert!(
+        result_rows.values().all(|&n| n == 1),
+        "duplicate row IDs in docs/PHASE_2_HARDWARE_SMOKE_RESULTS.md"
+    );
+    assert_eq!(
+        checklist_rows, result_rows,
+        "docs/PHASE_2_HARDWARE_SMOKE_RESULTS.md rows must match docs/PHASE_2_HARDWARE_SMOKE.md"
+    );
 }
 
 #[test]
