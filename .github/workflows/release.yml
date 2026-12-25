@@ -115,7 +115,12 @@ jobs:
           release: "true"
       - name: Install macOS FFmpeg and linker tools
         if: runner.os == 'macOS'
-        run: brew list ffmpeg >/dev/null 2>&1 || brew install ffmpeg
+        run: |
+          if [[ "$(uname -m)" == "x86_64" ]]; then
+            bash packaging/macos/install-ffmpeg.sh
+          else
+            brew list ffmpeg >/dev/null 2>&1 || brew install ffmpeg
+          fi
       - name: Build release installers and run packaged smoke tests (Unix)
         if: runner.os != 'Windows'
         shell: bash

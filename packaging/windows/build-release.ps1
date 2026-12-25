@@ -50,6 +50,9 @@ $config = @{ bundle = @{ resources = $resources } }
 
 $env:VCPKGRS_DYNAMIC = "1"
 Remove-Item Env:FFMPEG_DIR -ErrorAction SilentlyContinue
+# The MSVC linker's default 1 MiB main-thread stack overflows bindgen while
+# ffmpeg-sys-next parses the vcpkg FFmpeg headers; widen it for build scripts.
+$env:RUSTFLAGS = ("$env:RUSTFLAGS -C link-arg=/STACK:33554432").Trim()
 
 Push-Location "crates/desktop"
 try {

@@ -2,7 +2,7 @@
 # Stage FFmpeg dylibs and their Homebrew runtime dependency closure as
 # relocatable @rpath libraries for the macOS .app bundle.
 # Usage: packaging/macos/stage-ffmpeg.sh [output-dir]
-# Requires a macOS host with Homebrew FFmpeg (`brew install ffmpeg`) and
+# Requires a macOS host with FFmpeg (Homebrew or FFMPEG_PREFIX) and
 # `otool` / `install_name_tool` / `codesign` from Xcode Command Line Tools.
 # Written for stock macOS Bash 3.2 (no associative arrays).
 set -euo pipefail

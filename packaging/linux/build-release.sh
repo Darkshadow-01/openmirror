@@ -16,6 +16,9 @@ apk="crates/desktop/release-resources/android/server-apk.apk"
 # Resolve FFmpeg from the bundled resource directory so the .deb/AppImage are
 # independent of the installed distro FFmpeg soname.
 export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-rpath,\$ORIGIN/../lib/OpenMirror/ffmpeg"
+# Tauri's AppImage bundler runs linuxdeploy as an AppImage; extract-and-run
+# avoids requiring FUSE/libfuse2 on CI runners and in rootless containers.
+export APPIMAGE_EXTRACT_AND_RUN=1
 
 # Build the FFmpeg-enabled binary first so its linked libraries can be staged.
 (cd crates/desktop && npm ci && npm run tauri build -- \

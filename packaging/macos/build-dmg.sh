@@ -4,7 +4,8 @@
 # Usage: packaging/macos/build-dmg.sh [target]
 #   target: aarch64-apple-darwin | x86_64-apple-darwin (default: host arch)
 #
-# Requires macOS + Xcode Command Line Tools + Homebrew ffmpeg.
+# Requires macOS + Xcode Command Line Tools + FFmpeg (Homebrew, or install-ffmpeg.sh
+# with FFMPEG_PREFIX exported).
 set -euo pipefail
 
 target="${1:-}"
