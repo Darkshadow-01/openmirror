@@ -63,4 +63,16 @@ done < <(ldd "$binary")
   echo "stage-ffmpeg: no FFmpeg shared libraries linked into $binary (built without --features ffmpeg?)" >&2
   exit 1
 }
+
+# The executable RUNPATH only resolves its own direct dependencies; give every
+# staged library $ORIGIN so the transitive closure also resolves from the
+# bundled directory instead of falling back to system FFmpeg libraries.
+command -v patchelf >/dev/null || {
+  echo "stage-ffmpeg: patchelf required to set bundled library RUNPATH" >&2
+  exit 1
+}
+for lib in "$out"/*.so*; do
+  [[ -f "$lib" ]] || continue
+  patchelf --set-rpath '$ORIGIN' "$lib"
+done
 echo "staged ${#seen[@]} FFmpeg runtime libraries in $out"

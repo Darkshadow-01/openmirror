@@ -19,7 +19,7 @@ if [[ ! -f "$prefix/lib/libavcodec.dylib" ]]; then
   # screenshots; leave out every other component to keep the build short.
   ./configure --prefix="$prefix" \
     --enable-shared --disable-static --disable-programs --disable-doc \
-    --disable-network --disable-everything \
+    --disable-network --disable-everything --disable-x86asm \
     --enable-decoder=h264 --enable-decoder=h264_videotoolbox \
     --enable-encoder=png --enable-videotoolbox
   make -j"$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
