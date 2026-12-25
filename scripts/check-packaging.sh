@@ -60,6 +60,7 @@ packaging/macos/stage-ffmpeg.sh
 packaging/linux/arch/PKGBUILD
 packaging/linux/arch/openmirror.install
 scripts/generate-checksums.sh
+scripts/release-gate.sh
 scripts/stage-release-resources.sh
 scripts/update-winget-manifest.sh
 EOF
@@ -168,6 +169,8 @@ workflow = yaml.safe_load(workflow_text)
 jobs = workflow["jobs"]
 assert {"android-apk", "build", "publish"} <= set(jobs)
 assert "signed-release-apk" in workflow_text
+assert "scripts/release-gate.sh" in workflow_text
+assert "docs/RELEASE_GATE.md" in open("scripts/release-gate.sh").read()
 assert "scripts/stage-release-resources.sh" in workflow_text
 assert "pattern: release-*" in workflow_text
 assert "scripts/generate-checksums.sh dist" in workflow_text

@@ -146,6 +146,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - name: Enforce release gate
+        run: bash scripts/release-gate.sh
       - name: Download release installer artifacts
         uses: actions/download-artifact@v4
         with:
