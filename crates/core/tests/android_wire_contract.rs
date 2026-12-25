@@ -389,6 +389,23 @@ fn usb_video_parity_markers_are_wired() {
             && mirror.contains("usbEnc.applyVideoSettings(settings)"),
         "MirrorService.kt: USB video capabilities/settings not wired to the USB encoder"
     );
+    let lan_callback = mirror
+        .split("lanServer.onVideoSettings = { settings ->")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .unwrap_or("");
+    assert!(
+        lan_callback.contains("lanEnc.applyVideoSettings(settings)")
+            && !lan_callback.contains("usbEnc"),
+        "MirrorService.kt: LAN video settings must apply only to the LAN encoder"
+    );
+    let quic_lan =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/QuicLanServer.kt");
+    assert!(
+        quic_lan.contains("if (!session.isAuthorized()) return false")
+            && quic_lan.contains("sendVideoCapabilities(this)"),
+        "QuicLanServer.kt: LAN video capabilities must be authorized and resent on trust"
+    );
     assert!(
         session.contains("UsbIncoming::VideoCapabilities(caps)")
             && session.contains("UsbIncoming::DeviceIdentity(fingerprint)")

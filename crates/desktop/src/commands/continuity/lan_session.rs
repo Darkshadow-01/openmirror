@@ -329,6 +329,38 @@ enum Step {
     Send,
 }
 
+/// #101: commit an authenticated LAN capability report, emit it to the UI,
+/// and optionally send the persisted per-device prefs clamped to it.
+async fn commit_lan_video_capabilities(
+    transport: &QuicTransport,
+    continuity: &ContinuityState,
+    event_tx: &mpsc::Sender<LanEvent>,
+    fingerprint: &str,
+    caps: VideoCapabilities,
+    send_prefs: bool,
+) -> bool {
+    continuity.store_video_capabilities(fingerprint, caps.clone());
+    let mut payload = VideoCapabilitiesPayload::from(&caps);
+    payload.fingerprint = Some(fingerprint.to_string());
+    if event_tx
+        .send(LanEvent::VideoCapabilities(payload))
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    if send_prefs {
+        if let Some(prefs) = continuity.lan_video_prefs_for(fingerprint) {
+            if let Ok(effective) = caps.clamp_settings(&prefs) {
+                if let Err(error) = transport.send_video_settings(&effective).await {
+                    tracing::warn!(%error, "[lan] video settings send failed");
+                }
+            }
+        }
+    }
+    true
+}
+
 async fn send_audio_feedback(
     transport: &QuicTransport,
     audio: &mut AudioSession,
@@ -361,6 +393,9 @@ async fn run_lan_session(
     let mut pending_heartbeats: VecDeque<(u64, Instant)> = VecDeque::new();
     let mut last_rtt_us: u32 = 0;
     let mut active: Option<ActiveSend> = None;
+    // #101: capability reports received before SAS confirmation are held in
+    // this session task and committed only once the session is unlocked.
+    let mut pending_video_capabilities: Option<VideoCapabilities> = None;
 
     loop {
         if active.is_none() && continuity.is_unlocked() {
@@ -433,32 +468,28 @@ async fn run_lan_session(
                 } else if frame.stream_id == STREAM_ID_HANDSHAKE
                     && frame.frame_type == FRAME_TYPE_VIDEO_CAPABILITIES
                 {
-                    // #101: stream-0 capability report; validate fail-closed,
-                    // store for the UI/registry, then apply persisted prefs.
+                    // #101: stream-0 capability report; validate fail-closed.
+                    // Before SAS confirmation it is untrusted and must not
+                    // mutate shared state or reach the UI.
                     let Ok(caps) = VideoCapabilities::decode(&frame.payload) else {
                         tracing::warn!("[lan] rejected malformed video capabilities");
                         continue;
                     };
-                    continuity.store_video_capabilities(&fingerprint, caps.clone());
-                    let mut payload = VideoCapabilitiesPayload::from(&caps);
-                    payload.fingerprint = Some(fingerprint.clone());
-                    if event_tx
-                        .send(LanEvent::VideoCapabilities(payload))
-                        .await
-                        .is_err()
+                    if !continuity.is_unlocked() {
+                        pending_video_capabilities = Some(caps);
+                        continue;
+                    }
+                    if !commit_lan_video_capabilities(
+                        &transport,
+                        &continuity,
+                        &event_tx,
+                        &fingerprint,
+                        caps,
+                        true,
+                    )
+                    .await
                     {
                         break;
-                    }
-                    if continuity.is_unlocked() {
-                        if let Some(prefs) = continuity.lan_video_prefs_for(&fingerprint) {
-                            if let Ok(effective) = caps.clamp_settings(&prefs) {
-                                if let Err(error) =
-                                    transport.send_video_settings(&effective).await
-                                {
-                                    tracing::warn!(%error, "[lan] video settings send failed");
-                                }
-                            }
-                        }
                     }
                 } else if frame.stream_id == STREAM_ID_FILE_TRANSFER
                     && frame.frame_type == FRAME_TYPE_FILE_RESUME
@@ -500,7 +531,24 @@ async fn run_lan_session(
             }
             Step::Command(Some(LanCommand::ConfirmSas(reply))) => {
                 let result = transport.confirm_sas().await.map_err(|e| e.to_string());
+                let mut event_closed = false;
+                if result.is_ok() {
+                    if let Some(caps) = pending_video_capabilities.take() {
+                        event_closed = !commit_lan_video_capabilities(
+                            &transport,
+                            &continuity,
+                            &event_tx,
+                            &fingerprint,
+                            caps,
+                            false,
+                        )
+                        .await;
+                    }
+                }
                 let _ = reply.send(result);
+                if event_closed {
+                    break;
+                }
             }
             Step::Command(Some(LanCommand::Control { events, reply })) => {
                 let mut result = Ok(());

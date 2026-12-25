@@ -231,7 +231,7 @@ New envelope frame types are append-only:
 | `0x0E` | `FRAME_TYPE_HEARTBEAT` | `seq: u64`, `timestamp_us: u64`, `reply_to: Option<u64>` |
 | `0x0F` | `FRAME_TYPE_ABR_FEEDBACK` | `seq: u64`, `rtt_us: u32` (≤ 60_000_000), `decode_p50_us: u32` (≤ 60_000_000), `target_bitrate_kbps: u32` (1000..=25000) |
 | `0x10` | `FRAME_TYPE_HANDOFF_ACK` | `[1B version=1][1B transport 0=USB/1=LAN][1B accepted 0/1][8B LE session_id]` (11 bytes; `session_id` non-negative) |
-| `0x13` | `FRAME_TYPE_VIDEO_CAPABILITIES` | `VideoCapabilities { codecs: Vec<VideoCodecSupport> }` (0..=2 unique codecs); each support `{ codec: u8 (0=H.264, 1=H.265), max_width: u32 (1..=8192), max_height: u32 (1..=8192), max_fps: u16 (1..=120), min_bitrate_kbps: u32 (1000..=25000), max_bitrate_kbps: u32 (1000..=25000, ≥ min) }`. Device → desktop on stream `0` after capability negotiation/QR ack and only when `CAPABILITY_VIDEO` negotiated; H.265 only when hardware-supported |
+| `0x13` | `FRAME_TYPE_VIDEO_CAPABILITIES` | `VideoCapabilities { codecs: Vec<VideoCodecSupport> }` (0..=2 unique codecs); each support `{ codec: u8 (0=H.264, 1=H.265), max_width: u32 (1..=8192), max_height: u32 (1..=8192), max_fps: u16 (1..=120), min_bitrate_kbps: u32 (1000..=25000), max_bitrate_kbps: u32 (1000..=25000, ≥ min) }`. Device → desktop on stream `0` after capability negotiation/QR ack, authorization, and only when `CAPABILITY_VIDEO` negotiated (resent on first-pairing trust); H.265 only when hardware-supported |
 | `0x14` | `FRAME_TYPE_VIDEO_SETTINGS` | `VideoSettings { codec: u8 (0=H.264, 1=H.265), max_size: u32 (0 = native, or 64..=8192 long-edge cap), max_fps: u16 (1..=120), bitrate_kbps: u32 (1000..=25000) }`. Desktop → device on stream `0` only when authorized and `CAPABILITY_VIDEO` negotiated; malformed/out-of-range/unsupported settings fail closed |
 
 Known capability bits: `VIDEO = 1 << 0`, `AUDIO = 1 << 1`, `CONTROL = 1 << 2`,
@@ -299,8 +299,9 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
   Android renders the fingerprint as 12 hex digits while the Rust desktop renders the
   same bytes as 6 words. After QR proof/ack (or immediately without QR), the device
   reports `VideoCapabilities` (`0x13`) on stream `0` only when `CAPABILITY_VIDEO`
-  was negotiated; desktop `VideoSettings` (`0x14`) is accepted only from an
-  authorized session with negotiated `CAPABILITY_VIDEO`.
+  was negotiated and the session is authorized; first-pairing sessions resend the
+  report after trust confirmation. Desktop `VideoSettings` (`0x14`) is accepted only
+  from an authorized session with negotiated `CAPABILITY_VIDEO`.
 - **USB video settings parity (#101):** `SocketServer` sends sealed
   `VideoCapabilities` and 16-hex `DeviceIdentity` frames after the USB handshake
   (bincode `FrameType` declaration indices `13`/`14`, `FramePayload` variants
@@ -308,9 +309,10 @@ self-signed EC P-256 certificate kwik requires. Server ALPN is `openmirror/2`.
   It accepts `0x14` `VideoSettings` on the encrypted USB control envelope only
   when `controlAuthorized` (TOFU-authorized desktop), after replay/AEAD
   validation, payload decode, and `videoCapabilitiesSupportSettings` against the
-  advertised capabilities; `MirrorService` applies accepted settings to the USB
-  encoder only (separate from the LAN encoder/ABR). Malformed, unauthorized, or
-  unsupported settings fail closed without changing the running encoder. Known
+  advertised capabilities; `MirrorService` applies accepted USB settings to the
+  USB encoder only, while LAN settings apply only to the dedicated LAN encoder
+  (separate from the USB encoder/ABR). Malformed, unauthorized, or unsupported
+  settings fail closed without changing the running encoder. Known
   limits: `DeviceIdentity` remains the stable random per-install discovery seed
   (`DeviceIdentity.kt`), not the X25519 identity-key fingerprint; the #101
   Kotlin test/build and on-device behavior were not run on the build host.
@@ -440,13 +442,15 @@ USB. It follows the §3.2 contract; Phase 2a wire types and codecs are unchanged
   `send_bitrate_hint` clamps targets to the 1–25 Mbps range. The Rust transport
   exposes `send_video_capabilities`/`send_video_settings` helpers with strict
   payload validation. #101 wires these into the desktop runtime: stream-0
-  `VideoCapabilities` (`0x13`) are decoded fail-closed, stored per paired-device
-  fingerprint in `ContinuityState`, emitted as `session:video-capabilities`, and
-  answered after session unlock with persisted per-device `VideoSettings`
-  clamped via `VideoCapabilities::clamp_settings`; live pref changes go through
-  `send_lan_video_settings` and clamp/fail closed against the known capabilities.
-  Unauthenticated, malformed, or unsupported capability/settings frames change
-  nothing. Stream 0 carries only protocol control, never
+  `VideoCapabilities` (`0x13`) are decoded fail-closed; reports received before
+  desktop SAS confirmation are held in the session task and committed only after
+  unlock, then stored per paired-device fingerprint in `ContinuityState`, emitted
+  as `session:video-capabilities`, and answered with persisted per-device
+  `VideoSettings` clamped via `VideoCapabilities::clamp_settings`; live pref
+  changes go through `send_lan_video_settings` and clamp/fail closed against the
+  known capabilities. Unauthenticated, malformed, or unsupported
+  capability/settings frames never mutate shared state or reach the UI. Stream 0
+  carries only protocol control, never
   mirror/input/clipboard/notification/file payloads.
 - **TLS role.** QUIC TLS uses an ephemeral self-signed certificate and accepts any
   server certificate because the certificate is not the identity; peer identity and
@@ -486,7 +490,8 @@ run and are negotiated on connect), persists, and applies live to the active
 matching USB or LAN leg. LAN clamps persisted prefs against stream-0
 capabilities on connect and live changes; USB reads sealed capabilities/identity
 and applies clamped persisted prefs over the `0x14` control envelope, while
-Android applies only TOFU-authorized, validated settings to the USB encoder.
+Android applies only TOFU-authorized, validated settings to the USB encoder and
+applies LAN settings only to the dedicated LAN encoder.
 `get_device_video_capabilities` returns the last in-memory capability report
 (never persisted); Settings → Devices provides the per-device "Edit video
 settings" dialog (H.264/H.265 selector, max size/FPS/bitrate inputs, capability

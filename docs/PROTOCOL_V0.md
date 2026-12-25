@@ -78,15 +78,18 @@ Source of truth for code-level constants:
 - After capability negotiation (and after QR proof/ack when pairing mode is
   active), the Android device reports its probed encoder bounds on stream `0`
   with `FRAME_TYPE_VIDEO_CAPABILITIES` (`0x13`) only when `CAPABILITY_VIDEO`
-  was negotiated. The desktop selects codec/quality on stream `0` with
-  `FRAME_TYPE_VIDEO_SETTINGS` (`0x14`) only when the session is authorized and
-  `CAPABILITY_VIDEO` was negotiated. Malformed, out-of-range, or unsupported
-  settings fail closed without changing the running encoder. The desktop
-  stores `VideoCapabilities` per device fingerprint, emits
+  was negotiated and the session is authorized; first-pairing sessions resend
+  the report after the user confirms trust. The desktop selects codec/quality
+  on stream `0` with `FRAME_TYPE_VIDEO_SETTINGS` (`0x14`) only when the session
+  is authorized and `CAPABILITY_VIDEO` was negotiated. Malformed, out-of-range,
+  or unsupported settings fail closed without changing the running encoder.
+  The desktop stores `VideoCapabilities` per device fingerprint, emits
   `session:video-capabilities`, and sends negotiated persisted per-device
   prefs after authorization; live pref edits are clamped against the known
-  capabilities and fail closed. Unauthenticated, malformed, or unsupported
-  capability/settings frames change nothing.
+  capabilities and fail closed. Capability reports received before desktop SAS
+  confirmation are held in the session task and committed only after unlock;
+  unauthenticated, malformed, or unsupported capability/settings frames never
+  mutate shared state or reach the UI.
 - Known limit: one X25519 key per peer per connection (identity-key driven),
   so app-layer forward secrecy relies on the QUIC TLS ephemeral ECDHE; a
   dual-key handshake would be a protocol revision.
@@ -266,7 +269,7 @@ Raw envelope `frame_type` values are append-only.
 | `0x10` | `FRAME_TYPE_HANDOFF_ACK` | Fixed 11 bytes: `[1B version=1][1B transport: 0=USB, 1=LAN][1B accepted: 0/1][8B LE session_id]`; `session_id ≤ i64::MAX`. Plaintext on stream `0`. |
 | `0x11` | `FRAME_TYPE_PAIRING_PROOF` | QR pairing only, stream `0` during handshake: fixed 33 bytes `[1B version=1][32B HMAC-SHA256]` (§2.3). |
 | `0x12` | `FRAME_TYPE_PAIRING_ACK` | QR pairing only, stream `0` during handshake: fixed 1 byte `[1B version=1]`. |
-| `0x13` | `FRAME_TYPE_VIDEO_CAPABILITIES` | Stream `0`, device → desktop, plaintext inside QUIC TLS; sent only after capability negotiation/QR ack and only when `CAPABILITY_VIDEO` was negotiated. Bincode `VideoCapabilities { codecs: Vec<VideoCodecSupport> }` with 0..=2 unique codecs; each support is `{ codec: u8 (0=H.264, 1=H.265), max_width: u32 (1..=8192), max_height: u32 (1..=8192), max_fps: u16 (1..=120), min_bitrate_kbps: u32 (1000..=25000), max_bitrate_kbps: u32 (1000..=25000, ≥ min) }`. H.265 is advertised only for a hardware encoder; unsupported codecs/configs are omitted rather than mis-reported. |
+| `0x13` | `FRAME_TYPE_VIDEO_CAPABILITIES` | Stream `0`, device → desktop, plaintext inside QUIC TLS; sent only after capability negotiation/QR ack, authorization, and only when `CAPABILITY_VIDEO` was negotiated (resent on first-pairing trust). Bincode `VideoCapabilities { codecs: Vec<VideoCodecSupport> }` with 0..=2 unique codecs; each support is `{ codec: u8 (0=H.264, 1=H.265), max_width: u32 (1..=8192), max_height: u32 (1..=8192), max_fps: u16 (1..=120), min_bitrate_kbps: u32 (1000..=25000), max_bitrate_kbps: u32 (1000..=25000, ≥ min) }`. H.265 is advertised only for a hardware encoder; unsupported codecs/configs are omitted rather than mis-reported. |
 | `0x14` | `FRAME_TYPE_VIDEO_SETTINGS` | Stream `0` on LAN, desktop → device; accepted only after authorization and only when `CAPABILITY_VIDEO` was negotiated. On USB this same raw frame type is carried on the encrypted control envelope (§3.1) and accepted only when the desktop is TOFU-authorized and the payload passes replay/AEAD validation, decoding, and the advertised-capabilities check. Bincode `VideoSettings { codec: u8 (0=H.264, 1=H.265), max_size: u32 (0 = native/no scaling, or 64..=8192 long-edge cap), max_fps: u16 (1..=120), bitrate_kbps: u32 (1000..=25000) }`. Settings must fit the reported `VideoCapabilities` for the selected codec; invalid, unauthorized, unsupported, truncated, or trailing-byte payloads fail closed and leave the running encoder unchanged. |
 
 Ticket #101 USB bincode `Frame` additions (append-only, declaration indices
@@ -505,7 +508,8 @@ table.
   over USB (`0x14` control envelope) and LAN (stream-0 `0x14`); unauthenticated,
   unsupported, malformed, or rejected updates fail closed with the encoder
   unchanged. Android USB `SocketServer` advertises sealed capabilities/identity
-  and applies gated `0x14` settings through the USB encoder only. Known limits:
+  and applies gated `0x14` settings through the USB encoder only; LAN settings
+  apply only to the dedicated LAN encoder. Known limits:
   Android USB identity is still the placeholder discovery fingerprint, not the
   X25519 identity key; reported capability snapshots are in-memory only; Gradle
   test/build and hardware verification for #101 remain pending; CLI video

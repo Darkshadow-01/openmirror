@@ -999,6 +999,10 @@ class SocketServer(
         trust.trust(peer)
         controlAuthorized = true
         Log.i(TAG, "Desktop pinned after explicit confirmation; control dispatch enabled")
+        // #101: resend video capabilities/identity now that settings are
+        // accepted, so prefs sent before trust can be applied live.
+        sendVideoCapabilities()
+        sendDeviceIdentity()
         // G1: surface a display name that arrived before trust was confirmed.
         pendingSessionName?.let { name ->
             pendingSessionName = null

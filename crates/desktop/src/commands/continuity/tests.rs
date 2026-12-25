@@ -2333,3 +2333,82 @@ async fn loopback_lan_video_capabilities_negotiate_and_apply_live_settings() {
         .expect("unknown fingerprint"));
     continuity.stop_lan().await;
 }
+
+#[tokio::test]
+async fn lan_video_capabilities_are_ignored_until_sas_confirmed() {
+    let capabilities = DESKTOP_LAN_CAPABILITIES | CAPABILITY_VIDEO;
+    let (client, mut device) = loopback_with_capabilities(capabilities).await;
+    let continuity = Arc::new(ContinuityState::new());
+    let pairing = pair_session(&client);
+    let fp = "0011223344556677";
+    let (event_tx, mut event_rx) = mpsc::channel(16);
+    // Install trusted to avoid touching the OS keychain in unit tests, then
+    // lock the runtime to exercise the pre-SAS capability gate.
+    continuity
+        .install_lan(client, pairing, true, fp.into(), event_tx)
+        .await;
+    continuity.set_unlocked(false);
+
+    let caps = VideoCapabilities {
+        codecs: vec![VideoCodecSupport {
+            codec: VIDEO_CODEC_H264,
+            max_width: 1920,
+            max_height: 1080,
+            max_fps: 30,
+            min_bitrate_kbps: 1_000,
+            max_bitrate_kbps: 8_000,
+        }],
+    };
+    device
+        .transport
+        .send_video_capabilities(&caps)
+        .await
+        .expect("send capabilities");
+
+    // Pre-SAS reports must not mutate shared state or reach the UI.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), event_rx.recv())
+            .await
+            .is_err(),
+        "locked session must not emit video capabilities"
+    );
+    assert!(continuity.video_capabilities_for(fp).is_none());
+
+    continuity.set_lan_video_prefs(
+        fp,
+        VideoSettings {
+            codec: VIDEO_CODEC_H264,
+            max_size: 1280,
+            max_fps: 24,
+            bitrate_kbps: 6_000,
+        },
+    );
+    continuity.confirm_sas().await.expect("confirm_sas unlocks");
+
+    let event = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
+        .await
+        .expect("capabilities event timeout")
+        .expect("capabilities event");
+    match event {
+        LanEvent::VideoCapabilities(payload) => {
+            assert_eq!(payload.fingerprint.as_deref(), Some(fp));
+            assert_eq!(payload.codecs[0].codec, "h264");
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+    assert_eq!(continuity.video_capabilities_for(fp), Some(caps));
+
+    let frame = next_data_frame(&mut device.transport).await;
+    assert_eq!(frame.stream_id, STREAM_ID_HANDSHAKE);
+    assert_eq!(frame.frame_type, FRAME_TYPE_VIDEO_SETTINGS);
+    assert_eq!(
+        VideoSettings::decode(&frame.payload).unwrap(),
+        VideoSettings {
+            codec: VIDEO_CODEC_H264,
+            max_size: 1280,
+            max_fps: 24,
+            bitrate_kbps: 6_000,
+        }
+    );
+    continuity.stop_lan().await;
+}

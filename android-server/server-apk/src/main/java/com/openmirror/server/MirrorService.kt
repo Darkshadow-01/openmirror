@@ -232,13 +232,11 @@ class MirrorService : Service() {
                 }
             }
             lanServer.onCapabilities = { mask -> Log.i(TAG, "LAN capabilities negotiated: 0x${mask.toString(16)}") }
-            // LAN ABR drives only the dedicated LAN encoder; the USB encoder
-            // stays independent so LAN feedback never throttles USB streaming.
+            // LAN ABR and video settings drive only the dedicated LAN encoder;
+            // the USB encoder stays independent so LAN traffic never retunes it.
             lanServer.onBitrateTarget = { kbps -> lanEnc.updateBitrateKbps(kbps) }
             lanServer.onVideoSettings = { settings ->
-                val usbApplied = usbEnc.applyVideoSettings(settings)
-                val lanApplied = lanEnc.applyVideoSettings(settings)
-                usbApplied && lanApplied
+                lanEnc.applyVideoSettings(settings)
             }
             lanServer.onNotificationReply = { reply ->
                 NotificationRelay.replyTo(reply.notificationId, reply.text)
