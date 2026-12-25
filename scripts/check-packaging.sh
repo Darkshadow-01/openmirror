@@ -99,6 +99,7 @@ for script in \
   packaging/macos/build-dmg.sh \
   packaging/macos/stage-ffmpeg.sh \
   scripts/generate-checksums.sh \
+  scripts/release-gate.sh \
   scripts/stage-release-resources.sh; do
   if [[ -x "$script" ]]; then
     ok "executable $script"
@@ -169,7 +170,12 @@ workflow = yaml.safe_load(workflow_text)
 jobs = workflow["jobs"]
 assert {"android-apk", "build", "publish"} <= set(jobs)
 assert "signed-release-apk" in workflow_text
-assert "scripts/release-gate.sh" in workflow_text
+publish_runs = [
+    step.get("run", "")
+    for step in jobs["publish"]["steps"]
+    if isinstance(step, dict)
+]
+assert any("bash scripts/release-gate.sh" in run for run in publish_runs)
 assert "docs/RELEASE_GATE.md" in open("scripts/release-gate.sh").read()
 assert "scripts/stage-release-resources.sh" in workflow_text
 assert "pattern: release-*" in workflow_text
@@ -430,6 +436,13 @@ grep -q '^source=("git+' "$pkgbuild" \
 grep -q 'startdir' "$pkgbuild" \
   && fail "PKGBUILD: builds outside \$srcdir (startdir)" \
   || ok "PKGBUILD: builds in \$srcdir"
+
+# 11. Release gate parser self-test (fail-closed, exact row set).
+if scripts/release-gate.sh --self-test >/dev/null; then
+  ok "release-gate: self-test"
+else
+  fail "release-gate: self-test"
+fi
 
 if ((failures > 0)); then
   printf '\n%d packaging check(s) failed\n' "$failures" >&2

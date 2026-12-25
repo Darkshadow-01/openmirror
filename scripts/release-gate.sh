@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fail-closed release gate. Parses docs/RELEASE_GATE.md and exits non-zero
-# unless every gate row is GREEN or an explicit EXCEPTION with owner/reason.
+# Fail-closed release gate. Requires the exact G1..G11 rows in docs/RELEASE_GATE.md
+# to be GREEN or an explicit EXCEPTION: <approver> — <reason>.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,83 +11,106 @@ import re
 import sys
 
 path = sys.argv[1]
-rows = []
-with open(path, encoding="utf-8") as handle:
-    for line in handle:
-        match = re.match(
-            r"^\|\s*(G\d+)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|",
-            line,
-        )
-        if match:
-            rows.append(match.groups())
+expected = {f"G{i}" for i in range(1, 12)}
+lines = open(path, encoding="utf-8").read().splitlines()
 
-if len(rows) < 8:
-    print(f"release gate FAIL: expected at least 8 gate rows, found {len(rows)}", file=sys.stderr)
+start = next((i for i, line in enumerate(lines) if re.match(r"^##\s+Gate\s*$", line.strip())), None)
+if start is None:
+    print("release gate FAIL: missing '## Gate' section", file=sys.stderr)
     sys.exit(1)
+section = []
+for line in lines[start + 1 :]:
+    if re.match(r"^##\s+", line.strip()):
+        break
+    section.append(line)
 
-ids = [row[0] for row in rows]
-if len(set(ids)) != len(ids):
-    print("release gate FAIL: duplicate gate row ids", file=sys.stderr)
+rows = {}
+malformed = []
+for line in section:
+    text = line.strip()
+    if not text.startswith("|"):
+        continue
+    if re.match(r"^\|\s*ID\s*\|", text) or re.match(r"^\|[\s:|-]+\|$", text):
+        continue
+    match = re.match(r"^\|\s*(G\d+)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|$", text)
+    if not match:
+        malformed.append(text)
+        continue
+    row_id, item, status, _evidence = match.groups()
+    if row_id in rows:
+        print(f"release gate FAIL: duplicate gate row {row_id}", file=sys.stderr)
+        sys.exit(1)
+    rows[row_id] = (item, status)
+
+if malformed:
+    print(f"release gate FAIL: malformed gate row(s): {malformed}", file=sys.stderr)
+    sys.exit(1)
+if set(rows) != expected:
+    missing = sorted(expected - set(rows), key=lambda x: int(x[1:]))
+    extra = sorted(set(rows) - expected, key=lambda x: int(x[1:]))
+    print(f"release gate FAIL: expected G1..G11, missing={missing} extra={extra}", file=sys.stderr)
     sys.exit(1)
 
 bad = []
-for row_id, item, status, _evidence in rows:
+for row_id in sorted(rows, key=lambda x: int(x[1:])):
+    item, status = rows[row_id]
     status = status.strip()
     if status == "GREEN":
         continue
     if status.startswith("EXCEPTION:"):
-        reason = status[len("EXCEPTION:") :].strip()
-        if re.match(r"^\S+\s+[-—–]\s+\S+", reason):
+        match = re.match(r"^EXCEPTION:\s+(.+?)\s+—\s+(\S.*)$", status)
+        if match and len(match.group(1).strip()) >= 2 and len(match.group(2).strip()) >= 8:
             continue
-        bad.append((row_id, item, "EXCEPTION missing <approver> — <reason>"))
+        bad.append((row_id, item, "EXCEPTION must be '<approver> — <reason>' with a real reason"))
         continue
     bad.append((row_id, item, status))
 
 for row_id, item, status in bad:
     print(f"release gate BLOCKED: {row_id} {item.strip()}: {status}")
 if bad:
-    print(f"release gate FAIL: {len(bad)}/{len(rows)} items not green or explicitly excepted")
+    print(f"release gate FAIL: {len(bad)}/{len(expected)} items not green or explicitly excepted")
     sys.exit(1)
-print(f"release gate PASS: {len(rows)}/{len(rows)} items green or explicitly excepted")
+print(f"release gate PASS: {len(expected)}/{len(expected)} items green or explicitly excepted")
 PY
 }
 
 self_test() {
-  tmp="$(mktemp)"
-  trap 'rm -f "$tmp"' RETURN
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
   python3 - "$tmp" <<'PY'
+import os
 import sys
 
-rows = "\n".join(
-    f"| G{i} | item {i} | GREEN | evidence |" for i in range(1, 9)
-)
-with open(sys.argv[1], "w", encoding="utf-8") as handle:
-    handle.write("# test\n\n| ID | Item | Status | Evidence |\n|---|---|---|---|\n" + rows + "\n")
-PY
-  check_gate "$tmp" >/dev/null || {
-    echo "self-test failed: all-green gate rejected" >&2
-    exit 1
-  }
-  python3 - "$tmp" <<'PY'
-import sys
+root = sys.argv[1]
 
-text = open(sys.argv[1], encoding="utf-8").read().replace("GREEN", "PENDING", 1)
-open(sys.argv[1], "w", encoding="utf-8").write(text)
-PY
-  if check_gate "$tmp" >/dev/null 2>&1; then
-    echo "self-test failed: pending gate accepted" >&2
-    exit 1
-  fi
-  python3 - "$tmp" <<'PY'
-import sys
+def gate(statuses, extra=""):
+    rows = "\n".join(
+        f"| {row_id} | item {row_id[1:]} | {status} | evidence |"
+        for row_id, status in statuses
+    )
+    return "# test\n\n## Gate\n\n| ID | Item | Status | Evidence |\n|---|---|---|---|\n" + rows + "\n" + extra
 
-text = open(sys.argv[1], encoding="utf-8").read().replace("PENDING", "EXCEPTION: maintainer — approved", 1)
-open(sys.argv[1], "w", encoding="utf-8").write(text)
+def write(name, text):
+    path = os.path.join(root, name)
+    open(path, "w", encoding="utf-8").write(text)
+    return path
+
+all_green = [(f"G{i}", "GREEN") for i in range(1, 12)]
+write("green.md", gate(all_green))
+write("pending.md", gate([("G1", "PENDING")] + all_green[1:]))
+write("exception.md", gate([("G1", "EXCEPTION: release-team — approved by two maintainers")] + all_green[1:]))
+write("bad-exception.md", gate([("G1", "EXCEPTION: a - b")] + all_green[1:]))
+write("deleted.md", gate(all_green[:-1]))
+write("extra.md", gate(all_green + [("G11", "GREEN")]))
+write("malformed.md", gate(all_green[:10]) + "| G11 | item 11 | GREEN |\n")
 PY
-  check_gate "$tmp" >/dev/null || {
-    echo "self-test failed: explicit exception rejected" >&2
-    exit 1
-  }
+  check_gate "$tmp/green.md" >/dev/null || { echo "self-test failed: all-green gate rejected" >&2; exit 1; }
+  if check_gate "$tmp/pending.md" >/dev/null 2>&1; then echo "self-test failed: pending gate accepted" >&2; exit 1; fi
+  check_gate "$tmp/exception.md" >/dev/null || { echo "self-test failed: explicit exception rejected" >&2; exit 1; }
+  if check_gate "$tmp/bad-exception.md" >/dev/null 2>&1; then echo "self-test failed: malformed exception accepted" >&2; exit 1; fi
+  if check_gate "$tmp/deleted.md" >/dev/null 2>&1; then echo "self-test failed: deleted row accepted" >&2; exit 1; fi
+  if check_gate "$tmp/extra.md" >/dev/null 2>&1; then echo "self-test failed: extra row accepted" >&2; exit 1; fi
+  if check_gate "$tmp/malformed.md" >/dev/null 2>&1; then echo "self-test failed: malformed row accepted" >&2; exit 1; fi
   echo "release-gate self-test passed"
 }
 
