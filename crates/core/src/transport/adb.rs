@@ -364,10 +364,16 @@ pub async fn shell(serial: &str, command: &str) -> Result<String, AdbError> {
     Ok(String::from_utf8_lossy(&stdout).to_string())
 }
 
-/// Forward a local port to a device socket. Host-level command, no transport needed.
-pub async fn forward(local: &str, remote: &str) -> Result<(), AdbError> {
+/// Serial-scoped forward service name. Bare `host:forward:` fails with more
+/// than one device attached (`more than one device/emulator`).
+fn forward_service(serial: &str, local: &str, remote: &str) -> String {
+    format!("host-serial:{serial}:forward:{local};{remote}")
+}
+
+/// Forward a local port to a device socket on a specific serial.
+pub async fn forward(serial: &str, local: &str, remote: &str) -> Result<(), AdbError> {
     let mut conn = AdbConn::connect().await?;
-    conn.send(&format!("host:forward:{local};{remote}")).await?;
+    conn.send(&forward_service(serial, local, remote)).await?;
     Ok(())
 }
 
@@ -518,7 +524,7 @@ pub async fn deploy_and_launch(
     }
     eprintln!("[d2] forward start");
     // ponytail: remote is now tcp:{port} (not localabstract) for Android 14+ compatibility
-    forward(&format!("tcp:{port}"), &format!("tcp:{port}")).await?;
+    forward(serial, &format!("tcp:{port}"), &format!("tcp:{port}")).await?;
     eprintln!("[d2] forward OK, start injector + launch_app_process");
     let token = generate_injector_token();
     let mut injector = launch_injector(serial, &token).await?;
@@ -816,6 +822,14 @@ mod tests {
         .unwrap();
         assert!(data.is_empty());
         server.await.unwrap();
+    }
+
+    #[test]
+    fn forward_service_is_scoped_to_serial() {
+        assert_eq!(
+            forward_service("emulator-5554", "tcp:7100", "tcp:7100"),
+            "host-serial:emulator-5554:forward:tcp:7100;tcp:7100"
+        );
     }
 
     // Item-1 note (review follow-up): MAX_HOST_PAYLOAD is applied at both

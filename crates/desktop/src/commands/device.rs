@@ -50,7 +50,7 @@ pub fn get_app_info() -> AppInfo {
 #[specta::specta]
 pub async fn establish_forward(serial: String, port: u16) -> Result<(), String> {
     tracing::info!("[session] establish_forward {serial}:{port}");
-    adb::forward(&format!("tcp:{port}"), &format!("tcp:{port}"))
+    adb::forward(&serial, &format!("tcp:{port}"), &format!("tcp:{port}"))
         .await
         .map_err(|e| e.to_string())
 }

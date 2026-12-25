@@ -219,7 +219,7 @@ impl SessionTransport {
     ) -> Result<(Self, String, bool), AppError> {
         match kind {
             TransportKind::Usb => {
-                adb::forward(&format!("tcp:{port}"), &format!("tcp:{port}"))
+                adb::forward(target, &format!("tcp:{port}"), &format!("tcp:{port}"))
                     .await
                     .map_err(|e| {
                         AppError::runtime("connect_failed", format!("adb forward failed: {e}"))
