@@ -118,6 +118,7 @@ fn make_video_decoder(name: Option<&str>) -> Result<VideoDecoder, String> {
     decoder.set_threading(ffmpeg_next::threading::Config {
         kind: ffmpeg_next::threading::Type::Frame,
         count: 1,
+        ..Default::default()
     });
     Ok(decoder)
 }
@@ -152,15 +153,19 @@ fn find_best_decoder(mode: HwDecode) -> Result<(VideoDecoder, String), String> {
 }
 
 fn is_hw_pixel(format: Pixel) -> bool {
+    // Compare through FFmpeg's C enum: ffmpeg-next gates some Pixel variants
+    // on the linked FFmpeg version (e.g. VAAPI on < 5.0), so naming them
+    // directly breaks builds against distro FFmpeg 4.4 (Ubuntu 22.04).
+    use ffmpeg_next::ffi::AVPixelFormat;
     matches!(
-        format,
-        Pixel::VAAPI
-            | Pixel::VDPAU
-            | Pixel::CUDA
-            | Pixel::VIDEOTOOLBOX
-            | Pixel::DXVA2_VLD
-            | Pixel::D3D11
-            | Pixel::D3D11VA_VLD
+        AVPixelFormat::from(format),
+        AVPixelFormat::AV_PIX_FMT_VAAPI
+            | AVPixelFormat::AV_PIX_FMT_VDPAU
+            | AVPixelFormat::AV_PIX_FMT_CUDA
+            | AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX
+            | AVPixelFormat::AV_PIX_FMT_DXVA2_VLD
+            | AVPixelFormat::AV_PIX_FMT_D3D11
+            | AVPixelFormat::AV_PIX_FMT_D3D11VA_VLD
     )
 }
 

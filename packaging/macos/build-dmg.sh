@@ -58,7 +58,22 @@ else
   bundle_dir="target/release/bundle"
 fi
 
-app="$bundle_dir/macos/OpenMirror.app"
+dmg="$(find "$bundle_dir/dmg" -maxdepth 1 -name '*.dmg' -print -quit 2>/dev/null || true)"
+[[ -n "$dmg" ]] || {
+  echo "no .dmg under $bundle_dir/dmg" >&2
+  exit 1
+}
+
+# Tauri removes bundle/macos/*.app after building the DMG, so verify the app
+# from the mounted DMG — the layout users actually install.
+mnt="$(mktemp -d)"
+cleanup() {
+  hdiutil detach "$mnt" >/dev/null 2>&1 || true
+  rm -rf "$mnt"
+}
+trap cleanup EXIT
+hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mnt" -quiet
+app="$mnt/OpenMirror.app"
 [[ -d "$app/Contents/Frameworks" ]] || {
   echo "FFmpeg staging: missing $app/Contents/Frameworks" >&2
   exit 1
@@ -68,12 +83,6 @@ app="$bundle_dir/macos/OpenMirror.app"
   exit 1
 }
 "$app/Contents/MacOS/openmirror-desktop" --release-smoke "$app/Contents/Resources"
-
-dmg="$(find "$bundle_dir/dmg" -maxdepth 1 -name '*.dmg' -print -quit 2>/dev/null || true)"
-[[ -n "$dmg" ]] || {
-  echo "no .dmg under $bundle_dir/dmg" >&2
-  exit 1
-}
 
 mkdir -p dist
 cp "$dmg" "dist/$(basename "$dmg")"
