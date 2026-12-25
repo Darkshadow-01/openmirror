@@ -143,9 +143,9 @@ OpenMirror System Components:
 
 ## 2.4 Database Choices
 
-### Local Database: SQLite (via sqlx)
+### Local Database: SQLite (via rusqlite)
 
-Every desktop installation has a local SQLite database. No sync. No cloud.
+Every desktop installation has a local SQLite database. No sync. No cloud. Migrations are versioned with SQLite's built-in `PRAGMA user_version` and applied transactionally by the rusqlite runner at startup.
 
 Location: $XDG_DATA_HOME/openmirror/openmirror.db (Linux), ~/Library/Application Support/openmirror/openmirror.db (macOS), %APPDATA%\openmirror\openmirror.db (Windows).
 

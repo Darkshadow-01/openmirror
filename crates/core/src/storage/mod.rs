@@ -3,7 +3,7 @@ pub mod paired_devices;
 pub mod settings;
 
 use crate::error::StorageError;
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -25,17 +25,45 @@ impl Database {
     }
 
     fn init_schema(&self) -> Result<(), StorageError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        for migration in [
-            include_str!("../../migrations/001_init.sql"),
-            include_str!("../../migrations/002_paired_devices.sql"),
-            include_str!("../../migrations/003_device_permissions.sql"),
-        ] {
-            conn.execute_batch(migration)?;
-        }
-        migrate_paired_devices_video_prefs(&conn)?;
-        Ok(())
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        run_migrations(&mut conn, &MIGRATIONS)
     }
+}
+
+type Migration = fn(&Connection) -> Result<(), StorageError>;
+
+const MIGRATIONS: [Migration; 4] = [
+    |conn| {
+        conn.execute_batch(include_str!("../../migrations/001_init.sql"))?;
+        Ok(())
+    },
+    |conn| {
+        conn.execute_batch(include_str!("../../migrations/002_paired_devices.sql"))?;
+        Ok(())
+    },
+    |conn| {
+        conn.execute_batch(include_str!("../../migrations/003_device_permissions.sql"))?;
+        Ok(())
+    },
+    migrate_paired_devices_video_prefs,
+];
+
+fn run_migrations(conn: &mut Connection, migrations: &[Migration]) -> Result<(), StorageError> {
+    let current: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let latest = migrations.len() as i64;
+    if current > latest {
+        return Err(StorageError::Migration(format!(
+            "database schema version {current} is newer than this binary supports (max {latest})"
+        )));
+    }
+    for (index, migration) in migrations.iter().enumerate().skip(current.max(0) as usize) {
+        let version = index as i64 + 1;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        migration(&tx)?;
+        tx.pragma_update(None, "user_version", version)?;
+        tx.commit()?;
+    }
+    Ok(())
 }
 
 /// #101: upgrade databases created with the #91 resolution-preset schema to
@@ -51,8 +79,7 @@ fn migrate_paired_devices_video_prefs(conn: &Connection) -> Result<(), StorageEr
         return Ok(());
     }
     conn.execute_batch(
-        "BEGIN;
-         ALTER TABLE paired_devices RENAME TO paired_devices_legacy;
+        "ALTER TABLE paired_devices RENAME TO paired_devices_legacy;
          CREATE TABLE paired_devices (
              fingerprint_hex         TEXT PRIMARY KEY,
              nickname                TEXT NOT NULL,
@@ -82,8 +109,7 @@ fn migrate_paired_devices_video_prefs(conn: &Connection) -> Result<(), StorageEr
              CASE WHEN preferred_bitrate_kbps BETWEEN 1000 AND 25000
                   THEN preferred_bitrate_kbps ELSE 16000 END
          FROM paired_devices_legacy;
-         DROP TABLE paired_devices_legacy;
-         COMMIT;",
+         DROP TABLE paired_devices_legacy;",
     )?;
     Ok(())
 }
@@ -91,6 +117,266 @@ fn migrate_paired_devices_video_prefs(conn: &Connection) -> Result<(), StorageEr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn user_version(conn: &Connection) -> i64 {
+        conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn fresh_db_migrates_to_latest_and_reopen_preserves_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fresh.db");
+        {
+            let db = Database::new(&path).unwrap();
+            let conn = db.conn.lock().unwrap();
+            assert_eq!(user_version(&conn), 4);
+            for table in [
+                "app_settings",
+                "lan_endpoints",
+                "paired_devices",
+                "session_history",
+                "device_permissions",
+            ] {
+                let found: i64 = conn
+                    .query_row(
+                        "SELECT count(*) FROM sqlite_master \
+                         WHERE type = 'table' AND name = ?1",
+                        [table],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(found, 1, "missing shipped table {table}");
+            }
+            let settings: i64 = conn
+                .query_row("SELECT count(*) FROM app_settings", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(settings, 8);
+            drop(conn);
+            db.set_setting("theme_preference", "\"dark\"").unwrap();
+            db.upsert_paired_device("0011223344556677", "Phone", "android")
+                .unwrap();
+        }
+
+        let reopened = Database::new(&path).unwrap();
+        {
+            let conn = reopened.conn.lock().unwrap();
+            assert_eq!(user_version(&conn), 4);
+        }
+        assert_eq!(
+            reopened.get_setting("theme_preference").unwrap().as_deref(),
+            Some("\"dark\"")
+        );
+        assert_eq!(reopened.list_paired_devices().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn legacy_91_db_upgrades_to_v4_preserving_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy-91.db");
+        let fp = "0011223344556677";
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(include_str!("../../migrations/001_init.sql"))
+                .unwrap();
+            conn.execute(
+                "UPDATE app_settings SET value = '\"dark\"' \
+                 WHERE key = 'theme_preference'",
+                [],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "CREATE TABLE paired_devices (
+                    fingerprint_hex         TEXT PRIMARY KEY,
+                    nickname                TEXT NOT NULL,
+                    platform                TEXT NOT NULL,
+                    created_at              INTEGER NOT NULL,
+                    last_seen_at            INTEGER NOT NULL,
+                    preferred_resolution    TEXT NOT NULL DEFAULT 'auto',
+                    preferred_bitrate_kbps  INTEGER NOT NULL DEFAULT 0,
+                    preferred_codec         TEXT NOT NULL DEFAULT 'h264'
+                );
+                INSERT INTO paired_devices VALUES
+                    ('0011223344556677', 'Phone', 'android', 10, 20, '720p', 8000, 'h265');
+                CREATE TABLE device_permissions (
+                    fingerprint_hex     TEXT PRIMARY KEY,
+                    permissions_mask    INTEGER NOT NULL DEFAULT 5
+                );
+                INSERT INTO device_permissions VALUES ('0011223344556677', 7);",
+            )
+            .unwrap();
+            assert_eq!(user_version(&conn), 0);
+        }
+
+        let db = Database::new(&path).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            assert_eq!(user_version(&conn), 4);
+            let legacy_col: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM pragma_table_info('paired_devices') \
+                     WHERE name = 'preferred_resolution'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(legacy_col, 0);
+        }
+        let phone = db.get_paired_device(fp).unwrap().unwrap();
+        assert_eq!(phone.nickname, "Phone");
+        assert_eq!(phone.preferred_codec, "h265");
+        assert_eq!(phone.preferred_max_size, 1280);
+        assert_eq!(phone.preferred_max_fps, 60);
+        assert_eq!(phone.preferred_bitrate_kbps, 8_000);
+        assert_eq!(db.get_paired_device_permissions(fp).unwrap(), 7);
+        assert_eq!(
+            db.get_setting("theme_preference").unwrap().as_deref(),
+            Some("\"dark\"")
+        );
+    }
+
+    #[test]
+    fn unversioned_101_db_is_stamped_v4_preserving_video_prefs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unversioned-101.db");
+        let fp = "0011223344556677";
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(include_str!("../../migrations/001_init.sql"))
+                .unwrap();
+            conn.execute_batch(include_str!("../../migrations/002_paired_devices.sql"))
+                .unwrap();
+            conn.execute_batch(include_str!("../../migrations/003_device_permissions.sql"))
+                .unwrap();
+            conn.execute(
+                "INSERT INTO paired_devices (
+                    fingerprint_hex, nickname, platform, created_at, last_seen_at,
+                    preferred_codec, preferred_max_size, preferred_max_fps,
+                    preferred_bitrate_kbps
+                 ) VALUES (?1, 'Phone', 'android', 10, 20, 'h265', 1920, 90, 12000)",
+                [fp],
+            )
+            .unwrap();
+            assert_eq!(user_version(&conn), 0);
+        }
+
+        let db = Database::new(&path).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            assert_eq!(user_version(&conn), 4);
+        }
+        let phone = db.get_paired_device(fp).unwrap().unwrap();
+        assert_eq!(phone.nickname, "Phone");
+        assert_eq!(phone.preferred_codec, "h265");
+        assert_eq!(phone.preferred_max_size, 1920);
+        assert_eq!(phone.preferred_max_fps, 90);
+        assert_eq!(phone.preferred_bitrate_kbps, 12_000);
+    }
+
+    #[test]
+    fn newer_schema_version_is_rejected_without_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("future.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE sentinel (value TEXT NOT NULL);
+                 INSERT INTO sentinel VALUES ('untouched');
+                 PRAGMA user_version = 5;",
+            )
+            .unwrap();
+        }
+
+        let err = Database::new(&path)
+            .err()
+            .expect("expected migration error");
+        assert!(
+            matches!(&err, StorageError::Migration(msg) if msg.contains("newer than this binary")),
+            "unexpected error: {err}"
+        );
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(user_version(&conn), 5);
+        let sentinel: String = conn
+            .query_row("SELECT value FROM sentinel", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sentinel, "untouched");
+        let tables: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master \
+                 WHERE type = 'table' AND name IN ('app_settings', 'paired_devices')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 0);
+    }
+
+    fn fail_after_write(conn: &Connection) -> Result<(), StorageError> {
+        conn.execute_batch(
+            "CREATE TABLE injected (value TEXT NOT NULL);
+             INSERT INTO injected VALUES ('partial');",
+        )?;
+        Err(StorageError::Migration("injected failure".into()))
+    }
+
+    #[test]
+    fn failed_migration_rolls_back_and_retry_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("retry.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            run_migrations(&mut conn, &MIGRATIONS[..1]).unwrap();
+            conn.execute(
+                "UPDATE app_settings SET value = '\"dark\"' \
+                 WHERE key = 'theme_preference'",
+                [],
+            )
+            .unwrap();
+
+            // Version 1 is already applied, so index 0 is skipped and the
+            // injected failing migration runs as version 2.
+            let failing = [MIGRATIONS[0], fail_after_write];
+            let err = run_migrations(&mut conn, &failing).unwrap_err();
+            assert!(matches!(err, StorageError::Migration(_)));
+            assert_eq!(user_version(&conn), 1);
+            let injected: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master \
+                     WHERE type = 'table' AND name = 'injected'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(injected, 0);
+            let theme: String = conn
+                .query_row(
+                    "SELECT value FROM app_settings WHERE key = 'theme_preference'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(theme, "\"dark\"");
+        }
+
+        let db = Database::new(&path).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            assert_eq!(user_version(&conn), 4);
+            let injected: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master \
+                     WHERE type = 'table' AND name = 'injected'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(injected, 0);
+        }
+        assert_eq!(
+            db.get_setting("theme_preference").unwrap().as_deref(),
+            Some("\"dark\"")
+        );
+    }
 
     #[test]
     fn db_settings_round_trip() {
