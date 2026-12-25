@@ -132,7 +132,7 @@ fn preflight_frame_bincode(bytes: &[u8]) -> Result<(), ProtocolError> {
         // Ticket #87 USB audio (AudioFrame, declaration index 3) and the
         // honest capability report (CapabilityNegotiation, index 10). Both
         // carry one sealed `Ciphertext`: u64 data length + data + 16B tag.
-        (3, 2) | (10, 3) => {
+        (3, 2) | (10, 3) | (13, 4) | (14, 5) => {
             let data_len = read_u64(bytes, &mut off)?;
             let available = bytes.len() - off;
             if data_len > MAX_FRAME_SIZE as u64 || data_len > available as u64 {

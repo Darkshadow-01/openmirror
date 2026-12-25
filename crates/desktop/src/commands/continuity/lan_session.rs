@@ -15,9 +15,10 @@ use openmirror_core::discovery::qr_pairing::{
 use openmirror_core::discovery::{discovery_fingerprint, LanEndpoint, Platform};
 use openmirror_core::error::TransportError;
 use openmirror_core::protocol::continuity::{
-    validate_file_name, FileResume, Heartbeat, QuickReply, ABR_MAX_RTT_US, FRAME_TYPE_AUDIO,
-    FRAME_TYPE_FILE_RESUME, FRAME_TYPE_HEARTBEAT, STREAM_ID_AUDIO, STREAM_ID_FILE_TRANSFER,
-    STREAM_ID_HANDSHAKE, STREAM_ID_VIDEO,
+    validate_file_name, FileResume, Heartbeat, QuickReply, VideoCapabilities, VideoSettings,
+    ABR_MAX_RTT_US, FRAME_TYPE_AUDIO, FRAME_TYPE_FILE_RESUME, FRAME_TYPE_HEARTBEAT,
+    FRAME_TYPE_VIDEO_CAPABILITIES, STREAM_ID_AUDIO, STREAM_ID_FILE_TRANSFER, STREAM_ID_HANDSHAKE,
+    STREAM_ID_VIDEO,
 };
 use openmirror_core::protocol::control::{validate_clipboard_text, ControlEvent};
 use openmirror_core::protocol::frame::FrameType;
@@ -34,9 +35,10 @@ use super::transfers::{
     SendOutcome,
 };
 use super::{
-    dispatch_incoming, dispatch_video_frame, ContinuityState, DatabaseState, LanEvent,
-    LanPairingPayload, LanPairingQrPayload, EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED,
-    EVENT_TRANSFER_UPDATE, EVENT_TRANSPORT_HANDOFF,
+    dispatch_incoming, dispatch_video_frame, video_settings_from_prefs, ContinuityState,
+    DatabaseState, LanEvent, LanPairingPayload, LanPairingQrPayload, VideoCapabilitiesPayload,
+    EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED, EVENT_TRANSFER_UPDATE,
+    EVENT_TRANSPORT_HANDOFF, EVENT_VIDEO_CAPABILITIES,
 };
 
 pub(super) const DISPLAY_NAME: &str = "OpenMirror Desktop";
@@ -66,6 +68,11 @@ enum LanCommand {
     },
     /// Wake the loop to pick up newly queued/resumed outgoing files.
     Pump,
+    /// Apply validated per-device video settings live (#101).
+    VideoSettings {
+        settings: VideoSettings,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     Stop,
 }
 
@@ -74,6 +81,7 @@ pub(super) struct LanHandle {
     task: tokio::task::JoinHandle<()>,
     pairing: PairingSession,
     trusted: bool,
+    fingerprint: String,
 }
 
 impl ContinuityState {
@@ -106,6 +114,14 @@ impl ContinuityState {
         if result.is_ok() {
             self.set_unlocked(true);
             self.pump_lan().await;
+            if let Some(prefs) = self.lan_video_prefs_for(&endpoint.fingerprint_hex) {
+                if let Err(error) = self
+                    .send_lan_video_settings(&endpoint.fingerprint_hex, prefs)
+                    .await
+                {
+                    tracing::warn!(%error, "[lan] deferred video settings send failed");
+                }
+            }
         }
         result?;
         Ok(Some(endpoint))
@@ -125,7 +141,7 @@ impl ContinuityState {
         let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_QUEUE);
         let task = tokio::spawn(run_lan_session(
             transport,
-            fingerprint,
+            fingerprint.clone(),
             cmd_rx,
             event_tx,
             self.clone(),
@@ -135,6 +151,7 @@ impl ContinuityState {
             task,
             pairing,
             trusted,
+            fingerprint,
         });
     }
 
@@ -162,6 +179,43 @@ impl ContinuityState {
             .cmd_tx
             .send(LanCommand::Control {
                 events: events.to_vec(),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| "LAN session is not running".to_string())?;
+        drop(guard);
+        rx.await.map_err(|_| "LAN session closed".to_string())??;
+        Ok(true)
+    }
+
+    /// Apply settings live when the active LAN leg belongs to `fingerprint`.
+    /// `Ok(false)` means a different/no LAN leg is active (no-op).
+    pub async fn send_lan_video_settings(
+        &self,
+        fingerprint: &str,
+        settings: VideoSettings,
+    ) -> Result<bool, String> {
+        self.set_lan_video_prefs(fingerprint, settings.clone());
+        // Wait for the device's capability report before transmitting; the
+        // runtime sends the stored selection as soon as it arrives.
+        let Some(caps) = self.video_capabilities_for(fingerprint) else {
+            return Ok(false);
+        };
+        let effective = caps
+            .clamp_settings(&settings)
+            .map_err(|e| e.to_string())?;
+        let guard = self.inner.lock().await;
+        let Some(handle) = guard.as_ref() else {
+            return Ok(false);
+        };
+        if handle.fingerprint != fingerprint || !self.is_unlocked() {
+            return Ok(false);
+        }
+        let (tx, rx) = oneshot::channel();
+        handle
+            .cmd_tx
+            .send(LanCommand::VideoSettings {
+                settings: effective,
                 reply: tx,
             })
             .await
@@ -259,6 +313,9 @@ async fn forward_events(mut rx: mpsc::Receiver<LanEvent>, app: AppHandle) {
             }
             LanEvent::Transfer(payload) => {
                 let _ = app.emit(EVENT_TRANSFER_UPDATE, payload);
+            }
+            LanEvent::VideoCapabilities(payload) => {
+                let _ = app.emit(EVENT_VIDEO_CAPABILITIES, payload);
             }
         }
     }
@@ -373,6 +430,36 @@ async fn run_lan_session(
                     && frame.frame_type == FrameType::VideoFrame as u32
                 {
                     dispatch_video_frame(&frame, &continuity);
+                } else if frame.stream_id == STREAM_ID_HANDSHAKE
+                    && frame.frame_type == FRAME_TYPE_VIDEO_CAPABILITIES
+                {
+                    // #101: stream-0 capability report; validate fail-closed,
+                    // store for the UI/registry, then apply persisted prefs.
+                    let Ok(caps) = VideoCapabilities::decode(&frame.payload) else {
+                        tracing::warn!("[lan] rejected malformed video capabilities");
+                        continue;
+                    };
+                    continuity.store_video_capabilities(&fingerprint, caps.clone());
+                    let mut payload = VideoCapabilitiesPayload::from(&caps);
+                    payload.fingerprint = Some(fingerprint.clone());
+                    if event_tx
+                        .send(LanEvent::VideoCapabilities(payload))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    if continuity.is_unlocked() {
+                        if let Some(prefs) = continuity.lan_video_prefs_for(&fingerprint) {
+                            if let Ok(effective) = caps.clamp_settings(&prefs) {
+                                if let Err(error) =
+                                    transport.send_video_settings(&effective).await
+                                {
+                                    tracing::warn!(%error, "[lan] video settings send failed");
+                                }
+                            }
+                        }
+                    }
                 } else if frame.stream_id == STREAM_ID_FILE_TRANSFER
                     && frame.frame_type == FRAME_TYPE_FILE_RESUME
                 {
@@ -440,6 +527,17 @@ async fn run_lan_session(
                     })
                     .await
                     .map_err(|e| e.to_string());
+                let _ = reply.send(result);
+            }
+            Step::Command(Some(LanCommand::VideoSettings { settings, reply })) => {
+                let result = if continuity.is_unlocked() {
+                    transport
+                        .send_video_settings(&settings)
+                        .await
+                        .map_err(|e| e.to_string())
+                } else {
+                    Err("LAN session is not authorized".to_string())
+                };
                 let _ = reply.send(result);
             }
             Step::Command(Some(LanCommand::Pump)) => {}
@@ -724,7 +822,7 @@ async fn pair_lan_device_inner(
         let _ = event_tx.send(LanEvent::Handoff(payload)).await;
     }
 
-    {
+    let saved_video_prefs = {
         let guard = db_state.db.lock().await;
         if let Some(db) = guard.as_ref() {
             if trusted {
@@ -737,6 +835,31 @@ async fn pair_lan_device_inner(
             }
             if let Err(e) = db.record_session_start(&fingerprint, "lan") {
                 tracing::warn!("[db] failed to record session history: {e}");
+            }
+            db.get_paired_device(&fingerprint)
+                .ok()
+                .flatten()
+                .and_then(|device| {
+                    video_settings_from_prefs(
+                        &device.preferred_codec,
+                        device.preferred_max_size,
+                        device.preferred_max_fps,
+                        device.preferred_bitrate_kbps,
+                    )
+                    .ok()
+                })
+        } else {
+            None
+        }
+    };
+    if let Some(prefs) = saved_video_prefs {
+        continuity_arc.set_lan_video_prefs(&fingerprint, prefs.clone());
+        if trusted {
+            if let Err(error) = continuity_arc
+                .send_lan_video_settings(&fingerprint, prefs)
+                .await
+            {
+                tracing::warn!(%error, "[lan] persisted video settings send failed");
             }
         }
     }

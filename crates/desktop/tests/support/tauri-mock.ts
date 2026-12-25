@@ -63,6 +63,19 @@ export interface MockSeed {
     nickname: string;
     platform: "android" | "ios";
     lastSeenAt?: number;
+    preferredCodec?: "h264" | "h265";
+    preferredMaxSize?: number;
+    preferredMaxFps?: number;
+    preferredBitrateKbps?: number;
+    /** #101 advertised encoder support for this device; absent = not yet reported. */
+    videoCapabilities?: Array<{
+      codec: "h264" | "h265";
+      maxWidth: number;
+      maxHeight: number;
+      maxFps: number;
+      minBitrateKbps: number;
+      maxBitrateKbps: number;
+    }>;
   }>;
   /** Seed local session history (#91). */
   sessionHistory?: Array<{
@@ -241,15 +254,22 @@ export async function installTauriMock(
     mock.settingsState = settingsState;
     // Paired-device registry + session history (#91): in-memory SQLite-like
     // state seeded per test, mutated by the new commands.
-    const pairedDevices: any[] = (s.pairedDevices ?? []).map((device) => ({
-      fingerprint: device.fingerprint,
-      nickname: device.nickname,
-      platform: device.platform,
-      last_seen_at: device.lastSeenAt ?? Date.now(),
-      preferred_resolution: "auto",
-      preferred_bitrate_kbps: 0,
-      preferred_codec: "h264",
-    }));
+    const videoCapabilitiesByFingerprint = new Map<string, any[]>();
+    const pairedDevices: any[] = (s.pairedDevices ?? []).map((device) => {
+      if (device.videoCapabilities) {
+        videoCapabilitiesByFingerprint.set(device.fingerprint, device.videoCapabilities);
+      }
+      return {
+        fingerprint: device.fingerprint,
+        nickname: device.nickname,
+        platform: device.platform,
+        last_seen_at: device.lastSeenAt ?? Date.now(),
+        preferred_codec: device.preferredCodec ?? "h264",
+        preferred_max_size: device.preferredMaxSize ?? 0,
+        preferred_max_fps: device.preferredMaxFps ?? 60,
+        preferred_bitrate_kbps: device.preferredBitrateKbps ?? 16000,
+      };
+    });
     const sessionHistory: any[] = (s.sessionHistory ?? []).map((entry, index) => ({
       id: entry.id ?? index + 1,
       device_id: entry.deviceId,
@@ -331,14 +351,61 @@ export async function installTauriMock(
             device.nickname = nickname;
             return Promise.resolve({ ...device });
           }
+          case "get_device_video_capabilities": {
+            const codecs = videoCapabilitiesByFingerprint.get(String(args.fingerprint));
+            if (!codecs) return Promise.resolve(null);
+            return Promise.resolve({
+              fingerprint: args.fingerprint,
+              serial: null,
+              codecs,
+            });
+          }
           case "set_paired_device_prefs": {
             const device = pairedDevices.find(
               (d) => d.fingerprint === args.fingerprint,
             );
             if (!device) return Promise.reject(new Error("mock: device not found"));
-            device.preferred_resolution = args.resolution;
-            device.preferred_bitrate_kbps = args.bitrateKbps;
-            device.preferred_codec = args.codec;
+            const codec = String(args.codec);
+            const maxSize = Number(args.maxSize);
+            const maxFps = Number(args.maxFps);
+            const bitrate = Number(args.bitrateKbps);
+            if (!["h264", "h265"].includes(codec)) {
+              return Promise.reject(new Error("mock: unknown codec"));
+            }
+            if (maxSize !== 0 && (maxSize < 64 || maxSize > 8192)) {
+              return Promise.reject(new Error("mock: maxSize out of range"));
+            }
+            if (maxFps < 1 || maxFps > 120) {
+              return Promise.reject(new Error("mock: maxFps out of range"));
+            }
+            if (bitrate < 1000 || bitrate > 25000) {
+              return Promise.reject(new Error("mock: bitrate out of range"));
+            }
+            const codecs = videoCapabilitiesByFingerprint.get(String(args.fingerprint));
+            if (codecs) {
+              const support = codecs.find((c) => c.codec === codec);
+              if (!support) {
+                return Promise.reject(new Error("mock: video codec not supported by device"));
+              }
+              if (maxFps > support.maxFps) {
+                return Promise.reject(new Error("mock: video fps not supported by device"));
+              }
+              if (bitrate < support.minBitrateKbps || bitrate > support.maxBitrateKbps) {
+                return Promise.reject(new Error("mock: video bitrate not supported by device"));
+              }
+              if (
+                maxSize !== 0 &&
+                maxSize > Math.max(support.maxWidth, support.maxHeight)
+              ) {
+                return Promise.reject(
+                  new Error("mock: video max_size exceeds device encoder"),
+                );
+              }
+            }
+            device.preferred_codec = codec;
+            device.preferred_max_size = maxSize;
+            device.preferred_max_fps = maxFps;
+            device.preferred_bitrate_kbps = bitrate;
             return Promise.resolve({ ...device });
           }
           case "forget_paired_device": {

@@ -167,13 +167,21 @@ async renamePairedDevice(fingerprint: string, nickname: string) : Promise<Result
     else return { status: "error", error: e  as any };
 }
 },
-async setPairedDevicePrefs(fingerprint: string, resolution: string, bitrateKbps: number, codec: string) : Promise<Result<PairedDevicePayload, string>> {
+async setPairedDevicePrefs(fingerprint: string, codec: string, maxSize: number, maxFps: number, bitrateKbps: number) : Promise<Result<PairedDevicePayload, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("set_paired_device_prefs", { fingerprint, resolution, bitrateKbps, codec }) };
+    return { status: "ok", data: await TAURI_INVOKE("set_paired_device_prefs", { fingerprint, codec, maxSize, maxFps, bitrateKbps }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Last advertised video encoder capabilities for a paired device (#101).
+ * `None` means the device has not connected in this app run yet; the UI
+ * then allows saving protocol-valid prefs but cannot prove support.
+ */
+async getDeviceVideoCapabilities(fingerprint: string) : Promise<VideoCapabilitiesPayload | null> {
+    return await TAURI_INVOKE("get_device_video_capabilities", { fingerprint });
 },
 /**
  * Forget a paired device and revoke its OS-keychain trust pin.
@@ -423,7 +431,7 @@ export type LanPairingQrPayload = {
  */
 uri: string; host: string; port: number; expiresAtMs: number }
 export type NotificationReceivedPayload = { id: number; appName: string; title: string; body: string; timestamp: number; supportsQuickReply: boolean }
-export type PairedDevicePayload = { fingerprint: string; nickname: string; platform: string; last_seen_at: number; preferred_resolution: string; preferred_bitrate_kbps: number; preferred_codec: string }
+export type PairedDevicePayload = { fingerprint: string; nickname: string; platform: string; last_seen_at: number; preferred_codec: string; preferred_max_size: number; preferred_max_fps: number; preferred_bitrate_kbps: number }
 export type SessionHistoryPayload = { id: number; device_id: string; transport: string; started_at: number; ended_at: number | null; disconnect_reason: string | null }
 /**
  * Touch input payload for `send_touch`.
@@ -442,6 +450,17 @@ export type TransportHandoffPayload = { serial: string;
  * Current (or last) carrier: `"usb"` or `"lan"`.
  */
 transport: string; handoff: string; rttMs?: number | null }
+export type VideoCapabilitiesPayload = {
+/**
+ * Paired-device fingerprint when the capability report is bound to a
+ * registry row (LAN, or a sole paired device over USB).
+ */
+fingerprint: string | null;
+/**
+ * Active USB ADB serial when the report arrived over USB.
+ */
+serial: string | null; codecs: VideoCodecSupportPayload[] }
+export type VideoCodecSupportPayload = { codec: string; maxWidth: number; maxHeight: number; maxFps: number; minBitrateKbps: number; maxBitrateKbps: number }
 
 /** tauri-specta globals **/
 

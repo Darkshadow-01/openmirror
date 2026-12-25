@@ -2,8 +2,10 @@ package com.openmirror.server
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** #100: Kotlin video capability/settings codecs must match the Rust vectors byte-exact. */
@@ -86,6 +88,39 @@ class VideoCapabilitiesWireTest {
         System.arraycopy(valid, 8, duplicateBytes, 8, 19)
         System.arraycopy(valid, 8, duplicateBytes, 27, 19)
         assertNull(decodeVideoCapabilities(duplicateBytes))
+    }
+
+    @Test
+    fun settingsMustFitAdvertisedEncoderSupport() {
+        val caps = VideoCapabilities(
+            listOf(
+                support(VIDEO_CODEC_H264).copy(maxFps = 30, maxBitrateKbps = 8_000)
+            )
+        )
+        val ok = VideoSettings(VIDEO_CODEC_H264, 0, 30, 8_000)
+        assertTrue(videoCapabilitiesSupportSettings(caps, ok))
+        assertTrue(
+            videoCapabilitiesSupportSettings(
+                caps,
+                VideoSettings(VIDEO_CODEC_H264, 1920, 30, 1_000),
+            )
+        )
+        for (bad in listOf(
+            VideoSettings(VIDEO_CODEC_H265, 0, 30, 8_000),
+            VideoSettings(VIDEO_CODEC_H264, 0, 31, 8_000),
+            VideoSettings(VIDEO_CODEC_H264, 0, 30, 999),
+            VideoSettings(VIDEO_CODEC_H264, 0, 30, 8_001),
+            VideoSettings(VIDEO_CODEC_H264, 1921, 30, 8_000),
+            VideoSettings(2, 0, 30, 8_000),
+        )) {
+            assertFalse(videoCapabilitiesSupportSettings(caps, bad))
+        }
+        assertFalse(
+            videoCapabilitiesSupportSettings(
+                VideoCapabilities(emptyList()),
+                VideoSettings(VIDEO_CODEC_H264, 0, 30, 8_000),
+            )
+        )
     }
 
     @Test

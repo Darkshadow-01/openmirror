@@ -153,20 +153,11 @@ export function SettingsSheet({
                     ariaLabel="Default scale mode"
                   />
                 </SettingRow>
-                <SettingRow
-                  label="Default codec"
-                  hint="H.264 only in this build — H.265 negotiation is not implemented yet."
-                >
-                  <Segmented
-                    value={settings.defaultCodec}
-                    onChange={(v) => settings.setDefaultCodec(v)}
-                    options={[
-                      { value: "h264", label: "H.264" },
-                      { value: "h265", label: "H.265 (Soon)", disabled: true },
-                    ]}
-                    ariaLabel="Default codec"
-                  />
-                </SettingRow>
+                <p className="text-xs text-[rgb(var(--color-text-secondary))]">
+                  Video codec, resolution, FPS and bitrate are configured per
+                  device under Devices; H.265 is offered only for devices that
+                  report hardware support.
+                </p>
               </Tabs.Content>
 
               <Tabs.Content value="continuity" className="space-y-4">

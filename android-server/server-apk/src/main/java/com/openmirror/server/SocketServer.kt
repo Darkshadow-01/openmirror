@@ -156,6 +156,8 @@ class SocketServer(
     private val port: Int = 7100,
     private val trust: DesktopTrust? = null,
     audioAvailable: Boolean = false,
+    private val videoCapabilities: VideoCapabilities = VideoCapabilities(emptyList()),
+    private val deviceFingerprint: String? = null,
 ) {
 
     private var serverSocket: ServerSocket? = null
@@ -253,6 +255,10 @@ class SocketServer(
                     // first video frame so the desktop can disable audio instead
                     // of showing a silent stream.
                     sendCapabilities()
+                    // Ticket #101: probed video support + stable discovery
+                    // fingerprint so desktop per-device prefs apply over USB.
+                    sendVideoCapabilities()
+                    sendDeviceIdentity()
                     onConnected?.invoke(sas, authorized)
                     handleClientInput(socket)
                     Log.i(TAG, "Client handler exiting")
@@ -321,6 +327,7 @@ class SocketServer(
                 0x03 -> handleControlFrame(frameData)
                 FRAME_TYPE_SESSION_INFO -> handleSessionInfoFrame(frameData)
                 FRAME_TYPE_ABR_FEEDBACK -> handleAbrFeedbackFrame(frameData)
+                FRAME_TYPE_VIDEO_SETTINGS -> handleVideoSettingsFrame(frameData)
                 // else: unknown frame type, ignore (old peers never send 0x05)
             }
         }
@@ -448,6 +455,38 @@ class SocketServer(
             }
         } catch (e: Exception) {
             Log.e(TAG, "ABR feedback decrypt/parse failed: ${e.message}")
+        }
+    }
+
+    /**
+     * Ticket #101: USB live video quality settings (frame_type 0x14), same
+     * control envelope/seq space as control. Only a TOFU-authorized desktop
+     * may retune the encoder; malformed or unsupported settings fail closed.
+     */
+    private fun handleVideoSettingsFrame(frameData: ByteArray) {
+        try {
+            val wire = parseControlWire(frameData, FRAME_TYPE_VIDEO_SETTINGS) ?: run {
+                Log.w(TAG, "Malformed video settings frame dropped")
+                return
+            }
+            if (!controlAuthorized) {
+                Log.w(TAG, "Video settings refused: desktop not authorized")
+                return
+            }
+            val plaintext = decryptGated(wire, "video-settings") ?: return
+            val settings = decodeVideoSettings(plaintext) ?: run {
+                Log.w(TAG, "Malformed video settings payload dropped")
+                return
+            }
+            if (!videoCapabilitiesSupportSettings(videoCapabilities, settings)) {
+                Log.w(TAG, "Video settings unsupported by advertised encoder capabilities; dropped")
+                return
+            }
+            if (onVideoSettings?.invoke(settings) != true) {
+                Log.w(TAG, "Video settings rejected by encoder")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Video settings decrypt/parse failed: ${e.message}")
         }
     }
 
@@ -722,6 +761,57 @@ class SocketServer(
         }
     }
 
+    /**
+     * Ticket #101: advertise the probed video encoder support on stream 0
+     * (sealed with the capability AAD). Empty capabilities are not sent.
+     */
+    @Synchronized
+    private fun sendVideoCapabilities() {
+        if (videoCapabilities.codecs.isEmpty()) return
+        val payload = encodeVideoCapabilities(videoCapabilities) ?: return
+        val seq = capabilitySeq
+        val encrypted = encryptSealedPayload(payload, seq, STREAM_ID_HANDSHAKE, CAPABILITIES_AAD)
+            ?: return
+        capabilitySeq = seq + 1
+        val wire = buildSealedPayloadWireFrame(
+            FRAME_TYPE_BINCODE_VIDEO_CAPABILITIES,
+            FRAME_PAYLOAD_VIDEO_CAPABILITIES_VARIANT,
+            seq,
+            0,
+            STREAM_ID_HANDSHAKE,
+            encrypted,
+        )
+        if (!writeQueue.offer(wire)) {
+            Log.w(TAG, "sendVideoCapabilities: write queue full, report dropped")
+        }
+    }
+
+    /** Ticket #101: seal the device's 16-hex discovery fingerprint for USB. */
+    @Synchronized
+    private fun sendDeviceIdentity() {
+        val fingerprint = deviceFingerprint ?: return
+        if (fingerprint.length != 16 || !fingerprint.all { it in '0'..'9' || it in 'a'..'f' }) return
+        val seq = capabilitySeq
+        val encrypted = encryptSealedPayload(
+            fingerprint.toByteArray(Charsets.UTF_8),
+            seq,
+            STREAM_ID_HANDSHAKE,
+            CAPABILITIES_AAD,
+        ) ?: return
+        capabilitySeq = seq + 1
+        val wire = buildSealedPayloadWireFrame(
+            FRAME_TYPE_BINCODE_DEVICE_IDENTITY,
+            FRAME_PAYLOAD_DEVICE_IDENTITY_VARIANT,
+            seq,
+            0,
+            STREAM_ID_HANDSHAKE,
+            encrypted,
+        )
+        if (!writeQueue.offer(wire)) {
+            Log.w(TAG, "sendDeviceIdentity: write queue full, identity dropped")
+        }
+    }
+
     /** bincode USB audio frame: FrameType::AudioFrame index 3, payload Audio index 2. */
     internal fun buildAudioWireFrame(
         seq: Long, ts: Long, encryptedData: ByteArray
@@ -924,6 +1014,8 @@ class SocketServer(
     var onSessionInfo: ((String) -> Unit)? = null
     // Phase 2a: post-trust clipboard text (volatile; callers must not persist).
     var onClipboard: ((String) -> Unit)? = null
+    // Ticket #101: live USB video settings apply; false = encoder refused.
+    var onVideoSettings: ((VideoSettings) -> Boolean)? = null
 
     companion object {
         private const val TAG = "OpenMirrorSocket"
@@ -951,7 +1043,11 @@ class SocketServer(
         // FramePayload::Capabilities = 3.
         private const val FRAME_TYPE_BINCODE_AUDIO: Int = 3
         private const val FRAME_TYPE_BINCODE_CAPABILITIES: Int = 10
+        private const val FRAME_TYPE_BINCODE_VIDEO_CAPABILITIES: Int = 13
+        private const val FRAME_TYPE_BINCODE_DEVICE_IDENTITY: Int = 14
         private const val FRAME_PAYLOAD_AUDIO_VARIANT: Int = 2
         private const val FRAME_PAYLOAD_CAPABILITIES_VARIANT: Int = 3
+        private const val FRAME_PAYLOAD_VIDEO_CAPABILITIES_VARIANT: Int = 4
+        private const val FRAME_PAYLOAD_DEVICE_IDENTITY_VARIANT: Int = 5
     }
 }

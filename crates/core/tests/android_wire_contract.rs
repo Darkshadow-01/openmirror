@@ -327,6 +327,90 @@ fn usb_audio_parity_markers_are_wired() {
     );
 }
 
+/// #101: USB video capability/settings parity — Android advertises sealed
+/// video capabilities and its stable discovery fingerprint, accepts gated
+/// 0x14 settings validated against those capabilities, and the desktop
+/// tracks them per device and applies persisted prefs live.
+#[test]
+fn usb_video_parity_markers_are_wired() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap();
+    let read = |p: &str| fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let server =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/SocketServer.kt");
+    let protocol =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/WireProtocol.kt");
+    let mirror =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/MirrorService.kt");
+    let session = read("crates/desktop/src/commands/session.rs");
+    let lan = read("crates/desktop/src/commands/continuity/lan_session.rs");
+    let devices = read("crates/desktop/src/commands/devices.rs");
+
+    for needle in [
+        "private val videoCapabilities: VideoCapabilities",
+        "private val deviceFingerprint: String?",
+        "fun sendVideoCapabilities()",
+        "fun sendDeviceIdentity()",
+        "handleVideoSettingsFrame",
+        "parseControlWire(frameData, FRAME_TYPE_VIDEO_SETTINGS)",
+        "videoCapabilitiesSupportSettings(videoCapabilities, settings)",
+        "FRAME_TYPE_BINCODE_VIDEO_CAPABILITIES: Int = 13",
+        "FRAME_TYPE_BINCODE_DEVICE_IDENTITY: Int = 14",
+        "FRAME_PAYLOAD_VIDEO_CAPABILITIES_VARIANT: Int = 4",
+        "FRAME_PAYLOAD_DEVICE_IDENTITY_VARIANT: Int = 5",
+        "CAPABILITIES_AAD",
+    ] {
+        assert!(
+            server.contains(needle),
+            "SocketServer.kt: missing USB video parity marker `{needle}`"
+        );
+    }
+    let auth_gate = server
+        .find("private fun handleVideoSettingsFrame")
+        .expect("SocketServer: handleVideoSettingsFrame missing");
+    let gate_slice = &server[auth_gate..server.len().min(auth_gate + 1800)];
+    assert!(
+        gate_slice.contains("if (!controlAuthorized)")
+            && gate_slice.contains("decryptGated")
+            && gate_slice.contains("decodeVideoSettings")
+            && gate_slice.contains("videoCapabilitiesSupportSettings"),
+        "SocketServer.kt: video settings must be TOFU-authorized, replay-checked, parsed and capability-checked"
+    );
+    assert!(
+        protocol.contains("internal fun videoCapabilitiesSupportSettings("),
+        "WireProtocol.kt: missing failure-closed capability support check"
+    );
+    assert!(
+        mirror.contains("videoCapabilities = videoCapabilities")
+            && mirror.contains("deviceFingerprint = deviceIdentity.fingerprintHex()")
+            && mirror.contains("sock.onVideoSettings = { settings ->")
+            && mirror.contains("usbEnc.applyVideoSettings(settings)"),
+        "MirrorService.kt: USB video capabilities/settings not wired to the USB encoder"
+    );
+    assert!(
+        session.contains("UsbIncoming::VideoCapabilities(caps)")
+            && session.contains("UsbIncoming::DeviceIdentity(fingerprint)")
+            && session.contains("store_usb_video_identity")
+            && session.contains("apply_usb_video_prefs")
+            && session.contains("clear_usb_video_capabilities"),
+        "desktop session.rs: USB video capabilities/identity/prefs not wired"
+    );
+    assert!(
+        lan.contains("FRAME_TYPE_VIDEO_CAPABILITIES")
+            && lan.contains("LanCommand::VideoSettings")
+            && lan.contains("send_video_settings(&effective)"),
+        "desktop lan_session.rs: LAN video capabilities/settings not wired"
+    );
+    assert!(
+        devices.contains("supports_settings(&settings)")
+            && devices.contains("send_lan_video_settings")
+            && devices.contains("send_video_settings(&settings)"),
+        "desktop devices.rs: prefs must validate and apply live"
+    );
+}
+
 /// #82: Android LAN channel 3 must accept control events only after the
 /// session is authorized and CAPABILITY_CONTROL was negotiated, then forward
 /// bounded Touch/Key/Scroll commands through the shell-UID InjectorBridge.

@@ -7,10 +7,12 @@ use openmirror_core::discovery::{LanEndpoint, Platform};
 use openmirror_core::protocol::continuity::{
     AbrFeedback, AudioFrame, CapabilityNegotiation, FileChunk, FileHashHeader, FileResume,
     FileTransferHeader, HandoffAck, HandoffTransport, Heartbeat, NotificationMessage, QuickReply,
-    ABR_MAX_RTT_US, CAPABILITY_VIDEO, FRAME_TYPE_ABR_FEEDBACK, FRAME_TYPE_FILE_CHUNK,
-    FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_RESUME, FRAME_TYPE_FILE_TRANSFER_HEADER,
-    FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_HEARTBEAT, PROTOCOL_VERSION, STREAM_ID_FILE_TRANSFER,
-    STREAM_ID_INPUT_CONTROL, STREAM_ID_VIDEO,
+    VideoCapabilities, VideoCodecSupport, VideoSettings, ABR_MAX_RTT_US, CAPABILITY_VIDEO,
+    FRAME_TYPE_ABR_FEEDBACK, FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH,
+    FRAME_TYPE_FILE_RESUME, FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_HANDOFF_ACK,
+    FRAME_TYPE_HEARTBEAT, FRAME_TYPE_VIDEO_SETTINGS,
+    PROTOCOL_VERSION, STREAM_ID_FILE_TRANSFER, STREAM_ID_INPUT_CONTROL, STREAM_ID_VIDEO,
+    VIDEO_CODEC_H264, VIDEO_CODEC_H265,
 };
 use openmirror_core::protocol::control::{
     clipboard_text_sha256_hex, parse_clipboard_event, ControlEvent, KeyAction, KeyEvent,
@@ -21,7 +23,7 @@ use openmirror_core::transport::file_transfer::{file_sha256, FileTransferSender}
 use openmirror_core::transport::handoff::HandoffMachine;
 use openmirror_core::transport::quic::{
     connect, IncomingFrame, QuicConfig, QuicServer, QuicTransport, QuicVideoFrame,
-    LAN_VIDEO_MAX_DATA_BYTES, LAN_VIDEO_MAX_PAYLOAD_BYTES, VIDEO_CODEC_H264,
+    LAN_VIDEO_MAX_DATA_BYTES, LAN_VIDEO_MAX_PAYLOAD_BYTES,
 };
 use openmirror_core::transport::Transport;
 use tokio::sync::mpsc;
@@ -2186,4 +2188,148 @@ async fn unverified_stopped_and_missing_sessions_cannot_send_control() {
     )
     .await
     .is_err());
+}
+
+
+#[test]
+fn video_prefs_map_fail_closed_and_usb_identity_binds_capabilities() {
+    let ok = video_settings_from_prefs("h265", 1280, 30, 8_000).unwrap();
+    assert_eq!(ok.codec, VIDEO_CODEC_H265);
+    assert_eq!(ok.max_size, 1280);
+    assert!(video_settings_from_prefs("vp9", 0, 30, 8_000).is_err());
+    assert!(video_settings_from_prefs("h264", 63, 30, 8_000).is_err());
+    assert!(video_settings_from_prefs("h264", 0, 0, 8_000).is_err());
+    assert!(video_settings_from_prefs("h264", 0, 30, 999).is_err());
+
+    let continuity = ContinuityState::new();
+    let caps = VideoCapabilities {
+        codecs: vec![VideoCodecSupport {
+            codec: VIDEO_CODEC_H264,
+            max_width: 1920,
+            max_height: 1080,
+            max_fps: 30,
+            min_bitrate_kbps: 1_000,
+            max_bitrate_kbps: 8_000,
+        }],
+    };
+    let before = continuity.store_usb_video_capabilities("SERIAL", caps.clone());
+    assert_eq!(before.fingerprint, None);
+    assert_eq!(before.serial.as_deref(), Some("SERIAL"));
+    assert!(continuity.video_capabilities_for("fp").is_none());
+    let bound = continuity
+        .store_usb_video_identity("SERIAL", "fp")
+        .expect("identity binds capabilities");
+    assert_eq!(bound.fingerprint.as_deref(), Some("fp"));
+    assert_eq!(continuity.video_capabilities_for("fp"), Some(caps));
+    continuity.clear_usb_video_capabilities("SERIAL");
+    assert_eq!(continuity.usb_video_fingerprint(), None);
+}
+
+#[tokio::test]
+async fn loopback_lan_video_capabilities_negotiate_and_apply_live_settings() {
+    let capabilities = DESKTOP_LAN_CAPABILITIES | CAPABILITY_VIDEO;
+    let (client, mut device) = loopback_with_capabilities(capabilities).await;
+    let continuity = Arc::new(ContinuityState::new());
+    let pairing = pair_session(&client);
+    let (event_tx, mut event_rx) = mpsc::channel(16);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+
+    // A persisted selection is stored before the device reports support; it
+    // is sent automatically once capabilities arrive, clamped to support.
+    continuity.set_lan_video_prefs(
+        "fp",
+        VideoSettings {
+            codec: VIDEO_CODEC_H265,
+            max_size: 4096,
+            max_fps: 60,
+            bitrate_kbps: 20_000,
+        },
+    );
+    let caps = VideoCapabilities {
+        codecs: vec![VideoCodecSupport {
+            codec: VIDEO_CODEC_H264,
+            max_width: 1920,
+            max_height: 1080,
+            max_fps: 30,
+            min_bitrate_kbps: 1_000,
+            max_bitrate_kbps: 8_000,
+        }],
+    };
+    device
+        .transport
+        .send_video_capabilities(&caps)
+        .await
+        .expect("send capabilities");
+
+    let event = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
+        .await
+        .expect("capabilities event timeout")
+        .expect("capabilities event");
+    match event {
+        LanEvent::VideoCapabilities(payload) => {
+            assert_eq!(payload.fingerprint.as_deref(), Some("fp"));
+            assert_eq!(payload.codecs[0].codec, "h264");
+            assert_eq!(payload.codecs[0].max_fps, 30);
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+    assert_eq!(continuity.video_capabilities_for("fp"), Some(caps.clone()));
+
+    let frame = next_data_frame(&mut device.transport).await;
+    assert_eq!(frame.stream_id, STREAM_ID_HANDSHAKE);
+    assert_eq!(frame.frame_type, FRAME_TYPE_VIDEO_SETTINGS);
+    let settings = VideoSettings::decode(&frame.payload).unwrap();
+    assert_eq!(
+        settings,
+        VideoSettings {
+            codec: VIDEO_CODEC_H264,
+            max_size: 1920,
+            max_fps: 30,
+            bitrate_kbps: 8_000,
+        }
+    );
+
+    // Live apply clamps against the known capabilities and transmits 0x14.
+    let applied = continuity
+        .send_lan_video_settings(
+            "fp",
+            VideoSettings {
+                codec: VIDEO_CODEC_H264,
+                max_size: 1280,
+                max_fps: 24,
+                bitrate_kbps: 6_000,
+            },
+        )
+        .await
+        .expect("live apply");
+    assert!(applied);
+    let frame = next_data_frame(&mut device.transport).await;
+    assert_eq!(frame.stream_id, STREAM_ID_HANDSHAKE);
+    assert_eq!(frame.frame_type, FRAME_TYPE_VIDEO_SETTINGS);
+    assert_eq!(
+        VideoSettings::decode(&frame.payload).unwrap(),
+        VideoSettings {
+            codec: VIDEO_CODEC_H264,
+            max_size: 1280,
+            max_fps: 24,
+            bitrate_kbps: 6_000,
+        }
+    );
+
+    // Unknown device / different fingerprint is a no-op, not a send.
+    assert!(!continuity
+        .send_lan_video_settings(
+            "other",
+            VideoSettings {
+                codec: VIDEO_CODEC_H264,
+                max_size: 0,
+                max_fps: 30,
+                bitrate_kbps: 4_000,
+            },
+        )
+        .await
+        .expect("unknown fingerprint"));
+    continuity.stop_lan().await;
 }

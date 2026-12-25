@@ -32,8 +32,59 @@ impl Database {
         ] {
             conn.execute_batch(migration)?;
         }
+        migrate_paired_devices_video_prefs(&conn)?;
         Ok(())
     }
+}
+
+/// #101: upgrade databases created with the #91 resolution-preset schema to
+/// protocol #100 video quality columns. Fresh DBs already have the new schema.
+fn migrate_paired_devices_video_prefs(conn: &Connection) -> Result<(), StorageError> {
+    let has_resolution: i64 = conn.query_row(
+        "SELECT count(*) FROM pragma_table_info('paired_devices') \
+         WHERE name = 'preferred_resolution'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_resolution == 0 {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "BEGIN;
+         ALTER TABLE paired_devices RENAME TO paired_devices_legacy;
+         CREATE TABLE paired_devices (
+             fingerprint_hex         TEXT PRIMARY KEY,
+             nickname                TEXT NOT NULL,
+             platform                TEXT NOT NULL,
+             created_at              INTEGER NOT NULL,
+             last_seen_at            INTEGER NOT NULL,
+             preferred_codec         TEXT NOT NULL DEFAULT 'h264',
+             preferred_max_size      INTEGER NOT NULL DEFAULT 0,
+             preferred_max_fps       INTEGER NOT NULL DEFAULT 60,
+             preferred_bitrate_kbps  INTEGER NOT NULL DEFAULT 16000
+         );
+         INSERT INTO paired_devices (
+             fingerprint_hex, nickname, platform, created_at, last_seen_at,
+             preferred_codec, preferred_max_size, preferred_max_fps,
+             preferred_bitrate_kbps
+         )
+         SELECT
+             fingerprint_hex, nickname, platform, created_at, last_seen_at,
+             preferred_codec,
+             CASE preferred_resolution
+                 WHEN '1080p' THEN 1920
+                 WHEN '720p' THEN 1280
+                 WHEN '480p' THEN 854
+                 ELSE 0
+             END,
+             60,
+             CASE WHEN preferred_bitrate_kbps BETWEEN 1000 AND 25000
+                  THEN preferred_bitrate_kbps ELSE 16000 END
+         FROM paired_devices_legacy;
+         DROP TABLE paired_devices_legacy;
+         COMMIT;",
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

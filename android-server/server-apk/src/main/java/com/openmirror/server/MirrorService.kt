@@ -122,7 +122,14 @@ class MirrorService : Service() {
         val audioAvailable = Build.VERSION.SDK_INT >= 29 &&
             checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-        val sock = SocketServer(port = 7100, trust = trustStore, audioAvailable = audioAvailable)
+        val deviceIdentity = DeviceIdentity(this)
+        val sock = SocketServer(
+            port = 7100,
+            trust = trustStore,
+            audioAvailable = audioAvailable,
+            videoCapabilities = videoCapabilities,
+            deviceFingerprint = deviceIdentity.fingerprintHex(),
+        )
         val cap = ScreenCapture(
             application as Application,
             mediaProjection,
@@ -169,6 +176,10 @@ class MirrorService : Service() {
             desktopTrusted = trusted
             updateNotificationWithSAS(fingerprint, trusted)
             usbEnc.requestKeyFrame()
+        }
+        sock.onVideoSettings = { settings ->
+            // #101: USB settings retune only the USB encoder.
+            usbEnc.applyVideoSettings(settings)
         }
         sock.onSessionInfo = { name ->
             // G1: post-TOFU only (SocketServer gates the callback).
@@ -236,11 +247,10 @@ class MirrorService : Service() {
             if (lanServer.start()) {
                 lan = lanServer
                 NotificationRelay.onNotification = { message -> lanServer.sendNotification(message) }
-                val identity = DeviceIdentity(this)
                 val mdns = MdnsAdvertiser(
                     this,
                     LanAdvertisement(
-                        fingerprintHex = identity.fingerprintHex(),
+                        fingerprintHex = deviceIdentity.fingerprintHex(),
                         capabilities = androidCapabilities(
                             Build.VERSION.SDK_INT,
                             videoSupported = videoProfiles.isNotEmpty(),

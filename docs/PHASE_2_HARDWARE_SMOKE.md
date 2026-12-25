@@ -11,9 +11,9 @@ off with the host/device/date/evidence noted in the PR or release runbook.
 | Area | Automated coverage | Hardware still required for |
 |---|---|---|
 | Loopback QUIC fake device | `crates/core/tests/quic_transport.rs`, `crates/core/tests/handoff.rs`, `crates/core/tests/fault_injection.rs` (UDP relay packet loss, abrupt close/unplug, hostile/oversized frames, bad file hash, resume ordering) | Real Wi-Fi loss, mDNS across hosts, Android `kwik` ↔ desktop `quinn` interoperability |
-| Desktop LAN runtime | `crates/desktop/src/commands/continuity/tests.rs` unit tests (loopback QUIC clipboard/notification/quick-reply/file send+receive, encrypted LAN video to a render sink at true aspect ratio, malformed/misrouted/oversized video rejection, capability gating, duplicate clipboard/echo guard, tampered hash cleanup, oversized header/chunk rejection, first-pairing SAS lock, unplug fallback + idle event) | OS keychain pins, real pairing SAS UI, actual OS clipboard/notification permissions, real Android↔desktop LAN H.264 decode/render |
-| Frontend system flows | `crates/desktop/tests/flows/continuity-flows.spec.ts`, `lan-continuity.spec.ts`, and `real-backend.spec.ts` (real desktop backend via feature-gated `openmirror-test-bridge`: SQLite settings, loopback QUIC device events, clipboard, quick reply, drag-drop file, unplug failure) | Real Tauri window/WebView, native Notification permission, OS clipboard focus rules |
-| Android JVM | `android-server/server-apk/src/test/java/com/openmirror/server/` (`DesktopTrustTest`, `PermissionDeniedContractTest`, `FileTransferTest`, `HandoffTest`, `ClipboardEchoGuardTest`, `InjectorProtocolTest`, `KeyInjectionTest`, `LanControlDispatchTest`, `VideoEncodingTest`, `VideoCapabilitiesWireTest`, …) | Android runtime permissions, MediaProjection consent, notification listener access, real capture/Opus/notification relay, real focused-app carriage of modifier chords/repeat/Unicode text, real MediaCodec H.264/H.265 probe, live bitrate/FPS/resolution apply and hardware fallback |
+| Desktop LAN runtime | `crates/desktop/src/commands/continuity/tests.rs` unit tests (loopback QUIC clipboard/notification/quick-reply/file send+receive, encrypted LAN video to a render sink at true aspect ratio, malformed/misrouted/oversized video rejection, capability gating, duplicate clipboard/echo guard, tampered hash cleanup, oversized header/chunk rejection, first-pairing SAS lock, unplug fallback + idle event); #101 core/desktop unit coverage for prefs validation/migration, USB sealed video capabilities/identity decrypt, and fail-closed settings negotiation | OS keychain pins, real pairing SAS UI, actual OS clipboard/notification permissions, real Android↔desktop LAN H.264 decode/render, live USB/LAN per-device video settings apply |
+| Frontend system flows | `crates/desktop/tests/flows/continuity-flows.spec.ts`, `lan-continuity.spec.ts`, `paired-devices.spec.ts` (#101 capability disabled states/limits and prefs persistence), and `real-backend.spec.ts` (real desktop backend via feature-gated `openmirror-test-bridge`: SQLite settings, #101 real SQLite video prefs persistence/rejection, loopback QUIC device events, clipboard, quick reply, drag-drop file, unplug failure) | Real Tauri window/WebView, native Notification permission, OS clipboard focus rules, real device capability reports in the settings dialog |
+| Android JVM | `android-server/server-apk/src/test/java/com/openmirror/server/` (`DesktopTrustTest`, `PermissionDeniedContractTest`, `FileTransferTest`, `HandoffTest`, `ClipboardEchoGuardTest`, `InjectorProtocolTest`, `KeyInjectionTest`, `LanControlDispatchTest`, `VideoEncodingTest`, `VideoCapabilitiesWireTest` including #101 settings-vs-advertised-support cases, …; #101 Gradle run pending on build host) | Android runtime permissions, MediaProjection consent, notification listener access, real capture/Opus/notification relay, real focused-app carriage of modifier chords/repeat/Unicode text, real MediaCodec H.264/H.265 probe, live bitrate/FPS/resolution apply and hardware fallback, #101 live USB/LAN video settings apply |
 
 Reproduce automated suites locally:
 
@@ -61,6 +61,8 @@ result (PASS / FAIL / BLOCKED + notes/screenshots/logs).
 | L8 | Unplug during mirror | Start LAN session (and USB if available); unplug USB while mirroring; then drop Wi-Fi | Fallback/unplug event reaches UI promptly (not 30 s idle timeout); resend fails honestly after LAN loss | PENDING hardware |
 | L9 | Lossy Wi-Fi | Throttle/lossy AP (or Wi-Fi distance) during clipboard/file | Transfer still completes/reports failure honestly; no duplicate clipboard loop | PENDING hardware |
 | L10 | Permission denied | Deny desktop Notification permission and clipboard read/write | UI reports blocked/error; RAM-only history retained; no crash | PENDING hardware |
+| L11 | Per-device video settings UI + persistence (#101) | Pair an Android device; open Settings → Devices → Edit video settings; verify the global default codec row is gone; with a device that reports only H.264, check H.265 is disabled with a reason; save valid prefs, restart desktop, reopen the dialog; also try an out-of-capability value | Dialog reflects reported capabilities; unsupported codecs are honestly disabled with reasons; valid values persist from SQLite `paired_devices` across restart; invalid/incompatible values are rejected inline without persisting | PENDING hardware |
+| L12 | Live USB + LAN video settings apply/clamp (#101) | With an active USB session, change prefs (bitrate/FPS/size and H.265 where supported); repeat over LAN after SAS; reconnect trusted and observe persisted prefs; attempt a settings change on a locked/unsupported session | Desktop sends clamped prefs on connect and live edits to the matching active leg only; bitrate applies live and codec/resize/FPS restart as supported; unsupported/rejected/locked updates fail closed with the encoder unchanged; no USB/LAN encoder cross-wiring | PENDING hardware |
 
 ### macOS
 
@@ -71,6 +73,7 @@ result (PASS / FAIL / BLOCKED + notes/screenshots/logs).
 | M3 | Clipboard + notifications | Same as L5/L6 | Clipboard crosses; OS notification permission prompt/toast and quick reply work | PENDING hardware |
 | M4 | File transfer | Same as L7 | Multi-chunk transfer complete, cancel cleanup, correct bytes | PENDING hardware |
 | M5 | Unplug / LAN drop | Same as L8 | Prompt fallback/idle event; sends fail honestly | PENDING hardware |
+| M6 | Per-device video settings UI + live USB/LAN apply (#101) | Same as L11/L12 | Same expected results | PENDING hardware |
 
 ### Windows
 
@@ -81,6 +84,7 @@ result (PASS / FAIL / BLOCKED + notes/screenshots/logs).
 | W3 | Clipboard + notifications + quick reply | Same as L5/L6 | Clipboard crosses; Windows toast/quick reply (if supported) works or fails honestly | PENDING hardware |
 | W4 | File transfer | Same as L7 | Multi-chunk complete, cancel cleanup, correct bytes | PENDING hardware |
 | W5 | Unplug / LAN drop | Same as L8 | Prompt fallback/idle event; sends fail honestly | PENDING hardware |
+| W6 | Per-device video settings UI + live USB/LAN apply (#101) | Same as L11/L12 | Same expected results | PENDING hardware |
 
 ## Per-device matrix
 
@@ -101,6 +105,8 @@ OEM, and whether the device is stock/unrooted.
 | A8 | Keyboard, modifiers, repeat, Unicode | Focus a text field; type shifted/ctrl chords, hold a key for repeat, then send non-ASCII/Unicode text (e.g. `héllo 🚀`) over USB and LAN control | Modifier chords and repeat reach the focused app; Unicode text inserts correctly; no text content appears in helper logs | PENDING hardware |
 | A9 | Video codec/quality settings | Query reported video capabilities; request H.264 720p/30 fps/4 Mbps, then H.265 where hardware supports it, then lower bitrate live and a FPS/resolution change | Capabilities match hardware (H.265 only if hardware exists); frames report actual codec; live bitrate changes apply without restart; resolution/FPS changes restart and resize; unsupported settings fall back honestly or are rejected unchanged | PENDING hardware |
 | A10 | USB audio parity | Play audio on Android 11+ with RECORD_AUDIO granted; toggle mute/volume/output device; then deny RECORD_AUDIO or use API <29 | Audio plays over USB with existing controls; denied/unsupported session shows audio honestly disabled (not silent) | PENDING hardware |
+| A11 | USB per-device video settings (#101) | Pair desktop over USB; complete SAS; edit prefs for the device in Settings → Devices while mirroring; reconnect with saved prefs; also attempt an unsupported or unauthorized setting | Device sends sealed `VideoCapabilities` + 16-hex identity; desktop maps prefs to the paired row; clamped prefs apply on reconnect and live edits change the USB encoder only (bitrate live, codec/resize/FPS as supported); unsupported/unauthorized/malformed settings fail closed unchanged; H.265 disabled honestly when hardware lacks it | PENDING hardware |
+| A12 | LAN per-device video settings (#101) | Pair over LAN; verify capabilities event; edit prefs while mirroring; reconnect trusted; attempt an edit before SAS unlock | Stream-0 `0x13`/`0x14` exchange works; persisted prefs clamp/apply after unlock/SAS; live edits apply only on the matching LAN leg; locked/unsupported/malformed settings fail closed unchanged | PENDING hardware |
 
 ### Android 11–12 (pre-13 notification permission)
 
@@ -111,6 +117,7 @@ OEM, and whether the device is stock/unrooted.
 | P3 | Clipboard/notifications/files | Same as A3–A5 | Same expected results | PENDING hardware |
 | P4 | Keyboard/modifiers/Unicode | Same as A8 | Same expected results | PENDING hardware |
 | P5 | Video codec/quality settings | Same as A9 | Same expected results | PENDING hardware |
+| P6 | USB + LAN per-device video settings (#101) | Same as A11/A12 | Same expected results | PENDING hardware |
 
 ### iOS
 
@@ -130,6 +137,8 @@ OEM, and whether the device is stock/unrooted.
 - Android runtime permissions (POST_NOTIFICATIONS, RECORD_AUDIO, MediaProjection,
   notification-listener access) and real Opus capture/playback.
 - Real Android MediaCodec H.264/H.265 probe, hardware vs software fallback,
-  live bitrate apply, and resolution/FPS restart/resize behaviour.
+  live bitrate apply, and resolution/FPS restart/resize behaviour, plus #101
+  per-device video settings persistence/disabled states and live USB/LAN apply
+  against real probes.
 - Wi-Fi drop/unplug timing on physical hardware and large-file transfer on real
   flash storage/network.

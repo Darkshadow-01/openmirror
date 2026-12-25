@@ -37,9 +37,9 @@ use crate::commands::{
     cancel_file_transfer_command, list_audio_output_devices_for, pause_file_transfer_command,
     read_app_settings, resume_file_transfer_command, revoke_paired_device, send_file_command,
     sync_clipboard_command, write_app_setting, CapabilitiesPayload, ContinuityState, DatabaseState,
-    LanEvent, PairedDevicePayload, SessionHistoryPayload, DESKTOP_LAN_CAPABILITIES,
-    EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED, EVENT_TRANSFER_UPDATE,
-    EVENT_TRANSPORT_HANDOFF,
+    LanEvent, PairedDevicePayload, SessionHistoryPayload, VideoCapabilitiesPayload,
+    DESKTOP_LAN_CAPABILITIES, EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED,
+    EVENT_TRANSFER_UPDATE, EVENT_TRANSPORT_HANDOFF, EVENT_VIDEO_CAPABILITIES,
 };
 
 #[derive(Default)]
@@ -163,6 +163,9 @@ pub async fn run() -> Result<(), String> {
                 }
                 LanEvent::Transfer(payload) => {
                     (EVENT_TRANSFER_UPDATE, serde_json::to_value(payload))
+                }
+                LanEvent::VideoCapabilities(payload) => {
+                    (EVENT_VIDEO_CAPABILITIES, serde_json::to_value(payload))
                 }
             };
             let payload = payload.unwrap_or(Value::Null);
@@ -576,21 +579,51 @@ async fn invoke_command(state: &BridgeState, cmd: &str, args: Value) -> Result<V
         }
         "set_paired_device_prefs" => {
             let fingerprint = field("fingerprint")?;
-            let resolution = field("resolution")?;
+            let codec = field("codec")?;
+            let max_size = args
+                .get("maxSize")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| "invalid or missing argument maxSize".to_string())?;
+            let max_fps = args
+                .get("maxFps")
+                .and_then(Value::as_u64)
+                .and_then(|v| u16::try_from(v).ok())
+                .ok_or_else(|| "invalid or missing argument maxFps".to_string())?;
             let bitrate_kbps = args
                 .get("bitrateKbps")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| "missing argument bitrateKbps".to_string())?
-                as u32;
-            let codec = field("codec")?;
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| "invalid or missing argument bitrateKbps".to_string())?;
+            if let Some(caps) = state.continuity.video_capabilities_for(fingerprint) {
+                let settings = crate::commands::video_settings_from_prefs(
+                    codec,
+                    max_size,
+                    max_fps,
+                    bitrate_kbps,
+                )?;
+                caps.supports_settings(&settings)
+                    .map_err(|e| e.to_string())?;
+            }
             let guard = state.db.db.lock().await;
             let db = guard
                 .as_ref()
                 .ok_or_else(|| "settings database is not initialized".to_string())?;
             let device = db
-                .set_paired_device_prefs(fingerprint, resolution, bitrate_kbps, codec)
+                .set_paired_device_prefs(fingerprint, codec, max_size, max_fps, bitrate_kbps)
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(PairedDevicePayload::from(device)).map_err(|e| e.to_string())
+        }
+        "get_device_video_capabilities" => {
+            let fingerprint = field("fingerprint")?;
+            Ok(match state.continuity.video_capabilities_for(fingerprint) {
+                Some(caps) => {
+                    let mut payload = VideoCapabilitiesPayload::from(&caps);
+                    payload.fingerprint = Some(fingerprint.to_string());
+                    serde_json::to_value(payload).map_err(|e| e.to_string())?
+                }
+                None => Value::Null,
+            })
         }
         "forget_paired_device" => {
             let fingerprint = field("fingerprint")?.to_string();

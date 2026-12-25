@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
 
-use super::DatabaseState;
+use super::continuity::{video_settings_from_prefs, ContinuityState};
+use super::{DatabaseState, SessionState};
 
 const DEFAULT_HISTORY_LIMIT: u32 = 50;
 
@@ -21,9 +22,10 @@ pub struct PairedDevicePayload {
     pub nickname: String,
     pub platform: String,
     pub last_seen_at: i64,
-    pub preferred_resolution: String,
-    pub preferred_bitrate_kbps: u32,
     pub preferred_codec: String,
+    pub preferred_max_size: u32,
+    pub preferred_max_fps: u16,
+    pub preferred_bitrate_kbps: u32,
 }
 
 impl From<PairedDevice> for PairedDevicePayload {
@@ -33,9 +35,10 @@ impl From<PairedDevice> for PairedDevicePayload {
             nickname: device.nickname,
             platform: device.platform,
             last_seen_at: device.last_seen_at,
-            preferred_resolution: device.preferred_resolution,
-            preferred_bitrate_kbps: device.preferred_bitrate_kbps,
             preferred_codec: device.preferred_codec,
+            preferred_max_size: device.preferred_max_size,
+            preferred_max_fps: device.preferred_max_fps,
+            preferred_bitrate_kbps: device.preferred_bitrate_kbps,
         }
     }
 }
@@ -120,17 +123,43 @@ pub async fn rename_paired_device(
 #[specta::specta]
 pub async fn set_paired_device_prefs(
     fingerprint: String,
-    resolution: String,
-    bitrate_kbps: u32,
     codec: String,
+    max_size: u32,
+    max_fps: u16,
+    bitrate_kbps: u32,
+    continuity: State<'_, Arc<ContinuityState>>,
+    session: State<'_, SessionState>,
     db_state: State<'_, Arc<DatabaseState>>,
 ) -> Result<PairedDevicePayload, String> {
-    with_db(&db_state, |db| {
-        db.set_paired_device_prefs(&fingerprint, &resolution, bitrate_kbps, &codec)
+    let settings = video_settings_from_prefs(&codec, max_size, max_fps, bitrate_kbps)?;
+    // Fail closed against known device support before persisting anything.
+    if let Some(caps) = continuity.inner().video_capabilities_for(&fingerprint) {
+        caps.supports_settings(&settings)
+            .map_err(|e| e.to_string())?;
+    }
+    let device = with_db(&db_state, |db| {
+        db.set_paired_device_prefs(&fingerprint, &codec, max_size, max_fps, bitrate_kbps)
             .map(Into::into)
             .map_err(|e| e.to_string())
     })
-    .await
+    .await?;
+
+    // Live apply over the active leg when it belongs to this device.
+    if let Err(error) = continuity
+        .inner()
+        .send_lan_video_settings(&fingerprint, settings.clone())
+        .await
+    {
+        tracing::warn!(%error, "[video] live LAN video settings failed");
+    }
+    if continuity.inner().usb_video_fingerprint().as_deref() == Some(fingerprint.as_str()) {
+        if let Some(sender) = session.control_sender.lock().await.as_ref() {
+            if let Err(error) = sender.send_video_settings(&settings).await {
+                tracing::warn!(%error, "[video] live USB video settings failed");
+            }
+        }
+    }
+    Ok(device)
 }
 
 /// Forget a paired device and revoke its OS-keychain trust pin.

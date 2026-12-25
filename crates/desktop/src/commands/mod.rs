@@ -43,6 +43,19 @@ impl ControlSender {
             }
         }
     }
+
+    /// Apply validated video quality settings over the active USB leg (#101).
+    pub async fn send_video_settings(
+        &self,
+        settings: &openmirror_core::protocol::continuity::VideoSettings,
+    ) -> Result<(), String> {
+        match self {
+            ControlSender::Usb(writer) => writer
+                .send_video_settings(settings)
+                .await
+                .map_err(|e| e.to_string()),
+        }
+    }
 }
 
 pub struct DatabaseState {

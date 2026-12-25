@@ -49,6 +49,7 @@ pub fn run() {
             list_paired_devices,
             rename_paired_device,
             set_paired_device_prefs,
+            get_device_video_capabilities,
             forget_paired_device,
             list_session_history,
             pair_lan_device,
@@ -78,6 +79,7 @@ pub fn run() {
         .typ::<LanPairingQrPayload>()
         .typ::<AudioOutputDevice>()
         .typ::<PairedDevicePayload>()
+        .typ::<VideoCapabilitiesPayload>()
         .typ::<SessionHistoryPayload>();
 
     // H2/M1: `crates/desktop/src/bindings.ts` is the single tracked copy of
@@ -300,6 +302,7 @@ mod tests {
                 list_paired_devices,
                 rename_paired_device,
                 set_paired_device_prefs,
+                get_device_video_capabilities,
                 forget_paired_device,
                 list_session_history,
                 pair_lan_device,
