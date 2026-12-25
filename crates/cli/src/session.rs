@@ -14,6 +14,7 @@ use openmirror_core::crypto::keypair::{KeyPair, PublicKey};
 use openmirror_core::crypto::keystore::IdentityStore;
 use openmirror_core::discovery::pairing::{KeychainPeerPins, PairingSession, PeerPinStore};
 use openmirror_core::discovery::{discovery_fingerprint, LanEndpoint, Platform};
+use openmirror_core::error::TransportError;
 use openmirror_core::protocol::control::{
     ControlEvent, DeviceControlAction as WireDeviceControlAction, DeviceControlEvent, KeyAction,
     KeyEvent, ScrollEvent, TouchAction, TouchEvent,
@@ -330,10 +331,12 @@ impl SessionTransport {
         }
     }
 
-    async fn next_frame(&mut self) -> bool {
+    async fn next_frame(&mut self) -> Result<(), TransportError> {
         match self {
-            Self::Usb { reader, .. } => reader.read_frame().await.is_ok(),
-            Self::Wifi { transport, .. } => transport.recv().await.is_ok(),
+            // Consume every device frame kind (video, audio, capability reports,
+            // identity) so upfront non-video frames never end the session.
+            Self::Usb { reader, .. } => reader.read_incoming().await.map(|_| ()),
+            Self::Wifi { transport, .. } => transport.recv().await.map(|_| ()),
         }
     }
 
@@ -396,7 +399,27 @@ struct SessionRequest {
 
 enum Wake {
     Command(Option<SessionRequest>),
-    Frame(bool),
+    Frame(Result<(), TransportError>),
+}
+
+fn transport_error_slug(error: &TransportError) -> &'static str {
+    match error {
+        TransportError::Connection(_) => "connection_closed",
+        TransportError::Protocol(_) => "protocol_error",
+        TransportError::Crypto(_) => "crypto_error",
+        TransportError::Timeout => "timeout",
+        TransportError::Io(_) => "io_error",
+    }
+}
+
+fn note_transport_result(meta: &mut SessionMeta, result: Result<(), TransportError>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(error) => {
+            meta.note_error(transport_error_slug(&error));
+            false
+        }
+    }
 }
 
 async fn run_session_loop(
@@ -430,8 +453,15 @@ async fn run_session_loop(
                 }
             }
             Wake::Command(None) => break,
-            Wake::Frame(true) => {}
-            Wake::Frame(false) => break,
+            Wake::Frame(result) => {
+                if !note_transport_result(meta, result) {
+                    eprintln!(
+                        "openmirror session ended: {}",
+                        meta.last_error.as_deref().unwrap_or("transport_error")
+                    );
+                    break;
+                }
+            }
         }
     }
 }
@@ -718,7 +748,7 @@ pub async fn connect(
         .arg(&result_file)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::inherit());
     let mut child = command.spawn().map_err(|e| {
         AppError::runtime("connect_failed", format!("failed to start session: {e}"))
     })?;
@@ -1030,6 +1060,29 @@ mod tests {
         let (wifi_route, wifi_epoch) = initial_route(TransportKind::Wifi);
         assert_eq!(wifi_route, "lan_fallback");
         assert_eq!(wifi_epoch, 1);
+    }
+
+    #[test]
+    fn transport_result_keeps_session_alive_and_records_error_slug() {
+        let mut meta = SessionMeta {
+            target: "SER".into(),
+            transport: TransportKind::Usb,
+            port: 7100,
+            sas: "one two three".into(),
+            sas_verified: false,
+            route: Some("usb_active".into()),
+            key_epoch: Some(1),
+            last_error: None,
+        };
+        assert!(note_transport_result(&mut meta, Ok(())));
+        assert_eq!(meta.last_error, None);
+        assert!(!note_transport_result(
+            &mut meta,
+            Err(TransportError::Protocol(
+                openmirror_core::error::ProtocolError::InvalidFrame("bad frame".into())
+            ))
+        ));
+        assert_eq!(meta.last_error.as_deref(), Some("protocol_error"));
     }
 
     #[test]

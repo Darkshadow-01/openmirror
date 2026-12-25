@@ -438,15 +438,16 @@ mod tests {
         server.await.unwrap();
     }
 
-    /// Opus frames before/alongside video. One reader must decode all three in
-    /// order, and the audio plaintext must decode through the shared Opus
+    /// Upfront capability/video-capability/identity/audio frames before video.
+    /// One reader must decode every frame in order, and the audio plaintext must decode through the shared Opus
     /// pipeline (capture → decode parity with LAN).
     #[tokio::test]
     async fn usb_audio_and_capabilities_frames_decode_before_video() {
         use crate::audio::decoder::{AudioDecoder, OPUS_MONO_20MS_FIXTURE};
         use crate::protocol::continuity::{
-            AudioFrame, CapabilityNegotiation, AUDIO_OPUS_SAMPLE_RATE_HZ, CAPABILITY_AUDIO,
-            PROTOCOL_VERSION, STREAM_ID_AUDIO, STREAM_ID_HANDSHAKE,
+            AudioFrame, CapabilityNegotiation, VideoCapabilities, VideoCodecSupport,
+            AUDIO_OPUS_SAMPLE_RATE_HZ, CAPABILITY_AUDIO, PROTOCOL_VERSION, STREAM_ID_AUDIO,
+            STREAM_ID_HANDSHAKE, VIDEO_CODEC_H264,
         };
         use crate::transport::common::{AUDIO_AAD, CAPABILITIES_AAD};
 
@@ -484,6 +485,47 @@ mod tests {
                     &Nonce::from_seq_and_stream(0, STREAM_ID_HANDSHAKE),
                     CAPABILITIES_AAD,
                     &caps.encode().unwrap(),
+                )
+                .unwrap(),
+            ),
+        });
+
+        let video_caps = VideoCapabilities {
+            codecs: vec![VideoCodecSupport {
+                codec: VIDEO_CODEC_H264,
+                max_width: 1920,
+                max_height: 1080,
+                max_fps: 60,
+                min_bitrate_kbps: 1_000,
+                max_bitrate_kbps: 12_000,
+            }],
+        };
+        let video_caps_wire = wire(&Frame {
+            frame_type: FrameType::VideoCapabilities,
+            seq: 1,
+            timestamp_us: 0,
+            stream_id: STREAM_ID_HANDSHAKE,
+            payload: FramePayload::VideoCapabilities(
+                aead::encrypt(
+                    &s2d,
+                    &Nonce::from_seq_and_stream(1, STREAM_ID_HANDSHAKE),
+                    CAPABILITIES_AAD,
+                    &video_caps.encode().unwrap(),
+                )
+                .unwrap(),
+            ),
+        });
+        let identity_wire = wire(&Frame {
+            frame_type: FrameType::DeviceIdentity,
+            seq: 2,
+            timestamp_us: 0,
+            stream_id: STREAM_ID_HANDSHAKE,
+            payload: FramePayload::DeviceIdentity(
+                aead::encrypt(
+                    &s2d,
+                    &Nonce::from_seq_and_stream(2, STREAM_ID_HANDSHAKE),
+                    CAPABILITIES_AAD,
+                    b"0011223344556677",
                 )
                 .unwrap(),
             ),
@@ -541,6 +583,8 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
             sock.write_all(&caps_wire).await.unwrap();
+            sock.write_all(&video_caps_wire).await.unwrap();
+            sock.write_all(&identity_wire).await.unwrap();
             sock.write_all(&audio_wire).await.unwrap();
             sock.write_all(&video_wire).await.unwrap();
         });
@@ -563,9 +607,17 @@ mod tests {
             }
             _ => panic!("expected capability report first"),
         }
+        match reader.read_incoming().await.unwrap() {
+            UsbIncoming::VideoCapabilities(got) => assert_eq!(got, video_caps),
+            _ => panic!("expected video capabilities second"),
+        }
+        match reader.read_incoming().await.unwrap() {
+            UsbIncoming::DeviceIdentity(got) => assert_eq!(got, "0011223344556677"),
+            _ => panic!("expected device identity third"),
+        }
         let plaintext = match reader.read_incoming().await.unwrap() {
             UsbIncoming::Audio(plaintext) => plaintext,
-            _ => panic!("expected audio second"),
+            _ => panic!("expected audio fourth"),
         };
         let decoded = AudioFrame::decode(&plaintext).expect("decode audio frame");
         assert_eq!(decoded, audio);
@@ -580,7 +632,7 @@ mod tests {
                 assert_eq!((seq, ts, w, h, is_key), (1, 42, 1080, 2400, true));
                 assert_eq!(data, b"fake-h264");
             }
-            _ => panic!("expected video third"),
+            _ => panic!("expected video last"),
         }
         server.await.unwrap();
     }
