@@ -877,8 +877,9 @@ fn server_config() -> Result<quinn::ServerConfig, TransportError> {
 #[allow(deprecated)]
 fn client_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
     // Android kwik/agent15 supports only secp256r1 key shares and has no
-    // HelloRetryRequest; rustls defaults lead with X25519/P-384 and the
-    // handshake fails with TLS alert 47.
+    // HelloRetryRequest; rustls defaults lead with P-384/X25519/P-256 and the
+    // handshake fails with TLS alert 47. Restricting this client-wide is an
+    // intentional compatibility tradeoff for the Android server target.
     let mut provider = rustls::crypto::ring::default_provider();
     provider.kx_groups = vec![rustls::crypto::ring::kx_group::SECP256R1];
     Arc::new(provider)
