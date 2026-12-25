@@ -21,6 +21,7 @@ use openmirror_core::protocol::continuity::{
     FRAME_TYPE_HEARTBEAT, FRAME_TYPE_VIDEO_CAPABILITIES, STREAM_ID_AUDIO, STREAM_ID_FILE_TRANSFER,
     STREAM_ID_HANDSHAKE, STREAM_ID_VIDEO,
 };
+#[cfg(test)]
 use openmirror_core::protocol::continuity::KNOWN_CAPABILITIES;
 use openmirror_core::protocol::control::{validate_clipboard_text, ControlEvent};
 use openmirror_core::protocol::frame::FrameType;
@@ -139,6 +140,7 @@ impl ContinuityState {
 
     /// Install the single active LAN leg: spawns its runtime task and stores
     /// the command handle. The caller stops any previous leg first.
+    #[cfg(test)]
     pub(crate) async fn install_lan(
         self: &Arc<Self>,
         transport: QuicTransport,
@@ -861,6 +863,20 @@ fn validate_lan_target(host: &str, port: u16) -> Result<(), String> {
     probe.validate().map_err(|e| e.to_string())
 }
 
+pub(super) async fn saved_endpoint_permissions(
+    db_state: &DatabaseState,
+    endpoint: &LanEndpoint,
+) -> u32 {
+    let guard = db_state.db.lock().await;
+    guard
+        .as_ref()
+        .and_then(|db| {
+            db.get_paired_device_permissions(&endpoint.fingerprint_hex)
+                .ok()
+        })
+        .unwrap_or(DEFAULT_DEVICE_PERMISSIONS)
+}
+
 /// Reconnect the most recent saved, pinned LAN endpoint as a standby leg
 /// after USB loss. Only already-trusted endpoints are tried (a new pairing
 /// always requires the SAS prompt); failures fall through to the next
@@ -899,11 +915,12 @@ pub(crate) async fn reconnect_saved_lan(
         let Some(expected) = expected else {
             continue;
         };
+        let permissions = saved_endpoint_permissions(db_state, &endpoint).await;
         match connect_saved_endpoint(
             &identity,
             &endpoint,
             expected,
-            continuity.lan_capabilities(),
+            continuity.lan_capabilities_for_permissions(permissions),
         )
         .await
         {
@@ -932,7 +949,14 @@ pub(crate) async fn reconnect_saved_lan(
                 let (event_tx, event_rx) = mpsc::channel(EVENT_QUEUE);
                 tokio::spawn(forward_events(event_rx, app.clone()));
                 continuity
-                    .install_lan(transport, pairing, true, fingerprint.clone(), event_tx)
+                    .install_lan_with_permissions(
+                        transport,
+                        pairing,
+                        true,
+                        fingerprint.clone(),
+                        permissions,
+                        event_tx,
+                    )
                     .await;
                 return Ok(fingerprint);
             }

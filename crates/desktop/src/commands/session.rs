@@ -9,6 +9,7 @@ use tauri::{Emitter, Manager};
 use openmirror_core::protocol::continuity::{
     CapabilityNegotiation, CAPABILITY_AUDIO, CAPABILITY_VIDEO,
 };
+use openmirror_core::storage::paired_devices::DEFAULT_DEVICE_PERMISSIONS;
 use openmirror_core::transport::adb;
 use openmirror_core::transport::encrypted_stream::{ControlWriter, UsbIncoming};
 
@@ -94,6 +95,23 @@ pub(super) async fn apply_usb_video_prefs(
         }
         Err(error) => tracing::warn!(%error, "[video] USB video settings negotiation failed"),
     }
+}
+
+/// Load persisted per-device permissions once the USB session's reported
+/// fingerprint is known (#101). Unknown/unregistered devices get safe defaults.
+pub(crate) async fn apply_usb_identity_permissions(
+    continuity: &ContinuityState,
+    db_state: &DatabaseState,
+    fingerprint: &str,
+) {
+    let permissions = {
+        let guard = db_state.db.lock().await;
+        guard
+            .as_ref()
+            .and_then(|db| db.get_paired_device_permissions(fingerprint).ok())
+            .unwrap_or(DEFAULT_DEVICE_PERMISSIONS)
+    };
+    continuity.set_usb_device_permissions(fingerprint, permissions);
 }
 
 /// Send one audio-derived ABR sample over the USB control envelope. USB has no
@@ -317,6 +335,8 @@ pub async fn start_raw_session(
                         {
                             emit_video_capabilities(&app, payload);
                         }
+                        apply_usb_identity_permissions(continuity.inner(), &db_state, &fingerprint)
+                            .await;
                     }
                     UsbIncoming::Audio(_) => {
                         tracing::debug!("[audio] USB audio arrived before the first video frame");
@@ -446,6 +466,12 @@ pub async fn start_raw_session(
                                 {
                                     emit_video_capabilities(&app_caps, payload);
                                 }
+                                apply_usb_identity_permissions(
+                                    &continuity_reader,
+                                    &db_reader,
+                                    &fingerprint,
+                                )
+                                .await;
                                 apply_usb_video_prefs(
                                     &continuity_reader,
                                     &db_reader,

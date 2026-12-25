@@ -221,6 +221,7 @@ OpenMirror Desktop App
 **Devices settings:**
 
 - Per-device video quality and codec controls under Settings → Devices: each paired device exposes an **Edit video settings** dialog (Radix) with H.264/H.265 selection, max size (0 = native or 64–8192 px long-edge cap), max FPS (1–120), and bitrate (1,000–25,000 kbps). The dialog fetches the device's last reported encoder capabilities (`get_device_video_capabilities`) and listens for `session:video-capabilities`; unsupported codecs are honestly disabled with a reason (and a device that reported no encoder shows the save disabled), and validation/backend errors are shown inline. Saved values persist in SQLite `paired_devices` (metadata only) and are negotiated/clamped on connect and applied live over the active USB or LAN session.
+- Per-device permission switches under Settings → Devices save to desktop SQLite `device_permissions` and gate the desktop's active LAN/USB leg (no Android sync: Android's own mask stays default unless set locally; enabling a capability masked out during a connected LAN negotiation may need reconnect).
 
 **Security settings:**
 
