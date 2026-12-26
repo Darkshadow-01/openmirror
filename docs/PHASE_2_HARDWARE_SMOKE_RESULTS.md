@@ -1,26 +1,41 @@
 # Phase 2 Hardware Smoke Verification Record
 
-Status: **36/36 hardware checklist rows are PENDING (not run)**. This host has no
-physical Android device, no macOS/Windows/iOS host, no live LAN peer, and no
-display-session hardware run. Nothing below marks a hardware row as passed. It
-records the automated/loopback evidence that was runnable on 2026-12-24 plus the
-exact prerequisites still blocking each row in
+Status: **35/36 hardware checklist rows are PENDING; A2 is GREEN** (see the
+physical Android run below). The 2026-12-24 baseline records host-only/loopback
+evidence with no physical device attached and no live LAN peer. On 2026-12-26 a
+physical OnePlus IV2201 (Android 13) was exercised with the production-signed
+`v0.2.0-rc.3` APK. Rows not covered by that run remain PENDING against
 [PHASE_2_HARDWARE_SMOKE.md](PHASE_2_HARDWARE_SMOKE.md).
 
 Executable evidence runner: [`scripts/hardware-smoke-evidence.sh`](../scripts/hardware-smoke-evidence.sh)
 (writes its transcript to `target/hardware-smoke-evidence.log`; exits non-zero
 when a runnable automated step fails; it never marks checklist rows as passed).
 
-## Environment (2026-12-24)
+## Environment (2026-12-24 baseline)
 
 | Item | Value |
 |---|---|
 | Host OS | Fedora Linux 45.20261223.0 (Kinoite), x86_64, kernel `7.3.10-300.fc45.x86_64` |
 | Session | Wayland (`XDG_SESSION_TYPE=wayland`, `WAYLAND_DISPLAY=wayland-1`), `DISPLAY=:0` |
 | CPU / GPU / power | AMD Ryzen 5 3550H with Radeon Vega Mobile Gfx (8 cores); NVIDIA GeForce GTX 1650 (Vulkan); AC |
-| Attached Android device | **none** — `adb devices -l` returned no device (Android Debug Bridge 1.0.41) |
+| Attached Android device | **none on 2026-12-24** — `adb devices -l` returned no device (Android Debug Bridge 1.0.41) |
+| Attached Android device (2026-12-26) | OnePlus IV2201, Android 13, USB + live Wi-Fi `192.168.1.80` (serial redacted) |
 | Other test hosts | macOS, Windows, and physical iOS: **none available**; no X11 host run |
 | Local FFmpeg feature tests | **skipped** — `pkg-config` finds no `libavcodec.pc` and `FFMPEG_DIR` is unset; the local Flatpak SDK FFmpeg is built `--disable-decoder=h264` |
+
+## Physical Android run (2026-12-26)
+
+Tested the production-signed `v0.2.0-rc.3` API, SHA-256
+`fc27ee68fc3c74ce4bbffd791a55ded5ecb9fb2bdaf67c932a543a0b5375ddb6`, signed by
+production cert `CN=Darkshadow` (`27bf575a…23b532`). The APK was verified with
+`apksigner`, installed clean on a OnePlus IV2201 (Android 13), and the pulled
+installed `base.apk` matched the artifact hash. No other hardware row is claimed.
+
+| Step | Result | Evidence |
+|---|---|---|
+| Clean install + launch + permission/consent | PASS | Uninstalled old app; installed release APK; granted `POST_NOTIFICATIONS`/`RECORD_AUDIO`; MediaProjection consent returned `resultCode=-1 data=true`; `MirrorService` foreground; TCP 7100 + UDP/QUIC 7200 listeners; VirtualDisplay 1080x2400 feeding 2 encoders. |
+| USB first pairing + on-device trust + screenshot | PASS | USB CLI connect returned SAS `below balance angry blanket battle angle`, matching Android notification `OpenMirror — Confirm desktop`. Tapped Trust action; log `Desktop pinned after explicit confirmation; control dispatch enabled`; notification `OpenMirror — In use by fedora` / `SAS: … · control enabled`. CLI `trust --sas` returned `sas_verified=true`; screenshot produced a non-blank 1080x2400 PNG (2,438,598 bytes). Reconnect logged `Desktop trusted (TOFU pin match); control dispatch enabled`. |
+| Live LAN QUIC first pairing + on-device trust | PASS | `openmirror connect 192.168.1.80 --transport wifi --port 7200` returned `route=lan_fallback`, `key_epoch=1`, SAS `blade cable bind bring broken angle`; Android log `LAN handshake complete, trusted=false`; matching notification; tapped Trust action; notification `OpenMirror — Trusted desktop` / `control enabled`; CLI `trust --sas` `sas_verified=true`. Desktop UI LAN video mirror not exercised (CLI has no LAN video). |
 
 ## Executed host-only evidence (2026-12-24)
 
@@ -54,9 +69,9 @@ moderate, 1 critical); no dependency changes were made here.
 
 ## Hardware checklist results
 
-Date for every row: **2026-12-24**. "Linux host" means the environment above; a
-Linux row is not a hardware pass because no Android device was attached and the
-real Tauri/WebView/display path was not exercised end-to-end.
+Date for every row: **2026-12-24** except A2, updated **2026-12-26**.
+"Linux host" means the environment above; a Linux row is not a hardware pass
+because the real Tauri/WebView/display path was not exercised end-to-end.
 
 ### Linux — Wayland (KDE Plasma) and X11
 
@@ -98,7 +113,7 @@ real Tauri/WebView/display path was not exercised end-to-end.
 | # | Check | Host OS tested | Device tested | Status | Prerequisites / host-only automated evidence |
 |---|---|---|---|---|---|
 | A1 | Permission denial paths | Linux host (build/JVM only) | none attached | PENDING | Physical Android 13+ device; deny `POST_NOTIFICATIONS`/`RECORD_AUDIO`/MediaProjection. Host-only: Android JVM `PermissionDeniedContractTest`, `CapabilityRegistryTest`; `real-backend.spec.ts` desktop clipboard denial. |
-| A2 | Trust notification / first pairing | Linux host (build/JVM only) | none attached | PENDING | Physical Android 13+ device + notification permission + live LAN. Host-only: JVM `DesktopTrustTest`, `HandshakeVectorTest`, `TrustReceiverContractTest`; core pairing tests. |
+| A2 | Trust notification / first pairing | Linux host + OnePlus IV2201 Android 13; live LAN/USB | OnePlus IV2201, Android 13 | GREEN (2026-12-26) | Production-signed rc.3 APK clean install with `POST_NOTIFICATIONS` granted and live LAN/USB: matching six-word SAS notification, Trust action pinned desktop, notification switched to `Trusted desktop` / `control enabled`, reconnect trusted via TOFU pin match; CLI `trust` `sas_verified=true` (see Physical Android run). JVM `DesktopTrustTest`, `HandshakeVectorTest`, `TrustReceiverContractTest` passed in prior runs. |
 | A3 | Clipboard echo guard | Linux host (build/JVM only) | none attached | PENDING | Physical Android 13+ device + desktop + real clipboard. Host-only: JVM `ClipboardEchoGuardTest`; Rust loopback/real-backend duplicate clipboard checks. |
 | A4 | Notification listener + quick reply | Linux host (build/JVM only) | none attached | PENDING | Physical Android 13+ device + notification-listener access + messaging app. Host-only: JVM protocol/control tests; desktop loopback quick-reply tests; no real notification listener. |
 | A5 | File transfer receive/send | Linux host (build/JVM only) | none attached | PENDING | Physical Android 13+ device + real storage both ways. Host-only: JVM `FileTransferTest`; real-backend 312,000-byte loopback multi-chunk transfer; Rust tamper/cancel cleanup tests. |
@@ -175,14 +190,17 @@ claimed from these host-only tables.
 
 ## Remaining unverified hardware claims
 
-- All 36 checklist rows above; real cross-language QUIC (`quinn` desktop ↔ `kwik` Android),
-  live mDNS across hosts/interfaces, OS keychain persistence, OS clipboard/notification
-  prompts/focus, Android runtime permissions/capture, MediaCodec H.264/H.265
-  encode/decode and hardware fallback, live ABR/bitrate apply, real USB unplug/replug
+- All checklist rows except A2 (35 rows); the 2026-12-26 physical run verified
+  production-signed clean install, Android permission/MediaProjection flow, USB
+  trust and screenshot, and live LAN QUIC handshake/SAS/on-device trust. The
+  desktop UI LAN pairing/video mirror, live mDNS across hosts/interfaces, OS
+  keychain persistence, OS clipboard/notification prompts/focus, remaining
+  Android runtime-permission denial paths, MediaCodec H.264/H.265 encode/decode
+  and hardware fallback, live ABR/bitrate apply, real USB unplug/replug
   promotion/fallback timing, and Wi-Fi loss remain pending physical hardware.
 - Local `ffmpeg`-feature desktop tests and hardware H.264 decode are **skipped/pending**
   on this host (no `libavcodec.pc`; Flatpak SDK has no H.264 decoder). Upstream CI
   compiles/runs `desktop-ffmpeg` on Ubuntu, but that is CI evidence, not this host run.
-- No failed hardware rows exist in this run because no hardware rows executed. If a
-  later physical-device run fails a row, file a follow-up issue with OS/device/version,
-  reproduction steps, expected/actual, logs/screenshots, and link it from the checklist.
+- No failed hardware row has been recorded so far; if a later physical-device run
+  fails a row, file a follow-up issue with OS/device/version, reproduction steps,
+  expected/actual, logs/screenshots, and link it from the checklist.
