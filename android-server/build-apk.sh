@@ -13,6 +13,9 @@ case "$variant" in
     : "${OPENMIRROR_ANDROID_KEYSTORE_PASSWORD:?set OPENMIRROR_ANDROID_KEYSTORE_PASSWORD}"
     : "${OPENMIRROR_ANDROID_KEY_ALIAS:?set OPENMIRROR_ANDROID_KEY_ALIAS}"
     : "${OPENMIRROR_ANDROID_KEY_PASSWORD:?set OPENMIRROR_ANDROID_KEY_PASSWORD}"
+    # GitHub secret values pasted with a trailing newline/space break key alias lookup.
+    OPENMIRROR_ANDROID_KEY_ALIAS="${OPENMIRROR_ANDROID_KEY_ALIAS//[[:space:]]/}"
+    export OPENMIRROR_ANDROID_KEY_ALIAS
     task=assembleRelease
     apk=server-apk/build/outputs/apk/release/server-apk-release.apk
     ;;
