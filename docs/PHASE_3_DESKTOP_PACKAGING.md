@@ -68,6 +68,9 @@ rolling distro `ffmpeg` package.
   `OPENMIRROR_ANDROID_KEY_PASSWORD`) → per-OS `build` matrix (stages the APK,
   builds with FFmpeg, runs packaged smoke checks) → `publish` (collects installers,
   writes `dist/SHA256SUMS`, creates/updates the draft release and uploads assets).
+- Publishing a draft is a separate gated step: `scripts/publish-release.sh <tag>`
+  runs `scripts/release-gate.sh` and refuses to un-draft unless every row in
+  `docs/RELEASE_GATE.md` is green or explicitly excepted.
 - Or run locally per OS after `scripts/stage-release-resources.sh <signed-apk>`:
   - Linux: `packaging/linux/build-release.sh` (Ubuntu 22.04 runner; raw binary + `.deb` + AppImage smoke)
   - macOS: `packaging/macos/build-dmg.sh <target>` (packaged `.app` smoke)

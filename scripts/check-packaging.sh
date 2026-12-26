@@ -60,6 +60,7 @@ packaging/macos/stage-ffmpeg.sh
 packaging/linux/arch/PKGBUILD
 packaging/linux/arch/openmirror.install
 scripts/generate-checksums.sh
+scripts/publish-release.sh
 scripts/release-gate.sh
 scripts/stage-release-resources.sh
 scripts/update-winget-manifest.sh
@@ -99,6 +100,7 @@ for script in \
   packaging/macos/build-dmg.sh \
   packaging/macos/stage-ffmpeg.sh \
   scripts/generate-checksums.sh \
+  scripts/publish-release.sh \
   scripts/release-gate.sh \
   scripts/stage-release-resources.sh; do
   if [[ -x "$script" ]]; then
@@ -175,7 +177,10 @@ publish_runs = [
     for step in jobs["publish"]["steps"]
     if isinstance(step, dict)
 ]
-assert any("bash scripts/release-gate.sh" in run for run in publish_runs)
+assert all("release-gate" not in run for run in publish_runs)
+publish_script = open("scripts/publish-release.sh").read()
+assert "scripts/release-gate.sh" in publish_script
+assert "gh release edit" in publish_script and "--draft=false" in publish_script
 assert "docs/RELEASE_GATE.md" in open("scripts/release-gate.sh").read()
 assert "scripts/stage-release-resources.sh" in workflow_text
 assert "pattern: release-*" in workflow_text

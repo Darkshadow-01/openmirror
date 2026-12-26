@@ -6,9 +6,10 @@ the release branch until the gate below passes.
 
 This file is the hard release gate. Any row that is not `GREEN` or an explicit
 `EXCEPTION: <approver> — <reason>` blocks release. `PENDING`, `RED`, and
-`BLOCKED` do not ship; readiness is never assumed. The gate is enforced by
-`scripts/release-gate.sh` in the release workflow before a draft release is
-created, and must pass locally before publishing any existing draft.
+`BLOCKED` do not ship; readiness is never assumed. Tagged CI may build and
+attach assets to a draft release, but `scripts/publish-release.sh <tag>` runs
+`scripts/release-gate.sh` and refuses to un-draft the release unless every row
+is green or explicitly excepted.
 
 ## Gate
 
