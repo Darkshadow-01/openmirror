@@ -100,14 +100,23 @@ write("green.md", gate(all_green))
 write("pending.md", gate([("G1", "PENDING")] + all_green[1:]))
 write("exception.md", gate([("G1", "EXCEPTION: release-team — approved by two maintainers")] + all_green[1:]))
 write("bad-exception.md", gate([("G1", "EXCEPTION: a - b")] + all_green[1:]))
+write("missing-approver.md", gate([("G1", "EXCEPTION: — approved by two maintainers")] + all_green[1:]))
+write("missing-reason.md", gate([("G1", "EXCEPTION: release-team — ")] + all_green[1:]))
+write("short-reason.md", gate([("G1", "EXCEPTION: release-team — ok")] + all_green[1:]))
 write("deleted.md", gate(all_green[:-1]))
 write("extra.md", gate(all_green + [("G11", "GREEN")]))
 write("malformed.md", gate(all_green[:10]) + "| G11 | item 11 | GREEN |\n")
+write("no-section.md", "# test\n\nNo gate table here.\n")
 PY
   check_gate "$tmp/green.md" >/dev/null || { echo "self-test failed: all-green gate rejected" >&2; exit 1; }
   if check_gate "$tmp/pending.md" >/dev/null 2>&1; then echo "self-test failed: pending gate accepted" >&2; exit 1; fi
   check_gate "$tmp/exception.md" >/dev/null || { echo "self-test failed: explicit exception rejected" >&2; exit 1; }
-  if check_gate "$tmp/bad-exception.md" >/dev/null 2>&1; then echo "self-test failed: malformed exception accepted" >&2; exit 1; fi
+  for name in bad-exception missing-approver missing-reason short-reason no-section; do
+    if check_gate "$tmp/$name.md" >/dev/null 2>&1; then
+      echo "self-test failed: $name accepted" >&2
+      exit 1
+    fi
+  done
   if check_gate "$tmp/deleted.md" >/dev/null 2>&1; then echo "self-test failed: deleted row accepted" >&2; exit 1; fi
   if check_gate "$tmp/extra.md" >/dev/null 2>&1; then echo "self-test failed: extra row accepted" >&2; exit 1; fi
   if check_gate "$tmp/malformed.md" >/dev/null 2>&1; then echo "self-test failed: malformed row accepted" >&2; exit 1; fi

@@ -449,6 +449,47 @@ else
   fail "release-gate: self-test"
 fi
 
+# 12. Publish release must fail before any gh invocation when the gate fails.
+publish_tmp="$tmp/publish-gate"
+mkdir -p "$publish_tmp/scripts" "$publish_tmp/docs" "$publish_tmp/bin"
+cp scripts/publish-release.sh scripts/release-gate.sh "$publish_tmp/scripts/"
+cat > "$publish_tmp/bin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_LOG"
+if [[ "$*" == "release view"* ]]; then
+  echo true
+fi
+SH
+chmod +x "$publish_tmp/bin/gh"
+write_gate() {
+  {
+    printf '# test\n\n## Gate\n\n| ID | Item | Status | Evidence |\n|---|---|---|---|\n'
+    for i in $(seq 1 11); do
+      status=GREEN
+      if [[ "$1" == "pending" && "$i" == 6 ]]; then status=PENDING; fi
+      printf '| G%s | item %s | %s | evidence |\n' "$i" "$i" "$status"
+    done
+  } > "$publish_tmp/docs/RELEASE_GATE.md"
+}
+gh_log="$publish_tmp/gh.log"
+write_gate pending
+if GH_LOG="$gh_log" PATH="$publish_tmp/bin:$PATH" \
+  bash "$publish_tmp/scripts/publish-release.sh" v0.2.0-rc.3 >/dev/null 2>&1; then
+  fail "publish-release: failing gate allowed publish"
+elif [[ -e "$gh_log" ]]; then
+  fail "publish-release: invoked gh despite failing gate"
+else
+  ok "publish-release: failing gate exits before gh"
+fi
+write_gate green
+if GH_LOG="$gh_log" PATH="$publish_tmp/bin:$PATH" \
+  bash "$publish_tmp/scripts/publish-release.sh" v0.2.0-rc.3 >/dev/null 2>&1 \
+  && grep -qx 'release edit v0.2.0-rc.3 --draft=false' "$gh_log"; then
+  ok "publish-release: green gate reaches draft edit"
+else
+  fail "publish-release: green gate did not publish via gh"
+fi
+
 if ((failures > 0)); then
   printf '\n%d packaging check(s) failed\n' "$failures" >&2
   exit 1
