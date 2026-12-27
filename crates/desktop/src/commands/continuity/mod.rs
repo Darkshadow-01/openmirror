@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use base64::Engine;
 
+use openmirror_core::discovery::pairing::{KeychainPeerPins, PeerPinStore};
 use openmirror_core::protocol::continuity::{
     validate_file_name, HandoffAck, NotificationMessage, VideoCapabilities, VideoSettings,
     CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD, CAPABILITY_CONTROL, CAPABILITY_FILE_TRANSFER,
@@ -45,7 +46,9 @@ mod transfers;
 
 pub use clipboard::validate_clipboard_sync;
 pub(crate) use lan_session::reconnect_saved_lan;
-pub use lan_session::{create_lan_pairing_qr, pair_lan_device, pair_lan_device_qr};
+pub use lan_session::{
+    cancel_lan_pairing, create_lan_pairing_qr, pair_lan_device, pair_lan_device_qr,
+};
 
 use handoff::fresh_session_id;
 
@@ -216,6 +219,18 @@ pub enum LanEvent {
     VideoCapabilities(VideoCapabilitiesPayload),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PairingAttempt {
+    pub token: String,
+    pub id: u64,
+}
+
+#[cfg(test)]
+pub(super) struct PairingTestGate {
+    pub reached: tokio::sync::Notify,
+    pub release: tokio::sync::Notify,
+}
+
 /// Managed continuity state: the active LAN leg plus the handoff machine.
 pub struct ContinuityState {
     inner: Mutex<Option<lan_session::LanHandle>>,
@@ -238,6 +253,19 @@ pub struct ContinuityState {
     incoming_files: StdMutex<HashMap<u64, FileTransferReceiver>>,
     transfer_dir: StdMutex<Option<PathBuf>>,
     audio: Arc<AudioRuntime>,
+    pin_store: Arc<dyn PeerPinStore + Send + Sync>,
+    next_lan_id: AtomicU64,
+    /// Identity of the currently installed LAN runtime task (0 = none).
+    current_lan_id: AtomicU64,
+    /// Serializes pairing attempt registration/cancellation with the final
+    /// install step so a cancelled attempt cannot install its leg.
+    pub(super) pairing_gate: tokio::sync::Mutex<()>,
+    pub(super) pairing_attempt: StdMutex<Option<PairingAttempt>>,
+    next_pairing_attempt: AtomicU64,
+    #[cfg(test)]
+    pub(super) pairing_gates: StdMutex<HashMap<String, Arc<PairingTestGate>>>,
+    #[cfg(test)]
+    test_identity: StdMutex<Option<openmirror_core::crypto::keypair::KeyPair>>,
     video_sink: StdMutex<Option<Arc<dyn VideoSink>>>,
     /// Last advertised encoder capabilities per paired-device fingerprint.
     video_capabilities: StdMutex<HashMap<String, VideoCapabilities>>,
@@ -261,6 +289,18 @@ impl ContinuityState {
 
     /// Construct with an injected audio sink (hardware-free tests/loopback).
     pub fn with_audio_sink(sink: Arc<dyn AudioSink>) -> Self {
+        Self::with_audio_sink_and_pins(sink, Arc::new(KeychainPeerPins::new()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_pin_store(pins: Arc<dyn PeerPinStore + Send + Sync>) -> Self {
+        Self::with_audio_sink_and_pins(Arc::new(CpalSink::new()), pins)
+    }
+
+    fn with_audio_sink_and_pins(
+        sink: Arc<dyn AudioSink>,
+        pin_store: Arc<dyn PeerPinStore + Send + Sync>,
+    ) -> Self {
         Self {
             inner: Mutex::new(None),
             handoff: StdMutex::new(HandoffMachine::new(fresh_session_id())),
@@ -280,6 +320,16 @@ impl ContinuityState {
             incoming_files: StdMutex::new(HashMap::new()),
             transfer_dir: StdMutex::new(None),
             audio: Arc::new(AudioRuntime::new(sink)),
+            pin_store,
+            next_lan_id: AtomicU64::new(1),
+            current_lan_id: AtomicU64::new(0),
+            pairing_gate: tokio::sync::Mutex::new(()),
+            pairing_attempt: StdMutex::new(None),
+            next_pairing_attempt: AtomicU64::new(1),
+            #[cfg(test)]
+            pairing_gates: StdMutex::new(HashMap::new()),
+            #[cfg(test)]
+            test_identity: StdMutex::new(None),
             video_sink: StdMutex::new(None),
             video_capabilities: StdMutex::new(HashMap::new()),
             lan_video_prefs: StdMutex::new(HashMap::new()),
@@ -289,6 +339,130 @@ impl ContinuityState {
 
     pub fn audio(&self) -> &Arc<AudioRuntime> {
         &self.audio
+    }
+
+    pub(super) async fn begin_pairing_attempt(
+        &self,
+        token: Option<String>,
+    ) -> Result<PairingAttempt, String> {
+        let token = match token {
+            Some(token) => {
+                let token = token.trim();
+                if token.is_empty()
+                    || token.len() > 128
+                    || !token
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                {
+                    return Err("invalid pairing attempt token".into());
+                }
+                token.to_string()
+            }
+            None => String::new(),
+        };
+        let _gate = self.pairing_gate.lock().await;
+        let id = self.next_pairing_attempt.fetch_add(1, Ordering::Relaxed);
+        let token = if token.is_empty() {
+            format!("auto-{id}")
+        } else {
+            token
+        };
+        let attempt = PairingAttempt { token, id };
+        *self
+            .pairing_attempt
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(attempt.clone());
+        Ok(attempt)
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_test_identity(&self, identity: openmirror_core::crypto::keypair::KeyPair) {
+        *self.test_identity.lock().unwrap_or_else(|e| e.into_inner()) = Some(identity);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_pairing_test_gate(&self, token: &str, gate: Arc<PairingTestGate>) {
+        self.pairing_gates
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(token.to_string(), gate);
+    }
+
+    pub(super) async fn wait_pairing_test_gate(&self, token: &str) {
+        #[cfg(test)]
+        {
+            let gate = self
+                .pairing_gates
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(token)
+                .cloned();
+            if let Some(gate) = gate {
+                gate.reached.notify_one();
+                gate.release.notified().await;
+            }
+        }
+        #[cfg(not(test))]
+        let _ = token;
+    }
+
+    pub(super) async fn clear_pairing_attempt_if_current(&self, id: u64) -> bool {
+        let _gate = self.pairing_gate.lock().await;
+        self.clear_pairing_attempt_locked(id)
+    }
+
+    pub(super) fn clear_pairing_attempt_locked(&self, id: u64) -> bool {
+        let mut guard = self
+            .pairing_attempt
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_some_and(|attempt| attempt.id == id) {
+            guard.take();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn pairing_attempt_is_current(&self, id: u64) -> bool {
+        self.pairing_attempt
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|attempt| attempt.id == id)
+    }
+
+    pub(super) fn is_current_lan_id(&self, id: u64) -> bool {
+        id != 0 && self.current_lan_id.load(Ordering::Acquire) == id
+    }
+
+    pub(super) fn finish_lan_if_current(&self, id: u64) -> bool {
+        self.current_lan_id
+            .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+    }
+
+    /// Clear shared LAN state only when `id` still owns it; a stale runtime
+    /// task exiting after replacement leaves the new leg untouched.
+    pub(super) async fn finish_lan_runtime(&self, id: u64) -> bool {
+        if !self.finish_lan_if_current(id) {
+            return false;
+        }
+        let mut guard = self.inner.lock().await;
+        if guard.as_ref().is_some_and(|handle| handle.id == id) {
+            self.set_unlocked(false);
+            self.clear_lan_metrics();
+            *self.lan_target.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            self.clear_active_permissions();
+            *guard = None;
+        }
+        true
+    }
+
+    pub(super) async fn unpin_lan_fingerprint(&self, fingerprint: &str) {
+        let store = self.pin_store.clone();
+        let fp = fingerprint.to_string();
+        let _ = tokio::task::spawn_blocking(move || store.unpin(&fp)).await;
     }
 
     /// True while a LAN session leg is installed and its command channel is
@@ -349,10 +523,7 @@ impl ContinuityState {
         caps: VideoCapabilities,
     ) -> VideoCapabilitiesPayload {
         let mut guard = self.usb_video.lock().unwrap_or_else(|e| e.into_inner());
-        if !guard
-            .as_ref()
-            .is_some_and(|track| track.serial == serial)
-        {
+        if !guard.as_ref().is_some_and(|track| track.serial == serial) {
             *guard = Some(UsbVideoTrack {
                 serial: serial.to_string(),
                 fingerprint: None,
@@ -380,10 +551,7 @@ impl ContinuityState {
         fingerprint: &str,
     ) -> Option<VideoCapabilitiesPayload> {
         let mut guard = self.usb_video.lock().unwrap_or_else(|e| e.into_inner());
-        if !guard
-            .as_ref()
-            .is_some_and(|track| track.serial == serial)
-        {
+        if !guard.as_ref().is_some_and(|track| track.serial == serial) {
             *guard = Some(UsbVideoTrack {
                 serial: serial.to_string(),
                 fingerprint: None,
@@ -403,10 +571,7 @@ impl ContinuityState {
 
     pub(crate) fn clear_usb_video_capabilities(&self, serial: &str) {
         let mut guard = self.usb_video.lock().unwrap_or_else(|e| e.into_inner());
-        if guard
-            .as_ref()
-            .is_some_and(|track| track.serial == serial)
-        {
+        if guard.as_ref().is_some_and(|track| track.serial == serial) {
             *guard = None;
         }
     }
@@ -449,9 +614,9 @@ impl ContinuityState {
 
     /// Capabilities advertised to the peer; video stays off until a decoder
     /// sink is attached (the renderer on ffmpeg builds).
+    #[cfg(test)]
     pub(crate) fn lan_capabilities(&self) -> u32 {
-        self.supported_lan_capabilities()
-            & self.active_permissions.load(Ordering::Relaxed)
+        self.supported_lan_capabilities() & self.active_permissions.load(Ordering::Relaxed)
     }
 
     /// Capabilities for a connecting paired device before its session installs.
@@ -477,6 +642,12 @@ impl ContinuityState {
         self.last_rtt_us.store(rtt_us, Ordering::Relaxed);
     }
 
+    pub(super) fn set_last_rtt_us_if_current(&self, lan_id: u64, rtt_us: u32) {
+        if self.is_current_lan_id(lan_id) {
+            self.set_last_rtt_us(rtt_us);
+        }
+    }
+
     /// Most recent LAN heartbeat RTT in milliseconds, if measured.
     pub fn last_rtt_ms(&self) -> Option<u32> {
         let us = self.last_rtt_us.load(Ordering::Relaxed);
@@ -485,6 +656,12 @@ impl ContinuityState {
 
     pub(super) fn set_abr_bitrate_kbps(&self, kbps: u32) {
         self.last_abr_bitrate_kbps.store(kbps, Ordering::Relaxed);
+    }
+
+    pub(super) fn set_abr_bitrate_kbps_if_current(&self, lan_id: u64, kbps: u32) {
+        if self.is_current_lan_id(lan_id) {
+            self.set_abr_bitrate_kbps(kbps);
+        }
     }
 
     /// Latest LAN ABR target bitrate reported to the device, if any.
@@ -600,6 +777,9 @@ pub fn dispatch_incoming(
     serial_fallback: &str,
     continuity: &ContinuityState,
 ) -> Option<LanEvent> {
+    if !continuity.is_unlocked() {
+        return None;
+    }
     match (frame.stream_id, frame.frame_type) {
         (STREAM_ID_CLIPBOARD, kind) if kind == FrameType::ControlEvent as u32 => {
             if !continuity.allows(CAPABILITY_CLIPBOARD) {
@@ -645,10 +825,28 @@ pub fn dispatch_incoming(
     }
 }
 
+/// Runtime-scoped dispatch: a stale LAN task can never consume frames or
+/// mutate shared handoff state after its handle has been replaced.
+pub(super) fn dispatch_incoming_for_lan(
+    frame: IncomingFrame,
+    handoff: &StdMutex<HandoffMachine>,
+    serial_fallback: &str,
+    continuity: &ContinuityState,
+    lan_id: u64,
+) -> Option<LanEvent> {
+    if !continuity.is_current_lan_id(lan_id) {
+        return None;
+    }
+    dispatch_incoming(frame, handoff, serial_fallback, continuity)
+}
+
 /// Decode, validate and render one incoming video frame; wrong channel/type,
 /// malformed/oversized payloads and missing sinks fail closed without render.
 pub(super) fn dispatch_video_frame(frame: &IncomingFrame, continuity: &ContinuityState) {
     if frame.stream_id != STREAM_ID_VIDEO || frame.frame_type != FrameType::VideoFrame as u32 {
+        return;
+    }
+    if !continuity.is_unlocked() {
         return;
     }
     if !continuity.allows(CAPABILITY_VIDEO) {
@@ -666,6 +864,17 @@ pub(super) fn dispatch_video_frame(frame: &IncomingFrame, continuity: &Continuit
         }
         Err(error) => tracing::warn!(%error, "[lan] rejected malformed LAN video frame"),
     }
+}
+
+pub(super) fn dispatch_video_frame_for_lan(
+    frame: &IncomingFrame,
+    continuity: &ContinuityState,
+    lan_id: u64,
+) {
+    if !continuity.is_current_lan_id(lan_id) {
+        return;
+    }
+    dispatch_video_frame(frame, continuity);
 }
 
 /// Shared command body: validate the clipboard digest and ship it over LAN.

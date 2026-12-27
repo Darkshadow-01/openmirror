@@ -8,6 +8,7 @@ import { LogicalSize } from "@tauri-apps/api/dpi";
 import { toast } from "sonner";
 import { useSessionStore, type RenderMetrics } from "@/stores/sessionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
+import { useContinuityStore } from "@/stores/continuityStore";
 import { SecurityPanel } from "@/components/SecurityPanel";
 import { isUiShortcut, uiChord } from "@/lib/shortcuts";
 import { SURFACE_ROOT_ID, openDialogSafely } from "@/lib/dialog";
@@ -244,6 +245,15 @@ export default function SessionView() {
     setHasReceivedFrame(false);
     useSessionStore.getState().setDeviceAudioAvailable(null);
     let cancelled = false;
+    if (useSessionStore.getState().activeSession?.transport === "lan") {
+      // pair_lan_device already completed the encrypted QUIC handshake and
+      // installed the LAN leg; there is no ADB stream to start here.
+      setConnStatus("connected");
+      return () => {
+        cancelled = true;
+        cancelledRef.current = true;
+      };
+    }
     async function tryConnect() {
       while (!cancelled) {
         try {
@@ -429,16 +439,34 @@ export default function SessionView() {
     };
   }, []);
 
-  // Listen for SAS fingerprint after handshake
+  // Listen for SAS fingerprint after handshake. Only an active USB session
+  // (or a USB leg currently being promoted from LAN fallback) may bind it: a
+  // stale event must not overwrite a plain LAN session's SAS.
   useEffect(() => {
+    if (!serial) return;
+    let active = true;
     const unlisten = listen<string>("session:fingerprint", (e) => {
-      const { setFingerprint } = useSessionStore.getState();
-      setFingerprint(e.payload);
+      if (!active) return;
+      const store = useSessionStore.getState();
+      const current = store.activeSession;
+      const promotingUsb =
+        useContinuityStore.getState().handoffState === "promoting_usb";
+      if (
+        !current ||
+        current.deviceSerial !== serial ||
+        (current.transport !== "usb" && !promotingUsb) ||
+        current.state === "disconnected"
+      ) {
+        return;
+      }
+      if (typeof e.payload !== "string" || e.payload.length === 0) return;
+      store.setFingerprint(e.payload);
     });
     return () => {
+      active = false;
       unlisten.then((f) => f());
     };
-  }, []);
+  }, [serial]);
 
   // Ticket #87: the device reports whether USB audio capture is supported
   // (Android 11+/RECORD_AUDIO). False disables the audio row honestly.

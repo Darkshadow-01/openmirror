@@ -36,6 +36,11 @@ function installTauriBrowserShim(): void {
         case "list_devices":
           // No USB/ADB access in a standalone browser environment.
           return Promise.resolve([]);
+        case "discover_lan_devices":
+        case "list_saved_lan_endpoints":
+          return Promise.resolve([]);
+        case "delete_saved_lan_endpoint":
+          return Promise.resolve(false);
         case "get_app_info":
           return Promise.resolve({ version: "0.2.0", platform: "web" });
         case "get_capabilities":
@@ -72,6 +77,8 @@ function installTauriBrowserShim(): void {
         case "create_lan_pairing_qr":
         case "pair_lan_device":
         case "pair_lan_device_qr":
+        case "cancel_lan_pairing":
+        case "save_lan_endpoint":
         case "sync_clipboard":
         case "send_notification_reply":
         case "send_file":

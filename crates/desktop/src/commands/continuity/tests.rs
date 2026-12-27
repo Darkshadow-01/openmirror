@@ -1,9 +1,12 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use openmirror_core::crypto::keypair::KeyPair;
-use openmirror_core::discovery::pairing::PairingSession;
+use openmirror_core::crypto::keypair::{KeyPair, PublicKey};
+use openmirror_core::discovery::pairing::{PairingSession, PeerPinStore};
+use openmirror_core::discovery::qr_pairing::{QrPairingMode, QrPairingOffer};
 use openmirror_core::discovery::{LanEndpoint, Platform};
+use openmirror_core::error::DiscoveryError;
 use openmirror_core::protocol::continuity::{
     AbrFeedback, AudioFrame, CapabilityNegotiation, FileChunk, FileHashHeader, FileResume,
     FileTransferHeader, HandoffAck, HandoffTransport, Heartbeat, NotificationMessage, QuickReply,
@@ -39,7 +42,7 @@ use crate::commands::input::{
     send_relative_mouse_command, send_rotate_command, send_scroll_command, send_text_command,
     send_touch_command, MultiTouchInput, MultiTouchPointerInput, TouchInput,
 };
-use crate::commands::SessionState;
+use crate::commands::{ActiveTransport, DatabaseState, SessionState};
 use crate::controls::input::{map_keycode, map_touch_coords};
 use crate::render::{compute_render_rect, VideoSink};
 
@@ -136,7 +139,9 @@ fn dispatch_decodes_remote_clipboard_and_drops_malformed_frames() {
                 frame_type: FrameType::ControlEvent as u32,
                 seq: 0,
                 payload: bincode::serialize(&ControlEvent::Clipboard(
-                    openmirror_core::protocol::control::ClipboardEvent { text: "clip".into() }
+                    openmirror_core::protocol::control::ClipboardEvent {
+                        text: "clip".into()
+                    }
                 ))
                 .unwrap(),
             },
@@ -147,6 +152,7 @@ fn dispatch_decodes_remote_clipboard_and_drops_malformed_frames() {
         None,
         "clipboard is off by default"
     );
+    continuity.set_unlocked(true);
     continuity.set_active_permissions("fp", KNOWN_CAPABILITIES);
     let handoff = StdMutex::new(HandoffMachine::new(1));
     let event = ControlEvent::Clipboard(openmirror_core::protocol::control::ClipboardEvent {
@@ -195,6 +201,8 @@ fn dispatch_decodes_remote_clipboard_and_drops_malformed_frames() {
 #[test]
 fn echo_loop_guard_drops_the_desktops_own_clipboard_payload() {
     let continuity = ContinuityState::new();
+    continuity.set_unlocked(true);
+    continuity.set_active_permissions("fp", KNOWN_CAPABILITIES);
     let handoff = StdMutex::new(HandoffMachine::new(1));
     continuity.note_outgoing_clipboard("echo");
     let event = ControlEvent::Clipboard(openmirror_core::protocol::control::ClipboardEvent {
@@ -243,6 +251,7 @@ fn dispatch_decodes_notifications_and_drops_invalid_ones() {
         None,
         "notifications are off by default"
     );
+    continuity.set_unlocked(true);
     continuity.set_active_permissions("fp", KNOWN_CAPABILITIES);
     let event = dispatch_incoming(frame, &handoff, "fp", &continuity).expect("notification");
     assert_eq!(
@@ -272,6 +281,7 @@ fn dispatch_decodes_notifications_and_drops_invalid_ones() {
 #[test]
 fn handoff_ack_only_switches_transports_for_the_active_session() {
     let continuity = ContinuityState::new();
+    continuity.set_unlocked(true);
     let handoff = handoff_machine_promoting();
     let ack = HandoffAck {
         session_id: 42,
@@ -303,6 +313,7 @@ fn handoff_ack_only_switches_transports_for_the_active_session() {
 #[test]
 fn stale_handoff_ack_is_rejected_and_keeps_state() {
     let continuity = ContinuityState::new();
+    continuity.set_unlocked(true);
     let handoff = handoff_machine_promoting();
     let ack = HandoffAck {
         session_id: 43,
@@ -316,6 +327,63 @@ fn stale_handoff_ack_is_rejected_and_keeps_state() {
         payload: ack.encode().unwrap(),
     };
     assert_eq!(dispatch_incoming(frame, &handoff, "fp", &continuity), None);
+    assert_eq!(
+        handoff.lock().unwrap().state(),
+        openmirror_core::transport::handoff::HandoffState::PromotingUsb
+    );
+}
+
+#[test]
+fn locked_session_refuses_incoming_clipboard_notifications_and_handoff_ack() {
+    let continuity = ContinuityState::new();
+    continuity.set_active_permissions("fp", KNOWN_CAPABILITIES);
+    let handoff = handoff_machine_promoting();
+    let clipboard = IncomingFrame {
+        stream_id: STREAM_ID_CLIPBOARD,
+        frame_type: FrameType::ControlEvent as u32,
+        seq: 0,
+        payload: bincode::serialize(&ControlEvent::Clipboard(
+            openmirror_core::protocol::control::ClipboardEvent {
+                text: "pre-sas".into(),
+            },
+        ))
+        .unwrap(),
+    };
+    let notification = NotificationMessage {
+        id: 5,
+        app_name: "Messages".into(),
+        title: "T".into(),
+        body: "B".into(),
+        timestamp_ms: 1,
+        supports_quick_reply: true,
+        icon: None,
+    };
+    let notification = IncomingFrame {
+        stream_id: STREAM_ID_NOTIFICATIONS,
+        frame_type: FRAME_TYPE_NOTIFICATION,
+        seq: 0,
+        payload: notification.encode().unwrap(),
+    };
+    let ack = HandoffAck {
+        session_id: 42,
+        transport: HandoffTransport::Usb,
+        accepted: true,
+    };
+    let ack = IncomingFrame {
+        stream_id: STREAM_ID_HANDSHAKE,
+        frame_type: FRAME_TYPE_HANDOFF_ACK,
+        seq: 0,
+        payload: ack.encode().unwrap(),
+    };
+    assert_eq!(
+        dispatch_incoming(clipboard, &handoff, "fp", &continuity),
+        None
+    );
+    assert_eq!(
+        dispatch_incoming(notification, &handoff, "fp", &continuity),
+        None
+    );
+    assert_eq!(dispatch_incoming(ack, &handoff, "fp", &continuity), None);
     assert_eq!(
         handoff.lock().unwrap().state(),
         openmirror_core::transport::handoff::HandoffState::PromotingUsb
@@ -396,12 +464,139 @@ fn usb_promotion_rekeys_and_returns_to_lan_on_failure() {
 #[tokio::test]
 async fn no_lan_session_rejects_clipboard_and_notification_reply() {
     let continuity = ContinuityState::new();
-    assert!(continuity.send_clipboard("hi".into()).await.is_err());
+    let error = continuity.send_clipboard("hi".into()).await.unwrap_err();
+    assert!(error.contains("LAN session is not running"), "{error}");
     assert!(continuity
         .send_notification_reply(1, "ok".into())
         .await
         .is_err());
-    assert!(continuity.confirm_sas().await.is_ok());
+    assert!(continuity.confirm_sas(&SessionState::new()).await.is_ok());
+}
+
+#[tokio::test]
+async fn clipboard_reports_finished_lan_runtime_before_permission_checks() {
+    let (client, _device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan_with_permissions(
+            client,
+            pairing,
+            true,
+            "fp".into(),
+            DEFAULT_DEVICE_PERMISSIONS,
+            event_tx,
+        )
+        .await;
+
+    let error = continuity
+        .send_clipboard("blocked".into())
+        .await
+        .unwrap_err();
+    assert_eq!(error, "clipboard is disabled for this device");
+
+    let id = continuity
+        .current_lan_id
+        .load(std::sync::atomic::Ordering::Relaxed);
+    assert!(continuity.finish_lan_runtime(id).await);
+    let error = continuity
+        .send_clipboard("after unplug".into())
+        .await
+        .unwrap_err();
+    assert!(error.contains("LAN session is not running"), "{error}");
+}
+
+#[tokio::test]
+async fn finished_or_closed_lan_runtime_reports_not_running_before_permission_checks() {
+    let (client, _device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan_with_permissions(
+            client,
+            pairing,
+            true,
+            "fp".into(),
+            KNOWN_CAPABILITIES,
+            event_tx,
+        )
+        .await;
+
+    // Simulate the runtime task ending right before its cleanup lock: the
+    // command channel is closed but the handle is still installed.
+    continuity.abort_current_lan_task_for_test().await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let settings = VideoSettings {
+        codec: VIDEO_CODEC_H264,
+        max_size: 1280,
+        max_fps: 30,
+        bitrate_kbps: 4_000,
+    };
+    for error in [
+        continuity.send_clipboard("hi".into()).await.unwrap_err(),
+        continuity
+            .send_notification_reply(1, "ok".into())
+            .await
+            .unwrap_err(),
+        continuity.send_control(&[]).await.unwrap_err(),
+        continuity
+            .send_lan_video_settings("fp", settings)
+            .await
+            .unwrap_err(),
+        continuity
+            .send_file(
+                "ui-closed".into(),
+                "a.txt".into(),
+                b"hi".to_vec(),
+                file_sha256(b"hi"),
+            )
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(error, "LAN session is not running");
+    }
+    continuity.stop_lan().await;
+
+    // Finished handle (removed by normal cleanup) reports the same error
+    // instead of a misleading permission error.
+    let (client, _device) = loopback().await;
+    let pairing = pair_session(&client);
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan_with_permissions(
+            client,
+            pairing,
+            true,
+            "fp".into(),
+            DEFAULT_DEVICE_PERMISSIONS,
+            event_tx,
+        )
+        .await;
+    let id = continuity
+        .current_lan_id
+        .load(std::sync::atomic::Ordering::Relaxed);
+    assert!(continuity.finish_lan_runtime(id).await);
+    assert_eq!(
+        continuity
+            .send_notification_reply(1, "ok".into())
+            .await
+            .unwrap_err(),
+        "LAN session is not running"
+    );
+    assert_eq!(
+        continuity
+            .send_file(
+                "ui-finished".into(),
+                "a.txt".into(),
+                b"hi".to_vec(),
+                file_sha256(b"hi"),
+            )
+            .await
+            .unwrap_err(),
+        "LAN session is not running"
+    );
 }
 
 #[tokio::test]
@@ -547,6 +742,903 @@ fn pair_session(client: &QuicTransport) -> PairingSession {
     .unwrap()
 }
 
+#[derive(Default)]
+struct TestPins {
+    pins: StdMutex<HashMap<String, PublicKey>>,
+    fail_pin: bool,
+}
+
+impl PeerPinStore for TestPins {
+    fn pinned_key(&self, fingerprint_hex: &str) -> Result<Option<PublicKey>, DiscoveryError> {
+        Ok(self.pins.lock().unwrap().get(fingerprint_hex).copied())
+    }
+
+    fn pin_key(&self, fingerprint_hex: &str, key: &PublicKey) -> Result<(), DiscoveryError> {
+        if self.fail_pin {
+            return Err(DiscoveryError::Keychain("mock pin failure".into()));
+        }
+        self.pins
+            .lock()
+            .unwrap()
+            .insert(fingerprint_hex.to_string(), *key);
+        Ok(())
+    }
+
+    fn unpin(&self, fingerprint_hex: &str) -> Result<(), DiscoveryError> {
+        self.pins.lock().unwrap().remove(fingerprint_hex);
+        Ok(())
+    }
+}
+
+struct PairingPeer {
+    addr: std::net::SocketAddr,
+    device_identity: KeyPair,
+    accept: tokio::task::JoinHandle<Result<QuicTransport, openmirror_core::error::TransportError>>,
+}
+
+async fn spawn_pairing_peer(desktop: &KeyPair, qr_offer: Option<QrPairingOffer>) -> PairingPeer {
+    let device_identity = KeyPair::generate();
+    let mut config = QuicConfig::new(device_identity.clone(), "phone");
+    config.expected_peer = Some(desktop.public().0);
+    config.capabilities = DESKTOP_LAN_CAPABILITIES;
+    config.pairing = qr_offer.map(|offer| {
+        Arc::new(StdMutex::new(
+            QrPairingMode::with_default_attempts(offer).expect("QR mode"),
+        ))
+    });
+    let server = QuicServer::bind("127.0.0.1:0".parse().unwrap(), config).unwrap();
+    let addr = server.local_addr().unwrap();
+    let accept = tokio::spawn(async move { server.accept().await });
+    PairingPeer {
+        addr,
+        device_identity,
+        accept,
+    }
+}
+
+async fn wait_pairing_gate(gate: &super::PairingTestGate) {
+    tokio::time::timeout(Duration::from_secs(5), gate.reached.notified())
+        .await
+        .expect("pairing reached test gate");
+}
+
+async fn finish_pairing_peer(peer: PairingPeer) {
+    let _ = tokio::time::timeout(Duration::from_secs(5), peer.accept)
+        .await
+        .expect("pairing peer accept did not finish");
+}
+
+#[tokio::test]
+async fn cancelled_late_lan_pairing_installs_nothing() {
+    let desktop = KeyPair::generate();
+    let pins = Arc::new(TestPins::default());
+    let continuity = Arc::new(ContinuityState::with_pin_store(pins.clone()));
+    continuity.set_test_identity(desktop.clone());
+    let state = Arc::new(SessionState::new());
+    let db = Arc::new(DatabaseState::new());
+    let peer = spawn_pairing_peer(&desktop, None).await;
+    let port = peer.addr.port();
+    let gate = Arc::new(super::PairingTestGate {
+        reached: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    continuity.set_pairing_test_gate("late-cancel", gate.clone());
+
+    let c = continuity.clone();
+    let st = state.clone();
+    let d = db.clone();
+    let attempt = tokio::spawn(async move {
+        super::lan_session::pair_lan_device_inner(
+            "127.0.0.1".into(),
+            port,
+            Some("phone".into()),
+            Some("late-cancel".into()),
+            c,
+            &d,
+            &st,
+            None,
+            None,
+            None,
+        )
+        .await
+    });
+    wait_pairing_gate(&gate).await;
+    let handoff_before = continuity.handoff_snapshot();
+    assert!(super::lan_session::cancel_lan_pairing_for(
+        "late-cancel",
+        &continuity,
+        &state,
+        None,
+        &db,
+        None,
+    )
+    .await
+    .unwrap());
+    assert!(!super::lan_session::cancel_lan_pairing_for(
+        "late-cancel",
+        &continuity,
+        &state,
+        None,
+        &db,
+        None,
+    )
+    .await
+    .unwrap());
+
+    gate.release.notify_one();
+    let error = attempt.await.unwrap().expect_err("cancelled attempt");
+    assert!(error.contains("cancelled or superseded"), "{error}");
+    assert!(state.active_session_snapshot().await.is_none());
+    assert!(!*state.sas_verified.lock().await);
+    assert!(!continuity.lan_active().await);
+    assert!(!continuity.is_unlocked());
+    assert!(continuity.lan_target().is_none());
+    assert_eq!(continuity.handoff_snapshot(), handoff_before);
+    assert!(continuity.last_error().is_none());
+    assert!(pins.pins.lock().unwrap().is_empty());
+    finish_pairing_peer(peer).await;
+}
+
+#[tokio::test]
+async fn stale_qr_errors_do_not_overwrite_current_attempt_last_error() {
+    let desktop = KeyPair::generate();
+    let continuity = Arc::new(ContinuityState::with_pin_store(Arc::new(
+        TestPins::default(),
+    )));
+    continuity.set_test_identity(desktop.clone());
+    let state = SessionState::new();
+    let db = Arc::new(DatabaseState::new());
+    let attempt = continuity
+        .begin_pairing_attempt(Some("current-attempt".into()))
+        .await
+        .unwrap();
+    let expired_uri = QrPairingOffer::new(desktop.public(), "127.0.0.1", 7200, [7u8; 16], 1)
+        .unwrap()
+        .encode_uri();
+    continuity.record_error("timeout");
+
+    for uri in ["not-a-qr".to_string(), expired_uri.clone()] {
+        let error = super::lan_session::pair_lan_device_qr_inner(
+            uri,
+            None,
+            Some("stale-attempt".into()),
+            continuity.clone(),
+            &db,
+            &state,
+            None,
+            None,
+        )
+        .await
+        .expect_err("stale QR attempt fails");
+        assert!(!error.is_empty());
+        assert_eq!(continuity.last_error().as_deref(), Some("timeout"));
+    }
+
+    let error = super::lan_session::pair_lan_device_qr_inner(
+        "not-a-qr".into(),
+        None,
+        Some("current-attempt".into()),
+        continuity.clone(),
+        &db,
+        &state,
+        None,
+        None,
+    )
+    .await
+    .expect_err("invalid current QR fails");
+    assert!(error.contains("invalid pairing URI"), "{error}");
+    assert_eq!(continuity.last_error().as_deref(), Some("pairing_failed"));
+
+    continuity.record_error("timeout");
+    let error = super::lan_session::pair_lan_device_qr_inner(
+        expired_uri.clone(),
+        None,
+        Some("current-attempt".into()),
+        continuity.clone(),
+        &db,
+        &state,
+        None,
+        None,
+    )
+    .await
+    .expect_err("expired current QR fails");
+    assert!(error.contains("expired"), "{error}");
+    assert_eq!(continuity.last_error().as_deref(), Some("pairing_expired"));
+
+    assert!(
+        continuity
+            .clear_pairing_attempt_if_current(attempt.id)
+            .await
+    );
+    state
+        .begin_session("USB-active", ActiveTransport::Usb)
+        .await;
+    continuity.record_error("protocol_error");
+    for uri in ["not-a-qr".to_string(), expired_uri] {
+        let error = super::lan_session::pair_lan_device_qr_inner(
+            uri,
+            None,
+            Some("stale-session".into()),
+            continuity.clone(),
+            &db,
+            &state,
+            None,
+            None,
+        )
+        .await
+        .expect_err("stale session QR attempt fails");
+        assert!(!error.is_empty());
+        assert_eq!(continuity.last_error().as_deref(), Some("protocol_error"));
+    }
+}
+
+#[tokio::test]
+async fn overlapping_lan_pairings_keep_newest_owner_and_reject_stale() {
+    let desktop = KeyPair::generate();
+    let pins = Arc::new(TestPins::default());
+    let continuity = Arc::new(ContinuityState::with_pin_store(pins.clone()));
+    continuity.set_test_identity(desktop.clone());
+    let state = Arc::new(SessionState::new());
+    let db = Arc::new(DatabaseState::new());
+    let peer_a = spawn_pairing_peer(&desktop, None).await;
+    let peer_b = spawn_pairing_peer(&desktop, None).await;
+    let port_a = peer_a.addr.port();
+    let port_b = peer_b.addr.port();
+    let fp_a = openmirror_core::discovery::discovery_fingerprint(&peer_a.device_identity.public());
+    let fp_b = openmirror_core::discovery::discovery_fingerprint(&peer_b.device_identity.public());
+    pins.pins
+        .lock()
+        .unwrap()
+        .insert(fp_b.clone(), peer_b.device_identity.public());
+
+    let gate_a = Arc::new(super::PairingTestGate {
+        reached: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    let gate_b = Arc::new(super::PairingTestGate {
+        reached: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    continuity.set_pairing_test_gate("attempt-a", gate_a.clone());
+    continuity.set_pairing_test_gate("attempt-b", gate_b.clone());
+
+    let c = continuity.clone();
+    let st = state.clone();
+    let d = db.clone();
+    let attempt_a = tokio::spawn(async move {
+        super::lan_session::pair_lan_device_inner(
+            "127.0.0.1".into(),
+            port_a,
+            Some("phone-a".into()),
+            Some("attempt-a".into()),
+            c,
+            &d,
+            &st,
+            None,
+            None,
+            None,
+        )
+        .await
+    });
+    wait_pairing_gate(&gate_a).await;
+
+    let c = continuity.clone();
+    let st = state.clone();
+    let d = db.clone();
+    let attempt_b = tokio::spawn(async move {
+        super::lan_session::pair_lan_device_inner(
+            "127.0.0.1".into(),
+            port_b,
+            Some("phone-b".into()),
+            Some("attempt-b".into()),
+            c,
+            &d,
+            &st,
+            None,
+            None,
+            None,
+        )
+        .await
+    });
+    wait_pairing_gate(&gate_b).await;
+
+    gate_b.release.notify_one();
+    let payload_b = attempt_b.await.unwrap().expect("newest pairing succeeds");
+    assert_eq!(payload_b.fingerprint, fp_b);
+    assert!(payload_b.trusted);
+    let active_b = state
+        .active_session_snapshot()
+        .await
+        .expect("active session");
+    assert_eq!(active_b.serial, fp_b);
+    assert_eq!(active_b.transport, ActiveTransport::Lan);
+    assert!(*state.sas_verified.lock().await);
+    assert!(continuity.has_live_lan().await);
+    assert!(continuity.is_unlocked());
+    assert_eq!(
+        continuity.lan_target(),
+        Some(("127.0.0.1".into(), port_b, fp_b.clone()))
+    );
+    let handoff_b = continuity.handoff_snapshot();
+
+    gate_a.release.notify_one();
+    let error = attempt_a
+        .await
+        .unwrap()
+        .expect_err("superseded attempt must fail stale");
+    assert!(error.contains("cancelled or superseded"), "{error}");
+
+    let active_after = state
+        .active_session_snapshot()
+        .await
+        .expect("active session survives stale attempt");
+    assert_eq!(active_after.serial, fp_b);
+    assert_eq!(active_after.transport, ActiveTransport::Lan);
+    assert_eq!(active_after.generation, active_b.generation);
+    assert!(*state.sas_verified.lock().await);
+    assert!(continuity.has_live_lan().await);
+    assert!(continuity.is_unlocked());
+    assert_eq!(
+        continuity.lan_target(),
+        Some(("127.0.0.1".into(), port_b, fp_b.clone()))
+    );
+    assert_eq!(continuity.handoff_snapshot(), handoff_b);
+    assert!(continuity.last_error().is_none());
+    {
+        let pins = pins.pins.lock().unwrap();
+        assert_eq!(pins.len(), 1);
+        assert!(pins.contains_key(&fp_b));
+        assert!(!pins.contains_key(&fp_a));
+    }
+    continuity.stop_lan().await;
+    finish_pairing_peer(peer_a).await;
+    finish_pairing_peer(peer_b).await;
+}
+
+#[tokio::test]
+async fn qr_pairing_cancel_after_commit_stops_only_matching_session() {
+    let desktop = KeyPair::generate();
+    let pins = Arc::new(TestPins::default());
+    let continuity = Arc::new(ContinuityState::with_pin_store(pins.clone()));
+    continuity.set_test_identity(desktop.clone());
+    let state = Arc::new(SessionState::new());
+    let db = Arc::new(DatabaseState::new());
+    let expiry = openmirror_core::discovery::qr_pairing::now_ms() + 60_000;
+    let offer =
+        QrPairingOffer::new(desktop.public(), "127.0.0.1", 7200, [9u8; 16], expiry).unwrap();
+    let peer = spawn_pairing_peer(&desktop, Some(offer.clone())).await;
+    let port = peer.addr.port();
+    let fp = openmirror_core::discovery::discovery_fingerprint(&peer.device_identity.public());
+    let c = continuity.clone();
+    let st = state.clone();
+    let d = db.clone();
+    let payload = super::lan_session::pair_lan_device_inner(
+        "127.0.0.1".into(),
+        port,
+        Some("qr phone".into()),
+        Some("qr-commit".into()),
+        c,
+        &d,
+        &st,
+        None,
+        None,
+        Some(offer),
+    )
+    .await
+    .expect("QR pairing commits");
+    assert_eq!(payload.fingerprint, fp);
+    assert!(payload.trusted);
+    assert!(*state.sas_verified.lock().await);
+    assert!(continuity.lan_active().await);
+    assert!(continuity.is_unlocked());
+    assert!(pins.pins.lock().unwrap().contains_key(&fp));
+
+    continuity.record_error("timeout");
+    let expired_uri = QrPairingOffer::new(desktop.public(), "127.0.0.1", 7200, [8u8; 16], 1)
+        .unwrap()
+        .encode_uri();
+    for uri in ["not-a-qr".to_string(), expired_uri] {
+        assert!(super::lan_session::pair_lan_device_qr_inner(
+            uri,
+            None,
+            Some("stale-qr".into()),
+            continuity.clone(),
+            &db,
+            &state,
+            None,
+            None,
+        )
+        .await
+        .is_err());
+        assert_eq!(continuity.last_error().as_deref(), Some("timeout"));
+    }
+
+    assert!(!super::lan_session::cancel_lan_pairing_for(
+        "some-other-token",
+        &continuity,
+        &state,
+        None,
+        &db,
+        None,
+    )
+    .await
+    .unwrap());
+    assert!(state.is_active_lan_serial(&fp).await);
+    assert!(continuity.lan_active().await);
+
+    assert!(super::lan_session::cancel_lan_pairing_for(
+        "qr-commit",
+        &continuity,
+        &state,
+        None,
+        &db,
+        None,
+    )
+    .await
+    .unwrap());
+    assert!(state.active_session_snapshot().await.is_none());
+    assert!(!*state.sas_verified.lock().await);
+    assert!(!continuity.lan_active().await);
+    assert!(!continuity.is_unlocked());
+    assert!(continuity.lan_target().is_none());
+    assert!(
+        pins.pins.lock().unwrap().contains_key(&fp),
+        "ordinary cancel keeps the committed pairing pin"
+    );
+    finish_pairing_peer(peer).await;
+}
+
+#[tokio::test]
+async fn starting_usb_session_replaces_active_lan_and_scopes_later_stop() {
+    let (client, _device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    let fp = "0011223344556677";
+    continuity
+        .install_lan(client, pairing, true, fp.into(), event_tx)
+        .await;
+    let state = SessionState::new();
+    state.activate_lan_session(fp, true).await;
+    let db = DatabaseState::new();
+
+    let (previous, generation, replaced) =
+        crate::commands::session::claim_usb_session_replacing_active(
+            "USB-B",
+            &state,
+            None,
+            &continuity,
+            &db,
+        )
+        .await
+        .unwrap();
+    assert!(previous.is_none());
+    let (replaced_serial, outcome) = replaced.expect("active LAN must be torn down");
+    assert_eq!(replaced_serial, fp);
+    assert_eq!(outcome.transport, ActiveTransport::Lan);
+    let active = state
+        .active_session_snapshot()
+        .await
+        .expect("new USB session active");
+    assert_eq!(active.serial, "USB-B");
+    assert_eq!(active.transport, ActiveTransport::Usb);
+    assert_eq!(active.generation, generation);
+    assert!(!state.is_active_serial(fp).await);
+    assert!(state.is_active_usb_serial("USB-B").await);
+    assert!(!*state.sas_verified.lock().await);
+    assert!(!continuity.lan_active().await);
+    assert!(!continuity.is_unlocked());
+    assert!(continuity.lan_target().is_none());
+
+    let stale =
+        crate::commands::session::stop_session_inner("USB-A", &state, None, &continuity, &db)
+            .await
+            .unwrap();
+    assert!(stale.is_none());
+    assert!(state.is_active_usb_serial("USB-B").await);
+
+    let matching =
+        crate::commands::session::stop_session_inner("USB-B", &state, None, &continuity, &db)
+            .await
+            .unwrap()
+            .expect("matching stop tears down replacement");
+    assert_eq!(matching.transport, ActiveTransport::Usb);
+    assert!(state.active_session_snapshot().await.is_none());
+}
+
+#[tokio::test]
+async fn verify_fingerprint_marks_trusted_lan_session_verified() {
+    let (client, _device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan(client, pairing, true, "0011223344556677".into(), event_tx)
+        .await;
+    let state = SessionState::new();
+    state.activate_lan_session("0011223344556677", true).await;
+    let db = DatabaseState::new();
+    crate::commands::session::verify_fingerprint_inner(&state, &continuity, &db)
+        .await
+        .expect("trusted LAN confirms");
+    assert!(*state.sas_verified.lock().await);
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn confirm_sas_pin_failure_leaves_no_pin_and_locked() {
+    let (client, _device) = loopback().await;
+    let pairing = pair_session(&client);
+    let pins = Arc::new(TestPins {
+        fail_pin: true,
+        ..Default::default()
+    });
+    let continuity = Arc::new(ContinuityState::with_pin_store(pins.clone()));
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan(client, pairing, false, "fp".into(), event_tx)
+        .await;
+    let state = SessionState::new();
+    state.activate_lan_session("fp", false).await;
+    assert!(!continuity.is_unlocked());
+    assert!(continuity.confirm_sas(&state).await.is_err());
+    assert!(pins.pins.lock().unwrap().is_empty(), "no pin persisted");
+    assert!(!continuity.is_unlocked());
+    assert!(!continuity.has_live_lan().await);
+    assert!(continuity.send_clipboard("blocked".into()).await.is_err());
+}
+
+#[tokio::test]
+async fn confirm_sas_transport_failure_leaves_no_pin_and_locked() {
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let pins = Arc::new(TestPins::default());
+    let continuity = Arc::new(ContinuityState::with_pin_store(pins.clone()));
+    device.transport.disconnect();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan(client, pairing, false, "fp".into(), event_tx)
+        .await;
+    let state = SessionState::new();
+    state.activate_lan_session("fp", false).await;
+    assert!(continuity.confirm_sas(&state).await.is_err());
+    assert!(pins.pins.lock().unwrap().is_empty(), "no pin persisted");
+    assert!(!continuity.is_unlocked());
+    assert!(!continuity.has_live_lan().await);
+}
+
+#[tokio::test]
+async fn confirm_sas_rejects_stale_session_generation_without_pinning() {
+    let (client, _device) = loopback().await;
+    let pairing = pair_session(&client);
+    let pins = Arc::new(TestPins::default());
+    let continuity = Arc::new(ContinuityState::with_pin_store(pins.clone()));
+    let state = SessionState::new();
+    let generation = state.activate_lan_session("fp", false).await;
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan_for_pairing(
+            client,
+            pairing,
+            false,
+            "fp".into(),
+            DEFAULT_DEVICE_PERMISSIONS,
+            event_tx,
+            "attempt-stale".into(),
+            generation,
+        )
+        .await;
+    // Same serial, newer generation: the old handle must not pin or unlock.
+    state.activate_lan_session("fp", false).await;
+    let error = continuity.confirm_sas(&state).await.unwrap_err();
+    assert!(error.contains("no longer active"), "{error}");
+    assert!(pins.pins.lock().unwrap().is_empty());
+    assert!(!continuity.is_unlocked());
+    assert!(!continuity.has_live_lan().await);
+}
+
+#[tokio::test]
+async fn stop_lan_for_only_stops_matching_fingerprint_or_owner() {
+    let (client, _device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan(client, pairing, true, "fp".into(), event_tx)
+        .await;
+    assert!(!continuity.stop_lan_for("stale-serial").await);
+    assert!(continuity.has_live_lan().await);
+    assert!(continuity.stop_lan_for("fp").await);
+    assert!(!continuity.has_live_lan().await);
+
+    let (client, _device) = loopback().await;
+    let pairing = pair_session(&client);
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan_for_owner(
+            client,
+            pairing,
+            true,
+            "fp2".into(),
+            event_tx,
+            "USB-SERIAL".into(),
+            0,
+        )
+        .await;
+    assert!(!continuity.stop_lan_for("other-usb").await);
+    assert!(continuity.has_live_lan().await);
+    assert!(continuity.stop_lan_for("USB-SERIAL").await);
+    assert!(!continuity.has_live_lan().await);
+}
+
+#[tokio::test]
+async fn stale_lan_runtime_leg_does_not_process_post_replacement_frame() {
+    let capabilities = DESKTOP_LAN_CAPABILITIES | CAPABILITY_VIDEO;
+    let (client, device) = loopback_with_capabilities(capabilities).await;
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, mut event_rx) = mpsc::channel(8);
+    let (cmd_tx, cmd_rx) = mpsc::channel(4);
+    let stale_id = 77;
+    continuity
+        .current_lan_id
+        .store(stale_id, std::sync::atomic::Ordering::Release);
+    continuity.set_unlocked(true);
+    continuity.set_active_permissions("fp", KNOWN_CAPABILITIES);
+    let task = tokio::spawn(super::lan_session::run_lan_session(
+        client,
+        "fp".into(),
+        "fp".into(),
+        cmd_rx,
+        event_tx,
+        continuity.clone(),
+        stale_id,
+    ));
+    // Let the stale task enter select before a replacement claims the slot.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    continuity
+        .current_lan_id
+        .store(stale_id + 1, std::sync::atomic::Ordering::Release);
+    let caps = VideoCapabilities {
+        codecs: vec![VideoCodecSupport {
+            codec: VIDEO_CODEC_H264,
+            max_width: 1920,
+            max_height: 1080,
+            max_fps: 30,
+            min_bitrate_kbps: 1_000,
+            max_bitrate_kbps: 8_000,
+        }],
+    };
+    let _ = device.transport.send_video_capabilities(&caps).await;
+    let _keep_cmd_tx = cmd_tx;
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("stale runtime exits")
+        .expect("stale runtime task");
+    assert!(continuity.video_capabilities_for("fp").is_none());
+    let unexpected = tokio::time::timeout(Duration::from_millis(100), event_rx.recv()).await;
+    assert!(
+        !matches!(unexpected, Ok(Some(_))),
+        "stale leg must not emit capability events after replacement: {unexpected:?}"
+    );
+    assert_eq!(
+        continuity
+            .current_lan_id
+            .load(std::sync::atomic::Ordering::Relaxed),
+        stale_id + 1
+    );
+    assert!(continuity.is_unlocked());
+}
+
+#[tokio::test]
+async fn stale_runtime_finish_does_not_clear_replacement_lan_leg() {
+    let (client, _device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan_with_permissions(
+            client,
+            pairing,
+            true,
+            "fp-old".into(),
+            KNOWN_CAPABILITIES,
+            event_tx,
+        )
+        .await;
+    let old_id = continuity
+        .current_lan_id
+        .load(std::sync::atomic::Ordering::Relaxed);
+
+    let (client, _device) = loopback().await;
+    let pairing = pair_session(&client);
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan_with_permissions(
+            client,
+            pairing,
+            true,
+            "fp-new".into(),
+            KNOWN_CAPABILITIES,
+            event_tx,
+        )
+        .await;
+    let new_id = continuity
+        .current_lan_id
+        .load(std::sync::atomic::Ordering::Relaxed);
+    assert_ne!(old_id, new_id);
+    assert!(!continuity.is_current_lan_id(old_id));
+    assert!(continuity.is_current_lan_id(new_id));
+    assert!(!continuity.finish_lan_runtime(old_id).await);
+    assert!(continuity.has_live_lan().await);
+    assert!(continuity.is_unlocked());
+    assert!(continuity.lan_active().await);
+    assert_eq!(
+        continuity
+            .current_lan_id
+            .load(std::sync::atomic::Ordering::Relaxed),
+        new_id
+    );
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn stop_session_scopes_stale_and_matching_lan_teardown() {
+    let (client, _device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    let fp = "0011223344556677";
+    continuity
+        .install_lan(client, pairing, true, fp.into(), event_tx)
+        .await;
+    let state = SessionState::new();
+    state.activate_lan_session(fp, true).await;
+    let db = DatabaseState::new();
+
+    let stale = crate::commands::session::stop_session_inner(
+        "stale-serial",
+        &state,
+        None,
+        &continuity,
+        &db,
+    )
+    .await
+    .unwrap();
+    assert!(stale.is_none());
+    assert!(continuity.has_live_lan().await);
+    assert!(continuity.is_unlocked());
+    assert!(state.is_active_serial(fp).await);
+    assert!(*state.sas_verified.lock().await);
+
+    let matching = crate::commands::session::stop_session_inner(fp, &state, None, &continuity, &db)
+        .await
+        .unwrap()
+        .expect("matching LAN stop must tear down");
+    assert_eq!(matching.transport, ActiveTransport::Lan);
+    assert!(!continuity.has_live_lan().await);
+    assert!(!continuity.is_unlocked());
+    assert!(!state.is_active_serial(fp).await);
+    assert!(!*state.sas_verified.lock().await);
+}
+
+#[tokio::test]
+async fn stop_session_usb_takes_owned_fallback_lan_only_when_matching() {
+    let (client, _device) = loopback().await;
+    let pairing = pair_session(&client);
+    let continuity = Arc::new(ContinuityState::new());
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan_for_owner(
+            client,
+            pairing,
+            true,
+            "fp2".into(),
+            event_tx,
+            "USB-SERIAL".into(),
+            0,
+        )
+        .await;
+    let state = SessionState::new();
+    state
+        .begin_session("USB-SERIAL", ActiveTransport::Usb)
+        .await;
+    let db = DatabaseState::new();
+
+    let stale = crate::commands::session::stop_session_inner("fp2", &state, None, &continuity, &db)
+        .await
+        .unwrap();
+    assert!(stale.is_none());
+    assert!(continuity.has_live_lan().await);
+    assert!(state.is_active_serial("USB-SERIAL").await);
+
+    let matching =
+        crate::commands::session::stop_session_inner("USB-SERIAL", &state, None, &continuity, &db)
+            .await
+            .unwrap()
+            .expect("matching USB stop must tear down");
+    assert_eq!(matching.transport, ActiveTransport::Usb);
+    assert!(!continuity.has_live_lan().await);
+    assert!(!state.is_active_serial("USB-SERIAL").await);
+}
+
+#[tokio::test]
+async fn locked_lan_runtime_drops_audio_and_incoming_file_and_clipboard() {
+    let (client, mut device) = loopback().await;
+    let pairing = pair_session(&client);
+    let sink = Arc::new(RecordingSink::default());
+    let continuity = Arc::new(ContinuityState::with_audio_sink(sink.clone()));
+    let values = openmirror_core::storage::settings::AppSettingsValues {
+        audio_forwarding: true,
+        ..Default::default()
+    };
+    continuity
+        .audio()
+        .apply_settings(&values)
+        .expect("apply settings");
+    let (event_tx, mut event_rx) = mpsc::channel(16);
+    continuity
+        .install_lan(client, pairing, false, "fp".into(), event_tx)
+        .await;
+
+    device.transport.send_audio(&opus_frame(0)).await.unwrap();
+    device.transport.send_clipboard("pre-sas").await.unwrap();
+    let data = b"pre-sas file".to_vec();
+    let sender = FileTransferSender::new(
+        11,
+        "blocked.txt",
+        data.clone(),
+        Some(4),
+        Some(file_sha256(&data)),
+    )
+    .unwrap();
+    device
+        .transport
+        .send_file_header(&sender.header(0).unwrap())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(sink.samples.lock().unwrap().is_empty());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), event_rx.recv())
+            .await
+            .is_err(),
+        "locked session must not emit incoming data events"
+    );
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            next_data_frame(&mut device.transport)
+        )
+        .await
+        .is_err(),
+        "locked session must not answer incoming file headers"
+    );
+    continuity.stop_lan().await;
+}
+
+#[tokio::test]
+async fn locked_lan_runtime_drops_video_frames() {
+    let capabilities = DESKTOP_LAN_CAPABILITIES | CAPABILITY_VIDEO;
+    let (client, device) = loopback_with_capabilities(capabilities).await;
+    let sink = Arc::new(RecordingVideoSink::default());
+    let continuity = Arc::new(ContinuityState::new());
+    continuity.set_video_sink(sink.clone());
+    let pairing = pair_session(&client);
+    let (event_tx, _event_rx) = mpsc::channel(4);
+    continuity
+        .install_lan(client, pairing, false, "fp".into(), event_tx)
+        .await;
+    device
+        .transport
+        .send_video(&valid_video_frame())
+        .await
+        .expect("send video");
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(sink.frames.lock().unwrap().is_empty());
+    continuity.stop_lan().await;
+}
+
 #[tokio::test]
 async fn loopback_clipboard_and_notifications_flow_through_the_runtime() {
     let (client, mut device) = loopback().await;
@@ -665,7 +1757,17 @@ async fn first_pairing_stays_locked_until_sas_is_confirmed() {
         "locked pairing must not send queued file frames"
     );
     continuity.cancel_transfer("ui-blocked");
-    continuity.confirm_sas().await.expect("confirm_sas unlocks");
+    let state = SessionState::new();
+    let generation = state.activate_lan_session("fp", false).await;
+    continuity
+        .confirm_sas(&state)
+        .await
+        .expect("confirm_sas unlocks");
+    assert!(
+        state
+            .mark_sas_verified_if("fp", ActiveTransport::Lan, generation)
+            .await
+    );
     continuity
         .send_clipboard("unlocked".into())
         .await
@@ -1479,6 +2581,155 @@ async fn loopback_saved_trusted_endpoint_connect_then_usb_loss_falls_back() {
     .await
     .expect("LAN loss surfaces promptly");
     assert_eq!(idle.transport, "lan");
+}
+
+#[tokio::test]
+async fn reconnect_saved_lan_requires_matching_fingerprint_and_keeps_permissions() {
+    let desktop = KeyPair::generate();
+    let device = KeyPair::generate();
+    let device_public = device.public();
+    let fp = openmirror_core::discovery::discovery_fingerprint(&device_public);
+    let other_fp = "0123456789abcdef".to_string();
+    let mut device_config = QuicConfig::new(device, "phone");
+    device_config.expected_peer = Some(desktop.public().0);
+    device_config.capabilities = DESKTOP_LAN_CAPABILITIES;
+    let server = QuicServer::bind("127.0.0.1:0".parse().unwrap(), device_config).unwrap();
+    let addr = server.local_addr().unwrap();
+    let accept = tokio::spawn(async move { server.accept().await });
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = openmirror_core::storage::Database::new(dir.path().join("lan.db")).unwrap();
+    db.upsert_paired_device(&fp, "phone", "android").unwrap();
+    db.set_paired_device_permissions(&fp, CAPABILITY_CONTROL)
+        .unwrap();
+    db.save_lan_endpoint(&LanEndpoint {
+        fingerprint_hex: fp.clone(),
+        label: "phone".into(),
+        platform: Platform::Android,
+        capabilities: DESKTOP_LAN_CAPABILITIES,
+        host: "127.0.0.1".into(),
+        port: addr.port(),
+    })
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    // Newer saved row for another device must not be picked for this USB loss.
+    db.save_lan_endpoint(&LanEndpoint {
+        fingerprint_hex: other_fp,
+        label: "other".into(),
+        platform: Platform::Android,
+        capabilities: DESKTOP_LAN_CAPABILITIES,
+        host: "127.0.0.1".into(),
+        port: 1,
+    })
+    .unwrap();
+    let db_state = Arc::new(DatabaseState::new());
+    *db_state.db.lock().await = Some(db);
+
+    let pins = Arc::new(TestPins::default());
+    pins.pins.lock().unwrap().insert(fp.clone(), device_public);
+    let continuity = Arc::new(ContinuityState::with_pin_store(pins));
+    continuity.set_test_identity(desktop);
+    let state = SessionState::new();
+    let (_, generation) = state.begin_session("USB-1", ActiveTransport::Usb).await;
+    let unknown = super::lan_session::reconnect_saved_lan(
+        &continuity,
+        &db_state,
+        &state,
+        None,
+        "USB-1",
+        generation,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(unknown.contains("fingerprint unknown"), "{unknown}");
+    let missing = super::lan_session::reconnect_saved_lan(
+        &continuity,
+        &db_state,
+        &state,
+        None,
+        "USB-1",
+        generation,
+        Some("aaaaaaaaaaaaaaaa"),
+    )
+    .await
+    .unwrap_err();
+    assert!(missing.contains("no saved LAN endpoint"), "{missing}");
+    assert!(!continuity.has_live_lan().await);
+
+    let installed = super::lan_session::reconnect_saved_lan(
+        &continuity,
+        &db_state,
+        &state,
+        None,
+        "USB-1",
+        generation,
+        Some(&fp),
+    )
+    .await
+    .expect("matching saved endpoint reconnects");
+    assert_eq!(installed, fp);
+    assert!(continuity.has_live_lan().await);
+    assert!(continuity.is_unlocked());
+    assert!(continuity.allows(CAPABILITY_CONTROL));
+    assert!(
+        !continuity.allows(CAPABILITY_CLIPBOARD),
+        "persisted restricted permissions must survive fallback"
+    );
+    assert!(continuity.stop_lan_for("USB-1").await);
+    let _ = tokio::time::timeout(Duration::from_secs(5), accept)
+        .await
+        .expect("accept task")
+        .expect("device accept");
+}
+
+#[tokio::test]
+async fn manual_pairing_persists_endpoint_with_negotiated_capabilities() {
+    let desktop = KeyPair::generate();
+    let pins = Arc::new(TestPins::default());
+    let continuity = Arc::new(ContinuityState::with_pin_store(pins.clone()));
+    continuity.set_test_identity(desktop.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let db_state = Arc::new(DatabaseState::new());
+    *db_state.db.lock().await =
+        Some(openmirror_core::storage::Database::new(dir.path().join("pair.db")).unwrap());
+    let state = SessionState::new();
+    let peer = spawn_pairing_peer(&desktop, None).await;
+    let port = peer.addr.port();
+    let fp = openmirror_core::discovery::discovery_fingerprint(&peer.device_identity.public());
+    let payload = super::lan_session::pair_lan_device_inner(
+        "127.0.0.1".into(),
+        port,
+        Some("Manual Phone".into()),
+        Some("manual-save".into()),
+        continuity.clone(),
+        &db_state,
+        &state,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("manual pairing succeeds");
+    assert_eq!(payload.fingerprint, fp);
+    assert!(!payload.trusted);
+    let saved = {
+        let guard = db_state.db.lock().await;
+        guard
+            .as_ref()
+            .unwrap()
+            .get_lan_endpoint(&fp)
+            .unwrap()
+            .expect("successful pairing persists endpoint metadata")
+    };
+    assert_eq!(saved.label, "Manual Phone");
+    assert_eq!(saved.host, "127.0.0.1");
+    assert_eq!(saved.port, port);
+    assert_eq!(saved.platform, Platform::Android);
+    assert_eq!(saved.capabilities, CAPABILITY_CONTROL);
+    assert!(pins.pins.lock().unwrap().is_empty());
+    continuity.stop_lan().await;
+    finish_pairing_peer(peer).await;
 }
 
 #[tokio::test]
@@ -3040,7 +4291,10 @@ fn default_device_permissions_leave_sensitive_features_off() {
         CAPABILITY_AUDIO,
     ] {
         assert!(!continuity.allows(capability), "LAN default {capability}");
-        assert!(!continuity.usb_allows(capability), "USB default {capability}");
+        assert!(
+            !continuity.usb_allows(capability),
+            "USB default {capability}"
+        );
     }
 
     continuity.set_active_permissions("fp", KNOWN_CAPABILITIES);
@@ -3101,8 +4355,7 @@ async fn paired_device_permission_switches_apply_live_and_gate_both_directions()
         .await
         .is_err());
 
-    let sender = FileTransferSender::new(77, "inbound.txt", b"no".to_vec(), Some(4), None)
-        .unwrap();
+    let sender = FileTransferSender::new(77, "inbound.txt", b"no".to_vec(), Some(4), None).unwrap();
     device
         .transport
         .send_file_header(&sender.header(0).unwrap())
@@ -3130,9 +4383,15 @@ async fn paired_device_permission_switches_apply_live_and_gate_both_directions()
     // Disabling clipboard again blocks outbound immediately; a switch for a
     // different device does not leak into this session.
     continuity.apply_device_permissions("fp", CAPABILITY_VIDEO | CAPABILITY_CONTROL);
-    assert!(continuity.send_clipboard("blocked again".into()).await.is_err());
+    assert!(continuity
+        .send_clipboard("blocked again".into())
+        .await
+        .is_err());
     continuity.apply_device_permissions("other", KNOWN_CAPABILITIES);
-    assert!(continuity.send_clipboard("still blocked".into()).await.is_err());
+    assert!(continuity
+        .send_clipboard("still blocked".into())
+        .await
+        .is_err());
     continuity.stop_lan().await;
 }
 
@@ -3155,48 +4414,41 @@ async fn disabled_control_is_rejected_over_lan_and_usb_paths() {
     let state = SessionState::new();
     *state.sas_verified.lock().await = true;
 
+    assert!(send_touch_command(
+        "device".into(),
+        touch_input("down", 1.0, 1.0, 1),
+        &state,
+        &continuity,
+    )
+    .await
+    .is_err());
     assert!(
-        send_touch_command(
-            "device".into(),
-            touch_input("down", 1.0, 1.0, 1),
-            &state,
-            &continuity,
-        )
-        .await
-        .is_err()
+        send_key_command("KeyA".into(), "down".into(), &state, &continuity)
+            .await
+            .is_err()
     );
-    assert!(send_key_command("KeyA".into(), "down".into(), &state, &continuity)
-        .await
-        .is_err());
     assert!(send_keycode_command(3, "down".into(), &state, &continuity)
         .await
         .is_err());
     assert!(send_scroll_command(0.0, 1.0, &state, &continuity)
         .await
         .is_err());
-    assert!(send_rotate_command(90, &state, &continuity)
-        .await
-        .is_err());
+    assert!(send_rotate_command(90, &state, &continuity).await.is_err());
 
     // USB fallback uses the same permission gate; no silent send when off.
     continuity.stop_lan().await;
     continuity.set_active_permissions("fp", CAPABILITY_VIDEO);
     assert!(!continuity.usb_allows(CAPABILITY_CONTROL));
-    assert!(
-        send_touch_command(
-            "device".into(),
-            touch_input("down", 1.0, 1.0, 1),
-            &state,
-            &continuity,
-        )
-        .await
-        .is_err()
-    );
-    assert!(send_rotate_command(90, &state, &continuity)
-        .await
-        .is_err());
+    assert!(send_touch_command(
+        "device".into(),
+        touch_input("down", 1.0, 1.0, 1),
+        &state,
+        &continuity,
+    )
+    .await
+    .is_err());
+    assert!(send_rotate_command(90, &state, &continuity).await.is_err());
 }
-
 
 #[test]
 fn video_prefs_map_fail_closed_and_usb_identity_binds_capabilities() {
@@ -3390,7 +4642,12 @@ async fn lan_video_capabilities_are_ignored_until_sas_confirmed() {
             bitrate_kbps: 6_000,
         },
     );
-    continuity.confirm_sas().await.expect("confirm_sas unlocks");
+    let state = SessionState::new();
+    state.activate_lan_session(fp, true).await;
+    continuity
+        .confirm_sas(&state)
+        .await
+        .expect("confirm_sas unlocks");
 
     let event = tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
         .await

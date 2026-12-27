@@ -17,7 +17,11 @@ import {
   SETTINGS_SHORTCUT,
   SCREENSHOT_SHORTCUT,
 } from "@/lib/shortcuts";
-import { ConnectPopover, type ConnectError } from "./ConnectPopover";
+import {
+  ConnectPopover,
+  type ConnectError,
+  type LanConnectTarget,
+} from "./ConnectPopover";
 import { SessionMenu } from "./SessionMenu";
 import { ContinuityDrawer } from "./ContinuityDrawer";
 import { useShowTip } from "./useShowTip";
@@ -43,6 +47,7 @@ interface DockProps {
   connectingSerial: string | null;
   connectError: ConnectError | null;
   onConnect: (serial: string) => void;
+  onConnectLan: (target: LanConnectTarget) => void;
 }
 
 function formatElapsed(start: number): string {
@@ -62,6 +67,7 @@ export function Dock({
   connectingSerial,
   connectError,
   onConnect,
+  onConnectLan,
 }: DockProps) {
   const activeSession = useSessionStore((s) => s.activeSession);
   const sessionLive = !!activeSession && activeSession.state !== "disconnected";
@@ -342,6 +348,7 @@ export function Dock({
           connectingSerial={connectingSerial}
           connectError={connectError}
           onConnect={onConnect}
+          onConnectLan={onConnectLan}
           onClose={() => setOverlay("none")}
         />
       )}

@@ -1,16 +1,30 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "../lib/ipc";
+import type { LanEndpointPayload } from "../bindings";
 import { DeviceCard } from "@/components/DeviceCard";
 import { useDeviceStore } from "@/stores/deviceStore";
 import { useSessionStore } from "@/stores/sessionStore";
-import { useContinuityStore } from "@/stores/continuityStore";
+import { parseLanAddress } from "@/stores/continuityStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 import { usePopoverAnchor, usePopoverDismiss } from "./usePopover";
 import { CONNECT_POPOVER_ID } from "./overlayIds";
+
+/** User-selected LAN target from discovery, saved endpoints, or manual entry. */
+export interface LanConnectTarget {
+  host: string;
+  port: number;
+  label?: string;
+  fingerprint?: string;
+  platform?: string;
+  capabilities?: number;
+}
 
 /** Why a connect attempt failed. */
 export interface ConnectError {
   serial: string;
   message: string;
+  /** Present for LAN failures so Retry re-runs the QUIC pairing path. */
+  lan?: LanConnectTarget;
 }
 
 interface ConnectPopoverProps {
@@ -18,11 +32,13 @@ interface ConnectPopoverProps {
   connectingSerial: string | null;
   connectError: ConnectError | null;
   onConnect: (serial: string) => void;
+  onConnectLan: (target: LanConnectTarget) => void;
   /** Esc / click-out → S1 (popover closed, surface unchanged). */
   onClose: () => void;
 }
 
 const POPOVER_W = 360;
+const DEFAULT_LAN_PORT = 7200;
 
 function SectionLabel({ children }: { children: React.ReactNode }) {
   return (
@@ -37,16 +53,49 @@ export function ConnectPopover({
   connectingSerial,
   connectError,
   onConnect,
+  onConnectLan,
   onClose,
 }: ConnectPopoverProps) {
   const devices = useDeviceStore((s) => s.devices);
   const adbError = useDeviceStore((s) => s.error);
   const recent = useSessionStore((s) => s.recentSessions);
-  const savedEndpoints = useContinuityStore((s) => s.savedEndpoints);
+  const lanCapability = useSettingsStore((s) => s.capabilities.lan);
 
   const popRef = useRef<HTMLDivElement>(null);
   const left = usePopoverAnchor("connect", POPOVER_W);
   usePopoverDismiss(popRef, onClose);
+
+  const [lanEndpoints, setLanEndpoints] = useState<LanEndpointPayload[]>([]);
+  const [lanLoading, setLanLoading] = useState(false);
+  const [lanDiscoveryError, setLanDiscoveryError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!lanCapability) return;
+    let cancelled = false;
+    setLanLoading(true);
+    setLanDiscoveryError(null);
+    const saved = invoke("list_saved_lan_endpoints").catch(() => []);
+    const discovered = invoke("discover_lan_devices", { timeoutMs: 3000 });
+    void Promise.allSettled([saved, discovered]).then(([savedRes, discRes]) => {
+      if (cancelled) return;
+      const savedList = savedRes.status === "fulfilled" ? savedRes.value : [];
+      const discoveredList = discRes.status === "fulfilled" ? discRes.value : [];
+      const byFingerprint = new Map<string, LanEndpointPayload>();
+      for (const ep of [...discoveredList, ...savedList]) {
+        if (!byFingerprint.has(ep.fingerprint)) byFingerprint.set(ep.fingerprint, ep);
+      }
+      setLanEndpoints([...byFingerprint.values()]);
+      if (discRes.status === "rejected") {
+        setLanDiscoveryError(
+          discRes.reason instanceof Error ? discRes.reason.message : String(discRes.reason),
+        );
+      }
+      setLanLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [lanCapability]);
 
   useEffect(() => {
     const opener =
@@ -68,7 +117,9 @@ export function ConnectPopover({
   );
 
   const retry = () => {
-    if (connectError) onConnect(connectError.serial);
+    if (!connectError) return;
+    if (connectError.lan) onConnectLan(connectError.lan);
+    else onConnect(connectError.serial);
   };
 
   const [wHost, setWHost] = useState("");
@@ -77,6 +128,20 @@ export function ConnectPopover({
   const [wConnectPort, setWConnectPort] = useState("");
   const [wBusy, setWBusy] = useState(false);
   const [wError, setWError] = useState<string | null>(null);
+  const [lanAddress, setLanAddress] = useState("");
+  const [lanFormError, setLanFormError] = useState<string | null>(null);
+
+  const pairLanByAddress = () => {
+    const parsed = parseLanAddress(lanAddress);
+    if (!parsed) {
+      setLanFormError(
+        `Enter a host or IP with an optional port (default ${DEFAULT_LAN_PORT}).`,
+      );
+      return;
+    }
+    setLanFormError(null);
+    onConnectLan({ host: parsed.host, port: parsed.port });
+  };
 
   const pairWireless = async () => {
     const pairingPort = Number(wPairPort);
@@ -181,6 +246,99 @@ export function ConnectPopover({
         </>
       )}
 
+      {lanCapability && (
+        <section>
+          <SectionLabel>OpenMirror LAN</SectionLabel>
+          <div className="space-y-2 px-1.5 pb-2">
+            {lanLoading && (
+              <p className="text-[11px] text-[rgb(var(--color-text-secondary))]">
+                Scanning local network…
+              </p>
+            )}
+            {lanDiscoveryError && (
+              <p
+                role="alert"
+                className="rounded-lg border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-[11px] text-red-700 dark:text-red-300"
+              >
+                LAN discovery failed: {lanDiscoveryError}
+              </p>
+            )}
+            {lanEndpoints.length > 0 && (
+              <div className="space-y-1">
+                {lanEndpoints.map((ep) => (
+                  <div
+                    key={ep.fingerprint}
+                    className="flex items-center justify-between gap-2 rounded-lg px-1 py-1.5"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-medium">{ep.label}</p>
+                      <p className="truncate font-mono text-[10px] text-[rgb(var(--color-text-secondary))]">
+                        {ep.host}:{ep.port} · {ep.platform}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onConnectLan({
+                          host: ep.host,
+                          port: ep.port,
+                          label: ep.label,
+                          fingerprint: ep.fingerprint,
+                          platform: ep.platform,
+                          capabilities: ep.capabilities,
+                        })
+                      }
+                      disabled={connectingSerial != null}
+                      aria-label={`Pair and connect to ${ep.label}`}
+                      className="btn-secondary shrink-0 px-2.5 py-1 text-xs disabled:opacity-60"
+                    >
+                      {connectingSerial === ep.fingerprint ? "Pairing…" : "Pair & connect"}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {!lanLoading && !lanDiscoveryError && lanEndpoints.length === 0 && (
+              <p className="text-[11px] text-[rgb(var(--color-text-secondary))]">
+                No OpenMirror LAN devices found. Start the companion app on your
+                phone, or enter its address below.
+              </p>
+            )}
+            <form
+              className="flex gap-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                pairLanByAddress();
+              }}
+            >
+              <input
+                aria-label="LAN address"
+                placeholder="192.168.1.50:7200"
+                value={lanAddress}
+                onChange={(e) => setLanAddress(e.target.value)}
+                className="input min-w-0 flex-1 text-xs"
+                autoComplete="off"
+              />
+              <button
+                type="submit"
+                disabled={connectingSerial != null}
+                className="btn-primary shrink-0 px-3 py-1.5 text-xs disabled:opacity-60"
+              >
+                Pair LAN device
+              </button>
+            </form>
+            {lanFormError && (
+              <p
+                role="alert"
+                className="rounded-lg border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-[11px] text-red-700 dark:text-red-300"
+              >
+                {lanFormError}
+              </p>
+            )}
+          </div>
+        </section>
+      )}
+
       <section>
         <details className="mt-1">
           <summary className="cursor-pointer list-none px-1.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[rgb(var(--color-text-secondary))]">
@@ -253,25 +411,6 @@ export function ConnectPopover({
           </form>
         </details>
       </section>
-
-      {savedEndpoints.length > 0 && (
-        <section>
-          <SectionLabel>Draft LAN endpoints (in-memory)</SectionLabel>
-          <div className="space-y-1">
-            {savedEndpoints.map((ep) => (
-              <div
-                key={ep.id}
-                className="flex items-center justify-between rounded-lg px-2 py-1.5"
-              >
-                <span className="truncate text-xs font-medium">{ep.label}</span>
-                <span className="ml-2 shrink-0 font-mono text-[10px] text-[rgb(var(--color-text-secondary))]">
-                  {ep.host}:{ep.port}
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
 
       {recent.length > 0 && (
         <section>

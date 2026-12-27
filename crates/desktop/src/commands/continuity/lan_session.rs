@@ -5,23 +5,22 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use openmirror_core::crypto::keystore::IdentityStore;
-use openmirror_core::discovery::pairing::{
-    expected_peer, KeychainPeerPins, PairingSession, PeerPinStore,
-};
+use openmirror_core::discovery::pairing::{expected_peer, PairingSession, PairingStatus};
 use openmirror_core::discovery::qr_pairing::{
     now_ms, QrPairingMode, QrPairingOffer, QR_PAIRING_DEFAULT_TTL_MS,
     QR_PAIRING_MAX_FAILED_ATTEMPTS,
 };
 use openmirror_core::discovery::{discovery_fingerprint, LanEndpoint, Platform};
 use openmirror_core::error::TransportError;
+#[cfg(test)]
+use openmirror_core::protocol::continuity::KNOWN_CAPABILITIES;
 use openmirror_core::protocol::continuity::{
     validate_file_name, FileResume, Heartbeat, QuickReply, VideoCapabilities, VideoSettings,
-    ABR_MAX_RTT_US, CAPABILITY_AUDIO, CAPABILITY_CONTROL, CAPABILITY_FILE_TRANSFER,
-    CAPABILITY_CLIPBOARD, CAPABILITY_NOTIFICATIONS, FRAME_TYPE_AUDIO, FRAME_TYPE_FILE_RESUME,
-    FRAME_TYPE_HEARTBEAT, FRAME_TYPE_VIDEO_CAPABILITIES, STREAM_ID_AUDIO, STREAM_ID_FILE_TRANSFER,
-    STREAM_ID_HANDSHAKE, STREAM_ID_VIDEO,
+    ABR_MAX_RTT_US, CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD, CAPABILITY_CONTROL,
+    CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, CAPABILITY_VIDEO, FRAME_TYPE_AUDIO,
+    FRAME_TYPE_FILE_RESUME, FRAME_TYPE_HEARTBEAT, FRAME_TYPE_VIDEO_CAPABILITIES, STREAM_ID_AUDIO,
+    STREAM_ID_FILE_TRANSFER, STREAM_ID_HANDSHAKE, STREAM_ID_VIDEO,
 };
-use openmirror_core::protocol::continuity::KNOWN_CAPABILITIES;
 use openmirror_core::protocol::control::{validate_clipboard_text, ControlEvent};
 use openmirror_core::protocol::frame::FrameType;
 use openmirror_core::storage::paired_devices::DEFAULT_DEVICE_PERMISSIONS;
@@ -38,11 +37,14 @@ use super::transfers::{
     SendOutcome,
 };
 use super::{
-    dispatch_incoming, dispatch_video_frame, video_settings_from_prefs, ContinuityState,
-    DatabaseState, LanEvent, LanPairingPayload, LanPairingQrPayload, VideoCapabilitiesPayload,
-    EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED, EVENT_TRANSFER_UPDATE,
-    EVENT_TRANSPORT_HANDOFF, EVENT_VIDEO_CAPABILITIES,
+    dispatch_incoming_for_lan, dispatch_video_frame_for_lan, video_settings_from_prefs,
+    ContinuityState, DatabaseState, LanEvent, LanPairingPayload, LanPairingQrPayload,
+    VideoCapabilitiesPayload, EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED,
+    EVENT_TRANSFER_UPDATE, EVENT_TRANSPORT_HANDOFF, EVENT_VIDEO_CAPABILITIES,
 };
+use crate::commands::session::{finish_stop_session, stop_session_inner_unlocked};
+use crate::render::Renderer;
+use crate::{ActiveSession, ActiveTransport, SessionState};
 
 pub(super) const DISPLAY_NAME: &str = "OpenMirror Desktop";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -55,8 +57,9 @@ const PLAYBACK_TICK: Duration = Duration::from_millis(20);
 const PENDING_HEARTBEATS: usize = 8;
 const SEND_TICK: Duration = Duration::from_millis(5);
 
-enum LanCommand {
+pub(super) enum LanCommand {
     ConfirmSas(oneshot::Sender<Result<(), String>>),
+    CommitCapabilities(oneshot::Sender<Result<(), String>>),
     Control {
         events: Vec<ControlEvent>,
         reply: oneshot::Sender<Result<(), String>>,
@@ -81,11 +84,21 @@ enum LanCommand {
 }
 
 pub(super) struct LanHandle {
+    pub(super) id: u64,
     cmd_tx: mpsc::Sender<LanCommand>,
     task: tokio::task::JoinHandle<()>,
     pairing: PairingSession,
     trusted: bool,
     fingerprint: String,
+    /// Backend session serial that owns this leg (e.g. the USB serial for a
+    /// fallback reconnect); direct LAN sessions own themselves by fingerprint.
+    owner: Option<String>,
+    /// Pairing attempt that installed this leg, so cancellation can stop only
+    /// the leg created by the cancelled attempt.
+    pub(super) pairing_token: Option<String>,
+    /// Session generation this leg is bound to (USB owner or direct LAN).
+    generation: Option<u64>,
+    event_tx: mpsc::Sender<LanEvent>,
 }
 
 impl LanHandle {
@@ -94,51 +107,243 @@ impl LanHandle {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct ConfirmedLanSas {
+    pub(crate) endpoint: LanEndpoint,
+    pub(crate) id: u64,
+    pub(crate) pinned: bool,
+}
+
 impl ContinuityState {
+    fn lan_handle_authorized(active: &Option<ActiveSession>, handle: &LanHandle) -> bool {
+        let Some(session) = active.as_ref() else {
+            return false;
+        };
+        let owner_matches = match &handle.owner {
+            Some(owner) => session.serial == *owner && session.transport == ActiveTransport::Usb,
+            None => {
+                session.serial == handle.fingerprint && session.transport == ActiveTransport::Lan
+            }
+        };
+        owner_matches
+            && handle
+                .generation
+                .is_none_or(|generation| session.generation == generation)
+    }
+
+    async fn lan_id_is_authorized(
+        &self,
+        id: u64,
+        state: &SessionState,
+        expected: &ActiveSession,
+    ) -> bool {
+        let active = state.active_session.lock().await;
+        if active.as_ref() != Some(expected) {
+            return false;
+        }
+        let guard = self.inner.lock().await;
+        guard
+            .as_ref()
+            .is_some_and(|handle| handle.id == id && Self::lan_handle_authorized(&active, handle))
+    }
+
+    async fn load_identity(&self) -> Result<openmirror_core::crypto::keypair::KeyPair, String> {
+        #[cfg(test)]
+        if let Some(identity) = self
+            .test_identity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Ok(identity);
+        }
+        tokio::task::spawn_blocking(|| {
+            IdentityStore::new()
+                .and_then(|store| store.load_or_generate())
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| format!("identity task failed: {e}"))?
+    }
+
     /// Confirm the SAS of a pending first pairing: pins the peer key in the
     /// OS keychain and unlocks the LAN data channels. Returns the paired
     /// endpoint so the caller can register it; `None` when no LAN session
     /// exists (USB-only `verify_fingerprint`).
-    pub async fn confirm_sas(&self) -> Result<Option<LanEndpoint>, String> {
-        let mut guard = self.inner.lock().await;
-        let Some(handle) = guard.as_mut() else {
-            return Ok(None);
+    #[cfg(test)]
+    pub async fn confirm_sas(
+        &self,
+        state: &SessionState,
+    ) -> Result<Option<ConfirmedLanSas>, String> {
+        let expected = state.active_session_snapshot().await;
+        self.confirm_sas_for(state, expected.as_ref()).await
+    }
+
+    /// Confirm SAS only while the exact `expected` session generation still
+    /// owns the LAN leg. Any ownership loss rolls back a new pin and relocks.
+    pub(crate) async fn confirm_sas_for(
+        &self,
+        state: &SessionState,
+        expected: Option<&ActiveSession>,
+    ) -> Result<Option<ConfirmedLanSas>, String> {
+        let (id, endpoint, pairing, already_trusted) = {
+            let guard = self.inner.lock().await;
+            let Some(handle) = guard.as_ref() else {
+                return Ok(None);
+            };
+            (
+                handle.id,
+                handle.pairing.endpoint().clone(),
+                handle.pairing.clone(),
+                handle.trusted,
+            )
         };
-        if !handle.trusted {
-            let pairing = handle.pairing.clone();
-            tokio::task::spawn_blocking(move || pairing.confirm(&KeychainPeerPins, true))
-                .await
-                .map_err(|e| format!("pairing task failed: {e}"))?
-                .map_err(|e| e.to_string())?;
-            handle.trusted = true;
+        let Some(expected) = expected else {
+            return Err("LAN session is no longer active".into());
+        };
+        if !self.lan_id_is_authorized(id, state, expected).await {
+            return Err("LAN session is no longer active".into());
         }
-        let endpoint = handle.pairing.endpoint().clone();
-        let (tx, rx) = oneshot::channel();
-        handle
-            .cmd_tx
-            .send(LanCommand::ConfirmSas(tx))
+        let rx = {
+            let guard = self.inner.lock().await;
+            let Some(handle) = guard.as_ref() else {
+                return Err("LAN session closed".into());
+            };
+            if handle.id != id {
+                return Err("LAN session changed during SAS confirmation".into());
+            }
+            let (tx, rx) = oneshot::channel();
+            if handle
+                .cmd_tx
+                .send(LanCommand::ConfirmSas(tx))
+                .await
+                .is_err()
+            {
+                return Err("LAN session is not running".into());
+            }
+            rx
+        };
+        let confirmed = rx
             .await
-            .map_err(|_| "LAN session is not running".to_string())?;
-        drop(guard);
-        let result = rx.await.map_err(|_| "LAN session closed".to_string())?;
-        if result.is_ok() {
-            self.set_unlocked(true);
-            self.pump_lan().await;
-            if let Some(prefs) = self.lan_video_prefs_for(&endpoint.fingerprint_hex) {
-                if let Err(error) = self
-                    .send_lan_video_settings(&endpoint.fingerprint_hex, prefs)
+            .map_err(|_| "LAN session closed".to_string())
+            .and_then(|result| result);
+        if let Err(error) = confirmed {
+            self.stop_lan_matching(Some(id), None).await;
+            return Err(error);
+        }
+        if !self.lan_id_is_authorized(id, state, expected).await {
+            self.stop_lan_matching(Some(id), None).await;
+            return Err("LAN session is no longer active".into());
+        }
+        let mut pinned_now = false;
+        if !already_trusted {
+            let pin_store = self.pin_store.clone();
+            let pin_result =
+                tokio::task::spawn_blocking(move || pairing.confirm(pin_store.as_ref(), true))
                     .await
-                {
-                    tracing::warn!(%error, "[lan] deferred video settings send failed");
+                    .map_err(|e| format!("pairing task failed: {e}"))
+                    .and_then(|result| result.map_err(|e| e.to_string()));
+            match pin_result {
+                Ok(status) => pinned_now = status == PairingStatus::Trusted,
+                Err(error) => {
+                    self.stop_lan_matching(Some(id), None).await;
+                    return Err(error);
                 }
             }
         }
-        result?;
-        Ok(Some(endpoint))
+        if !self.lan_id_is_authorized(id, state, expected).await {
+            if pinned_now {
+                self.unpin_lan_fingerprint(&endpoint.fingerprint_hex).await;
+            }
+            self.stop_lan_matching(Some(id), None).await;
+            return Err("LAN session changed during SAS confirmation".into());
+        }
+        // Commit buffered pre-SAS capabilities now that transport + pin are
+        // confirmed, while the app runtime is still locked.
+        let commit_result = {
+            let guard = self.inner.lock().await;
+            let send_result = match guard.as_ref() {
+                None => Err("LAN session closed".to_string()),
+                Some(handle) if handle.id != id => {
+                    Err("LAN session changed during SAS confirmation".to_string())
+                }
+                Some(handle) => {
+                    let (tx, rx) = oneshot::channel();
+                    match handle.cmd_tx.send(LanCommand::CommitCapabilities(tx)).await {
+                        Ok(()) => Ok(rx),
+                        Err(_) => Err("LAN session is not running".to_string()),
+                    }
+                }
+            };
+            drop(guard);
+            match send_result {
+                Ok(rx) => rx
+                    .await
+                    .map_err(|_| "LAN session closed".to_string())
+                    .and_then(|result| result),
+                Err(error) => Err(error),
+            }
+        };
+        if let Err(error) = commit_result {
+            if pinned_now {
+                self.unpin_lan_fingerprint(&endpoint.fingerprint_hex).await;
+            }
+            self.stop_lan_matching(Some(id), None).await;
+            return Err(error);
+        }
+        let authorization_ok = {
+            let active = state.active_session.lock().await;
+            let mut guard = self.inner.lock().await;
+            let authorized = active.as_ref() == Some(expected)
+                && guard.as_ref().is_some_and(|handle| {
+                    handle.id == id && Self::lan_handle_authorized(&active, handle)
+                });
+            if !authorized {
+                false
+            } else {
+                let handle = guard.as_mut().expect("authorized handle is present");
+                handle.trusted = true;
+                self.set_unlocked(true);
+                let established = if already_trusted {
+                    None
+                } else {
+                    self.establish_lan(&endpoint.fingerprint_hex)
+                };
+                let event_tx = handle.event_tx.clone();
+                drop(guard);
+                drop(active);
+                if let Some(payload) = established {
+                    let _ = event_tx.send(LanEvent::Handoff(payload)).await;
+                }
+                true
+            }
+        };
+        if !authorization_ok {
+            if pinned_now {
+                self.unpin_lan_fingerprint(&endpoint.fingerprint_hex).await;
+            }
+            self.stop_lan_matching(Some(id), None).await;
+            return Err("LAN session changed during SAS confirmation".into());
+        }
+        self.pump_lan().await;
+        if let Some(prefs) = self.lan_video_prefs_for(&endpoint.fingerprint_hex) {
+            if let Err(error) = self
+                .send_lan_video_settings(&endpoint.fingerprint_hex, prefs)
+                .await
+            {
+                tracing::warn!(%error, "[lan] deferred video settings send failed");
+            }
+        }
+        Ok(Some(ConfirmedLanSas {
+            endpoint,
+            id,
+            pinned: pinned_now,
+        }))
     }
 
     /// Install the single active LAN leg: spawns its runtime task and stores
     /// the command handle. The caller stops any previous leg first.
+    #[cfg(test)]
     pub(crate) async fn install_lan(
         self: &Arc<Self>,
         transport: QuicTransport,
@@ -159,6 +364,7 @@ impl ContinuityState {
     }
 
     /// Install a LAN leg with the paired device's persisted feature switches.
+    #[cfg(test)]
     pub(crate) async fn install_lan_with_permissions(
         self: &Arc<Self>,
         transport: QuicTransport,
@@ -168,23 +374,162 @@ impl ContinuityState {
         permissions: u32,
         event_tx: mpsc::Sender<LanEvent>,
     ) {
-        self.set_unlocked(trusted);
-        self.set_active_permissions(&fingerprint, permissions);
-        let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_QUEUE);
-        let task = tokio::spawn(run_lan_session(
+        self.install_lan_full(
             transport,
-            fingerprint.clone(),
-            cmd_rx,
-            event_tx,
-            self.clone(),
-        ));
-        *self.inner.lock().await = Some(LanHandle {
-            cmd_tx,
-            task,
             pairing,
             trusted,
             fingerprint,
-        });
+            permissions,
+            event_tx,
+            None,
+            None,
+            None,
+        )
+        .await;
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn install_lan_for_owner(
+        self: &Arc<Self>,
+        transport: QuicTransport,
+        pairing: PairingSession,
+        trusted: bool,
+        fingerprint: String,
+        event_tx: mpsc::Sender<LanEvent>,
+        owner: String,
+        owner_generation: u64,
+    ) {
+        self.install_lan_for_owner_with_permissions(
+            transport,
+            pairing,
+            trusted,
+            fingerprint,
+            KNOWN_CAPABILITIES,
+            event_tx,
+            owner,
+            owner_generation,
+        )
+        .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn install_lan_for_owner_with_permissions(
+        self: &Arc<Self>,
+        transport: QuicTransport,
+        pairing: PairingSession,
+        trusted: bool,
+        fingerprint: String,
+        permissions: u32,
+        event_tx: mpsc::Sender<LanEvent>,
+        owner: String,
+        owner_generation: u64,
+    ) {
+        self.install_lan_full(
+            transport,
+            pairing,
+            trusted,
+            fingerprint,
+            permissions,
+            event_tx,
+            Some(owner),
+            None,
+            Some(owner_generation),
+        )
+        .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn install_lan_for_pairing(
+        self: &Arc<Self>,
+        transport: QuicTransport,
+        pairing: PairingSession,
+        trusted: bool,
+        fingerprint: String,
+        permissions: u32,
+        event_tx: mpsc::Sender<LanEvent>,
+        pairing_token: String,
+        session_generation: u64,
+    ) {
+        self.install_lan_full(
+            transport,
+            pairing,
+            trusted,
+            fingerprint,
+            permissions,
+            event_tx,
+            None,
+            Some(pairing_token),
+            Some(session_generation),
+        )
+        .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn install_lan_full(
+        self: &Arc<Self>,
+        transport: QuicTransport,
+        pairing: PairingSession,
+        trusted: bool,
+        fingerprint: String,
+        permissions: u32,
+        event_tx: mpsc::Sender<LanEvent>,
+        owner: Option<String>,
+        pairing_token: Option<String>,
+        generation: Option<u64>,
+    ) {
+        let id = self.next_lan_id.fetch_add(1, Ordering::Relaxed);
+        let handoff_serial = owner.clone().unwrap_or_else(|| fingerprint.clone());
+        let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_QUEUE);
+        let handle_event_tx = event_tx.clone();
+        let task = tokio::spawn(run_lan_session(
+            transport,
+            fingerprint.clone(),
+            handoff_serial,
+            cmd_rx,
+            event_tx,
+            self.clone(),
+            id,
+        ));
+        let previous = {
+            let mut guard = self.inner.lock().await;
+            let previous = guard.take();
+            self.current_lan_id.store(id, Ordering::Release);
+            self.set_unlocked(trusted);
+            self.set_active_permissions(&fingerprint, permissions);
+            self.clear_lan_metrics();
+            *guard = Some(LanHandle {
+                id,
+                cmd_tx,
+                task,
+                pairing,
+                trusted,
+                fingerprint,
+                owner,
+                pairing_token,
+                generation,
+                event_tx: handle_event_tx,
+            });
+            previous
+        };
+        if let Some(mut previous) = previous {
+            let _ = previous.cmd_tx.send(LanCommand::Stop).await;
+            if tokio::time::timeout(STOP_TIMEOUT, &mut previous.task)
+                .await
+                .is_err()
+            {
+                previous.task.abort();
+                let _ = previous.task.await;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn abort_current_lan_task_for_test(&self) {
+        let guard = self.inner.lock().await;
+        if let Some(handle) = guard.as_ref() {
+            handle.task.abort();
+        }
     }
 
     /// True when an unlocked LAN leg is installed and its runtime task is still
@@ -197,16 +542,62 @@ impl ContinuityState {
     }
 
     /// Stop the LAN leg (reject SAS, or replace on a new pairing).
+    #[cfg(test)]
     pub async fn stop_lan(&self) {
-        self.set_unlocked(false);
-        self.clear_lan_metrics();
-        *self.lan_target.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        self.clear_active_permissions();
-        let Some(handle) = self.inner.lock().await.take() else {
-            return;
+        self.stop_lan_matching(None, None).await;
+    }
+
+    /// Stop the LAN leg only when it belongs to `fingerprint`; a stale stop
+    /// for another session is a no-op.
+    pub async fn stop_lan_for(&self, fingerprint: &str) -> bool {
+        self.stop_lan_matching(None, Some(fingerprint)).await
+    }
+
+    pub(crate) async fn stop_lan_matching(
+        &self,
+        id: Option<u64>,
+        fingerprint: Option<&str>,
+    ) -> bool {
+        let handle = {
+            let mut guard = self.inner.lock().await;
+            if let Some(expected) = fingerprint {
+                if !guard.as_ref().is_some_and(|handle| {
+                    handle.fingerprint == expected || handle.owner.as_deref() == Some(expected)
+                }) {
+                    return false;
+                }
+            }
+            if let Some(expected) = id {
+                if !guard.as_ref().is_some_and(|handle| handle.id == expected) {
+                    return false;
+                }
+            }
+            self.set_unlocked(false);
+            self.clear_lan_metrics();
+            *self.lan_target.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            self.clear_active_permissions();
+            let taken = guard.take();
+            if let Some(handle) = taken.as_ref() {
+                let _ = self.current_lan_id.compare_exchange(
+                    handle.id,
+                    0,
+                    Ordering::AcqRel,
+                    Ordering::Relaxed,
+                );
+            }
+            taken
         };
-        let _ = handle.cmd_tx.send(LanCommand::Stop).await;
-        let _ = tokio::time::timeout(STOP_TIMEOUT, handle.task).await;
+        if let Some(mut handle) = handle {
+            let _ = handle.cmd_tx.send(LanCommand::Stop).await;
+            if tokio::time::timeout(STOP_TIMEOUT, &mut handle.task)
+                .await
+                .is_err()
+            {
+                handle.task.abort();
+                let _ = handle.task.await;
+            }
+        }
+        true
     }
 
     /// Send one input sequence over the active LAN control channel. Returns
@@ -214,13 +605,19 @@ impl ContinuityState {
     /// control sender; a failed LAN send is returned as `Err` (no silent
     /// fallback across transports).
     pub async fn send_control(&self, events: &[ControlEvent]) -> Result<bool, String> {
-        if !self.allows(CAPABILITY_CONTROL) {
-            return Err("control is disabled for this device".into());
-        }
         let guard = self.inner.lock().await;
         let Some(handle) = guard.as_ref() else {
             return Ok(false);
         };
+        if handle.is_closed() {
+            return Err("LAN session is not running".into());
+        }
+        if !self.allows(CAPABILITY_CONTROL) {
+            return Err("control is disabled for this device".into());
+        }
+        if !self.is_unlocked() {
+            return Err("LAN session is not authorized".into());
+        }
         let (tx, rx) = oneshot::channel();
         handle
             .cmd_tx
@@ -242,22 +639,30 @@ impl ContinuityState {
         fingerprint: &str,
         settings: VideoSettings,
     ) -> Result<bool, String> {
+        settings.validate().map_err(|e| e.to_string())?;
         self.set_lan_video_prefs(fingerprint, settings.clone());
+        let guard = self.inner.lock().await;
+        let Some(handle) = guard.as_ref() else {
+            return Ok(false);
+        };
+        if handle.fingerprint != fingerprint {
+            return Ok(false);
+        }
+        if handle.is_closed() {
+            return Err("LAN session is not running".into());
+        }
+        if !self.allows(CAPABILITY_VIDEO) {
+            return Err("video is disabled for this device".into());
+        }
+        if !self.is_unlocked() {
+            return Err("LAN session is not authorized".into());
+        }
         // Wait for the device's capability report before transmitting; the
         // runtime sends the stored selection as soon as it arrives.
         let Some(caps) = self.video_capabilities_for(fingerprint) else {
             return Ok(false);
         };
-        let effective = caps
-            .clamp_settings(&settings)
-            .map_err(|e| e.to_string())?;
-        let guard = self.inner.lock().await;
-        let Some(handle) = guard.as_ref() else {
-            return Ok(false);
-        };
-        if handle.fingerprint != fingerprint || !self.is_unlocked() {
-            return Ok(false);
-        }
+        let effective = caps.clamp_settings(&settings).map_err(|e| e.to_string())?;
         let (tx, rx) = oneshot::channel();
         handle
             .cmd_tx
@@ -274,14 +679,20 @@ impl ContinuityState {
 
     pub async fn send_clipboard(&self, text: String) -> Result<(), String> {
         validate_clipboard_text(&text).map_err(|e| e.to_string())?;
+        let guard = self.inner.lock().await;
+        let Some(handle) = guard.as_ref() else {
+            return Err("LAN session is not running".into());
+        };
+        if handle.is_closed() {
+            return Err("LAN session is not running".into());
+        }
         if !self.allows(CAPABILITY_CLIPBOARD) {
             return Err("clipboard is disabled for this device".into());
         }
+        if !self.is_unlocked() {
+            return Err("LAN session is not authorized".into());
+        }
         self.note_outgoing_clipboard(&text);
-        let guard = self.inner.lock().await;
-        let handle = guard
-            .as_ref()
-            .ok_or_else(|| "no active LAN session".to_string())?;
         let (tx, rx) = oneshot::channel();
         handle
             .cmd_tx
@@ -300,12 +711,39 @@ impl ContinuityState {
         sha256: [u8; 32],
     ) -> Result<(), String> {
         validate_file_name(&file_name).map_err(|e| e.to_string())?;
-        if !self.allows(CAPABILITY_FILE_TRANSFER) {
-            return Err("file transfer is disabled for this device".into());
-        }
         if ui_id.is_empty() || ui_id.len() > 128 || ui_id.chars().any(char::is_control) {
             return Err("invalid transfer id".into());
         }
+        let guard = self.inner.lock().await;
+        match guard.as_ref() {
+            Some(handle) => {
+                if handle.is_closed() {
+                    return Err("LAN session is not running".into());
+                }
+                if !self.allows(CAPABILITY_FILE_TRANSFER) {
+                    return Err("file transfer is disabled for this device".into());
+                }
+                if !self.is_unlocked() {
+                    return Err("LAN session is not authorized".into());
+                }
+            }
+            None => {
+                // Deliberate offline queue is only for an explicitly permitted
+                // real device; a finished session clears the active fingerprint.
+                let active_device = self
+                    .active_fingerprint
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some();
+                if !active_device {
+                    return Err("LAN session is not running".into());
+                }
+                if !self.allows(CAPABILITY_FILE_TRANSFER) {
+                    return Err("file transfer is disabled for this device".into());
+                }
+            }
+        }
+        drop(guard);
         let transfer_id = self.next_transfer_id.fetch_add(1, Ordering::Relaxed);
         self.queue_transfer(PendingFile {
             ui_id,
@@ -333,13 +771,19 @@ impl ContinuityState {
             text: text.clone(),
         };
         quick_reply.validate().map_err(|e| e.to_string())?;
-        if !self.allows(CAPABILITY_NOTIFICATIONS) {
-            return Err("notifications are disabled for this device".into());
-        }
         let guard = self.inner.lock().await;
         let handle = guard
             .as_ref()
-            .ok_or_else(|| "no active LAN session".to_string())?;
+            .ok_or_else(|| "LAN session is not running".to_string())?;
+        if handle.is_closed() {
+            return Err("LAN session is not running".into());
+        }
+        if !self.allows(CAPABILITY_NOTIFICATIONS) {
+            return Err("notifications are disabled for this device".into());
+        }
+        if !self.is_unlocked() {
+            return Err("LAN session is not authorized".into());
+        }
         let (tx, rx) = oneshot::channel();
         handle
             .cmd_tx
@@ -394,7 +838,11 @@ async fn commit_lan_video_capabilities(
     fingerprint: &str,
     caps: VideoCapabilities,
     send_prefs: bool,
+    lan_id: u64,
 ) -> bool {
+    if !continuity.is_current_lan_id(lan_id) {
+        return false;
+    }
     continuity.store_video_capabilities(fingerprint, caps.clone());
     let mut payload = VideoCapabilitiesPayload::from(&caps);
     payload.fingerprint = Some(fingerprint.to_string());
@@ -423,9 +871,10 @@ async fn send_audio_feedback(
     runtime: &AudioRuntime,
     rtt_us: u32,
     continuity: &ContinuityState,
+    lan_id: u64,
 ) {
     let feedback = audio.feedback(runtime, rtt_us);
-    continuity.set_abr_bitrate_kbps(feedback.target_bitrate_kbps);
+    continuity.set_abr_bitrate_kbps_if_current(lan_id, feedback.target_bitrate_kbps);
     if let Err(error) = transport.send_abr_feedback(&feedback).await {
         tracing::debug!(%error, "[lan] ABR feedback send failed");
     }
@@ -434,12 +883,15 @@ async fn send_audio_feedback(
 /// Owns the LAN transport for one session: reads frames, answers commands,
 /// plays encrypted Opus audio on a 20 ms cadence, runs heartbeat/ABR feedback,
 /// and emits `transport:handoff` `idle` when the leg drops.
-async fn run_lan_session(
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn run_lan_session(
     mut transport: QuicTransport,
     fingerprint: String,
+    handoff_serial: String,
     mut cmd_rx: mpsc::Receiver<LanCommand>,
     event_tx: mpsc::Sender<LanEvent>,
     continuity: Arc<ContinuityState>,
+    lan_id: u64,
 ) {
     let mut audio = AudioSession::new();
     let mut heartbeat_tick = tokio::time::interval(HEARTBEAT_INTERVAL);
@@ -450,14 +902,17 @@ async fn run_lan_session(
     send_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut pending_heartbeats: VecDeque<(u64, Instant)> = VecDeque::new();
     let mut last_rtt_us: u32 = 0;
-    continuity.clear_lan_metrics();
     let mut active: Option<ActiveSend> = None;
     // #101: capability reports received before SAS confirmation are held in
     // this session task and committed only once the session is unlocked.
     let mut pending_video_capabilities: Option<VideoCapabilities> = None;
 
     loop {
+        if !continuity.is_current_lan_id(lan_id) {
+            break;
+        }
         if active.is_none()
+            && continuity.is_current_lan_id(lan_id)
             && continuity.is_unlocked()
             && continuity.allows(CAPABILITY_FILE_TRANSFER)
         {
@@ -493,6 +948,11 @@ async fn run_lan_session(
             _ = playback_tick.tick() => Step::Playback,
             _ = send_tick.tick(), if active.is_some() => Step::Send,
         };
+        // A replacement may have installed a newer leg while we were waiting
+        // in select; do not process one queued frame/command/tick as stale.
+        if !continuity.is_current_lan_id(lan_id) {
+            break;
+        }
         match step {
             Step::Frame(Ok(frame)) => {
                 if frame.stream_id == STREAM_ID_HANDSHAKE
@@ -508,7 +968,7 @@ async fn run_lan_session(
                                     last_rtt_us =
                                         sent_at.elapsed().as_micros().min(ABR_MAX_RTT_US as u128)
                                             as u32;
-                                    continuity.set_last_rtt_us(last_rtt_us);
+                                    continuity.set_last_rtt_us_if_current(lan_id, last_rtt_us);
                                 }
                             }
                         } else if let Err(error) =
@@ -519,7 +979,7 @@ async fn run_lan_session(
                     }
                 } else if frame.stream_id == STREAM_ID_AUDIO && frame.frame_type == FRAME_TYPE_AUDIO
                 {
-                    if !continuity.allows(CAPABILITY_AUDIO) {
+                    if !continuity.is_unlocked() || !continuity.allows(CAPABILITY_AUDIO) {
                         continue;
                     }
                     audio.accept_frame(&frame.payload, &continuity.audio);
@@ -530,13 +990,14 @@ async fn run_lan_session(
                             &continuity.audio,
                             last_rtt_us,
                             &continuity,
+                            lan_id,
                         )
                         .await;
                     }
                 } else if frame.stream_id == STREAM_ID_VIDEO
                     && frame.frame_type == FrameType::VideoFrame as u32
                 {
-                    dispatch_video_frame(&frame, &continuity);
+                    dispatch_video_frame_for_lan(&frame, &continuity, lan_id);
                 } else if frame.stream_id == STREAM_ID_HANDSHAKE
                     && frame.frame_type == FRAME_TYPE_VIDEO_CAPABILITIES
                 {
@@ -558,6 +1019,7 @@ async fn run_lan_session(
                         &fingerprint,
                         caps,
                         true,
+                        lan_id,
                     )
                     .await
                     {
@@ -566,7 +1028,10 @@ async fn run_lan_session(
                 } else if frame.stream_id == STREAM_ID_FILE_TRANSFER
                     && frame.frame_type == FRAME_TYPE_FILE_RESUME
                 {
-                    if !continuity.allows(CAPABILITY_FILE_TRANSFER) {
+                    if !continuity.is_current_lan_id(lan_id)
+                        || !continuity.is_unlocked()
+                        || !continuity.allows(CAPABILITY_FILE_TRANSFER)
+                    {
                         continue;
                     }
                     if let (Some(send), Ok(resume)) =
@@ -590,14 +1055,21 @@ async fn run_lan_session(
                     }
                     continue;
                 } else if frame.stream_id == STREAM_ID_FILE_TRANSFER {
-                    if continuity.allows(CAPABILITY_FILE_TRANSFER) {
+                    if continuity.is_current_lan_id(lan_id)
+                        && continuity.is_unlocked()
+                        && continuity.allows(CAPABILITY_FILE_TRANSFER)
+                    {
                         handle_incoming_file_frame(&mut transport, frame, &continuity, &event_tx)
                             .await;
                     }
                     continue;
-                } else if let Some(event) =
-                    dispatch_incoming(frame, &continuity.handoff, &fingerprint, &continuity)
-                {
+                } else if let Some(event) = dispatch_incoming_for_lan(
+                    frame,
+                    &continuity.handoff,
+                    &handoff_serial,
+                    &continuity,
+                    lan_id,
+                ) {
                     if event_tx.send(event).await.is_err() {
                         break;
                     }
@@ -609,21 +1081,27 @@ async fn run_lan_session(
             }
             Step::Command(Some(LanCommand::ConfirmSas(reply))) => {
                 let result = transport.confirm_sas().await.map_err(|e| e.to_string());
-                let mut event_closed = false;
-                if result.is_ok() {
-                    if let Some(caps) = pending_video_capabilities.take() {
-                        event_closed = !commit_lan_video_capabilities(
-                            &transport,
-                            &continuity,
-                            &event_tx,
-                            &fingerprint,
-                            caps,
-                            false,
-                        )
-                        .await;
-                    }
-                }
                 let _ = reply.send(result);
+            }
+            Step::Command(Some(LanCommand::CommitCapabilities(reply))) => {
+                let mut event_closed = false;
+                if let Some(caps) = pending_video_capabilities.take() {
+                    event_closed = !commit_lan_video_capabilities(
+                        &transport,
+                        &continuity,
+                        &event_tx,
+                        &fingerprint,
+                        caps,
+                        false,
+                        lan_id,
+                    )
+                    .await;
+                }
+                let _ = reply.send(if event_closed {
+                    Err("LAN event channel closed".to_string())
+                } else {
+                    Ok(())
+                });
                 if event_closed {
                     break;
                 }
@@ -678,18 +1156,25 @@ async fn run_lan_session(
                 Err(error) => tracing::debug!(%error, "[lan] heartbeat send skipped"),
             },
             Step::Playback => {
-                if audio.play_tick(&continuity.audio) && audio.wants_feedback() {
+                if continuity.is_unlocked()
+                    && audio.play_tick(&continuity.audio)
+                    && audio.wants_feedback()
+                {
                     send_audio_feedback(
                         &transport,
                         &mut audio,
                         &continuity.audio,
                         last_rtt_us,
                         &continuity,
+                        lan_id,
                     )
                     .await;
                 }
             }
             Step::Send => {
+                if !continuity.is_unlocked() {
+                    continue;
+                }
                 if let Some(send) = active.as_mut() {
                     match send.tick(&transport, &continuity, &event_tx).await {
                         SendOutcome::Continue => {}
@@ -705,17 +1190,28 @@ async fn run_lan_session(
         }
     }
 
-    if let Some(send) = active.take() {
-        continuity.requeue_transfer(send.into_pending());
+    // Requeue a partially-sent file when this leg is still the active one or
+    // was explicitly stopped (current id cleared to 0) so the next leg resumes
+    // it. A leg replaced by a newer install (nonzero different id) must not
+    // leak its transfer into the new session.
+    let current_id = continuity
+        .current_lan_id
+        .load(std::sync::atomic::Ordering::Acquire);
+    if current_id == lan_id || current_id == 0 {
+        if let Some(send) = active.take() {
+            continuity.requeue_transfer(send.into_pending());
+        }
     }
-    continuity.clear_lan_metrics();
-    let lost = {
-        let mut machine = continuity.handoff.lock().unwrap_or_else(|e| e.into_inner());
-        machine.lan_lost()
-    };
-    if let Some(transition) = lost {
-        let payload = continuity.handoff_payload(&fingerprint, &transition);
-        let _ = event_tx.send(LanEvent::Handoff(payload)).await;
+    let was_current = continuity.finish_lan_runtime(lan_id).await;
+    if was_current {
+        let lost = {
+            let mut machine = continuity.handoff.lock().unwrap_or_else(|e| e.into_inner());
+            machine.lan_lost()
+        };
+        if let Some(transition) = lost {
+            let payload = continuity.handoff_payload(&handoff_serial, &transition);
+            let _ = event_tx.send(LanEvent::Handoff(payload)).await;
+        }
     }
 }
 
@@ -779,74 +1275,241 @@ fn lan_error_slug(message: &str) -> &'static str {
     }
 }
 
+const PAIRING_STALE_ERROR: &str = "LAN pairing was cancelled or superseded";
+
+fn validate_pairing_token(token: &str) -> Result<String, String> {
+    let token = token.trim();
+    if token.is_empty()
+        || token.len() > 128
+        || !token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("invalid pairing attempt token".into());
+    }
+    Ok(token.to_string())
+}
+
+pub(super) async fn cancel_lan_pairing_for(
+    token: &str,
+    continuity: &Arc<ContinuityState>,
+    state: &SessionState,
+    renderer: Option<&Renderer>,
+    db_state: &DatabaseState,
+    app: Option<&AppHandle>,
+) -> Result<bool, String> {
+    let _pairing_gate = continuity.pairing_gate.lock().await;
+    {
+        let mut guard = continuity
+            .pairing_attempt
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_some_and(|attempt| attempt.token == token) {
+            guard.take();
+            return Ok(true);
+        }
+    }
+    let _lifecycle = state.lifecycle.lock().await;
+    let installed = {
+        let guard = continuity.inner.lock().await;
+        guard
+            .as_ref()
+            .filter(|handle| handle.pairing_token.as_deref() == Some(token))
+            .map(|handle| (handle.id, handle.fingerprint.clone()))
+    };
+    let Some((id, fingerprint)) = installed else {
+        return Ok(false);
+    };
+    if let Some(outcome) =
+        stop_session_inner_unlocked(&fingerprint, state, renderer, continuity, db_state).await?
+    {
+        if let Some(app) = app {
+            finish_stop_session(&fingerprint, outcome, app, false).await;
+        }
+    } else {
+        continuity.stop_lan_matching(Some(id), None).await;
+    }
+    Ok(true)
+}
+
+/// Cancel an in-flight LAN pairing attempt. Only the attempt matching the
+/// token is cancelled; a later attempt or active session is untouched.
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_lan_pairing(
+    attempt_token: String,
+    continuity: State<'_, Arc<ContinuityState>>,
+    db_state: State<'_, Arc<DatabaseState>>,
+    state: State<'_, SessionState>,
+    renderer: State<'_, Arc<Renderer>>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let token = validate_pairing_token(&attempt_token)?;
+    cancel_lan_pairing_for(
+        &token,
+        continuity.inner(),
+        state.inner(),
+        Some(renderer.inner().as_ref()),
+        db_state.inner(),
+        Some(&app),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Record a QR parse/expiry failure only when the supplied token belongs to
+/// the current pairing attempt or installed LAN session; stale callbacks from
+/// an older attempt must not overwrite the current diagnostics error.
+async fn record_pairing_error_if_current(
+    continuity: &ContinuityState,
+    state: &SessionState,
+    attempt_token: Option<&str>,
+    code: &str,
+) {
+    let token = attempt_token.map(str::trim).filter(|t| !t.is_empty());
+    let _pairing_gate = continuity.pairing_gate.lock().await;
+    if let Some(token) = token {
+        let attempt = continuity
+            .pairing_attempt
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|attempt| attempt.token.clone());
+        if let Some(current) = attempt {
+            if current != token {
+                return;
+            }
+        } else {
+            let installed = continuity
+                .inner
+                .lock()
+                .await
+                .as_ref()
+                .map(|handle| handle.pairing_token.clone());
+            match installed {
+                Some(Some(current)) if current == token => {}
+                Some(_) => return,
+                None if state.active_session_snapshot().await.is_some() => return,
+                None => {}
+            }
+        }
+    }
+    continuity.record_error(code);
+}
+
 /// QR pairing: the Android device scans/pastes the desktop URI, bounds the
 /// HMAC proof to both identities, and both sides pin the peer key.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 #[specta::specta]
 pub async fn pair_lan_device_qr(
     uri: String,
     label: Option<String>,
+    attempt_token: Option<String>,
     continuity: State<'_, Arc<ContinuityState>>,
     db_state: State<'_, Arc<DatabaseState>>,
+    state: State<'_, SessionState>,
+    renderer: State<'_, Arc<Renderer>>,
     app: AppHandle,
 ) -> Result<LanPairingPayload, String> {
+    pair_lan_device_qr_inner(
+        uri,
+        label,
+        attempt_token,
+        continuity.inner().clone(),
+        db_state.inner(),
+        state.inner(),
+        Some(renderer.inner().as_ref()),
+        Some(app),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn pair_lan_device_qr_inner(
+    uri: String,
+    label: Option<String>,
+    attempt_token: Option<String>,
+    continuity: Arc<ContinuityState>,
+    db_state: &Arc<DatabaseState>,
+    state: &SessionState,
+    renderer: Option<&Renderer>,
+    app: Option<AppHandle>,
+) -> Result<LanPairingPayload, String> {
+    if let Some(token) = attempt_token.as_deref() {
+        validate_pairing_token(token)?;
+    }
     let offer = match QrPairingOffer::parse_uri(&uri) {
         Ok(offer) => offer,
         Err(error) => {
             let message = error.to_string();
-            continuity.record_error(lan_error_slug(&message));
+            record_pairing_error_if_current(
+                &continuity,
+                state,
+                attempt_token.as_deref(),
+                lan_error_slug(&message),
+            )
+            .await;
             return Err(message);
         }
     };
     if offer.is_expired(now_ms()) {
-        continuity.record_error("pairing_expired");
+        record_pairing_error_if_current(
+            &continuity,
+            state,
+            attempt_token.as_deref(),
+            "pairing_expired",
+        )
+        .await;
         return Err("pairing QR code has expired".into());
     }
     let host = offer.host().to_string();
     let port = offer.port();
-    let result = pair_lan_device_inner(
+    pair_lan_device_inner(
         host,
         port,
         label,
-        continuity.inner().clone(),
+        attempt_token,
+        continuity,
         db_state,
+        state,
+        renderer,
         app,
         Some(offer),
     )
-    .await;
-    if let Err(error) = &result {
-        continuity.record_error(lan_error_slug(error));
-    }
-    result
+    .await
 }
 
 /// Pair and connect to a LAN device over encrypted QUIC (PHASE_2 §1/§5).
 /// Returns the 6-word SAS; a first pairing stays locked until
 /// `verify_fingerprint` confirms it.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 #[specta::specta]
 pub async fn pair_lan_device(
     host: String,
     port: u16,
     label: Option<String>,
+    attempt_token: Option<String>,
     continuity: State<'_, Arc<ContinuityState>>,
     db_state: State<'_, Arc<DatabaseState>>,
+    state: State<'_, SessionState>,
+    renderer: State<'_, Arc<Renderer>>,
     app: AppHandle,
 ) -> Result<LanPairingPayload, String> {
-    let result = pair_lan_device_inner(
+    pair_lan_device_inner(
         host,
         port,
         label,
+        attempt_token,
         continuity.inner().clone(),
-        db_state,
-        app,
+        db_state.inner(),
+        state.inner(),
+        Some(renderer.inner().as_ref()),
+        Some(app),
         None,
     )
-    .await;
-    if let Err(error) = &result {
-        continuity.record_error(lan_error_slug(error));
-    }
-    result
+    .await
 }
 
 fn validate_lan_target(host: &str, port: u16) -> Result<(), String> {
@@ -861,37 +1524,58 @@ fn validate_lan_target(host: &str, port: u16) -> Result<(), String> {
     probe.validate().map_err(|e| e.to_string())
 }
 
-/// Reconnect the most recent saved, pinned LAN endpoint as a standby leg
-/// after USB loss. Only already-trusted endpoints are tried (a new pairing
-/// always requires the SAS prompt); failures fall through to the next
-/// endpoint. Returns the installed fingerprint.
+/// Reconnect the saved, pinned LAN endpoint for the USB device that was just
+/// lost. Only an endpoint whose fingerprint matches the lost USB identity is
+/// tried (a new pairing always requires SAS; failures stay on USB loss).
+/// Returns the installed fingerprint.
 pub(crate) async fn reconnect_saved_lan(
     continuity: &Arc<ContinuityState>,
     db_state: &Arc<DatabaseState>,
-    app: &AppHandle,
+    session_state: &SessionState,
+    app: Option<&AppHandle>,
+    owner_serial: &str,
+    generation: u64,
+    expected_fingerprint: Option<&str>,
 ) -> Result<String, String> {
+    let Some(expected_fingerprint) = expected_fingerprint else {
+        return Err("USB device fingerprint unknown; refusing LAN fallback".into());
+    };
     let saved = {
         let guard = db_state.db.lock().await;
         guard
             .as_ref()
             .and_then(|db| db.list_lan_endpoints().ok())
             .unwrap_or_default()
+            .into_iter()
+            .filter(|endpoint| endpoint.fingerprint_hex == expected_fingerprint)
+            .collect::<Vec<_>>()
     };
     if saved.is_empty() {
-        return Err("no saved LAN endpoint".into());
+        return Err("no saved LAN endpoint for this device".into());
     }
-    let identity = tokio::task::spawn_blocking(|| {
-        IdentityStore::new()
-            .and_then(|store| store.load_or_generate())
-            .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| format!("identity task failed: {e}"))??;
+    let identity = continuity.load_identity().await?;
     let mut last_error = "no trusted saved LAN endpoint".to_string();
     for endpoint in saved {
+        if !session_state
+            .is_active_session_generation(owner_serial, ActiveTransport::Usb, generation)
+            .await
+        {
+            return Err("session changed before LAN reconnect".into());
+        }
+        let permissions = {
+            let guard = db_state.db.lock().await;
+            guard
+                .as_ref()
+                .and_then(|db| {
+                    db.get_paired_device_permissions(&endpoint.fingerprint_hex)
+                        .ok()
+                })
+                .unwrap_or(DEFAULT_DEVICE_PERMISSIONS)
+        };
         let expected = {
             let probe = endpoint.clone();
-            tokio::task::spawn_blocking(move || expected_peer(&KeychainPeerPins, &probe))
+            let store = continuity.pin_store.clone();
+            tokio::task::spawn_blocking(move || expected_peer(store.as_ref(), &probe))
                 .await
                 .map_err(|e| format!("pin lookup task failed: {e}"))?
                 .map_err(|e| e.to_string())?
@@ -903,12 +1587,16 @@ pub(crate) async fn reconnect_saved_lan(
             &identity,
             &endpoint,
             expected,
-            continuity.lan_capabilities(),
+            continuity.lan_capabilities_for_permissions(permissions),
         )
         .await
         {
             Ok((mut transport, peer_key)) => {
                 let fingerprint = discovery_fingerprint(&peer_key);
+                if fingerprint != expected_fingerprint {
+                    last_error = "connected device does not match the USB identity".into();
+                    continue;
+                }
                 let pairing = match PairingSession::begin(endpoint, identity.public(), peer_key) {
                     Ok(pairing) => pairing,
                     Err(error) => {
@@ -927,12 +1615,35 @@ pub(crate) async fn reconnect_saved_lan(
                         .and_then(|db| db.get_app_settings().ok())
                         .unwrap_or_default()
                 };
+                let _lifecycle = session_state.lifecycle.lock().await;
+                if !session_state
+                    .is_active_session_generation(owner_serial, ActiveTransport::Usb, generation)
+                    .await
+                {
+                    return Err("session changed during LAN reconnect".into());
+                }
                 let _ = continuity.audio().apply_settings(&app_settings);
-                continuity.stop_lan().await;
+                continuity.stop_lan_for(owner_serial).await;
                 let (event_tx, event_rx) = mpsc::channel(EVENT_QUEUE);
-                tokio::spawn(forward_events(event_rx, app.clone()));
+                if let Some(app_handle) = app {
+                    tokio::spawn(forward_events(event_rx, app_handle.clone()));
+                } else {
+                    tokio::spawn(async move {
+                        let mut event_rx = event_rx;
+                        while event_rx.recv().await.is_some() {}
+                    });
+                }
                 continuity
-                    .install_lan(transport, pairing, true, fingerprint.clone(), event_tx)
+                    .install_lan_for_owner_with_permissions(
+                        transport,
+                        pairing,
+                        true,
+                        fingerprint.clone(),
+                        permissions,
+                        event_tx,
+                        owner_serial.to_string(),
+                        generation,
+                    )
                     .await;
                 return Ok(fingerprint);
             }
@@ -969,43 +1680,73 @@ pub(super) async fn connect_saved_endpoint(
     Ok((transport, peer_key))
 }
 
-async fn pair_lan_device_inner(
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn pair_lan_device_inner(
     host: String,
     port: u16,
     label: Option<String>,
+    attempt_token: Option<String>,
     continuity: Arc<ContinuityState>,
-    db_state: State<'_, Arc<DatabaseState>>,
-    app: AppHandle,
+    db_state: &Arc<DatabaseState>,
+    session_state: &SessionState,
+    renderer: Option<&Renderer>,
+    app: Option<AppHandle>,
     qr_offer: Option<QrPairingOffer>,
 ) -> Result<LanPairingPayload, String> {
+    let attempt = match continuity.begin_pairing_attempt(attempt_token).await {
+        Ok(attempt) => attempt,
+        Err(error) => return Err(error),
+    };
+    let result = run_pair_lan_attempt(
+        host,
+        port,
+        label,
+        attempt.clone(),
+        continuity.clone(),
+        db_state,
+        session_state,
+        renderer,
+        app,
+        qr_offer,
+    )
+    .await;
+    if let Err(error) = &result {
+        if continuity
+            .clear_pairing_attempt_if_current(attempt.id)
+            .await
+        {
+            continuity.record_error(lan_error_slug(error));
+        }
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_pair_lan_attempt(
+    host: String,
+    port: u16,
+    label: Option<String>,
+    attempt: super::PairingAttempt,
+    continuity: Arc<ContinuityState>,
+    db_state: &Arc<DatabaseState>,
+    session_state: &SessionState,
+    renderer: Option<&Renderer>,
+    app: Option<AppHandle>,
+    qr_offer: Option<QrPairingOffer>,
+) -> Result<LanPairingPayload, String> {
+    let stale = || PAIRING_STALE_ERROR.to_string();
+    let is_current = || continuity.pairing_attempt_is_current(attempt.id);
     validate_lan_target(&host, port)?;
+    if let Some(offer) = &qr_offer {
+        if offer.is_expired(now_ms()) {
+            return Err("pairing QR code has expired".into());
+        }
+    }
 
-    let saved = {
-        let guard = db_state.db.lock().await;
-        guard
-            .as_ref()
-            .and_then(|db| db.list_lan_endpoints().ok())
-            .and_then(|list| list.into_iter().find(|e| e.host == host && e.port == port))
-    };
-    let expected = match saved.clone() {
-        Some(endpoint) => Some(
-            tokio::task::spawn_blocking(move || expected_peer(&KeychainPeerPins, &endpoint))
-                .await
-                .map_err(|e| format!("pin lookup task failed: {e}"))?
-                .map_err(|e| e.to_string())?,
-        ),
-        None => None,
-    };
-
-    let identity = tokio::task::spawn_blocking(|| {
-        IdentityStore::new()
-            .and_then(|store| store.load_or_generate())
-            .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| format!("identity task failed: {e}"))??;
-
-    let using_qr = qr_offer.is_some();
+    let identity = continuity.load_identity().await?;
+    if !is_current() {
+        return Err(stale());
+    }
     if let Some(offer) = &qr_offer {
         if offer.desktop_public() != identity.public() {
             return Err("pairing QR code was generated for a different desktop identity".into());
@@ -1014,6 +1755,7 @@ async fn pair_lan_device_inner(
             return Err("pairing QR code has expired".into());
         }
     }
+    let using_qr = qr_offer.is_some();
     let pairing_mode = qr_offer
         .map(|offer| {
             QrPairingMode::new(offer, QR_PAIRING_MAX_FAILED_ATTEMPTS)
@@ -1022,6 +1764,29 @@ async fn pair_lan_device_inner(
         .transpose()
         .map_err(|e| e.to_string())?;
 
+    let saved = {
+        let guard = db_state.db.lock().await;
+        guard
+            .as_ref()
+            .and_then(|db| db.list_lan_endpoints().ok())
+            .and_then(|list| list.into_iter().find(|e| e.host == host && e.port == port))
+    };
+    if !is_current() {
+        return Err(stale());
+    }
+    let expected = match saved.clone() {
+        Some(endpoint) => Some({
+            let store = continuity.pin_store.clone();
+            tokio::task::spawn_blocking(move || expected_peer(store.as_ref(), &endpoint))
+                .await
+                .map_err(|e| format!("pin lookup task failed: {e}"))?
+                .map_err(|e| e.to_string())?
+        }),
+        None => None,
+    };
+    if !is_current() {
+        return Err(stale());
+    }
     let connect_permissions = {
         let guard = db_state.db.lock().await;
         match saved.as_ref() {
@@ -1036,6 +1801,9 @@ async fn pair_lan_device_inner(
         }
     };
     let addr = resolve_addr(&host, port).await?;
+    if !is_current() {
+        return Err(stale());
+    }
     let config = QuicConfig {
         identity: identity.clone(),
         expected_peer: expected.flatten(),
@@ -1047,19 +1815,28 @@ async fn pair_lan_device_inner(
         .await
         .map_err(|_| "LAN connection timed out".to_string())?
         .map_err(|e| e.to_string())?;
+    // Deterministic test seam: pause after connect before any commit side effect.
+    continuity.wait_pairing_test_gate(&attempt.token).await;
+    if !is_current() {
+        return Err(stale());
+    }
 
     let peer_key =
         openmirror_core::crypto::keypair::PublicKey::from_slice(&transport.peer_identity())
             .map_err(|e| e.to_string())?;
     let fingerprint = discovery_fingerprint(&peer_key);
-    let pin_store = KeychainPeerPins::new();
+    let pin_store = continuity.pin_store.clone();
     let pinned = {
         let fp = fingerprint.clone();
-        tokio::task::spawn_blocking(move || pin_store.pinned_key(&fp))
+        let store = pin_store.clone();
+        tokio::task::spawn_blocking(move || store.pinned_key(&fp))
             .await
             .map_err(|e| format!("pin lookup task failed: {e}"))?
             .map_err(|e| e.to_string())?
     };
+    if !is_current() {
+        return Err(stale());
+    }
     let mut trusted = match pinned {
         Some(pin) if pin != peer_key => {
             return Err("peer key does not match the pinned key".into());
@@ -1086,20 +1863,46 @@ async fn pair_lan_device_inner(
         host,
         port,
     };
+    let commit_endpoint = endpoint.clone();
     let pairing =
         PairingSession::begin(endpoint, identity.public(), peer_key).map_err(|e| e.to_string())?;
     let sas = pairing.sas().to_string();
 
+    let mut pinned_now = false;
     if using_qr && !trusted {
-        let pairing_for_pin = pairing.clone();
-        tokio::task::spawn_blocking(move || pairing_for_pin.confirm(&KeychainPeerPins, true))
-            .await
-            .map_err(|e| format!("pairing task failed: {e}"))?
-            .map_err(|e| e.to_string())?;
-        trusted = true;
-    }
-    if trusted {
+        if !is_current() {
+            return Err(stale());
+        }
+        // Authenticate the transport before persisting the QR auto-pin: a
+        // failed handshake/SAS must leave no pin behind.
         transport.confirm_sas().await.map_err(|e| e.to_string())?;
+        if !is_current() {
+            return Err(stale());
+        }
+        let pairing_for_pin = pairing.clone();
+        let store = pin_store.clone();
+        let status =
+            tokio::task::spawn_blocking(move || pairing_for_pin.confirm(store.as_ref(), true))
+                .await
+                .map_err(|e| format!("pairing task failed: {e}"))?
+                .map_err(|e| e.to_string())?;
+        pinned_now = status == PairingStatus::Trusted;
+        if !is_current() {
+            if pinned_now {
+                continuity.unpin_lan_fingerprint(&fingerprint).await;
+            }
+            return Err(stale());
+        }
+        // Reconnect is unnecessary; keep the authenticated transport alive.
+        trusted = true;
+    } else if trusted {
+        if !is_current() {
+            return Err(stale());
+        }
+        transport.confirm_sas().await.map_err(|e| e.to_string())?;
+        if !is_current() {
+            return Err(stale());
+        }
     }
 
     let app_settings = {
@@ -1109,9 +1912,6 @@ async fn pair_lan_device_inner(
             .and_then(|db| db.get_app_settings().ok())
             .unwrap_or_default()
     };
-    let _ = continuity.audio().apply_settings(&app_settings);
-
-    let continuity_arc = continuity.clone();
     let permissions = {
         let guard = db_state.db.lock().await;
         guard
@@ -1119,72 +1919,153 @@ async fn pair_lan_device_inner(
             .and_then(|db| db.get_paired_device_permissions(&fingerprint).ok())
             .unwrap_or(DEFAULT_DEVICE_PERMISSIONS)
     };
-    continuity_arc.stop_lan().await;
-    let (event_tx, event_rx) = mpsc::channel(EVENT_QUEUE);
-    tokio::spawn(forward_events(event_rx, app));
-    continuity_arc
-        .install_lan_with_permissions(
-            transport,
-            pairing,
-            trusted,
-            fingerprint.clone(),
-            permissions,
-            event_tx.clone(),
-        )
-        .await;
-    continuity_arc.set_lan_target(target_host, port, fingerprint.clone());
-    continuity_arc.clear_last_error();
 
-    if let Some(payload) = continuity.establish_lan(&fingerprint) {
-        let _ = event_tx.send(LanEvent::Handoff(payload)).await;
-    }
-
-    let saved_video_prefs = {
-        let guard = db_state.db.lock().await;
-        if let Some(db) = guard.as_ref() {
-            if trusted {
-                if let Err(e) = db.upsert_paired_device(&fingerprint, &label, platform.as_str()) {
-                    tracing::warn!("[db] failed to register paired device: {e}");
+    let commit_continuity = continuity.clone();
+    let commit_fingerprint = fingerprint.clone();
+    let commit_label = label.clone();
+    let commit_sas = sas.clone();
+    let commit_token = attempt.token.clone();
+    let attempt_id = attempt.id;
+    let commit_app = app.clone();
+    let commit_result: Result<
+        (
+            LanPairingPayload,
+            Option<openmirror_core::protocol::continuity::VideoSettings>,
+        ),
+        String,
+    > = async move {
+        if !commit_continuity.pairing_attempt_is_current(attempt_id) {
+            return Err(PAIRING_STALE_ERROR.to_string());
+        }
+        let pairing_gate = commit_continuity.pairing_gate.lock().await;
+        if !commit_continuity.pairing_attempt_is_current(attempt_id) {
+            return Err(PAIRING_STALE_ERROR.to_string());
+        }
+        let lifecycle = session_state.lifecycle.lock().await;
+        if !commit_continuity.pairing_attempt_is_current(attempt_id) {
+            return Err(PAIRING_STALE_ERROR.to_string());
+        }
+        if !commit_continuity.clear_pairing_attempt_locked(attempt_id) {
+            return Err(PAIRING_STALE_ERROR.to_string());
+        }
+        if let Some(previous) = session_state.active_session_snapshot().await {
+            if let Some(outcome) = stop_session_inner_unlocked(
+                &previous.serial,
+                session_state,
+                renderer,
+                &commit_continuity,
+                db_state,
+            )
+            .await?
+            {
+                if let Some(app_handle) = commit_app.as_ref() {
+                    finish_stop_session(&previous.serial, outcome, app_handle, false).await;
                 }
             }
-            if let Err(e) = db.close_all_open_sessions("replaced") {
-                tracing::warn!("[db] failed to close previous session history: {e}");
-            }
-            if let Err(e) = db.record_session_start(&fingerprint, "lan") {
-                tracing::warn!("[db] failed to record session history: {e}");
-            }
-            db.get_paired_device(&fingerprint)
-                .ok()
-                .flatten()
-                .and_then(|device| {
-                    video_settings_from_prefs(
-                        &device.preferred_codec,
-                        device.preferred_max_size,
-                        device.preferred_max_fps,
-                        device.preferred_bitrate_kbps,
-                    )
-                    .ok()
-                })
-        } else {
-            None
         }
-    };
-    if let Some(prefs) = saved_video_prefs {
-        continuity_arc.set_lan_video_prefs(&fingerprint, prefs.clone());
+        let (event_tx, event_rx) = mpsc::channel(EVENT_QUEUE);
+        if let Some(app_handle) = commit_app.clone() {
+            tokio::spawn(forward_events(event_rx, app_handle));
+        } else {
+            tokio::spawn(async move {
+                let mut event_rx = event_rx;
+                while event_rx.recv().await.is_some() {}
+            });
+        }
+        let _ = commit_continuity.audio().apply_settings(&app_settings);
+        let session_generation = session_state
+            .activate_lan_session(&commit_fingerprint, trusted)
+            .await;
+        commit_continuity
+            .install_lan_for_pairing(
+                transport,
+                pairing,
+                trusted,
+                commit_fingerprint.clone(),
+                permissions,
+                event_tx.clone(),
+                commit_token.clone(),
+                session_generation,
+            )
+            .await;
+        commit_continuity.set_lan_target(target_host, port, commit_fingerprint.clone());
+        commit_continuity.clear_last_error();
+
+        let saved_video_prefs = {
+            let guard = db_state.db.lock().await;
+            if let Some(db) = guard.as_ref() {
+                if trusted {
+                    if let Err(e) = db.upsert_paired_device(
+                        &commit_fingerprint,
+                        &commit_label,
+                        platform.as_str(),
+                    ) {
+                        tracing::warn!("[db] failed to register paired device: {e}");
+                    }
+                }
+                if let Err(e) = db.close_all_open_sessions("replaced") {
+                    tracing::warn!("[db] failed to close previous session history: {e}");
+                }
+                if let Err(e) = db.record_session_start(&commit_fingerprint, "lan") {
+                    tracing::warn!("[db] failed to record session history: {e}");
+                }
+                if let Err(e) = db.save_lan_endpoint(&commit_endpoint) {
+                    tracing::warn!("[db] failed to save paired LAN endpoint: {e}");
+                }
+                db.get_paired_device(&commit_fingerprint)
+                    .ok()
+                    .flatten()
+                    .and_then(|device| {
+                        video_settings_from_prefs(
+                            &device.preferred_codec,
+                            device.preferred_max_size,
+                            device.preferred_max_fps,
+                            device.preferred_bitrate_kbps,
+                        )
+                        .ok()
+                    })
+            } else {
+                None
+            }
+        };
+        if let Some(prefs) = saved_video_prefs.clone() {
+            commit_continuity.set_lan_video_prefs(&commit_fingerprint, prefs);
+        }
         if trusted {
-            if let Err(error) = continuity_arc
+            if let Some(payload) = commit_continuity.establish_lan(&commit_fingerprint) {
+                let _ = event_tx.send(LanEvent::Handoff(payload)).await;
+            }
+        }
+        drop(lifecycle);
+        drop(pairing_gate);
+        Ok((
+            LanPairingPayload {
+                fingerprint: commit_fingerprint,
+                label: commit_label,
+                sas: commit_sas,
+                trusted,
+            },
+            saved_video_prefs,
+        ))
+    }
+    .await;
+
+    match commit_result {
+        Ok((payload, Some(prefs))) if trusted => {
+            if let Err(error) = continuity
                 .send_lan_video_settings(&fingerprint, prefs)
                 .await
             {
                 tracing::warn!(%error, "[lan] persisted video settings send failed");
             }
+            Ok(payload)
+        }
+        Ok((payload, _)) => Ok(payload),
+        Err(error) => {
+            if pinned_now {
+                continuity.unpin_lan_fingerprint(&fingerprint).await;
+            }
+            Err(error)
         }
     }
-
-    Ok(LanPairingPayload {
-        fingerprint,
-        label,
-        sas,
-        trusted,
-    })
 }

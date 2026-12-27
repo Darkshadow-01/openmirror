@@ -98,8 +98,23 @@ type ArgsMap = {
   send_rotate: { serial: string; rotation: number };
   take_screenshot: { serial: string };
   create_lan_pairing_qr: { host: string; port: number; ttlMs?: number | null };
-  pair_lan_device: { host: string; port: number; label?: string | null };
-  pair_lan_device_qr: { uri: string; label?: string | null };
+  discover_lan_devices: { timeoutMs: number | null };
+  save_lan_endpoint: {
+    endpoint: import("../bindings").LanEndpointPayload;
+  };
+  pair_lan_device: {
+    host: string;
+    port: number;
+    label?: string | null;
+    attemptToken?: string | null;
+  };
+  pair_lan_device_qr: {
+    uri: string;
+    label?: string | null;
+    attemptToken?: string | null;
+  };
+  cancel_lan_pairing: { attemptToken: string };
+  delete_saved_lan_endpoint: { fingerprint: string };
   rename_paired_device: { fingerprint: string; nickname: string };
   set_paired_device_prefs: {
     fingerprint: string;

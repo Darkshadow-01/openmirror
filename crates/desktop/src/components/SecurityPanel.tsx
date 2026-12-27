@@ -14,8 +14,24 @@ export function SecurityPanel() {
   const fp = session.fingerprint;
 
   const handleVerify = async () => {
+    const verifying = {
+      id: session.id,
+      serial: session.deviceSerial,
+      fingerprint: session.fingerprint,
+      transport: session.transport,
+    };
     try {
       await verifyFingerprint();
+      const current = useSessionStore.getState().activeSession;
+      if (
+        !current ||
+        current.id !== verifying.id ||
+        current.deviceSerial !== verifying.serial ||
+        current.fingerprint !== verifying.fingerprint ||
+        current.transport !== verifying.transport
+      ) {
+        return;
+      }
       setSasVerified(true);
     } catch (e) {
       console.error("verify_fingerprint:", e);

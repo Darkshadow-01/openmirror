@@ -228,9 +228,9 @@ async listSessionHistory(limit: number | null) : Promise<Result<SessionHistoryPa
  * Returns the 6-word SAS; a first pairing stays locked until
  * `verify_fingerprint` confirms it.
  */
-async pairLanDevice(host: string, port: number, label: string | null) : Promise<Result<LanPairingPayload, string>> {
+async pairLanDevice(host: string, port: number, label: string | null, attemptToken: string | null) : Promise<Result<LanPairingPayload, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("pair_lan_device", { host, port, label }) };
+    return { status: "ok", data: await TAURI_INVOKE("pair_lan_device", { host, port, label, attemptToken }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -240,9 +240,21 @@ async pairLanDevice(host: string, port: number, label: string | null) : Promise<
  * QR pairing: the Android device scans/pastes the desktop URI, bounds the
  * HMAC proof to both identities, and both sides pin the peer key.
  */
-async pairLanDeviceQr(uri: string, label: string | null) : Promise<Result<LanPairingPayload, string>> {
+async pairLanDeviceQr(uri: string, label: string | null, attemptToken: string | null) : Promise<Result<LanPairingPayload, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("pair_lan_device_qr", { uri, label }) };
+    return { status: "ok", data: await TAURI_INVOKE("pair_lan_device_qr", { uri, label, attemptToken }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Cancel an in-flight LAN pairing attempt. Only the attempt matching the
+ * token is cancelled; a later attempt or active session is untouched.
+ */
+async cancelLanPairing(attemptToken: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cancel_lan_pairing", { attemptToken }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };

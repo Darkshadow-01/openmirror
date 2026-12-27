@@ -2,10 +2,12 @@
 // listeners attach for every wired backend channel.
 import { test, expect } from "@playwright/test";
 import {
+  installTauriMock,
   openMirrorSession,
   openSessionMenu,
   openSettingsSheet,
   readPersistedSettings,
+  verifySas,
   waitForSessionPage,
 } from "../support/tauri-mock";
 
@@ -277,6 +279,169 @@ test.describe("LAN continuity capabilities (#66/#68/#70)", () => {
     await page.keyboard.press("Escape");
     await openSessionMenu(page);
     await expect(menu.getByText("USB", { exact: true })).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("USB replug promotion records fresh SAS and clears stale verification", async ({
+    page,
+  }) => {
+    const pageErrors = await openMirrorSession(page, "fit");
+    await page.waitForFunction(
+      () => (window.__TAURI_MOCK__.listeners["transport:handoff"]?.length ?? 0) === 1,
+    );
+    await verifySas(page);
+    await expect(page.locator('[data-overlay="sas"]')).toHaveCount(0);
+
+    // USB unplug -> LAN fallback keeps the session tied to the USB serial.
+    const pollsAfterUnplug = await page.evaluate(() => {
+      window.__TAURI_MOCK__.setUsbAttached(false);
+      window.__TAURI_MOCK__.emit("transport:handoff", {
+        serial: "MOCKUSB1",
+        transport: "lan",
+        handoff: "lan_fallback",
+      });
+      return window.__TAURI_MOCK__.calls.filter(
+        (c) => c.cmd === "list_devices",
+      ).length;
+    });
+    // Wait until discovery has observed the unplug (two polls) before replug.
+    await page.waitForFunction(
+      (n) =>
+        window.__TAURI_MOCK__.calls.filter((c) => c.cmd === "list_devices")
+          .length >= n + 2,
+      pollsAfterUnplug,
+    );
+    await page.evaluate(() => window.__TAURI_MOCK__.setUsbAttached(true));
+    await page.waitForFunction(
+      () =>
+        window.__TAURI_MOCK__.calls.filter(
+          (c) => c.cmd === "start_raw_session",
+        ).length >= 2,
+    );
+
+    // Real backend event order: promoting_usb -> fresh USB SAS -> usb_active.
+    await page.evaluate(() => {
+      window.__TAURI_MOCK__.emit("transport:handoff", {
+        serial: "MOCKUSB1",
+        transport: "lan",
+        handoff: "promoting_usb",
+      });
+      window.__TAURI_MOCK__.emit(
+        "session:fingerprint",
+        "fresh words replace stale code here",
+      );
+      window.__TAURI_MOCK__.emit("transport:handoff", {
+        serial: "MOCKUSB1",
+        transport: "usb",
+        handoff: "usb_active",
+      });
+    });
+
+    // The promoted USB leg must require fresh verification and show its SAS.
+    await expect(page.locator('[data-overlay="sas"]')).toBeVisible();
+    await page.getByRole("button", { name: "Verify now" }).click();
+    await expect(
+      page.getByText("fresh words replace stale code here"),
+    ).toBeVisible();
+    await expect(page.getByText("ABCD EFGH IJKL MNOP")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "I've verified this code" }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await openSessionMenu(page);
+    const menu = page.getByRole("dialog", { name: "Session menu" });
+    await expect(menu.getByText("USB", { exact: true })).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("stale transport:handoff for another serial is ignored by the active session and continuity store", async ({
+    page,
+  }) => {
+    const pageErrors = await openMirrorSession(page, "fit");
+    await page.waitForFunction(
+      () => (window.__TAURI_MOCK__.listeners["transport:handoff"]?.length ?? 0) === 1,
+    );
+    await page.evaluate(() =>
+      window.__TAURI_MOCK__.emit("transport:handoff", {
+        serial: "MOCKUSB1",
+        transport: "lan",
+        handoff: "lan_fallback",
+      }),
+    );
+    await openSessionMenu(page);
+    const menu = page.getByRole("dialog", { name: "Session menu" });
+    await expect(menu.getByText("LAN", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.locator('[data-key="continuity"]').click();
+    const hub = page.getByRole("dialog", { name: "Continuity hub" });
+    await hub.getByRole("tab", { name: "LAN & Audio" }).click();
+    await expect(hub.getByText("Wi-Fi LAN fallback active")).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // Stale handoffs for another serial (including idle) must not change the
+    // live session transport, disconnect it, or overwrite continuity state.
+    await page.evaluate(() => {
+      window.__TAURI_MOCK__.emit("transport:handoff", {
+        serial: "DEADBEEF",
+        transport: "usb",
+        handoff: "usb_active",
+      });
+      window.__TAURI_MOCK__.emit("transport:handoff", {
+        serial: "DEADBEEF",
+        transport: "lan",
+        handoff: "idle",
+      });
+    });
+    await expect(page.locator("#mirror-canvas")).toBeVisible();
+    await openSessionMenu(page);
+    const menuAfter = page.getByRole("dialog", { name: "Session menu" });
+    await expect(menuAfter.getByText("LAN", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.locator('[data-key="continuity"]').click();
+    const hubAfter = page.getByRole("dialog", { name: "Continuity hub" });
+    await hubAfter.getByRole("tab", { name: "LAN & Audio" }).click();
+    await expect(hubAfter.getByText("Wi-Fi LAN fallback active")).toBeVisible();
+    await expect(hubAfter.getByText("USB active (low latency)")).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("startup transport:handoff with no active session does not create or mutate a session", async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on("pageerror", (e) => pageErrors.push(e));
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await installTauriMock(page, "fit", {
+      noDevices: true,
+      autoConnectUsb: false,
+    });
+    await page.goto("/");
+    await page.waitForFunction(
+      () => (window.__TAURI_MOCK__.listeners["transport:handoff"]?.length ?? 0) === 1,
+    );
+    await page.evaluate(() =>
+      window.__TAURI_MOCK__.emit("transport:handoff", {
+        serial: "GHOST",
+        transport: "lan",
+        handoff: "lan_fallback",
+      }),
+    );
+    // The continuity listener handled the event (truthful handoff state) …
+    await page.locator('[data-key="continuity"]').click();
+    const hub = page.getByRole("dialog", { name: "Continuity hub" });
+    await hub.getByRole("tab", { name: "LAN & Audio" }).click();
+    await expect(hub.getByText("Wi-Fi LAN fallback active")).toBeVisible();
+    await page.keyboard.press("Escape");
+    // … but no active session was created or mutated.
+    await expect(page.locator("#mirror-canvas")).toHaveCount(0);
+    await expect(page.locator("[data-hint]")).toBeVisible();
+    const sessionCommands = await page.evaluate(() =>
+      window.__TAURI_MOCK__.calls.filter((c) =>
+        ["start_raw_session", "forward_port", "pair_lan_device"].includes(c.cmd),
+      ),
+    );
+    expect(sessionCommands).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
 

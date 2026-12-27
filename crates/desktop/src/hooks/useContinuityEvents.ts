@@ -11,9 +11,9 @@ import type {
   TransportHandoffEvent,
 } from "@/types/continuity";
 
-/** Subscribes to Phase 2 Tauri backend events only when the corresponding
- *  backend capability flag is enabled. No listeners are registered on the
- *  current USB-only build. */
+/** Subscribes to Phase 2 Tauri backend events. `session:rejected` is always
+ *  active (a rejected session must drop even when LAN is off); the continuity
+ *  channels register only when their backend capability flag is enabled. */
 export function useContinuityEvents(): void {
   const lan = useSettingsStore((s) => s.capabilities.lan);
   const clipboardSync = useSettingsStore((s) => s.capabilities.clipboardSync);
@@ -21,24 +21,54 @@ export function useContinuityEvents(): void {
   const fileTransfer = useSettingsStore((s) => s.capabilities.fileTransfer);
 
   useEffect(() => {
+    let disposed = false;
     const cleanups: Array<Promise<() => void>> = [];
+    cleanups.push(
+      listen<string>("session:rejected", (event) => {
+        if (disposed) return;
+        const payload = event.payload;
+        if (typeof payload !== "string" || payload.length === 0) return;
+        const sessions = useSessionStore.getState();
+        const active = sessions.activeSession;
+        if (!active || active.state === "disconnected") return;
+        if (payload !== active.deviceSerial) return;
+        sessions.updateSession({ state: "disconnected" });
+      }),
+    );
 
     if (lan) {
       cleanups.push(
         listen<TransportHandoffEvent>("transport:handoff", (event) => {
+          if (disposed) return;
           const payload = event.payload;
           if (!payload) return;
-          useContinuityStore.getState().setHandoff(payload);
           const sessions = useSessionStore.getState();
-          if (!sessions.activeSession) return;
-          if (payload.handoff === "idle") {
-            // No transport carries the mirror any more: surface it promptly
-            // instead of leaving a live badge on a dead session.
-            if (sessions.activeSession.state !== "disconnected") {
+          const active = sessions.activeSession;
+          if (active && active.state !== "disconnected") {
+            // A handoff for another serial is stale and must not touch this
+            // session or the continuity state.
+            if (payload.serial !== active.deviceSerial) return;
+            useContinuityStore.getState().setHandoff(payload);
+            if (payload.handoff === "idle") {
+              // No transport carries the mirror any more: surface it promptly
+              // instead of leaving a live badge on a dead session.
               sessions.updateSession({ state: "disconnected" });
+            } else {
+              if (payload.handoff === "promoting_usb") {
+                // The USB promotion handshakes fresh keys: stale LAN/USB SAS
+                // verification does not carry over.
+                sessions.updateSession({ sasVerified: false });
+              }
+              if (payload.transport === "usb" || payload.transport === "lan") {
+                sessions.updateSession({ transport: payload.transport });
+              }
             }
-          } else if (payload.transport === "usb" || payload.transport === "lan") {
-            sessions.updateSession({ transport: payload.transport });
+            return;
+          }
+          // Startup/background handoff before a session is mounted: keep the
+          // continuity state truthful, but never mutate an unrelated session.
+          if (payload.handoff !== "idle") {
+            useContinuityStore.getState().setHandoff(payload);
           }
         }),
       );
@@ -105,6 +135,7 @@ export function useContinuityEvents(): void {
     }
 
     return () => {
+      disposed = true;
       for (const p of cleanups) {
         void p.then((unlisten) => unlisten());
       }

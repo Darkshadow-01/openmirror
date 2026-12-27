@@ -145,11 +145,20 @@ pub async fn run() -> Result<(), String> {
             .unwrap_or(openmirror_core::storage::paired_devices::DEFAULT_DEVICE_PERMISSIONS)
     };
     continuity
-        .install_lan_with_permissions(client, pairing, true, seeded_fp.into(), permissions, event_tx)
+        .install_lan_for_owner_with_permissions(
+            client,
+            pairing,
+            true,
+            seeded_fp.into(),
+            permissions,
+            event_tx,
+            "BRIDGEUSB1".into(),
+            0,
+        )
         .await;
 
     let events: Arc<StdMutex<Vec<Value>>> = Arc::default();
-    if let Some(payload) = continuity.establish_lan("fake-phone") {
+    if let Some(payload) = continuity.establish_lan("BRIDGEUSB1") {
         let payload = serde_json::to_value(payload).unwrap_or(Value::Null);
         events
             .lock()
@@ -698,6 +707,7 @@ async fn invoke_command(state: &BridgeState, cmd: &str, args: Value) -> Result<V
         | "establish_forward"
         | "start_raw_session"
         | "stop_session"
+        | "cancel_lan_pairing"
         | "send_touch"
         | "send_key"
         | "send_keycode"

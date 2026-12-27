@@ -94,6 +94,43 @@ export interface MockSeed {
   }>;
   /** Canned redacted diagnostics report (#94). */
   diagnostics?: DiagnosticsReport;
+  /** Mock `discover_lan_devices` results (untrusted metadata). */
+  discoveredLanEndpoints?: Array<{
+    fingerprint: string;
+    label: string;
+    platform: string;
+    capabilities: number;
+    host: string;
+    port: number;
+  }>;
+  /** Seed saved LAN endpoint metadata rows. */
+  savedLanEndpoints?: Array<{
+    fingerprint: string;
+    label: string;
+    platform: string;
+    capabilities: number;
+    host: string;
+    port: number;
+  }>;
+  /** Reject `discover_lan_devices`. */
+  failLanDiscovery?: boolean;
+  /** Reject `pair_lan_device` with this error message. */
+  failLanPair?: boolean | string;
+  /** Override the `pair_lan_device` result (defaults to an untrusted first pairing). */
+  lanPairing?: {
+    fingerprint?: string;
+    label?: string;
+    sas?: string;
+    trusted?: boolean;
+  };
+  /** Hold `pair_lan_device` open until the test resolves
+   *  `window.__TAURI_MOCK__.pendingLanPairs[n]`. */
+  holdLanPair?: boolean;
+  failVerifyFingerprint?: boolean;
+  /** Hold `verify_fingerprint` open until the test resolves
+   *  `window.__TAURI_MOCK__.pendingVerifyFingerprints[n]`. */
+  holdVerifyFingerprint?: boolean;
+  failRejectFingerprint?: boolean;
   /** Seed local session history (#91). */
   sessionHistory?: Array<{
     id?: number;
@@ -155,6 +192,26 @@ export interface TauriMockApi {
     resolve: () => void;
     reject: (message?: string) => void;
   }[];
+  /** Pending held pair_lan_device calls created by `holdLanPair`. */
+  pendingLanPairs: {
+    args: any;
+    resolve: (result?: {
+      fingerprint?: string;
+      label?: string;
+      sas?: string;
+      trusted?: boolean;
+    }) => void;
+    reject: (message?: string) => void;
+  }[];
+  /** Attempt tokens passed to cancel_lan_pairing. */
+  cancelledLanPairings: string[];
+  /** Pending held verify_fingerprint calls created by `holdVerifyFingerprint`. */
+  pendingVerifyFingerprints: {
+    resolve: () => void;
+    reject: (message?: string) => void;
+  }[];
+  /** Simulate USB attach/detach for discovery/promotion flows. */
+  setUsbAttached(attached: boolean): void;
 }
 
 declare global {
@@ -198,6 +255,7 @@ export async function installTauriMock(
         defaultDiagnostics: DiagnosticsReport;
       },
     ]) => {
+    let usbAttached = !s.noDevices;
     const mock: any = {
       calls: [],
       touches: [],
@@ -210,6 +268,12 @@ export async function installTauriMock(
       frameFetches: 0,
       startCalls: 0,
       pendingFileTransfers: [],
+      pendingLanPairs: [],
+      cancelledLanPairings: [],
+      pendingVerifyFingerprints: [],
+      setUsbAttached(attached: boolean) {
+        usbAttached = attached;
+      },
       callbacks: {},
       nextId: 1,
       emit(event: string, payload: unknown) {
@@ -311,6 +375,9 @@ export async function installTauriMock(
         permissions: { ...defaultPermissions, ...((device as any).permissions ?? {}) },
       };
     });
+    const savedLanEndpoints: any[] = (s.savedLanEndpoints ?? []).map((ep) => ({
+      ...ep,
+    }));
     const sessionHistory: any[] = (s.sessionHistory ?? []).map((entry, index) => ({
       id: entry.id ?? index + 1,
       device_id: entry.deviceId,
@@ -361,7 +428,7 @@ export async function installTauriMock(
                 return flush;
               })
               .then(() =>
-                s.noDevices
+                !usbAttached
                   ? []
                   : [
                       {
@@ -390,6 +457,90 @@ export async function installTauriMock(
             ]);
           case "diagnose_connection":
             return Promise.resolve(s.diagnostics ?? fixture.defaultDiagnostics);
+          case "discover_lan_devices":
+            return s.failLanDiscovery
+              ? Promise.reject(new Error("mock: LAN discovery failed"))
+              : Promise.resolve(
+                  (s.discoveredLanEndpoints ?? []).map((ep) => ({ ...ep })),
+                );
+          case "list_saved_lan_endpoints":
+            return Promise.resolve(savedLanEndpoints.slice());
+          case "save_lan_endpoint": {
+            const endpoint = args.endpoint;
+            if (!endpoint?.fingerprint) {
+              return Promise.reject(new Error("mock: invalid LAN endpoint"));
+            }
+            const existing = savedLanEndpoints.findIndex(
+              (ep) => ep.fingerprint === endpoint.fingerprint,
+            );
+            if (existing >= 0) savedLanEndpoints[existing] = { ...endpoint };
+            else savedLanEndpoints.unshift({ ...endpoint });
+            return Promise.resolve(null);
+          }
+          case "delete_saved_lan_endpoint": {
+            const index = savedLanEndpoints.findIndex(
+              (ep) => ep.fingerprint === args.fingerprint,
+            );
+            if (index < 0) return Promise.resolve(false);
+            savedLanEndpoints.splice(index, 1);
+            return Promise.resolve(true);
+          }
+          case "pair_lan_device":
+          case "pair_lan_device_qr": {
+            if (s.failLanPair) {
+              return Promise.reject(
+                new Error(
+                  typeof s.failLanPair === "string"
+                    ? s.failLanPair
+                    : "mock: LAN pairing failed",
+                ),
+              );
+            }
+            const built = (overrides: Record<string, any> = {}) => {
+              const pairing = { ...(s.lanPairing ?? {}), ...overrides };
+              return {
+                fingerprint: pairing.fingerprint ?? "0123456789abcdef",
+                label: pairing.label ?? String(args.label ?? "LAN device"),
+                sas: pairing.sas ?? "amber birch cedar delta ember frost",
+                trusted: pairing.trusted ?? false,
+              };
+            };
+            if (s.holdLanPair) {
+              return new Promise((resolve, reject) => {
+                mock.pendingLanPairs.push({
+                  args,
+                  resolve: (overrides) => resolve(built(overrides)),
+                  reject: (message?: string) =>
+                    reject(new Error(message ?? "mock: LAN pairing failed")),
+                });
+              });
+            }
+            return Promise.resolve(built());
+          }
+          case "cancel_lan_pairing":
+            mock.cancelledLanPairings.push(String(args.attemptToken ?? ""));
+            return Promise.resolve(null);
+          case "verify_fingerprint":
+            if (s.holdVerifyFingerprint) {
+              return new Promise((resolve, reject) => {
+                mock.pendingVerifyFingerprints.push({
+                  resolve: () => resolve(null),
+                  reject: (message?: string) =>
+                    reject(
+                      new Error(message ?? "mock: verify_fingerprint failed"),
+                    ),
+                });
+              });
+            }
+            return s.failVerifyFingerprint
+              ? Promise.reject(new Error("mock: verify_fingerprint failed"))
+              : Promise.resolve(null);
+          case "reject_fingerprint":
+            if (s.failRejectFingerprint) {
+              return Promise.reject(new Error("mock: reject_fingerprint failed"));
+            }
+            mock.emit("session:rejected", args.serial);
+            return Promise.resolve(null);
           case "list_paired_devices":
             return Promise.resolve(pairedDevices.slice());
           case "rename_paired_device": {

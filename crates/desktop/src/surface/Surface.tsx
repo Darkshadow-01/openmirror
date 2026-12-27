@@ -19,7 +19,7 @@ import { useTransferStore } from "@/stores/transferStore";
 import { useDeviceStore } from "@/stores/deviceStore";
 import { useContinuityEvents } from "@/hooks/useContinuityEvents";
 import { uiChord } from "@/lib/shortcuts";
-import type { ConnectError } from "./ConnectPopover";
+import type { ConnectError, LanConnectTarget } from "./ConnectPopover";
 import { SURFACE_ROOT_ID } from "@/lib/dialog";
 
 /** Surface-level overlay states (§1.2). One at a time: the settings sheet is
@@ -49,6 +49,7 @@ export function Surface() {
   const [connectError, setConnectError] = useState<ConnectError | null>(null);
 
   const genRef = useRef(0);
+  const lanAttemptTokenRef = useRef<string | null>(null);
   const connectingRef = useRef(false);
   const activeSessionRef = useRef(activeSession);
   activeSessionRef.current = activeSession;
@@ -105,26 +106,110 @@ export function Surface() {
 
   const cancelConnect = useCallback(() => {
     genRef.current++;
+    const token = lanAttemptTokenRef.current;
+    lanAttemptTokenRef.current = null;
+    if (token) {
+      void invoke("cancel_lan_pairing", { attemptToken: token }).catch((e) =>
+        console.error("cancel_lan_pairing:", e),
+      );
+    }
     connectingRef.current = false;
     setConnecting(false);
     setConnectingSerial(null);
     setConnectError(null);
   }, []);
 
+  const handleConnectLan = useCallback(
+    async (target: LanConnectTarget) => {
+      if (connectingRef.current) return;
+      const targetKey = target.fingerprint ?? `${target.host}:${target.port}`;
+      const platform = target.platform === "ios" ? "ios" : "android";
+      connectingRef.current = true;
+      const gen = ++genRef.current;
+      const attemptToken = crypto.randomUUID();
+      lanAttemptTokenRef.current = attemptToken;
+      setConnecting(true);
+      setConnectingSerial(targetKey);
+      setConnectError(null);
+      const cancelStaleAttempt = () => {
+        void invoke("cancel_lan_pairing", { attemptToken }).catch((e) =>
+          console.error("cancel_lan_pairing:", e),
+        );
+      };
+      try {
+        const result = await invoke("pair_lan_device", {
+          host: target.host,
+          port: target.port,
+          label: target.label ?? null,
+          attemptToken,
+        });
+        if (gen !== genRef.current) {
+          cancelStaleAttempt();
+          return;
+        }
+        // The backend persists the endpoint row (with negotiated capabilities)
+        // only after the pairing commit succeeds; no frontend metadata write.
+        setActiveSession({
+          id: crypto.randomUUID(),
+          deviceSerial: result.fingerprint,
+          deviceName: result.label,
+          platform,
+          transport: "lan",
+          startedAt: Date.now(),
+          state: "connecting",
+          bytesReceived: 0,
+          framesReceived: 0,
+          latencyMs: null,
+          fingerprint: result.sas,
+          encryption: "established",
+          sasVerified: result.trusted,
+        });
+        setOverlayRef.current("none");
+      } catch (e) {
+        console.error("pair_lan_device:", e);
+        if (gen === genRef.current) {
+          const detail = e instanceof Error ? e.message : String(e);
+          setConnectError({
+            serial: targetKey,
+            message: `Couldn't pair over LAN with ${target.host}:${target.port}${detail ? ` — ${detail}` : ""}`,
+            lan: target,
+          });
+          toast.error(`Couldn't pair over LAN with ${target.host}:${target.port}`);
+        }
+      } finally {
+        if (lanAttemptTokenRef.current === attemptToken) {
+          lanAttemptTokenRef.current = null;
+        }
+        if (gen === genRef.current) {
+          connectingRef.current = false;
+          setConnecting(false);
+          setConnectingSerial(null);
+        }
+      }
+    },
+    [setActiveSession],
+  );
+
   const promotingRef = useRef(false);
-  const handlePromoteUsb = useCallback(async (serial: string) => {
-    if (promotingRef.current) return;
-    promotingRef.current = true;
-    try {
-      await invoke("forward_port", { serial, port: 7100 });
-      await invoke("start_raw_session", { serial, port: 7100 });
-    } catch (e) {
-      // The backend keeps the live LAN leg and emits lan_fallback on failure.
-      console.error("USB promotion failed:", e);
-    } finally {
-      promotingRef.current = false;
-    }
-  }, []);
+  const handlePromoteUsb = useCallback(
+    async (serial: string) => {
+      if (promotingRef.current) return;
+      promotingRef.current = true;
+      // The promoted USB leg handshakes fresh keys; old SAS verification is
+      // stale until the new fingerprint is confirmed.
+      updateSession({ sasVerified: false });
+      try {
+        await invoke("forward_port", { serial, port: 7100 });
+        await invoke("start_raw_session", { serial, port: 7100 });
+      } catch (e) {
+        // The backend keeps the live LAN leg and emits lan_fallback on failure.
+        console.error("USB promotion failed:", e);
+      } finally {
+        promotingRef.current = false;
+      }
+    },
+    [updateSession],
+  );
 
   const handleAutoConnect = useCallback(
     (device: AutoConnectCandidate) => {
@@ -311,6 +396,7 @@ export function Surface() {
         connectingSerial={connectingSerial}
         connectError={connectError}
         onConnect={handleConnect}
+        onConnectLan={handleConnectLan}
       />
 
       <SettingsSheet

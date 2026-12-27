@@ -1,6 +1,7 @@
 // Command modules: re-exports and shared state types.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
@@ -64,7 +65,32 @@ pub struct DatabaseState {
     pub db: Mutex<Option<Database>>,
 }
 
+/// Which transport owns the active backend session. A reconnected LAN fallback
+/// remains a `Usb` session owned by its USB serial.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActiveTransport {
+    Usb,
+    Lan,
+}
+
+/// Identity of the session allowed to own the shared `SessionState` fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveSession {
+    pub serial: String,
+    pub transport: ActiveTransport,
+    /// Distinguishes a restart/replacement for the same serial so stale
+    /// reader/pairing tasks cannot mutate the new owner's state.
+    pub generation: u64,
+}
+
 pub struct SessionState {
+    /// Serializes ownership transitions (start replacement, stop, pairing
+    /// commit) so two sessions cannot interleave teardown and activation.
+    pub(crate) lifecycle: Mutex<()>,
+    next_generation: AtomicU64,
+    /// Session identity whose stop/cancel/reader-loss events may touch shared
+    /// fields. A stop for any other serial is stale and a no-op.
+    pub active_session: Mutex<Option<ActiveSession>>,
     /// Track touch-down positions per pointer for tap vs swipe detection.
     pub touch_starts: Mutex<HashMap<(String, i32), (f32, f32)>>,
     /// Last mapped position of each active multi-touch pointer (for cancel).
@@ -89,6 +115,9 @@ pub struct SessionState {
 impl SessionState {
     pub fn new() -> Self {
         Self {
+            lifecycle: Mutex::new(()),
+            next_generation: AtomicU64::new(1),
+            active_session: Mutex::new(None),
             touch_starts: Mutex::new(HashMap::new()),
             multi_touch_pointers: Mutex::new(HashMap::new()),
             resolution: Mutex::new(None),
@@ -123,6 +152,132 @@ impl SessionState {
 
     pub async fn last_error(&self) -> Option<String> {
         self.last_error.lock().await.clone()
+    }
+
+    /// Claim the shared session fields for `serial`/`transport`, returning the
+    /// previous owner so a failed start can restore it without resurrecting a
+    /// session that was explicitly stopped.
+    pub async fn begin_session(
+        &self,
+        serial: &str,
+        transport: ActiveTransport,
+    ) -> (Option<ActiveSession>, u64) {
+        let mut active = self.active_session.lock().await;
+        let previous = active.clone();
+        let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
+        *active = Some(ActiveSession {
+            serial: serial.to_string(),
+            transport,
+            generation,
+        });
+        *self.sas_verified.lock().await = false;
+        (previous, generation)
+    }
+
+    /// Restore `previous` only if `serial`/`generation` still owns the slot.
+    pub async fn restore_session_if_current(
+        &self,
+        serial: &str,
+        generation: u64,
+        previous: Option<ActiveSession>,
+    ) -> bool {
+        let mut active = self.active_session.lock().await;
+        if active.as_ref().is_some_and(|s| {
+            s.serial == serial && s.transport == ActiveTransport::Usb && s.generation == generation
+        }) {
+            *active = previous;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub async fn active_session_snapshot(&self) -> Option<ActiveSession> {
+        self.active_session.lock().await.clone()
+    }
+
+    #[cfg(test)]
+    pub async fn is_active_serial(&self, serial: &str) -> bool {
+        self.active_session
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|s| s.serial == serial)
+    }
+
+    #[cfg(test)]
+    pub async fn is_active_session(&self, serial: &str, transport: ActiveTransport) -> bool {
+        self.active_session
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|s| s.serial == serial && s.transport == transport)
+    }
+
+    #[cfg(test)]
+    pub async fn is_active_usb_serial(&self, serial: &str) -> bool {
+        self.is_active_session(serial, ActiveTransport::Usb).await
+    }
+
+    #[cfg(test)]
+    pub async fn is_active_lan_serial(&self, serial: &str) -> bool {
+        self.is_active_session(serial, ActiveTransport::Lan).await
+    }
+
+    /// True while `serial`/`transport`/`generation` is still the exact owner.
+    pub async fn is_active_session_generation(
+        &self,
+        serial: &str,
+        transport: ActiveTransport,
+        generation: u64,
+    ) -> bool {
+        self.active_session.lock().await.as_ref().is_some_and(|s| {
+            s.serial == serial && s.transport == transport && s.generation == generation
+        })
+    }
+
+    /// Mark SAS verified only while `serial`/`transport`/`generation` still
+    /// owns the slot.
+    pub async fn mark_sas_verified_if(
+        &self,
+        serial: &str,
+        transport: ActiveTransport,
+        generation: u64,
+    ) -> bool {
+        let active = self.active_session.lock().await;
+        if !active.as_ref().is_some_and(|s| {
+            s.serial == serial && s.transport == transport && s.generation == generation
+        }) {
+            return false;
+        }
+        *self.sas_verified.lock().await = true;
+        true
+    }
+
+    /// Mark a USB session active and reset SAS verification (fresh handshake
+    /// requires fresh user confirmation).
+    pub async fn activate_usb_session(&self, serial: &str, generation: u64) -> bool {
+        let active = self.active_session.lock().await;
+        if !active.as_ref().is_some_and(|s| {
+            s.serial == serial && s.transport == ActiveTransport::Usb && s.generation == generation
+        }) {
+            return false;
+        }
+        *self.sas_verified.lock().await = false;
+        true
+    }
+
+    /// Claim a direct LAN pairing as the active session with its trust state.
+    pub async fn activate_lan_session(&self, serial: &str, trusted: bool) -> u64 {
+        let mut active = self.active_session.lock().await;
+        let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
+        *active = Some(ActiveSession {
+            serial: serial.to_string(),
+            transport: ActiveTransport::Lan,
+            generation,
+        });
+        *self.sas_verified.lock().await = trusted;
+        generation
     }
 }
 

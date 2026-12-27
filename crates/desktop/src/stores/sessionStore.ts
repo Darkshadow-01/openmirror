@@ -68,7 +68,13 @@ export const useSessionStore = create<SessionStore>((set) => ({
   setFingerprint: (fingerprint) =>
     set((state) => ({
       activeSession: state.activeSession
-        ? { ...state.activeSession, fingerprint, encryption: "established" as EncryptionState }
+        ? {
+            ...state.activeSession,
+            fingerprint,
+            encryption: "established" as EncryptionState,
+            // A fresh handshake SAS needs fresh user confirmation.
+            sasVerified: false,
+          }
         : null,
     })),
   setEncryption: (encryption) =>

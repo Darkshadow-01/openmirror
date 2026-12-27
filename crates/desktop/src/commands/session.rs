@@ -16,10 +16,10 @@ use crate::audio::{AudioRuntime, AudioSession};
 use crate::render::Renderer;
 
 use super::continuity::{
-    reconnect_saved_lan, video_settings_from_prefs, ContinuityState, VideoCapabilitiesPayload,
-    EVENT_TRANSPORT_HANDOFF, EVENT_VIDEO_CAPABILITIES,
+    reconnect_saved_lan, video_settings_from_prefs, ContinuityState, TransportHandoffPayload,
+    VideoCapabilitiesPayload, EVENT_TRANSPORT_HANDOFF, EVENT_VIDEO_CAPABILITIES,
 };
-use super::{ControlSender, DatabaseState, SessionState, ACTIVE_SERIALS};
+use super::{ActiveTransport, ControlSender, DatabaseState, SessionState, ACTIVE_SERIALS};
 
 /// 20 ms Opus playback cadence, same as the LAN session.
 const USB_PLAYBACK_TICK: Duration = Duration::from_millis(20);
@@ -130,6 +130,150 @@ async fn emit_usb_promotion_failed(
     }
 }
 
+pub(crate) struct StopOutcome {
+    pub transport: ActiveTransport,
+    pub handoff: Vec<TransportHandoffPayload>,
+}
+
+/// Tear down the active session only when `serial` matches its owner. Shared
+/// `SessionState` fields and the LAN/USB legs are cleared under the active
+/// session guard so a stale stop or a concurrent new start cannot interleave.
+pub(crate) async fn stop_session_inner(
+    serial: &str,
+    state: &SessionState,
+    renderer: Option<&Renderer>,
+    continuity: &ContinuityState,
+    db_state: &DatabaseState,
+) -> Result<Option<StopOutcome>, String> {
+    let _lifecycle = state.lifecycle.lock().await;
+    stop_session_inner_unlocked(serial, state, renderer, continuity, db_state).await
+}
+
+/// Tear down `serial` when it still owns the active slot. Caller must hold
+/// `SessionState::lifecycle`.
+pub(crate) async fn stop_session_inner_unlocked(
+    serial: &str,
+    state: &SessionState,
+    renderer: Option<&Renderer>,
+    continuity: &ContinuityState,
+    db_state: &DatabaseState,
+) -> Result<Option<StopOutcome>, String> {
+    let mut active = state.active_session.lock().await;
+    let Some(session) = active.as_ref() else {
+        return Ok(None);
+    };
+    if session.serial != serial {
+        return Ok(None);
+    }
+    let transport = session.transport;
+    *active = None;
+
+    {
+        let guard = db_state.db.lock().await;
+        if let Some(db) = guard.as_ref() {
+            if let Err(e) = db.close_open_session(serial, "user_stop") {
+                tracing::warn!("[db] failed to close session history: {e}");
+            }
+        }
+    }
+
+    if transport == ActiveTransport::Usb {
+        if let Some(handle) = state.reader_task.lock().await.take() {
+            handle.abort();
+            let _ = handle.await;
+            tracing::info!("[session] aborted reader task for {serial}");
+        }
+        if let Some(mut child) = state.injector_child.lock().await.take() {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+        }
+        *state.control_sender.lock().await = None;
+        state.set_active_port(None).await;
+        *state.resolution.lock().await = None;
+        state.clear_last_error().await;
+        ACTIVE_SERIALS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(serial);
+        continuity.clear_usb_video_capabilities(serial);
+    }
+    if let Some(renderer) = renderer {
+        renderer.clear_frame();
+    }
+    *state.sas_verified.lock().await = false;
+
+    let mut starts = state.touch_starts.lock().await;
+    starts.retain(|(s, _), _| s != serial);
+    let mut multi = state.multi_touch_pointers.lock().await;
+    multi.retain(|(s, _), _| s != serial);
+    drop(starts);
+    drop(multi);
+
+    let _ = continuity.stop_lan_for(serial).await;
+    let mut handoff = continuity.usb_lost(serial, false);
+    handoff.extend(continuity.lan_lost(serial));
+
+    Ok(Some(StopOutcome { transport, handoff }))
+}
+
+pub(crate) async fn finish_stop_session(
+    serial: &str,
+    outcome: StopOutcome,
+    app: &tauri::AppHandle,
+    rejected: bool,
+) {
+    if rejected {
+        let _ = app.emit("session:rejected", serial);
+    }
+    if outcome.transport == ActiveTransport::Usb {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            adb::forward_remove_all(serial),
+        )
+        .await
+        {
+            Ok(Err(e)) => tracing::warn!("[session] forward_remove_all failed: {e}"),
+            Err(_) => tracing::warn!("[session] forward_remove_all timed out (5s)"),
+            Ok(Ok(())) => {}
+        }
+    }
+    for payload in outcome.handoff {
+        let _ = app.emit(EVENT_TRANSPORT_HANDOFF, payload);
+    }
+}
+
+/// Explicitly tear down any different-serial active session before claiming
+/// the shared slot for a new USB session. Serialized by `lifecycle`.
+pub(crate) async fn claim_usb_session_replacing_active(
+    serial: &str,
+    state: &SessionState,
+    renderer: Option<&Renderer>,
+    continuity: &ContinuityState,
+    db_state: &DatabaseState,
+) -> Result<
+    (
+        Option<super::ActiveSession>,
+        u64,
+        Option<(String, StopOutcome)>,
+    ),
+    String,
+> {
+    let _lifecycle = state.lifecycle.lock().await;
+    let mut replaced = None;
+    if let Some(previous) = state.active_session_snapshot().await {
+        if previous.serial != serial || previous.transport != ActiveTransport::Usb {
+            if let Some(outcome) =
+                stop_session_inner_unlocked(&previous.serial, state, renderer, continuity, db_state)
+                    .await?
+            {
+                replaced = Some((previous.serial, outcome));
+            }
+        }
+    }
+    let (previous_session, generation) = state.begin_session(serial, ActiveTransport::Usb).await;
+    Ok((previous_session, generation, replaced))
+}
+
 /// Stop an active mirroring session.
 #[tauri::command]
 #[specta::specta]
@@ -141,58 +285,19 @@ pub async fn stop_session(
     db_state: State<'_, Arc<DatabaseState>>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    {
-        let guard = db_state.db.lock().await;
-        if let Some(db) = guard.as_ref() {
-            if let Err(e) = db.close_all_open_sessions("user_stop") {
-                tracing::warn!("[db] failed to close session history: {e}");
-            }
-        }
-    }
-    if let Some(handle) = state.reader_task.lock().await.take() {
-        handle.abort();
-        let _ = handle.await;
-        tracing::info!("[session] aborted reader task for {serial}");
-    }
-    renderer.clear_frame();
-
-    if let Some(mut child) = state.injector_child.lock().await.take() {
-        let _ = child.start_kill();
-        let _ = child.wait().await;
-    }
-
-    *state.control_sender.lock().await = None;
-    *state.sas_verified.lock().await = false;
-    state.set_active_port(None).await;
-    state.clear_last_error().await;
-
-    let mut starts = state.touch_starts.lock().await;
-    starts.retain(|(s, _), _| s != &serial);
-    let mut multi = state.multi_touch_pointers.lock().await;
-    multi.retain(|(s, _), _| s != &serial);
-
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        adb::forward_remove_all(&serial),
+    let Some(outcome) = stop_session_inner(
+        &serial,
+        state.inner(),
+        Some(renderer.inner().as_ref()),
+        continuity.inner(),
+        db_state.inner(),
     )
-    .await
-    {
-        Ok(Err(e)) => tracing::warn!("[session] forward_remove_all failed: {e}"),
-        Err(_) => tracing::warn!("[session] forward_remove_all timed out (5s)"),
-        Ok(Ok(())) => {}
-    }
-
-    ACTIVE_SERIALS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&serial);
-    continuity.clear_usb_video_capabilities(&serial);
-
-    continuity.stop_lan().await;
-    for payload in continuity.usb_lost(&serial, false) {
-        let _ = app.emit(EVENT_TRANSPORT_HANDOFF, payload);
-    }
-
+    .await?
+    else {
+        tracing::debug!("[session] ignored stale stop for {serial}");
+        return Ok(());
+    };
+    finish_stop_session(&serial, outcome, &app, false).await;
     tracing::info!("[session] stopped for {serial}");
     Ok(())
 }
@@ -224,17 +329,42 @@ pub async fn start_raw_session(
         tracing::debug!("[diag] start_raw_session: serial {serial} already active");
         return Ok(());
     }
-    let continuity_arc = continuity.inner().clone();
-    for payload in continuity_arc.usb_promoting(&serial) {
-        let _ = app.emit(EVENT_TRANSPORT_HANDOFF, payload);
-    }
-    renderer.clear_frame();
     macro_rules! release_guard {
         () => {
             ACTIVE_SERIALS
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&serial);
+        };
+    }
+    let (previous_session, generation, replaced) = match claim_usb_session_replacing_active(
+        &serial,
+        state.inner(),
+        Some(renderer.inner().as_ref()),
+        continuity.inner(),
+        db_state.inner(),
+    )
+    .await
+    {
+        Ok(claimed) => claimed,
+        Err(error) => {
+            release_guard!();
+            return Err(error);
+        }
+    };
+    if let Some((replaced_serial, outcome)) = replaced {
+        finish_stop_session(&replaced_serial, outcome, &app, false).await;
+    }
+    let continuity_arc = continuity.inner().clone();
+    for payload in continuity_arc.usb_promoting(&serial) {
+        let _ = app.emit(EVENT_TRANSPORT_HANDOFF, payload);
+    }
+    renderer.clear_frame();
+    macro_rules! restore_session {
+        () => {
+            state
+                .restore_session_if_current(&serial, generation, previous_session.clone())
+                .await
         };
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
@@ -246,6 +376,13 @@ pub async fn start_raw_session(
         .as_nanos()
         .to_string();
     loop {
+        if !state
+            .is_active_session_generation(&serial, ActiveTransport::Usb, generation)
+            .await
+        {
+            release_guard!();
+            return Err("session stopped".into());
+        }
         attempt += 1;
         tracing::info!("[diag] attempt {attempt}: trying to connect to port {port}");
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -258,6 +395,13 @@ pub async fn start_raw_session(
         .and_then(|res| res.map_err(|e| e.to_string()));
         let (mut reader, writer, sas) = match conn {
             Ok(s) => {
+                if !state
+                    .is_active_session_generation(&serial, ActiveTransport::Usb, generation)
+                    .await
+                {
+                    release_guard!();
+                    return Err("session stopped".into());
+                }
                 tracing::info!(
                     "[diag] attempt {attempt}: TCP connection established with encryption"
                 );
@@ -266,6 +410,7 @@ pub async fn start_raw_session(
             Err(e) => {
                 tracing::warn!("[diag] attempt {attempt}: TCP connect failed: {e}");
                 if tokio::time::Instant::now() >= deadline {
+                    restore_session!();
                     release_guard!();
                     emit_usb_promotion_failed(&app, &continuity_arc, &serial).await;
                     state.set_last_error("timeout").await;
@@ -294,7 +439,7 @@ pub async fn start_raw_session(
                             tracing::debug!("[session] USB video dropped: screen disabled");
                             continue;
                         }
-                        return Ok::<_, openmirror_core::error::TransportError>(video)
+                        return Ok::<_, openmirror_core::error::TransportError>(video);
                     }
                     UsbIncoming::Capabilities(caps) => {
                         emit_session_capabilities(
@@ -332,12 +477,24 @@ pub async fn start_raw_session(
                     seq,
                     ts
                 );
+                if !state
+                    .is_active_session_generation(&serial, ActiveTransport::Usb, generation)
+                    .await
+                {
+                    release_guard!();
+                    return Err("session stopped".into());
+                }
                 if let Err(e) = r.feed_nal(&data, width, height, ts) {
                     tracing::warn!("[diag] first-frame feed_nal failed: {e}");
+                    restore_session!();
                     release_guard!();
                     emit_usb_promotion_failed(&app, &continuity_arc, &serial).await;
                     state.set_last_error("protocol_error").await;
                     return Err(format!("feed_nal: {e}"));
+                }
+                if !state.activate_usb_session(&serial, generation).await {
+                    release_guard!();
+                    return Err("session stopped".into());
                 }
                 apply_usb_video_prefs(continuity.inner(), &db_state, &writer, &serial).await;
                 *state.control_sender.lock().await = Some(ControlSender::Usb(writer.clone()));
@@ -360,6 +517,7 @@ pub async fn start_raw_session(
                     Err(e) => {
                         tracing::warn!("[diag] failed to query device resolution: {e}");
                         *state.control_sender.lock().await = None;
+                        restore_session!();
                         release_guard!();
                         emit_usb_promotion_failed(&app, &continuity_arc, &serial).await;
                         state.set_last_error("device_probe_failed").await;
@@ -375,6 +533,7 @@ pub async fn start_raw_session(
                 let continuity_task = continuity_arc.clone();
                 let reader_permissions = continuity.inner().clone();
                 let db_reader = db_state.inner().clone();
+                let reader_generation = generation;
                 let reader_handle = tokio::spawn(async move {
                     let writer = _keep_writer_alive;
                     let runtime = continuity_reader.audio();
@@ -466,17 +625,41 @@ pub async fn start_raw_session(
                         }
                     }
                     tracing::warn!("[diag] reader task ended after {frame_count} frames");
+                    let session_state = app_handle.state::<SessionState>();
+                    if !session_state
+                        .is_active_session_generation(
+                            &serial_clone,
+                            ActiveTransport::Usb,
+                            reader_generation,
+                        )
+                        .await
+                    {
+                        tracing::info!(
+                            "[session] stale USB reader ended for {serial_clone}; ignoring"
+                        );
+                        return;
+                    }
                     ACTIVE_SERIALS
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&serial_clone);
+                    let lost_fingerprint = continuity_reader.usb_video_fingerprint();
                     continuity_reader.clear_usb_video_capabilities(&serial_clone);
-                    let session_state = app_handle.state::<SessionState>();
                     *session_state.control_sender.lock().await = None;
                     let mut lan_live = continuity_task.has_live_lan().await;
                     if !lan_live {
                         let db_state = app_handle.state::<Arc<DatabaseState>>().inner().clone();
-                        match reconnect_saved_lan(&continuity_task, &db_state, &app_handle).await {
+                        match reconnect_saved_lan(
+                            &continuity_task,
+                            &db_state,
+                            session_state.inner(),
+                            Some(&app_handle),
+                            &serial_clone,
+                            reader_generation,
+                            lost_fingerprint.as_deref(),
+                        )
+                        .await
+                        {
                             Ok(fingerprint) => {
                                 tracing::info!(
                                     "[session] USB lost for {serial_clone}; reconnected saved LAN endpoint {fingerprint}"
@@ -503,18 +686,33 @@ pub async fn start_raw_session(
                 });
                 *state.reader_task.lock().await = Some(reader_handle);
                 {
-                    let guard = db_state.db.lock().await;
-                    if let Some(db) = guard.as_ref() {
-                        if let Err(e) = db.record_session_start(&serial, "usb") {
-                            tracing::warn!("[db] failed to record session history: {e}");
+                    let active = state.active_session.lock().await;
+                    if !active
+                        .as_ref()
+                        .is_some_and(|s| s.serial == serial && s.transport == ActiveTransport::Usb)
+                    {
+                        drop(active);
+                        if let Some(handle) = state.reader_task.lock().await.take() {
+                            handle.abort();
+                            let _ = handle.await;
+                        }
+                        release_guard!();
+                        return Err("session stopped".into());
+                    }
+                    {
+                        let guard = db_state.db.lock().await;
+                        if let Some(db) = guard.as_ref() {
+                            if let Err(e) = db.record_session_start(&serial, "usb") {
+                                tracing::warn!("[db] failed to record session history: {e}");
+                            }
                         }
                     }
+                    for payload in continuity.usb_connected(&serial) {
+                        let _ = app.emit(EVENT_TRANSPORT_HANDOFF, payload);
+                    }
+                    state.set_active_port(Some(port)).await;
+                    state.clear_last_error().await;
                 }
-                for payload in continuity.usb_connected(&serial) {
-                    let _ = app.emit(EVENT_TRANSPORT_HANDOFF, payload);
-                }
-                state.set_active_port(Some(port)).await;
-                state.clear_last_error().await;
                 return Ok(());
             }
             Ok(Err(e)) => {
@@ -529,6 +727,7 @@ pub async fn start_raw_session(
 
         if tokio::time::Instant::now() >= deadline {
             tracing::error!("[diag] timed out after {attempt} attempts");
+            restore_session!();
             release_guard!();
             emit_usb_promotion_failed(&app, &continuity_arc, &serial).await;
             state.set_last_error("timeout").await;
@@ -546,8 +745,41 @@ pub async fn verify_fingerprint(
     continuity: State<'_, Arc<ContinuityState>>,
     db_state: State<'_, Arc<DatabaseState>>,
 ) -> Result<(), String> {
+    verify_fingerprint_inner(
+        state.inner(),
+        continuity.inner().as_ref(),
+        db_state.inner().as_ref(),
+    )
+    .await
+}
+
+pub(super) async fn verify_fingerprint_inner(
+    state: &SessionState,
+    continuity: &ContinuityState,
+    db_state: &DatabaseState,
+) -> Result<(), String> {
+    let active = state
+        .active_session_snapshot()
+        .await
+        .ok_or_else(|| "no active session to verify".to_string())?;
     // Also confirms the SAS of a pending first LAN pairing and pins its key.
-    if let Some(endpoint) = continuity.inner().confirm_sas().await? {
+    if let Some(confirmed) = continuity.confirm_sas_for(state, Some(&active)).await? {
+        let endpoint = confirmed.endpoint;
+        let owner_ok = match active.transport {
+            ActiveTransport::Lan => active.serial == endpoint.fingerprint_hex,
+            // A fallback LAN leg remains owned by the active USB session;
+            // confirm_sas_for checked the handle's exact owner + generation.
+            ActiveTransport::Usb => true,
+        };
+        if !owner_ok || state.active_session_snapshot().await.as_ref() != Some(&active) {
+            if confirmed.pinned {
+                continuity
+                    .unpin_lan_fingerprint(&endpoint.fingerprint_hex)
+                    .await;
+            }
+            continuity.stop_lan_matching(Some(confirmed.id), None).await;
+            return Err("active session changed during SAS verification".into());
+        }
         let saved_prefs = {
             let guard = db_state.db.lock().await;
             if let Some(db) = guard.as_ref() {
@@ -574,23 +806,54 @@ pub async fn verify_fingerprint(
                 None
             }
         };
+        if state.active_session_snapshot().await.as_ref() != Some(&active) {
+            if confirmed.pinned {
+                continuity
+                    .unpin_lan_fingerprint(&endpoint.fingerprint_hex)
+                    .await;
+            }
+            continuity.stop_lan_matching(Some(confirmed.id), None).await;
+            return Err("active session changed during SAS verification".into());
+        }
         if let Some(prefs) = saved_prefs {
             if let Err(error) = continuity
-                .inner()
                 .send_lan_video_settings(&endpoint.fingerprint_hex, prefs)
                 .await
             {
                 tracing::warn!(%error, "[lan] video settings send after SAS failed");
             }
         }
-    } else if let Some(fingerprint) = continuity.inner().usb_video_fingerprint() {
+        if !state
+            .mark_sas_verified_if(&active.serial, active.transport, active.generation)
+            .await
+        {
+            if confirmed.pinned {
+                continuity
+                    .unpin_lan_fingerprint(&endpoint.fingerprint_hex)
+                    .await;
+            }
+            continuity.stop_lan_matching(Some(confirmed.id), None).await;
+            return Err("active session changed during SAS verification".into());
+        }
+        tracing::info!("[session] SAS fingerprint verified by user");
+        return Ok(());
+    } else {
+        let Some(serial) = continuity.usb_video_serial() else {
+            return Err("no active session to verify".into());
+        };
+        let Some(fingerprint) = continuity.usb_video_fingerprint() else {
+            return Err("no active session to verify".into());
+        };
+        if active.transport != ActiveTransport::Usb || active.serial != serial {
+            return Err("no active session to verify".into());
+        }
+        if state.active_session_snapshot().await.as_ref() != Some(&active) {
+            return Err("active session changed during SAS verification".into());
+        }
         // USB identity report (#101): register/refresh the device row after
         // SAS verification, then push its persisted prefs if capabilities
         // already arrived.
-        let label = continuity
-            .inner()
-            .usb_video_serial()
-            .unwrap_or_else(|| "USB device".to_string());
+        let label = serial.clone();
         let saved_prefs = {
             let guard = db_state.db.lock().await;
             if let Some(db) = guard.as_ref() {
@@ -613,10 +876,15 @@ pub async fn verify_fingerprint(
                 None
             }
         };
-        if let (Some(prefs), Some(caps)) = (
-            saved_prefs,
-            continuity.inner().video_capabilities_for(&fingerprint),
-        ) {
+        if continuity.usb_video_serial().as_deref() != Some(serial.as_str())
+            || continuity.usb_video_fingerprint().as_deref() != Some(fingerprint.as_str())
+            || state.active_session_snapshot().await.as_ref() != Some(&active)
+        {
+            return Err("active session changed during SAS verification".into());
+        }
+        if let (Some(prefs), Some(caps)) =
+            (saved_prefs, continuity.video_capabilities_for(&fingerprint))
+        {
             if let Ok(effective) = caps.clamp_settings(&prefs) {
                 if let Some(sender) = state.control_sender.lock().await.as_ref() {
                     if let Err(error) = sender.send_video_settings(&effective).await {
@@ -625,8 +893,13 @@ pub async fn verify_fingerprint(
                 }
             }
         }
+        if !state
+            .mark_sas_verified_if(&serial, ActiveTransport::Usb, active.generation)
+            .await
+        {
+            return Err("active session changed during SAS verification".into());
+        }
     }
-    *state.sas_verified.lock().await = true;
     tracing::info!("[session] SAS fingerprint verified by user");
     Ok(())
 }
@@ -642,8 +915,248 @@ pub async fn reject_fingerprint(
     db_state: State<'_, Arc<DatabaseState>>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    *state.sas_verified.lock().await = false;
-    let _ = app.emit("session:rejected", &serial);
+    let Some(outcome) = stop_session_inner(
+        &serial,
+        state.inner(),
+        Some(renderer.inner().as_ref()),
+        continuity.inner(),
+        db_state.inner(),
+    )
+    .await?
+    else {
+        tracing::debug!("[session] ignored stale reject for {serial}");
+        return Ok(());
+    };
     tracing::warn!("[session] SAS fingerprint rejected by user for {serial}");
-    stop_session(serial, state, renderer, continuity, db_state, app).await
+    finish_stop_session(&serial, outcome, &app, true).await;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn open_db_state(serials: &[&str]) -> (tempfile::TempDir, DatabaseState) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = openmirror_core::storage::Database::new(dir.path().join("session.db")).unwrap();
+        for serial in serials {
+            db.record_session_start(serial, "usb").unwrap();
+        }
+        let state = DatabaseState::new();
+        *state.db.lock().await = Some(db);
+        (dir, state)
+    }
+
+    async fn history_ended(db_state: &DatabaseState, serial: &str) -> bool {
+        let guard = db_state.db.lock().await;
+        let db = guard.as_ref().unwrap();
+        db.list_session_history(10)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.device_id == serial)
+            .unwrap()
+            .ended_at
+            .is_some()
+    }
+
+    #[tokio::test]
+    async fn sas_verified_and_restore_are_scoped_to_exact_generation() {
+        let state = SessionState::new();
+        let (previous, generation) = state.begin_session("SERIAL", ActiveTransport::Usb).await;
+        assert!(
+            state
+                .mark_sas_verified_if("SERIAL", ActiveTransport::Usb, generation)
+                .await
+        );
+        assert!(*state.sas_verified.lock().await);
+        let (_, newer) = state.begin_session("SERIAL", ActiveTransport::Usb).await;
+        assert!(!*state.sas_verified.lock().await);
+        assert!(
+            !state
+                .mark_sas_verified_if("SERIAL", ActiveTransport::Usb, generation)
+                .await
+        );
+        assert!(
+            !state
+                .mark_sas_verified_if("SERIAL", ActiveTransport::Lan, newer)
+                .await
+        );
+        assert!(
+            state
+                .mark_sas_verified_if("SERIAL", ActiveTransport::Usb, newer)
+                .await
+        );
+        assert!(state.activate_usb_session("SERIAL", newer).await);
+        assert!(!*state.sas_verified.lock().await);
+        assert!(!state.activate_usb_session("SERIAL", generation).await);
+        // A failed old start must not restore over the newer active owner.
+        assert!(
+            !state
+                .restore_session_if_current("SERIAL", generation, previous.clone())
+                .await
+        );
+        assert_eq!(
+            state.active_session_snapshot().await.unwrap().generation,
+            newer
+        );
+        assert!(
+            state
+                .restore_session_if_current("SERIAL", newer, previous)
+                .await
+        );
+        assert!(state.active_session_snapshot().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn verify_without_active_session_stays_unverified() {
+        let state = SessionState::new();
+        let continuity = ContinuityState::new();
+        let db_state = DatabaseState::new();
+        assert!(verify_fingerprint_inner(&state, &continuity, &db_state)
+            .await
+            .is_err());
+        assert!(!*state.sas_verified.lock().await);
+    }
+
+    #[tokio::test]
+    async fn verify_with_usb_identity_marks_verified() {
+        let state = SessionState::new();
+        state.begin_session("SERIAL", ActiveTransport::Usb).await;
+        let continuity = ContinuityState::new();
+        let db_state = DatabaseState::new();
+        continuity.store_usb_video_identity("SERIAL", "0011223344556677");
+        verify_fingerprint_inner(&state, &continuity, &db_state)
+            .await
+            .expect("USB identity present");
+        assert!(*state.sas_verified.lock().await);
+    }
+
+    #[tokio::test]
+    async fn stale_stop_leaves_active_usb_session_state_unchanged() {
+        let (dir, db_state) = open_db_state(&["USB-A"]).await;
+        let state = SessionState::new();
+        state.begin_session("USB-A", ActiveTransport::Usb).await;
+        *state.sas_verified.lock().await = true;
+        state.set_active_port(Some(7100)).await;
+        state.set_resolution(1920, 1080).await;
+        state.set_last_error("timeout").await;
+        state
+            .touch_starts
+            .lock()
+            .await
+            .insert(("USB-A".into(), 1), (1.0, 2.0));
+        state
+            .multi_touch_pointers
+            .lock()
+            .await
+            .insert(("USB-A".into(), 1), (3.0, 4.0));
+        let reader = tokio::spawn(std::future::pending::<()>());
+        let reader_abort = reader.abort_handle();
+        *state.reader_task.lock().await = Some(reader);
+        ACTIVE_SERIALS.lock().unwrap().insert("USB-A".into());
+        let continuity = ContinuityState::new();
+        continuity.usb_connected("USB-A");
+
+        let outcome = stop_session_inner("STALE-SERIAL", &state, None, &continuity, &db_state)
+            .await
+            .unwrap();
+        assert!(outcome.is_none());
+        assert!(state.is_active_serial("USB-A").await);
+        assert!(*state.sas_verified.lock().await);
+        assert_eq!(state.active_port().await, Some(7100));
+        assert_eq!(*state.resolution.lock().await, Some((1920, 1080)));
+        assert_eq!(state.last_error().await.as_deref(), Some("timeout"));
+        assert!(state
+            .touch_starts
+            .lock()
+            .await
+            .contains_key(&("USB-A".into(), 1)));
+        assert!(state
+            .multi_touch_pointers
+            .lock()
+            .await
+            .contains_key(&("USB-A".into(), 1)));
+        assert!(!reader_abort.is_finished());
+        assert!(ACTIVE_SERIALS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains("USB-A"));
+        assert_eq!(continuity.handoff_snapshot().0, "usb_active");
+        assert!(!history_ended(&db_state, "USB-A").await);
+
+        let cleaned = stop_session_inner("USB-A", &state, None, &continuity, &db_state)
+            .await
+            .unwrap();
+        assert!(cleaned.is_some());
+        drop(dir);
+    }
+
+    #[tokio::test]
+    async fn matching_stop_clears_the_intended_usb_session_only() {
+        let (dir, db_state) = open_db_state(&["USB-A", "USB-B"]).await;
+        let state = SessionState::new();
+        state.begin_session("USB-A", ActiveTransport::Usb).await;
+        *state.sas_verified.lock().await = true;
+        state.set_active_port(Some(7100)).await;
+        state.set_resolution(1080, 1920).await;
+        state.set_last_error("protocol_error").await;
+        {
+            let mut starts = state.touch_starts.lock().await;
+            starts.insert(("USB-A".into(), 1), (1.0, 2.0));
+            starts.insert(("USB-B".into(), 1), (5.0, 6.0));
+        }
+        {
+            let mut multi = state.multi_touch_pointers.lock().await;
+            multi.insert(("USB-A".into(), 1), (3.0, 4.0));
+            multi.insert(("USB-B".into(), 1), (7.0, 8.0));
+        }
+        let reader = tokio::spawn(std::future::pending::<()>());
+        let reader_abort = reader.abort_handle();
+        *state.reader_task.lock().await = Some(reader);
+        {
+            let mut active = ACTIVE_SERIALS.lock().unwrap_or_else(|e| e.into_inner());
+            active.insert("USB-A".into());
+            active.insert("USB-B".into());
+        }
+        let continuity = ContinuityState::new();
+        continuity.usb_connected("USB-A");
+
+        let outcome = stop_session_inner("USB-A", &state, None, &continuity, &db_state)
+            .await
+            .unwrap()
+            .expect("matching stop must tear down");
+        assert_eq!(outcome.transport, ActiveTransport::Usb);
+        assert!(outcome.handoff.iter().any(|p| p.handoff == "idle"));
+        assert!(!state.is_active_serial("USB-A").await);
+        assert!(!*state.sas_verified.lock().await);
+        assert_eq!(state.active_port().await, None);
+        assert_eq!(*state.resolution.lock().await, None);
+        assert_eq!(state.last_error().await, None);
+        assert!(state.reader_task.lock().await.is_none());
+        assert!(reader_abort.is_finished());
+        {
+            let starts = state.touch_starts.lock().await;
+            assert!(!starts.contains_key(&("USB-A".into(), 1)));
+            assert!(starts.contains_key(&("USB-B".into(), 1)));
+        }
+        {
+            let multi = state.multi_touch_pointers.lock().await;
+            assert!(!multi.contains_key(&("USB-A".into(), 1)));
+            assert!(multi.contains_key(&("USB-B".into(), 1)));
+        }
+        {
+            let active = ACTIVE_SERIALS.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(!active.contains("USB-A"));
+            assert!(active.contains("USB-B"));
+            drop(active);
+            ACTIVE_SERIALS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove("USB-B");
+        }
+        assert!(history_ended(&db_state, "USB-A").await);
+        assert!(!history_ended(&db_state, "USB-B").await);
+        assert_eq!(continuity.handoff_snapshot().0, "idle");
+        drop(dir);
+    }
 }
