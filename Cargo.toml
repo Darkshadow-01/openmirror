@@ -32,7 +32,7 @@ x25519-dalek = { version = "3", features = ["static_secrets", "getrandom"] }
 base64 = "0.23"
 hex = "0.4"
 rusqlite = { version = "0.44", features = ["bundled"] }
-dirs = "5"
+dirs = "7"
 # Native OS credential stores only — without target features keyring 3 falls
 # back to an in-memory mock, regenerating the TOFU identity every session.
 keyring = { version = "3", features = [
