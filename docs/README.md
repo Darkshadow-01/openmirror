@@ -24,7 +24,8 @@ continuity stack and Phase 3 desktop audio:
   over USB and LAN; the Android helper applies absolute quarter-turns and
   resizes capture/encoders on display changes, and `get_capabilities` reports
   `rotate: true` (hardware cross-language verification pending).
-- **LAN continuity:** desktop `quinn` peer and Android `kwik` server, mDNS discovery,
+- **LAN continuity:** desktop `quinn` peer and Android `kwik` server, opt-in LAN
+  exposure (loopback-only USB default), mDNS discovery,
   TOFU pairing with OS-keychain pins, live automatic USB↔LAN handoff (USB unplug
   falls back to a live or saved pinned LAN leg without dropping the session, USB
   reconnect attempts promotion, failed promotion returns to LAN, successful
@@ -74,7 +75,7 @@ documents beyond this scope are plans, not shipped behavior.
 | [Mirror_View_Plan.md](Mirror_View_Plan.md) | iPhone Mirroring-style device-frame presentation plan, phases D1–D8 — executed and pending release (see `CHANGELOG.md` → `## Unreleased`; the plan's "not approved for execution" header is retained as historical) |
 | [Cross_Platform_Blueprint.md](Cross_Platform_Blueprint.md) | Approved cross-platform architecture and rollout blueprint (reference experience, stack, phasing) |
 | [compatibility.md](compatibility.md) | Device compatibility matrix, platform requirements, the M10 latency table (host measurements vs Phase 10 stage-budget targets), and the OBS / streaming capture story (window-capture setup, F4.10 purity scope) |
-| [Privacy_Policy.md](Privacy_Policy.md) | Canonical privacy policy text, pinned to the in-app copy by a parity test |
+| [Privacy_Policy.md](Privacy_Policy.md) | Canonical privacy policy text: desktop and Android storage, retention, and deletion (no in-app parity test currently exists) |
 | [Agent_Framework.md](Agent_Framework.md) | Agent system: shared 12-section prompt structure, mandatory Reality Check block, handoff matrix, skills map, provenance |
 | [Competitive_Research.md](Competitive_Research.md) | Wave 3 C4 competitive research: scrcpy user evidence, pricing/packaging, GDPR/EU, desktop distribution channels, iOS options — cited + confidence-labeled, feeds C1 and C2 |
 
