@@ -26,6 +26,10 @@ internal data class LanAdvertisement(
     val port: Int = LAN_PORT,
 )
 
+/** LAN is opt-in: only an explicit enable flag or pairing URI starts it. */
+internal fun lanExposureEnabled(enableLan: Boolean, pairingUri: String?): Boolean =
+    enableLan || !pairingUri.isNullOrBlank()
+
 private val CAPABILITY_TXT_NAMES: List<Pair<String, Int>> = listOf(
     "video" to CAPABILITY_VIDEO,
     "audio" to CAPABILITY_AUDIO,

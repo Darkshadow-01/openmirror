@@ -9,19 +9,22 @@ Open-source, end-to-end encrypted screen mirroring and control for Android over 
 ## Status
 
 The current tree ships the Android-over-USB mirroring core plus the Phase 2 LAN
-continuity stack, Phase 3 desktop audio, and a headless CLI v0. Mirroring
-itself is still USB-only: the LAN session carries clipboard, notifications, file
-transfer, audio, Android encrypted video sending with desktop receive/render,
-end-to-end authorized input control (desktop send over channel 3, Android receive
-to the shell injector), and dynamic orientation/rotation across USB and LAN.
-Automatic USB↔LAN switchover, hardware cross-language
-verification, the iOS companion, and the relay server remain pending or deferred.
+continuity stack, Phase 3 desktop audio, and a headless CLI v0. USB is the
+default transport, and the Android LAN listener/mDNS advertisement are opt-in.
+The LAN session carries clipboard, notifications, file transfer, audio, Android
+encrypted video sending with desktop receive/render, end-to-end authorized
+input control (desktop send over channel 3, Android receive to the shell
+injector), and dynamic orientation/rotation across USB and LAN. Hardware
+cross-language verification, the iOS companion, and the relay server remain
+pending or deferred.
 
 Shipped today:
 
 - USB deploy and launch of the Android server APK over ADB
 - Encrypted video streaming (X25519 + ChaCha20-Poly1305)
-- SAS fingerprint verification and rejection in the desktop UI
+- SAS fingerprint verification and rejection in the desktop UI; video and audio are withheld on both sides until trust is authorized
+- Loopback-only Android USB socket; opt-in LAN exposure only (`enable_lan` or a pairing URI); one active LAN session, with a second connection rejected rather than replacing it
+- Stable Android X25519 identity wrapped by AndroidKeyStore, so pinned reconnects survive restarts; identity rotation is explicit
 - Touch, key, keycode, scroll, Rotate, and screenshot controls, plus trusted device controls (screen off while mirroring, stay awake, power/volume keys) where the Android helper/OEM supports them (Rotate sends absolute quarter-turns over USB or LAN; device rotation updates capture/encoder dimensions, desktop frame layout, and proportional touch mapping)
 - Headless `openmirror` CLI v0 ([docs/CLI.md](docs/CLI.md)): connect/disconnect/status, SAS-gated input tap/key/scroll/device (over USB), screenshot, stable `--json`, and shell completions
 - Local desktop database (`app.db`) initialized with `app_settings` schema, exposed via validated `get_app_settings` / `set_app_setting` IPC commands
@@ -147,11 +150,16 @@ Limitations: the pairing code dialog must stay open while pairing and codes chan
 ## Security
 
 Every session is end-to-end encrypted with X25519 + ChaCha20-Poly1305; there is
-no plaintext mode. The adversary-to-mitigation model — covering USB and LAN
-sessions, per-OS key storage (including the Linux Secret Service caveat),
-pairing/SAS, the loopback helper token, file paths, and planned relay
-assumptions — is in [docs/security-model.md](docs/security-model.md). Report
-vulnerabilities per [SECURITY.md](SECURITY.md).
+no plaintext mode. USB binds loopback only; LAN exposure is opt-in. Android
+keeps a stable device identity wrapped by AndroidKeyStore (rotation is
+explicit), media is withheld until trust is authorized on both sides, and a new
+LAN connection cannot silently replace an active session. The
+adversary-to-mitigation model — covering USB and LAN sessions, per-OS key
+storage (including the Linux Secret Service caveat), pairing/SAS, the loopback
+helper token, file paths, and planned relay assumptions — is in
+[docs/security-model.md](docs/security-model.md). Storage and deletion details
+are in [docs/Privacy_Policy.md](docs/Privacy_Policy.md). Report vulnerabilities
+per [SECURITY.md](SECURITY.md).
 
 ## Architecture
 

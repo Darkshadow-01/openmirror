@@ -4,6 +4,7 @@ import android.os.Build
 import android.util.Log
 import java.io.IOException
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
@@ -23,9 +24,8 @@ import javax.crypto.spec.SecretKeySpec
  * authorization — the handshake peer's raw X25519 public key must match the
  * persisted TOFU pin ([DesktopTrust]) or control events are refused (fail
  * closed). The pin is written only after explicit on-device user confirmation
- * (SAS notification action in MirrorService). Video streaming is unaffected:
- * any peer that completes the AEAD handshake may view; only input injection
- * requires trust.
+ * (SAS notification action in MirrorService). Video, audio, and control are
+ * all withheld until that confirmation.
  */
 /**
  * One parsed desktop→device control frame (the [4B length prefix] has already
@@ -183,8 +183,8 @@ internal class SocketServer(
 
     fun start() {
         running.set(true)
-        serverSocket = ServerSocket(port, 1)
-        Log.i(TAG, "ServerSocket listening on port $port")
+        serverSocket = ServerSocket(port, 1, InetAddress.getLoopbackAddress())
+        Log.i(TAG, "ServerSocket listening on loopback port $port")
 
         Thread({
             while (running.get()) {
@@ -714,15 +714,12 @@ internal class SocketServer(
         return buf
     }
 
-    private fun localAllows(capability: Int): Boolean {
-        // Untrusted USB peers get the safe defaults (screen + control) until
-        // the desktop pin is confirmed; tests without a trust store allow all.
-        val mask = when {
-            trust == null -> KNOWN_CAPABILITIES
-            controlAuthorized -> trust.permissions()
-            else -> DesktopTrust.DEFAULT_PERMISSIONS
-        }
-        return mask and capability != 0
+    internal fun localAllows(capability: Int): Boolean {
+        // Production: no media leaves the device before the user trusts this
+        // desktop. Tests without a trust store exercise transport only.
+        if (trust == null) return KNOWN_CAPABILITIES and capability != 0
+        if (!controlAuthorized) return false
+        return trust.permissions() and capability != 0
     }
 
     fun sendFrame(
