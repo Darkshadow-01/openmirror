@@ -306,7 +306,7 @@ pub async fn stop_session(
 /// Reads H.264 frames from the ADB-forwarded port via the encrypted transport.
 /// Probes the connection first — the ADB TCP forward can succeed even when the
 /// Android socket isn't ready (user hasn't granted permission yet). Only returns
-/// `Ok` after receiving the first frame, so the frontend retry loop works correctly.
+/// `Ok` after receiving the first frame authorized on both sides.
 #[tauri::command]
 #[specta::specta]
 pub async fn start_raw_session(
@@ -425,53 +425,84 @@ pub async fn start_raw_session(
         };
 
         r = renderer.inner().clone();
-
+        if !state.activate_usb_session(&serial, generation).await {
+            release_guard!();
+            return Err("session stopped".into());
+        }
         let _ = app.emit("session:fingerprint", &sas);
 
-        tracing::info!("[diag] attempt {attempt}: waiting for first frame (5s timeout)");
-        // Audio and the capability report may precede the first video frame;
-        // keep them, but only a real video frame completes the probe.
-        let probe = timeout(Duration::from_secs(5), async {
-            loop {
-                match reader.read_incoming().await? {
-                    UsbIncoming::Video(video) => {
-                        if !continuity.usb_allows(CAPABILITY_VIDEO) {
-                            tracing::debug!("[session] USB video dropped: screen disabled");
-                            continue;
-                        }
-                        return Ok::<_, openmirror_core::error::TransportError>(video);
+        tracing::info!("[diag] attempt {attempt}: waiting for authorized first frame");
+        // Zero frames before consent: keep the connection open until the user
+        // verifies the SAS, dropping pre-consent media while metadata still
+        // flows so verification can complete.
+        let probe: Result<
+            openmirror_core::transport::VideoFrameData,
+            openmirror_core::error::TransportError,
+        > = loop {
+            if !state
+                .is_active_session_generation(&serial, ActiveTransport::Usb, generation)
+                .await
+            {
+                release_guard!();
+                return Err("session stopped".into());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                restore_session!();
+                release_guard!();
+                emit_usb_promotion_failed(&app, &continuity_arc, &serial).await;
+                state.set_last_error("timeout").await;
+                return Err("timed out waiting for video stream (120s)".into());
+            }
+            match timeout(Duration::from_millis(250), reader.read_incoming()).await {
+                Err(_) => continue,
+                Ok(Err(e)) => break Err(e),
+                Ok(Ok(UsbIncoming::Video(video))) => {
+                    if !continuity.usb_allows(CAPABILITY_VIDEO) {
+                        tracing::debug!("[session] USB video dropped: screen disabled");
+                        continue;
                     }
-                    UsbIncoming::Capabilities(caps) => {
-                        emit_session_capabilities(
-                            &app,
-                            &serial,
-                            &caps,
-                            continuity.usb_allows(CAPABILITY_AUDIO),
-                        );
+                    if !state
+                        .sas_verified_for(&serial, ActiveTransport::Usb, generation)
+                        .await
+                    {
+                        tracing::debug!("[session] USB video dropped before SAS verification");
+                        continue;
                     }
-                    UsbIncoming::VideoCapabilities(caps) => {
-                        let payload = continuity
-                            .inner()
-                            .store_usb_video_capabilities(&serial, caps);
+                    if !video.4 {
+                        tracing::debug!("[session] USB video dropped: waiting for keyframe");
+                        continue;
+                    }
+                    break Ok(video);
+                }
+                Ok(Ok(UsbIncoming::Capabilities(caps))) => {
+                    emit_session_capabilities(
+                        &app,
+                        &serial,
+                        &caps,
+                        continuity.usb_allows(CAPABILITY_AUDIO),
+                    );
+                }
+                Ok(Ok(UsbIncoming::VideoCapabilities(caps))) => {
+                    let payload = continuity
+                        .inner()
+                        .store_usb_video_capabilities(&serial, caps);
+                    emit_video_capabilities(&app, payload);
+                }
+                Ok(Ok(UsbIncoming::DeviceIdentity(fingerprint))) => {
+                    if let Some(payload) = continuity
+                        .inner()
+                        .store_usb_video_identity(&serial, &fingerprint)
+                    {
                         emit_video_capabilities(&app, payload);
                     }
-                    UsbIncoming::DeviceIdentity(fingerprint) => {
-                        if let Some(payload) = continuity
-                            .inner()
-                            .store_usb_video_identity(&serial, &fingerprint)
-                        {
-                            emit_video_capabilities(&app, payload);
-                        }
-                    }
-                    UsbIncoming::Audio(_) => {
-                        tracing::debug!("[audio] USB audio arrived before the first video frame");
-                    }
+                }
+                Ok(Ok(UsbIncoming::Audio(_))) => {
+                    tracing::debug!("[audio] USB audio dropped before authorization");
                 }
             }
-        })
-        .await;
+        };
         match probe {
-            Ok(Ok((seq, ts, width, height, _is_keyframe, data))) => {
+            Ok((seq, ts, width, height, _is_keyframe, data)) => {
                 tracing::info!(
                     "[diag] attempt {attempt}: first frame received, seq={} ts={}",
                     seq,
@@ -491,10 +522,6 @@ pub async fn start_raw_session(
                     emit_usb_promotion_failed(&app, &continuity_arc, &serial).await;
                     state.set_last_error("protocol_error").await;
                     return Err(format!("feed_nal: {e}"));
-                }
-                if !state.activate_usb_session(&serial, generation).await {
-                    release_guard!();
-                    return Err("session stopped".into());
                 }
                 apply_usb_video_prefs(continuity.inner(), &db_state, &writer, &serial).await;
                 *state.control_sender.lock().await = Some(ControlSender::Usb(writer.clone()));
@@ -559,6 +586,17 @@ pub async fn start_raw_session(
                                 if !reader_permissions.usb_allows(CAPABILITY_VIDEO) {
                                     continue;
                                 }
+                                if !app_handle
+                                    .state::<SessionState>()
+                                    .sas_verified_for(
+                                        &serial_clone,
+                                        ActiveTransport::Usb,
+                                        reader_generation,
+                                    )
+                                    .await
+                                {
+                                    continue;
+                                }
                                 frame_count += 1;
                                 if frame_count <= 5 || frame_count.is_multiple_of(60) {
                                     tracing::info!(
@@ -573,6 +611,17 @@ pub async fn start_raw_session(
                             }
                             Some(Ok(UsbIncoming::Audio(payload))) => {
                                 if !reader_permissions.usb_allows(CAPABILITY_AUDIO) {
+                                    continue;
+                                }
+                                if !app_handle
+                                    .state::<SessionState>()
+                                    .sas_verified_for(
+                                        &serial_clone,
+                                        ActiveTransport::Usb,
+                                        reader_generation,
+                                    )
+                                    .await
+                                {
                                     continue;
                                 }
                                 if audio.accept_frame(&payload, runtime) && audio.wants_feedback() {
@@ -715,13 +764,10 @@ pub async fn start_raw_session(
                 }
                 return Ok(());
             }
-            Ok(Err(e)) => {
+            Err(e) => {
                 tracing::warn!(
                     "[diag] attempt {attempt}: probe read failed (socket not ready?): {e}"
                 );
-            }
-            Err(_) => {
-                tracing::warn!("[diag] attempt {attempt}: probe timed out (no frame in 5s)");
             }
         }
 
@@ -1005,6 +1051,38 @@ mod tests {
                 .await
         );
         assert!(state.active_session_snapshot().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn zero_media_before_desktop_sas_consent() {
+        let state = SessionState::new();
+        let (_, generation) = state.begin_session("SERIAL", ActiveTransport::Usb).await;
+        assert!(
+            !state
+                .sas_verified_for("SERIAL", ActiveTransport::Usb, generation)
+                .await,
+            "no media is authorized before desktop SAS verification"
+        );
+        assert!(
+            state
+                .mark_sas_verified_if("SERIAL", ActiveTransport::Usb, generation)
+                .await
+        );
+        assert!(
+            state
+                .sas_verified_for("SERIAL", ActiveTransport::Usb, generation)
+                .await
+        );
+        assert!(
+            !state
+                .sas_verified_for("SERIAL", ActiveTransport::Usb, generation + 1)
+                .await
+        );
+        assert!(
+            !state
+                .sas_verified_for("SERIAL", ActiveTransport::Lan, generation)
+                .await
+        );
     }
 
     #[tokio::test]

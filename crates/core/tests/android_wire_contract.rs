@@ -428,6 +428,52 @@ fn usb_video_parity_markers_are_wired() {
     );
 }
 
+/// P0-2b: zero video/audio frames before consent on both sides — Android
+/// blocks USB/LAN media until the on-device Trust action, and desktop drops
+/// USB video/audio until the user verifies the SAS.
+#[test]
+fn zero_media_before_consent_markers_are_wired() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap();
+    let read = |p: &str| fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let server =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/SocketServer.kt");
+    let mirror =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/MirrorService.kt");
+    let quic_lan =
+        read("android-server/server-apk/src/main/java/com/openmirror/server/QuicLanServer.kt");
+    let session = read("crates/desktop/src/commands/session.rs");
+    let commands = read("crates/desktop/src/commands/mod.rs");
+
+    assert!(
+        server.contains("if (trust == null) return KNOWN_CAPABILITIES and capability != 0")
+            && server.contains("if (!controlAuthorized) return false")
+            && server.contains("if (!localAllows(CAPABILITY_VIDEO)) return")
+            && server.contains("if (!localAllows(CAPABILITY_AUDIO)) return false"),
+        "SocketServer.kt: USB media must be gated on device-side authorization"
+    );
+    assert!(
+        mirror.contains("if (trusted) usbEnc.requestKeyFrame()")
+            && mirror.contains("if (usbTrusted) encoder?.requestKeyFrame()"),
+        "MirrorService.kt: keyframes must only start after device trust"
+    );
+    assert!(
+        quic_lan.contains("if (!authorized) return false")
+            && quic_lan.contains("authorized && canUse(channel) && localAllows(channel)"),
+        "QuicLanServer.kt: LAN media must be gated on session authorization"
+    );
+    assert!(
+        commands.contains("pub async fn sas_verified_for(")
+            && session.contains("USB video dropped before SAS verification")
+            && session.contains("USB audio dropped before authorization")
+            && session.contains("sas_verified_for(&serial, ActiveTransport::Usb, generation)")
+            && session.matches(".sas_verified_for(").count() >= 2,
+        "desktop session.rs: USB video/audio must be dropped until desktop SAS verification"
+    );
+}
+
 /// #82: Android LAN channel 3 must accept control events only after the
 /// session is authorized and CAPABILITY_CONTROL was negotiated, then forward
 /// bounded Touch/Key/Scroll commands through the shell-UID InjectorBridge.

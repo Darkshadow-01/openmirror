@@ -336,7 +336,7 @@ async resumeFileTransfer(transferId: string) : Promise<Result<null, string>> {
  * Reads H.264 frames from the ADB-forwarded port via the encrypted transport.
  * Probes the connection first — the ADB TCP forward can succeed even when the
  * Android socket isn't ready (user hasn't granted permission yet). Only returns
- * `Ok` after receiving the first frame, so the frontend retry loop works correctly.
+ * `Ok` after receiving the first frame authorized on both sides.
  */
 async startRawSession(serial: string, port: number) : Promise<Result<null, string>> {
     try {
