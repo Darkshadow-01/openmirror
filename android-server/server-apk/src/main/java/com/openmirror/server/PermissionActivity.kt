@@ -20,6 +20,7 @@ class PermissionActivity : ComponentActivity() {
     private var projectionRequested = false
     private var injectorPort = -1
     private var injectorToken: String? = null
+    private var enableLan = false
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -48,6 +49,7 @@ class PermissionActivity : ComponentActivity() {
                 putExtra(MirrorService.EXTRA_WIDTH, m.widthPixels)
                 putExtra(MirrorService.EXTRA_HEIGHT, m.heightPixels)
                 putExtra(MirrorService.EXTRA_DENSITY, m.densityDpi)
+                putExtra(MirrorService.EXTRA_ENABLE_LAN, enableLan)
                 if (injectorPort in 1..65535 && injectorToken != null) {
                     putExtra(MirrorService.EXTRA_INJECTOR_PORT, injectorPort)
                     putExtra(MirrorService.EXTRA_INJECTOR_TOKEN, injectorToken)
@@ -75,6 +77,7 @@ class PermissionActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         injectorPort = intent?.getIntExtra(MirrorService.EXTRA_INJECTOR_PORT, -1) ?: -1
         injectorToken = intent?.getStringExtra(MirrorService.EXTRA_INJECTOR_TOKEN)
+        enableLan = intent?.getBooleanExtra(MirrorService.EXTRA_ENABLE_LAN, false) == true
         Log.d(TAG, "onCreate: serviceRunning=${isMirrorServiceRunning()}")
 
         val layout = FrameLayout(this)

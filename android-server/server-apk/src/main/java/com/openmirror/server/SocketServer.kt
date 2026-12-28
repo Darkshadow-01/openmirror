@@ -4,22 +4,18 @@ import android.os.Build
 import android.util.Log
 import java.io.IOException
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
-import java.security.SecureRandom
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
-import org.bouncycastle.crypto.agreement.X25519Agreement
-import org.bouncycastle.crypto.generators.X25519KeyPairGenerator
-import org.bouncycastle.crypto.params.X25519KeyGenerationParameters
-import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 
 /**
  * USB/LAN streaming server (port 7100).
@@ -28,9 +24,8 @@ import org.bouncycastle.crypto.params.X25519PublicKeyParameters
  * authorization — the handshake peer's raw X25519 public key must match the
  * persisted TOFU pin ([DesktopTrust]) or control events are refused (fail
  * closed). The pin is written only after explicit on-device user confirmation
- * (SAS notification action in MirrorService). Video streaming is unaffected:
- * any peer that completes the AEAD handshake may view; only input injection
- * requires trust.
+ * (SAS notification action in MirrorService). Video, audio, and control are
+ * all withheld until that confirmation.
  */
 /**
  * One parsed desktop→device control frame (the [4B length prefix] has already
@@ -158,6 +153,7 @@ internal class SocketServer(
     audioAvailable: Boolean = false,
     private val videoCapabilities: VideoCapabilities = VideoCapabilities(emptyList()),
     private val deviceFingerprint: String? = null,
+    private val identity: DeviceIdentity? = null,
 ) {
 
     private var serverSocket: ServerSocket? = null
@@ -187,8 +183,8 @@ internal class SocketServer(
 
     fun start() {
         running.set(true)
-        serverSocket = ServerSocket(port, 1)
-        Log.i(TAG, "ServerSocket listening on port $port")
+        serverSocket = ServerSocket(port, 1, InetAddress.getLoopbackAddress())
+        Log.i(TAG, "ServerSocket listening on loopback port $port")
 
         Thread({
             while (running.get()) {
@@ -660,16 +656,13 @@ internal class SocketServer(
 
             // X25519 via BouncyCastle lightweight API -- Android's JCA has no
             // X25519 on-device (NoSuchAlgorithmException), per docs/TRD "Crypto:
-            // BouncyCastle".
-            val generator = X25519KeyPairGenerator()
-            generator.init(X25519KeyGenerationParameters(SecureRandom()))
-            val kp = generator.generateKeyPair()
-            val ourPub = kp.public as X25519PublicKeyParameters
-
-            val agreement = X25519Agreement()
-            agreement.init(kp.private)
-            val sharedSecret = ByteArray(32)
-            agreement.calculateAgreement(X25519PublicKeyParameters(peerRawPubKey, 0), sharedSecret, 0)
+            // BouncyCastle". The private key is stable across restarts.
+            val deviceIdentity = identity ?: run {
+                Log.e(TAG, "No device identity configured")
+                return null
+            }
+            val rawPub = deviceIdentity.publicKey()
+            val sharedSecret = deviceIdentity.agree(peerRawPubKey)
 
             // Derive session keys via HKDF-SHA256 (matches Rust derive_session_keys)
             val s2d = hkdfSha256(
@@ -694,7 +687,6 @@ internal class SocketServer(
             resetReplayWindow()
 
             // Compute SAS fingerprint (order-independent: sort keys lexicographically)
-            val rawPub = ourPub.encoded
             val sas = computeSasWords(rawPub, peerRawPubKey)
 
             // Send our public key back
@@ -722,15 +714,12 @@ internal class SocketServer(
         return buf
     }
 
-    private fun localAllows(capability: Int): Boolean {
-        // Untrusted USB peers get the safe defaults (screen + control) until
-        // the desktop pin is confirmed; tests without a trust store allow all.
-        val mask = when {
-            trust == null -> KNOWN_CAPABILITIES
-            controlAuthorized -> trust.permissions()
-            else -> DesktopTrust.DEFAULT_PERMISSIONS
-        }
-        return mask and capability != 0
+    internal fun localAllows(capability: Int): Boolean {
+        // Production: no media leaves the device before the user trusts this
+        // desktop. Tests without a trust store exercise transport only.
+        if (trust == null) return KNOWN_CAPABILITIES and capability != 0
+        if (!controlAuthorized) return false
+        return trust.permissions() and capability != 0
     }
 
     fun sendFrame(

@@ -5,11 +5,9 @@ import android.util.Log
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
-import org.bouncycastle.crypto.agreement.X25519Agreement
-import org.bouncycastle.crypto.generators.X25519KeyPairGenerator
-import org.bouncycastle.crypto.params.X25519KeyGenerationParameters
-import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import tech.kwik.core.ConnectionListener
+import tech.kwik.core.ConnectionTerminatedEvent
 import tech.kwik.core.QuicConnection
 import tech.kwik.core.QuicStream
 import tech.kwik.core.log.NullLogger
@@ -23,7 +21,6 @@ import java.nio.ByteOrder
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
-import java.security.SecureRandom
 import java.security.cert.Certificate
 import java.security.spec.ECGenParameterSpec
 import java.util.Date
@@ -57,6 +54,7 @@ internal class QuicLanServer(
     private val displayName: String = "Android",
     private val fileStore: ((FileTransferHeader) -> FileSink?)? = null,
     private val videoCapabilities: VideoCapabilities = VideoCapabilities(emptyList()),
+    private val identity: DeviceIdentity? = null,
 ) {
     private val running = AtomicBoolean(false)
     @Volatile private var connector: ServerConnector? = null
@@ -135,6 +133,19 @@ internal class QuicLanServer(
     }
 
     fun isTrusted(): Boolean = activeSession?.isAuthorized() == true
+
+    /** Only one live LAN session may own the device at a time. */
+    @Synchronized
+    internal fun claimActiveSession(session: Session): Boolean {
+        if (activeSession != null) return false
+        activeSession = session
+        return true
+    }
+
+    @Synchronized
+    internal fun clearActiveSession(session: Session) {
+        if (activeSession === session) activeSession = null
+    }
 
     /**
      * Enter QR pairing mode from a pasted/scanned `openmirror://pair?...` URI.
@@ -219,9 +230,24 @@ internal class QuicLanServer(
             protocol: String,
             connection: QuicConnection,
         ): ApplicationProtocolConnection {
-            activeSession?.close()
             val session = Session(connection)
-            activeSession = session
+            if (!claimActiveSession(session)) {
+                // Hard reject: never displace a live session silently.
+                try {
+                    connection.close()
+                } catch (_: Exception) {
+                }
+                return object : ApplicationProtocolConnection {
+                    override fun acceptPeerInitiatedStream(stream: QuicStream) {
+                        stream.abortReading(ERROR_UNAVAILABLE)
+                    }
+                }
+            }
+            connection.setConnectionListener(object : ConnectionListener {
+                override fun disconnected(event: ConnectionTerminatedEvent) {
+                    clearActiveSession(session)
+                }
+            })
             return object : ApplicationProtocolConnection {
                 override fun acceptPeerInitiatedStream(stream: QuicStream) {
                     val pool = workers
@@ -249,6 +275,7 @@ internal class QuicLanServer(
             }
             if (channel == LanChannel.HANDSHAKE) {
                 handleHandshake(session, stream)
+                clearActiveSession(session)
                 return
             }
             if (!session.isAuthorized()) {
@@ -279,14 +306,12 @@ internal class QuicLanServer(
             Log.w(TAG, "X25519 requires API 28+")
             return
         }
-        val generator = X25519KeyPairGenerator()
-        generator.init(X25519KeyGenerationParameters(SecureRandom()))
-        val keyPair = generator.generateKeyPair()
-        val ourPub = (keyPair.public as X25519PublicKeyParameters).encoded
-        val agreement = X25519Agreement()
-        agreement.init(keyPair.private)
-        val secret = ByteArray(32)
-        agreement.calculateAgreement(X25519PublicKeyParameters(peerPub, 0), secret, 0)
+        val deviceIdentity = identity ?: run {
+            Log.e(TAG, "No device identity configured")
+            return
+        }
+        val ourPub = deviceIdentity.publicKey()
+        val secret = deviceIdentity.agree(peerPub)
         session.installKeys(peerPub, secret)
 
         val sas = computeSasWords(ourPub, peerPub)

@@ -236,6 +236,23 @@ impl SessionState {
         })
     }
 
+    /// True only for the exact active session generation after the user has
+    /// verified its SAS — the desktop-side media consent gate.
+    pub async fn sas_verified_for(
+        &self,
+        serial: &str,
+        transport: ActiveTransport,
+        generation: u64,
+    ) -> bool {
+        let active = self.active_session.lock().await;
+        if !active.as_ref().is_some_and(|s| {
+            s.serial == serial && s.transport == transport && s.generation == generation
+        }) {
+            return false;
+        }
+        *self.sas_verified.lock().await
+    }
+
     /// Mark SAS verified only while `serial`/`transport`/`generation` still
     /// owns the slot.
     pub async fn mark_sas_verified_if(

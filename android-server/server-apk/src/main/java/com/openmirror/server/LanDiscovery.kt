@@ -26,6 +26,10 @@ internal data class LanAdvertisement(
     val port: Int = LAN_PORT,
 )
 
+/** LAN is opt-in: only an explicit enable flag or pairing URI starts it. */
+internal fun lanExposureEnabled(enableLan: Boolean, pairingUri: String?): Boolean =
+    enableLan || !pairingUri.isNullOrBlank()
+
 private val CAPABILITY_TXT_NAMES: List<Pair<String, Int>> = listOf(
     "video" to CAPABILITY_VIDEO,
     "audio" to CAPABILITY_AUDIO,
@@ -53,10 +57,10 @@ internal fun parseCapabilityTxt(csv: String): Int? {
 internal fun isDiscoveryFingerprint(hex: String): Boolean =
     hex.length == DISCOVERY_FINGERPRINT_HEX_LEN && hex.all { it in '0'..'9' || it in 'a'..'f' }
 
-/** Truncated SHA-256 hex fingerprint from a stable per-device seed. */
-internal fun discoveryFingerprint(seed: ByteArray): String {
-    require(seed.isNotEmpty()) { "identity seed must not be empty" }
-    return MessageDigest.getInstance("SHA-256").digest(seed)
+/** Truncated SHA-256 hex fingerprint of the device's X25519 public key. */
+internal fun discoveryFingerprint(publicKey: ByteArray): String {
+    require(publicKey.isNotEmpty()) { "identity public key must not be empty" }
+    return MessageDigest.getInstance("SHA-256").digest(publicKey)
         .take(DISCOVERY_FINGERPRINT_HEX_LEN / 2)
         .joinToString("") { "%02x".format(it) }
 }
