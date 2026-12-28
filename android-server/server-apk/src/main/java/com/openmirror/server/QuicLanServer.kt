@@ -6,6 +6,8 @@ import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import tech.kwik.core.ConnectionListener
+import tech.kwik.core.ConnectionTerminatedEvent
 import tech.kwik.core.QuicConnection
 import tech.kwik.core.QuicStream
 import tech.kwik.core.log.NullLogger
@@ -132,6 +134,19 @@ internal class QuicLanServer(
 
     fun isTrusted(): Boolean = activeSession?.isAuthorized() == true
 
+    /** Only one live LAN session may own the device at a time. */
+    @Synchronized
+    internal fun claimActiveSession(session: Session): Boolean {
+        if (activeSession != null) return false
+        activeSession = session
+        return true
+    }
+
+    @Synchronized
+    internal fun clearActiveSession(session: Session) {
+        if (activeSession === session) activeSession = null
+    }
+
     /**
      * Enter QR pairing mode from a pasted/scanned `openmirror://pair?...` URI.
      * Single-use, TTL-bound and failed-attempt-limited; SAS pairing stays the
@@ -215,9 +230,24 @@ internal class QuicLanServer(
             protocol: String,
             connection: QuicConnection,
         ): ApplicationProtocolConnection {
-            activeSession?.close()
             val session = Session(connection)
-            activeSession = session
+            if (!claimActiveSession(session)) {
+                // Hard reject: never displace a live session silently.
+                try {
+                    connection.close()
+                } catch (_: Exception) {
+                }
+                return object : ApplicationProtocolConnection {
+                    override fun acceptPeerInitiatedStream(stream: QuicStream) {
+                        stream.abortReading(ERROR_UNAVAILABLE)
+                    }
+                }
+            }
+            connection.setConnectionListener(object : ConnectionListener {
+                override fun disconnected(event: ConnectionTerminatedEvent) {
+                    clearActiveSession(session)
+                }
+            })
             return object : ApplicationProtocolConnection {
                 override fun acceptPeerInitiatedStream(stream: QuicStream) {
                     val pool = workers
@@ -245,6 +275,7 @@ internal class QuicLanServer(
             }
             if (channel == LanChannel.HANDSHAKE) {
                 handleHandshake(session, stream)
+                clearActiveSession(session)
                 return
             }
             if (!session.isAuthorized()) {

@@ -55,6 +55,8 @@ class MirrorService : Service() {
                 // not remove this second notify.
                 desktopTrusted = true
                 updateNotificationWithSAS(sasFingerprint, trusted = true)
+                if (usbTrusted) encoder?.requestKeyFrame()
+                if (lanTrusted) lanEncoder?.requestKeyFrame()
             }
         }
     }
@@ -212,7 +214,7 @@ class MirrorService : Service() {
             sasFingerprint = fingerprint
             desktopTrusted = trusted
             updateNotificationWithSAS(fingerprint, trusted)
-            usbEnc.requestKeyFrame()
+            if (trusted) usbEnc.requestKeyFrame()
         }
         sock.onVideoSettings = { settings ->
             // #101: USB settings retune only the USB encoder.
@@ -264,6 +266,7 @@ class MirrorService : Service() {
                     sasFingerprint = fingerprint
                     desktopTrusted = true
                     updateNotificationWithSAS(fingerprint, true)
+                    lanEnc.requestKeyFrame()
                 } else if (!desktopTrusted) {
                     sasFingerprint = fingerprint
                     updateNotificationWithSAS(fingerprint, false)
