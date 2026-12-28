@@ -10,16 +10,11 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
-import java.security.SecureRandom
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
-import org.bouncycastle.crypto.agreement.X25519Agreement
-import org.bouncycastle.crypto.generators.X25519KeyPairGenerator
-import org.bouncycastle.crypto.params.X25519KeyGenerationParameters
-import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 
 /**
  * USB/LAN streaming server (port 7100).
@@ -158,6 +153,7 @@ internal class SocketServer(
     audioAvailable: Boolean = false,
     private val videoCapabilities: VideoCapabilities = VideoCapabilities(emptyList()),
     private val deviceFingerprint: String? = null,
+    private val identity: DeviceIdentity? = null,
 ) {
 
     private var serverSocket: ServerSocket? = null
@@ -660,16 +656,13 @@ internal class SocketServer(
 
             // X25519 via BouncyCastle lightweight API -- Android's JCA has no
             // X25519 on-device (NoSuchAlgorithmException), per docs/TRD "Crypto:
-            // BouncyCastle".
-            val generator = X25519KeyPairGenerator()
-            generator.init(X25519KeyGenerationParameters(SecureRandom()))
-            val kp = generator.generateKeyPair()
-            val ourPub = kp.public as X25519PublicKeyParameters
-
-            val agreement = X25519Agreement()
-            agreement.init(kp.private)
-            val sharedSecret = ByteArray(32)
-            agreement.calculateAgreement(X25519PublicKeyParameters(peerRawPubKey, 0), sharedSecret, 0)
+            // BouncyCastle". The private key is stable across restarts.
+            val deviceIdentity = identity ?: run {
+                Log.e(TAG, "No device identity configured")
+                return null
+            }
+            val rawPub = deviceIdentity.publicKey()
+            val sharedSecret = deviceIdentity.agree(peerRawPubKey)
 
             // Derive session keys via HKDF-SHA256 (matches Rust derive_session_keys)
             val s2d = hkdfSha256(
@@ -694,7 +687,6 @@ internal class SocketServer(
             resetReplayWindow()
 
             // Compute SAS fingerprint (order-independent: sort keys lexicographically)
-            val rawPub = ourPub.encoded
             val sas = computeSasWords(rawPub, peerRawPubKey)
 
             // Send our public key back

@@ -5,10 +5,6 @@ import android.util.Log
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
-import org.bouncycastle.crypto.agreement.X25519Agreement
-import org.bouncycastle.crypto.generators.X25519KeyPairGenerator
-import org.bouncycastle.crypto.params.X25519KeyGenerationParameters
-import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import tech.kwik.core.QuicConnection
 import tech.kwik.core.QuicStream
@@ -23,7 +19,6 @@ import java.nio.ByteOrder
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
-import java.security.SecureRandom
 import java.security.cert.Certificate
 import java.security.spec.ECGenParameterSpec
 import java.util.Date
@@ -57,6 +52,7 @@ internal class QuicLanServer(
     private val displayName: String = "Android",
     private val fileStore: ((FileTransferHeader) -> FileSink?)? = null,
     private val videoCapabilities: VideoCapabilities = VideoCapabilities(emptyList()),
+    private val identity: DeviceIdentity? = null,
 ) {
     private val running = AtomicBoolean(false)
     @Volatile private var connector: ServerConnector? = null
@@ -279,14 +275,12 @@ internal class QuicLanServer(
             Log.w(TAG, "X25519 requires API 28+")
             return
         }
-        val generator = X25519KeyPairGenerator()
-        generator.init(X25519KeyGenerationParameters(SecureRandom()))
-        val keyPair = generator.generateKeyPair()
-        val ourPub = (keyPair.public as X25519PublicKeyParameters).encoded
-        val agreement = X25519Agreement()
-        agreement.init(keyPair.private)
-        val secret = ByteArray(32)
-        agreement.calculateAgreement(X25519PublicKeyParameters(peerPub, 0), secret, 0)
+        val deviceIdentity = identity ?: run {
+            Log.e(TAG, "No device identity configured")
+            return
+        }
+        val ourPub = deviceIdentity.publicKey()
+        val secret = deviceIdentity.agree(peerPub)
         session.installKeys(peerPub, secret)
 
         val sas = computeSasWords(ourPub, peerPub)

@@ -145,12 +145,27 @@ class MirrorService : Service() {
             checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         val deviceIdentity = DeviceIdentity(this)
+        val deviceFingerprint = try {
+            deviceIdentity.fingerprintHex()
+        } catch (e: DeviceIdentity.RotationRequired) {
+            Log.e(TAG, "device identity unavailable; explicit rotation required", e)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val identitySnapshot = deviceIdentity.snapshot()
+        if (identitySnapshot.rotationReason != DeviceIdentity.RotationReason.NONE) {
+            Log.w(
+                TAG,
+                "device identity generation=${identitySnapshot.generation} reason=${identitySnapshot.rotationReason}",
+            )
+        }
         val sock = SocketServer(
             port = 7100,
             trust = trustStore,
             audioAvailable = audioAvailable,
             videoCapabilities = videoCapabilities,
             deviceFingerprint = deviceIdentity.fingerprintHex(),
+            identity = deviceIdentity,
         )
         val cap = ScreenCapture(
             application as Application,
@@ -236,6 +251,7 @@ class MirrorService : Service() {
                 displayName = "Android",
                 fileStore = { header -> openIncomingFile(header) },
                 videoCapabilities = videoCapabilities,
+                identity = deviceIdentity,
             )
             lanServer.onConnected = { fingerprint, trusted ->
                 Log.i(TAG, "LAN desktop connected (trusted=$trusted)")
@@ -270,7 +286,7 @@ class MirrorService : Service() {
                 val mdns = MdnsAdvertiser(
                     this,
                     LanAdvertisement(
-                        fingerprintHex = deviceIdentity.fingerprintHex(),
+                        fingerprintHex = deviceFingerprint,
                         capabilities = androidCapabilities(
                             Build.VERSION.SDK_INT,
                             videoSupported = videoProfiles.isNotEmpty(),

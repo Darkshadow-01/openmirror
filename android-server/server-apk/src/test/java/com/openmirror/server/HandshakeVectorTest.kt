@@ -92,8 +92,8 @@ class HandshakeVectorTest {
             .calculateAgreement(X25519PublicKeyParameters(bobPub, 0), shared, 0)
         assertEquals("bc shared_secret", v.getString("shared_secret_base64"), base64Encode(shared))
 
-        // Fresh keypair (as performHandshake generates) must agree symmetrically
-        // with the vector peer -- the exact two-sided computation of the handshake.
+        // A BouncyCastle-generated keypair must agree symmetrically with the
+        // vector peer -- the exact two-sided computation of the handshake.
         val generator = X25519KeyPairGenerator()
         generator.init(X25519KeyGenerationParameters(java.security.SecureRandom()))
         val kp = generator.generateKeyPair()

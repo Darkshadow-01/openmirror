@@ -53,10 +53,10 @@ internal fun parseCapabilityTxt(csv: String): Int? {
 internal fun isDiscoveryFingerprint(hex: String): Boolean =
     hex.length == DISCOVERY_FINGERPRINT_HEX_LEN && hex.all { it in '0'..'9' || it in 'a'..'f' }
 
-/** Truncated SHA-256 hex fingerprint from a stable per-device seed. */
-internal fun discoveryFingerprint(seed: ByteArray): String {
-    require(seed.isNotEmpty()) { "identity seed must not be empty" }
-    return MessageDigest.getInstance("SHA-256").digest(seed)
+/** Truncated SHA-256 hex fingerprint of the device's X25519 public key. */
+internal fun discoveryFingerprint(publicKey: ByteArray): String {
+    require(publicKey.isNotEmpty()) { "identity public key must not be empty" }
+    return MessageDigest.getInstance("SHA-256").digest(publicKey)
         .take(DISCOVERY_FINGERPRINT_HEX_LEN / 2)
         .joinToString("") { "%02x".format(it) }
 }
