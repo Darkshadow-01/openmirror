@@ -4,6 +4,7 @@ import android.os.Build
 import android.util.Log
 import java.io.IOException
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
@@ -183,8 +184,8 @@ internal class SocketServer(
 
     fun start() {
         running.set(true)
-        serverSocket = ServerSocket(port, 1)
-        Log.i(TAG, "ServerSocket listening on port $port")
+        serverSocket = ServerSocket(port, 1, InetAddress.getLoopbackAddress())
+        Log.i(TAG, "ServerSocket listening on loopback port $port")
 
         Thread({
             while (running.get()) {

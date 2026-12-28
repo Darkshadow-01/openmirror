@@ -244,7 +244,12 @@ class MirrorService : Service() {
 
         // Phase 2e LAN runtime: QUIC server + mDNS advertisement + audio.
         // LAN is additive to USB; both share the same TOFU pin (SAS flow).
-        if (Build.VERSION.SDK_INT >= 26) {
+        // Never expose a LAN listener or mDNS record without explicit opt-in.
+        val lanEnabled = lanExposureEnabled(
+            intent.getBooleanExtra(EXTRA_ENABLE_LAN, false),
+            intent.getStringExtra(EXTRA_PAIRING_URI),
+        )
+        if (lanEnabled && Build.VERSION.SDK_INT >= 26) {
             val lanServer = QuicLanServer(
                 port = LAN_PORT,
                 trust = trustStore,
@@ -449,5 +454,6 @@ class MirrorService : Service() {
         const val EXTRA_INJECTOR_PORT = "injector_port"
         const val EXTRA_INJECTOR_TOKEN = "injector_token"
         const val EXTRA_PAIRING_URI = "pairing_uri"
+        const val EXTRA_ENABLE_LAN = "enable_lan"
     }
 }
