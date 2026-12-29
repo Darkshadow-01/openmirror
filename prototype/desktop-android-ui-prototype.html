@@ -1,0 +1,718 @@
+<!doctype html>
+<!-- PROTOTYPE — throwaway UI exploration for the Host (desktop) and Companion (Android).
+     Lives only on branch prototype/desktop-android-ui. Open this file in a browser.
+     Question: what should the Host window and Companion pairing feel like? -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenMirror — Host + Companion UI Prototype</title>
+<style>
+  :root {
+    --ink: #0f172a;
+    --muted: #64748b;
+    --line: rgba(148, 163, 184, .28);
+    --panel: rgba(15, 23, 42, .72);
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Inter, system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    font-family: var(--font);
+    color: #e2e8f0;
+    background: #070a10;
+    -webkit-font-smoothing: antialiased;
+    padding: 28px 28px 120px;
+  }
+  body::before {
+    content: "";
+    position: fixed; inset: 0;
+    background: radial-gradient(900px 600px at 20% 0%, rgba(56, 189, 248, .12), transparent 60%),
+                radial-gradient(800px 600px at 80% 20%, rgba(168, 85, 247, .10), transparent 60%);
+    pointer-events: none;
+  }
+  header { position: relative; max-width: 1180px; margin: 0 auto 26px; }
+  .kicker {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-size: 11px; letter-spacing: .14em; text-transform: uppercase;
+    color: #94a3b8; margin-bottom: 10px;
+  }
+  .kicker b {
+    background: #f59e0b; color: #111; border-radius: 4px;
+    padding: 2px 6px; font-weight: 700; letter-spacing: .1em;
+  }
+  h1 { margin: 0 0 6px; font-size: clamp(22px, 3vw, 30px); letter-spacing: -.02em; font-weight: 650; }
+  header p { margin: 0; color: #94a3b8; font-size: 14px; max-width: 760px; line-height: 1.5; }
+
+  .variant { display: none; }
+  .variant.active { display: block; }
+  .stage {
+    position: relative;
+    max-width: 1180px; margin: 0 auto;
+    border-radius: 24px;
+    min-height: 730px;
+    padding: 36px 32px;
+    display: flex; align-items: center; justify-content: center; gap: clamp(36px, 7vw, 96px);
+    overflow: hidden;
+  }
+  .col { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+  .col-label {
+    font-size: 10px; letter-spacing: .16em; text-transform: uppercase;
+    font-weight: 600;
+  }
+
+  /* Shared phone screen content */
+  .phone-home {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column;
+    padding: 18px 0 0;
+    color: #fff;
+    background:
+      radial-gradient(120% 90% at 15% 10%, #1d4ed8 0%, transparent 55%),
+      radial-gradient(90% 80% at 90% 25%, #7c3aed 0%, transparent 55%),
+      radial-gradient(120% 100% at 50% 100%, #0f766e 0%, transparent 60%),
+      #0b1120;
+    overflow: hidden;
+  }
+  .statusbar {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 0 22px; font-size: 11px; font-weight: 600; letter-spacing: .02em;
+  }
+  .clock { margin-top: 34px; text-align: center; }
+  .clock .t { font-size: 44px; font-weight: 600; letter-spacing: -.03em; line-height: 1; }
+  .clock .d { margin-top: 4px; font-size: 12px; opacity: .82; }
+  .app-grid {
+    margin: 28px 20px 0;
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px 12px;
+  }
+  .app { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 9px; opacity: .95; }
+  .app i {
+    width: 44px; height: 44px; border-radius: 13px;
+    display: grid; place-items: center;
+    font-style: normal; font-size: 17px; font-weight: 700; color: #fff;
+    box-shadow: 0 6px 14px rgba(0,0,0,.22), inset 0 1px 0 rgba(255,255,255,.22);
+  }
+  .app-blue { background: linear-gradient(145deg, #38bdf8, #2563eb); }
+  .app-green { background: linear-gradient(145deg, #4ade80, #16a34a); }
+  .app-amber { background: linear-gradient(145deg, #fbbf24, #d97706); }
+  .app-rose { background: linear-gradient(145deg, #fb7185, #e11d48); }
+  .app-violet { background: linear-gradient(145deg, #a78bfa, #7c3aed); }
+  .app-slate { background: linear-gradient(145deg, #94a3b8, #475569); }
+  .app-teal { background: linear-gradient(145deg, #2dd4bf, #0d9488); }
+  .app-red { background: linear-gradient(145deg, #f87171, #dc2626); }
+  .dock {
+    margin-top: auto; margin-bottom: 16px;
+    align-self: center;
+    width: 78%; padding: 10px 14px;
+    display: flex; justify-content: space-around;
+    border-radius: 24px;
+    background: rgba(255,255,255,.16);
+    backdrop-filter: blur(18px);
+  }
+  .dock i { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-style: normal; font-size: 15px; font-weight: 700; }
+
+  .qr { display: grid; grid-template-columns: repeat(21, 1fr); gap: 0; background: #fff; padding: 8px; border-radius: 8px; }
+  .qr span { aspect-ratio: 1 / 1; }
+  .qr span.on { background: #0f172a; }
+
+  .icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: 0 0 auto; }
+  .icon.sm { width: 13px; height: 13px; }
+
+  /* ============ Variant A: Ghost Bar ============ */
+  .v-a .stage { background: #05070b; border: 1px solid rgba(148,163,184,.14); }
+  .v-a .col-label { color: #64748b; }
+  .v-a .host {
+    position: relative;
+    width: 340px; height: 662px;
+    border-radius: 30px;
+    background: #0b1120;
+    overflow: hidden;
+    box-shadow: 0 34px 90px rgba(0,0,0,.65), 0 0 0 1px rgba(148,163,184,.16);
+  }
+  .v-a .ghost-bar {
+    position: absolute; top: 0; left: 0; right: 0; z-index: 3;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 10px 12px;
+    background: linear-gradient(rgba(5,7,11,.86), rgba(5,7,11,0));
+    opacity: 0; transform: translateY(-6px);
+    transition: opacity .18s ease, transform .18s ease;
+  }
+  .v-a .host:hover .ghost-bar, .v-a .host:focus-within .ghost-bar { opacity: 1; transform: none; }
+  .v-a .ghost-bar .tools { display: flex; align-items: center; gap: 2px; background: rgba(15,23,42,.82); border: 1px solid rgba(148,163,184,.25); border-radius: 999px; padding: 4px; backdrop-filter: blur(14px); }
+  .v-a .ghost-bar button {
+    width: 26px; height: 26px; border: 0; border-radius: 999px;
+    display: grid; place-items: center;
+    background: transparent; color: #cbd5e1; cursor: default;
+  }
+  .v-a .ghost-bar button:hover { background: rgba(148,163,184,.18); color: #fff; }
+  .v-a .dots { display: flex; gap: 6px; padding-left: 4px; }
+  .v-a .dots i { width: 9px; height: 9px; border-radius: 50%; background: rgba(255,255,255,.28); }
+  .v-a .hover-hint {
+    position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
+    z-index: 2; font-size: 10px; color: rgba(255,255,255,.5); letter-spacing: .04em;
+    opacity: .9; transition: opacity .15s;
+  }
+  .v-a .host:hover .hover-hint { opacity: 0; }
+  .v-a .persistent-bar { display: none; }
+  .v-a .disc {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 18px;
+    background: #0b1120; padding: 28px; text-align: center;
+  }
+  .v-a .disc .qr { width: 156px; }
+  .v-a .disc h3 { margin: 0; font-size: 17px; font-weight: 600; color: #f8fafc; }
+  .v-a .disc p { margin: 0; font-size: 12px; color: #94a3b8; line-height: 1.45; }
+  .v-a .disc .link { font-size: 12px; color: #7dd3fc; }
+  .v-a .android {
+    position: relative; width: 300px; height: 650px; border-radius: 34px;
+    overflow: hidden; background: #000;
+    box-shadow: 0 34px 90px rgba(0,0,0,.65), 0 0 0 7px #141922, 0 0 0 8px rgba(148,163,184,.2);
+  }
+  .v-a .cam {
+    position: absolute; inset: 0;
+    background: radial-gradient(120% 80% at 50% 20%, #1e293b, #020617 75%);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 30px; text-align: center; color: #e2e8f0;
+  }
+  .v-a .viewfinder {
+    width: 168px; height: 168px; position: relative; margin-bottom: 26px;
+  }
+  .v-a .viewfinder > span { position: absolute; width: 26px; height: 26px; border: 2px solid #e2e8f0; }
+  .v-a .viewfinder > span:nth-child(1) { top: 0; left: 0; border-right: 0; border-bottom: 0; border-radius: 8px 0 0 0; }
+  .v-a .viewfinder > span:nth-child(2) { top: 0; right: 0; border-left: 0; border-bottom: 0; border-radius: 0 8px 0 0; }
+  .v-a .viewfinder > span:nth-child(3) { bottom: 0; left: 0; border-right: 0; border-top: 0; border-radius: 0 0 0 8px; }
+  .v-a .viewfinder > span:nth-child(4) { bottom: 0; right: 0; border-left: 0; border-top: 0; border-radius: 0 0 8px 0; }
+  .v-a .viewfinder .qr { position: absolute; inset: 24px; opacity: .92; }
+  .v-a .cam h3 { margin: 0 0 6px; font-size: 18px; font-weight: 600; }
+  .v-a .cam p { margin: 0 0 26px; font-size: 12px; color: #94a3b8; line-height: 1.5; max-width: 220px; }
+  .v-a .cam .link { font-size: 13px; color: #7dd3fc; font-weight: 500; }
+  .v-a .streaming {
+    position: absolute; inset: 0; background: #0b1120;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+    color: #e2e8f0; text-align: center;
+  }
+  .v-a .streaming .pulse { width: 10px; height: 10px; border-radius: 50%; background: #4ade80; box-shadow: 0 0 0 6px rgba(74,222,128,.14); }
+  .v-a .streaming h3 { margin: 0; font-size: 16px; font-weight: 600; }
+  .v-a .streaming p { margin: 0; font-size: 12px; color: #94a3b8; }
+
+  /* ============ Variant B: Floating Capsule ============ */
+  .v-b .stage {
+    background: linear-gradient(150deg, #f1f5f9 0%, #dbe4ef 48%, #c9d6e8 100%);
+    border: 1px solid rgba(15,23,42,.08);
+  }
+  .v-b .col-label { color: #64748b; }
+  .v-b .host {
+    position: relative; width: 350px; height: 672px;
+    border-radius: 24px; background: #fff; overflow: hidden;
+    box-shadow: 0 32px 70px rgba(15,23,42,.22), 0 2px 8px rgba(15,23,42,.10);
+  }
+  .v-b .win-top {
+    position: absolute; top: 0; left: 0; right: 0; z-index: 3;
+    height: 34px; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 12px; background: rgba(255,255,255,.82);
+    backdrop-filter: blur(18px); border-bottom: 1px solid rgba(15,23,42,.07);
+  }
+  .v-b .lights { display: flex; gap: 6px; }
+  .v-b .lights i { width: 10px; height: 10px; border-radius: 50%; }
+  .v-b .lights i:nth-child(1) { background: #ff5f57; }
+  .v-b .lights i:nth-child(2) { background: #febc2e; }
+  .v-b .lights i:nth-child(3) { background: #28c840; }
+  .v-b .win-title { font-size: 11px; color: #475569; font-weight: 600; letter-spacing: .01em; }
+  .v-b .win-top .mini { display: flex; gap: 8px; color: #64748b; }
+  .v-b .mirror {
+    position: absolute; top: 34px; left: 0; right: 0; bottom: 0;
+    border-radius: 0 0 24px 24px; overflow: hidden;
+  }
+  .v-b .capsule {
+    position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
+    z-index: 4; display: flex; align-items: center; gap: 2px;
+    padding: 7px 11px; border-radius: 999px;
+    background: rgba(15,23,42,.72); border: 1px solid rgba(255,255,255,.18);
+    box-shadow: 0 12px 32px rgba(2,6,23,.35);
+    backdrop-filter: blur(20px);
+  }
+  .v-b .capsule button {
+    width: 30px; height: 30px; border: 0; border-radius: 999px;
+    background: transparent; color: #e2e8f0; display: grid; place-items: center; cursor: default;
+  }
+  .v-b .capsule button:hover { background: rgba(255,255,255,.16); }
+  .v-b .capsule .sep { width: 1px; height: 18px; background: rgba(255,255,255,.18); margin: 0 4px; }
+  .v-b .capsule .primary { background: rgba(255,255,255,.94); color: #0f172a; }
+  .v-b .capsule .primary:hover { background: #fff; }
+  .v-b .disc-card {
+    position: absolute; z-index: 4; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    width: 262px; padding: 22px; border-radius: 22px;
+    background: rgba(255,255,255,.86); border: 1px solid rgba(255,255,255,.9);
+    box-shadow: 0 20px 60px rgba(15,23,42,.20);
+    backdrop-filter: blur(20px);
+    text-align: center; color: #0f172a;
+  }
+  .v-b .disc-card .qr { width: 132px; margin: 0 auto 14px; border: 1px solid #e2e8f0; }
+  .v-b .disc-card h3 { margin: 0 0 4px; font-size: 15px; font-weight: 650; }
+  .v-b .disc-card p { margin: 0 0 14px; font-size: 11px; color: #64748b; line-height: 1.45; }
+  .v-b .disc-card .usb-btn {
+    width: 100%; padding: 9px 12px; border-radius: 10px; border: 1px solid #cbd5e1;
+    background: #fff; color: #0f172a; font-size: 12px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center; gap: 7px;
+  }
+  .v-b .android {
+    position: relative; width: 300px; height: 650px; border-radius: 34px;
+    overflow: hidden; background: #f8fafc;
+    box-shadow: 0 32px 70px rgba(15,23,42,.22), 0 0 0 7px #f1f5f9, 0 0 0 8px rgba(15,23,42,.14);
+    color: #0f172a;
+  }
+  .v-b .pair-card {
+    position: absolute; inset: 0; padding: 54px 24px 26px;
+    display: flex; flex-direction: column; gap: 20px;
+    background: linear-gradient(170deg, #f8fafc, #eef2f7);
+  }
+  .v-b .brand { display: flex; align-items: center; gap: 10px; }
+  .v-b .brand .dot { width: 30px; height: 30px; border-radius: 9px; background: linear-gradient(145deg, #38bdf8, #2563eb); box-shadow: 0 8px 18px rgba(37,99,235,.30); }
+  .v-b .brand span { font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
+  .v-b .pair-card h3 { margin: 0; font-size: 24px; line-height: 1.15; letter-spacing: -.02em; font-weight: 650; }
+  .v-b .pair-card > p { margin: -12px 0 0; font-size: 13px; color: #64748b; line-height: 1.5; }
+  .v-b .btn {
+    width: 100%; padding: 13px 16px; border-radius: 13px; font-size: 13px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+  }
+  .v-b .btn.primary { background: #0f172a; color: #fff; box-shadow: 0 10px 22px rgba(15,23,42,.18); }
+  .v-b .btn.secondary { background: #fff; color: #0f172a; border: 1px solid #dbe2ea; }
+  .v-b .recent {
+    margin-top: auto; padding: 12px; border-radius: 14px; background: #fff;
+    border: 1px solid #e2e8f0; display: flex; align-items: center; gap: 10px;
+  }
+  .v-b .recent .name { flex: 1; font-size: 12px; font-weight: 600; }
+  .v-b .recent .sub { display: block; font-size: 10px; color: #94a3b8; font-weight: 500; margin-top: 2px; }
+  .v-b .recent button { border: 0; border-radius: 8px; padding: 6px 10px; background: #eff6ff; color: #1d4ed8; font-size: 11px; font-weight: 650; }
+  .v-b .linked {
+    position: absolute; inset: 0; padding: 54px 24px 26px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+    background: linear-gradient(170deg, #f8fafc, #eef2f7); text-align: center;
+  }
+  .v-b .linked .ring {
+    width: 68px; height: 68px; border-radius: 50%; display: grid; place-items: center;
+    background: #dcfce7; color: #16a34a; margin-bottom: 8px;
+    box-shadow: 0 0 0 8px rgba(22,163,74,.08);
+  }
+  .v-b .linked h3 { margin: 0; font-size: 19px; font-weight: 650; }
+  .v-b .linked p { margin: 0; font-size: 12px; color: #64748b; line-height: 1.5; }
+  .v-b .linked .btn { width: 180px; margin-top: 22px; }
+
+  /* ============ Variant C: Edge Chrome ============ */
+  .v-c .stage { background: #101216; border: 1px solid #222833; }
+  .v-c .col-label { color: #6b7280; }
+  .v-c .host {
+    width: 340px; border-radius: 10px; overflow: hidden;
+    background: #0b1120; border: 1px solid #334155;
+    box-shadow: 0 24px 60px rgba(0,0,0,.55);
+  }
+  .v-c .titlebar {
+    height: 38px; display: flex; align-items: center; gap: 10px;
+    padding: 0 10px 0 12px; background: #1e293b; border-bottom: 1px solid #334155;
+    color: #cbd5e1;
+  }
+  .v-c .titlebar .lights { display: flex; gap: 6px; }
+  .v-c .titlebar .lights i { width: 9px; height: 9px; border-radius: 50%; background: #475569; }
+  .v-c .titlebar .name { font-size: 11px; font-weight: 600; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .v-c .titlebar .tb-tools { display: flex; gap: 2px; align-items: center; }
+  .v-c .titlebar button {
+    width: 26px; height: 26px; border: 0; border-radius: 6px;
+    background: transparent; color: #cbd5e1; display: grid; place-items: center;
+  }
+  .v-c .titlebar button:hover { background: #334155; color: #fff; }
+  .v-c .mirror { position: relative; height: 616px; overflow: hidden; }
+  .v-c .disc {
+    height: 616px; padding: 26px 22px; display: flex; flex-direction: column; gap: 14px;
+    background: #0b1120; color: #e2e8f0;
+  }
+  .v-c .disc .row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; }
+  .v-c .disc .row span:first-child { color: #94a3b8; }
+  .v-c .disc .qr-wrap { display: flex; gap: 16px; align-items: center; padding: 14px; border: 1px solid #334155; border-radius: 10px; background: #0f172a; }
+  .v-c .disc .qr { width: 104px; }
+  .v-c .disc .qr-copy h3 { margin: 0 0 4px; font-size: 13px; font-weight: 650; }
+  .v-c .disc .qr-copy p { margin: 0; font-size: 11px; color: #94a3b8; line-height: 1.45; }
+  .v-c .disc .usb-row {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 14px; border-radius: 10px; border: 1px dashed #475569;
+    font-size: 12px; color: #cbd5e1;
+  }
+  .v-c .disc .usb-row b { color: #7dd3fc; font-weight: 600; }
+  .v-c .android {
+    position: relative; width: 300px; height: 620px; border-radius: 24px; overflow: hidden;
+    background: #0b1120; box-shadow: 0 24px 60px rgba(0,0,0,.55), 0 0 0 7px #151a22, 0 0 0 8px #2a3340;
+    color: #e2e8f0;
+  }
+  .v-c .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 46px 18px 18px; padding: 4px; border-radius: 10px; background: #1e293b; }
+  .v-c .tabs span { text-align: center; padding: 8px 0; font-size: 12px; font-weight: 600; border-radius: 8px; color: #94a3b8; }
+  .v-c .tabs span.on { background: #334155; color: #fff; }
+  .v-c .pair-body { padding: 0 18px; display: flex; flex-direction: column; gap: 12px; }
+  .v-c .qr-box { background: #fff; padding: 10px; border-radius: 12px; align-self: center; }
+  .v-c .qr-box .qr { width: 146px; }
+  .v-c .pair-body p { margin: 0; font-size: 11px; color: #94a3b8; text-align: center; line-height: 1.5; }
+  .v-c .btn-row { display: flex; gap: 8px; }
+  .v-c .btn-row button { flex: 1; border: 0; border-radius: 8px; padding: 10px 8px; font-size: 11px; font-weight: 650; display: flex; align-items: center; justify-content: center; gap: 6px; }
+  .v-c .btn-row .p { background: #38bdf8; color: #082f49; }
+  .v-c .btn-row .s { background: #1e293b; color: #cbd5e1; border: 1px solid #334155; }
+  .v-c .mini-list { margin-top: 4px; border-top: 1px solid #1e293b; padding-top: 12px; }
+  .v-c .mini-list label { display: block; font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: #64748b; margin-bottom: 8px; }
+  .v-c .mini-list .item { display: flex; align-items: center; gap: 9px; padding: 9px 10px; border-radius: 8px; background: #111827; border: 1px solid #1f2937; font-size: 11px; }
+  .v-c .mini-list .item .led { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; }
+  .v-c .mini-list .item .status { margin-left: auto; color: #94a3b8; font-size: 10px; }
+  .v-c .stream {
+    position: absolute; inset: 0; padding: 54px 22px 26px;
+    display: flex; flex-direction: column;
+    background: #0b1120;
+  }
+  .v-c .stream h3 { margin: 0 0 4px; font-size: 17px; font-weight: 650; }
+  .v-c .stream p { margin: 0 0 18px; font-size: 11px; color: #94a3b8; }
+  .v-c .stream .stat { display: flex; justify-content: space-between; padding: 11px 0; border-top: 1px solid #1e293b; font-size: 11px; color: #94a3b8; }
+  .v-c .stream .stat b { color: #e2e8f0; font-weight: 600; }
+  .v-c .stream .end-btn { margin-top: auto; width: 100%; padding: 11px; border-radius: 9px; border: 1px solid #7f1d1d; background: #2a1215; color: #fca5a5; font-size: 12px; font-weight: 600; }
+
+  .state-connected .disc, .state-connected .linked { display: none !important; }
+  .state-disconnected .connected-screen { display: none !important; }
+  .state-disconnected .capsule, .state-disconnected .ghost-bar { display: none !important; }
+  .state-disconnected .hover-hint { display: none; }
+  .state-disconnected .v-b .mirror .phone-home { filter: blur(10px) saturate(.8); opacity: .75; }
+  .state-disconnected .v-c .titlebar .tb-tools { visibility: hidden; }
+
+  /* Switcher bar */
+  .switcher {
+    position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
+    z-index: 50; display: flex; align-items: center; gap: 10px;
+    background: rgba(15,23,42,.94); color: #f8fafc;
+    border: 1px solid rgba(148,163,184,.35);
+    border-radius: 999px; padding: 6px 8px 6px 10px;
+    box-shadow: 0 18px 45px rgba(0,0,0,.5);
+    font-size: 12px; font-weight: 600;
+    backdrop-filter: blur(12px);
+  }
+  .switcher button {
+    border: 0; background: transparent; color: #cbd5e1; cursor: pointer;
+    width: 28px; height: 28px; border-radius: 999px; font-size: 14px;
+    display: grid; place-items: center;
+  }
+  .switcher button:hover { background: rgba(148,163,184,.2); color: #fff; }
+  .switcher .label { min-width: 166px; text-align: center; font-variant-numeric: tabular-nums; }
+  .switcher .divider { width: 1px; height: 20px; background: rgba(148,163,184,.3); }
+  .switcher .state-toggle {
+    width: auto; padding: 0 12px; height: 28px; border-radius: 999px;
+    background: rgba(148,163,184,.14); color: #e2e8f0; font-size: 11px; font-weight: 650;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .switcher .state-toggle:hover { background: rgba(148,163,184,.26); }
+  .switcher .hint { color: #64748b; font-size: 10px; font-weight: 500; padding-right: 6px; }
+  @media (max-width: 900px) {
+    .stage { flex-direction: column; padding: 26px 16px; }
+    body { padding: 20px 14px 110px; }
+  }
+</style>
+</head>
+<body class="state-connected">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5"/><path d="m11 18-6-6 6-6"/></symbol>
+  <symbol id="i-recents" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 4v16"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M10.3 21a2 2 0 0 0 3.4 0"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+  <symbol id="i-vol-down" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M16 9v6"/></symbol>
+  <symbol id="i-vol-up" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></symbol>
+  <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></symbol>
+  <symbol id="i-qr" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v3M14 20h7"/></symbol>
+  <symbol id="i-usb" viewBox="0 0 24 24"><path d="M12 21V7"/><circle cx="12" cy="4" r="2"/><path d="m8 11 4-3 4 3"/><path d="M5 15a2 2 0 1 0 0-.1"/><path d="M19 15a2 2 0 1 0 0-.1"/><path d="M12 13H5v2M12 11h7v4"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+</svg>
+
+<header>
+  <div class="kicker"><b>PROTOTYPE</b> throwaway · branch prototype/desktop-android-ui</div>
+  <h1>OpenMirror — Host + Companion</h1>
+  <p>Three structurally different approaches to the desktop window and the Android Companion pairing flow. Switch with the bottom bar or ← / → keys; toggle connected/disconnected to see both states.</p>
+</header>
+
+<!-- ================= VARIANT A ================= -->
+<section class="variant v-a" data-variant="A" data-name="Ghost Bar">
+  <div class="stage">
+    <div class="col">
+      <div class="col-label">Desktop Host</div>
+      <div class="host">
+        <div class="hover-hint only-connected">Move pointer to the top edge</div>
+        <div class="ghost-bar">
+          <div class="dots"><i></i><i></i><i></i></div>
+          <div class="tools">
+            <button title="Home"><svg class="icon sm"><use href="#i-home"/></svg></button>
+            <button title="Back"><svg class="icon sm"><use href="#i-back"/></svg></button>
+            <button title="Recents"><svg class="icon sm"><use href="#i-recents"/></svg></button>
+            <button title="Notifications"><svg class="icon sm"><use href="#i-bell"/></svg></button>
+            <button title="Quick Settings"><svg class="icon sm"><use href="#i-sliders"/></svg></button>
+            <button title="Lock"><svg class="icon sm"><use href="#i-lock"/></svg></button>
+            <button title="Volume down"><svg class="icon sm"><use href="#i-vol-down"/></svg></button>
+            <button title="Volume up"><svg class="icon sm"><use href="#i-vol-up"/></svg></button>
+            <button title="Rotate"><svg class="icon sm"><use href="#i-rotate"/></svg></button>
+          </div>
+        </div>
+        <div class="connected-screen phone-home"></div>
+        <div class="disc">
+          <div class="qr" data-qr></div>
+          <h3>Connect your phone</h3>
+          <p>Open OpenMirror on Android and scan this code.<br>Both devices need to be on the same Wi-Fi.</p>
+          <span class="link">Pair over USB instead</span>
+        </div>
+      </div>
+    </div>
+    <div class="col">
+      <div class="col-label">Android Companion</div>
+      <div class="android">
+        <div class="connected-screen streaming">
+          <span class="pulse"></span>
+          <h3>Mirroring to Desktop</h3>
+          <p>OpenMirror is sharing your screen</p>
+        </div>
+        <div class="cam">
+          <div class="viewfinder"><span></span><span></span><span></span><span></span><div class="qr" data-qr></div></div>
+          <h3>Scan the QR on your desktop</h3>
+          <p>Point your camera at the code shown in the OpenMirror Host window.</p>
+          <span class="link">Pair over USB instead</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= VARIANT B ================= -->
+<section class="variant v-b" data-variant="B" data-name="Floating Capsule">
+  <div class="stage">
+    <div class="col">
+      <div class="col-label">Desktop Host</div>
+      <div class="host">
+        <div class="win-top">
+          <div class="lights"><i></i><i></i><i></i></div>
+          <div class="win-title">Pixel 9</div>
+          <div class="mini">
+            <svg class="icon sm"><use href="#i-home"/></svg>
+            <svg class="icon sm"><use href="#i-more"/></svg>
+          </div>
+        </div>
+        <div class="mirror connected-screen">
+          <div class="phone-home"></div>
+          <div class="capsule">
+            <button title="Home" class="primary"><svg class="icon sm"><use href="#i-home"/></svg></button>
+            <button title="Back"><svg class="icon sm"><use href="#i-back"/></svg></button>
+            <button title="Recents"><svg class="icon sm"><use href="#i-recents"/></svg></button>
+            <span class="sep"></span>
+            <button title="Lock"><svg class="icon sm"><use href="#i-lock"/></svg></button>
+            <button title="Rotate"><svg class="icon sm"><use href="#i-rotate"/></svg></button>
+            <button title="More controls"><svg class="icon sm"><use href="#i-chevron"/></svg></button>
+          </div>
+        </div>
+        <div class="disc-card">
+          <div class="qr" data-qr></div>
+          <h3>Pair with your desktop</h3>
+          <p>Scan this code from the OpenMirror app on your phone.</p>
+          <div class="usb-btn"><svg class="icon sm"><use href="#i-usb"/></svg> Connect with USB cable</div>
+        </div>
+      </div>
+    </div>
+    <div class="col">
+      <div class="col-label">Android Companion</div>
+      <div class="android">
+        <div class="pair-card">
+          <div class="brand"><div class="dot"></div><span>OpenMirror</span></div>
+          <h3>Pair with your desktop</h3>
+          <p>Connect once, then your phone reconnects over Wi-Fi automatically.</p>
+          <div class="btn primary"><svg class="icon sm"><use href="#i-qr"/></svg> Scan QR code</div>
+          <div class="btn secondary"><svg class="icon sm"><use href="#i-usb"/></svg> Connect with USB</div>
+          <div class="recent">
+            <div class="name">MacBook-Pro<span class="sub">Last connected · same Wi-Fi</span></div>
+            <button>Reconnect</button>
+          </div>
+        </div>
+        <div class="linked">
+          <div class="ring"><svg class="icon" style="width:26px;height:26px"><use href="#i-check"/></svg></div>
+          <h3>Mirroring to MacBook-Pro</h3>
+          <p>Your screen is visible on your desktop.<br>Tap below to stop sharing.</p>
+          <div class="btn secondary">End session</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= VARIANT C ================= -->
+<section class="variant v-c" data-variant="C" data-name="Edge Chrome">
+  <div class="stage">
+    <div class="col">
+      <div class="col-label">Desktop Host</div>
+      <div class="host">
+        <div class="titlebar">
+          <div class="lights"><i></i><i></i><i></i></div>
+          <div class="name">Pixel 9 — OpenMirror</div>
+          <div class="tb-tools">
+            <button title="Home"><svg class="icon sm"><use href="#i-home"/></svg></button>
+            <button title="Back"><svg class="icon sm"><use href="#i-back"/></svg></button>
+            <button title="Recents"><svg class="icon sm"><use href="#i-recents"/></svg></button>
+            <button title="More controls"><svg class="icon sm"><use href="#i-more"/></svg></button>
+          </div>
+        </div>
+        <div class="mirror connected-screen">
+          <div class="phone-home"></div>
+        </div>
+        <div class="disc">
+          <div class="row"><span>Pairing</span><span>Same Wi-Fi</span></div>
+          <div class="qr-wrap">
+            <div class="qr" data-qr></div>
+            <div class="qr-copy">
+              <h3>Scan with Android</h3>
+              <p>Open the Companion app and scan this code. Trusted devices reconnect automatically.</p>
+            </div>
+          </div>
+          <div class="usb-row"><span>No Wi-Fi?</span><b>Plug in USB →</b></div>
+          <div class="row"><span>USB transport</span><span>AOA · ADB fallback</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="col">
+      <div class="col-label">Android Companion</div>
+      <div class="android">
+        <div class="connected-screen">
+          <div class="stream">
+            <h3>Mirroring</h3>
+            <p>Connected to Desktop-PC</p>
+            <div class="stat"><span>Link</span><b>LAN</b></div>
+            <div class="stat"><span>Codec</span><b>H.264</b></div>
+            <div class="stat"><span>Control</span><b>Accessibility on</b></div>
+            <div class="end-btn">End session</div>
+          </div>
+        </div>
+        <div class="tabs"><span class="on">Pair</span><span>Trusted</span></div>
+        <div class="pair-body">
+          <div class="qr-box"><div class="qr" data-qr></div></div>
+          <p>Scan the desktop QR to pair over Wi-Fi. Reconnects automatically once trusted.</p>
+          <div class="btn-row">
+            <button class="p"><svg class="icon sm"><use href="#i-qr"/></svg> Scan QR</button>
+            <button class="s"><svg class="icon sm"><use href="#i-usb"/></svg> USB</button>
+          </div>
+          <div class="mini-list">
+            <label>Trusted desktops</label>
+            <div class="item"><i class="led"></i><span>Desktop-PC</span><span class="status">Online</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="switcher" role="group" aria-label="Prototype switcher">
+  <button id="prev" aria-label="Previous variant">◀</button>
+  <div class="label" id="variant-label">A — Ghost Bar</div>
+  <button id="next" aria-label="Next variant">▶</button>
+  <div class="divider"></div>
+  <button class="state-toggle" id="state-toggle" aria-label="Toggle connected state">
+    <svg class="icon sm"><use href="#i-check"/></svg><span id="state-label">Connected</span>
+  </button>
+  <span class="hint">← / →</span>
+</div>
+
+<script>
+  // Fake QR: deterministic 21x21 pattern with finder squares.
+  function renderQR(el) {
+    const n = 21;
+    const seed = 7;
+    let out = '';
+    const inFinder = (r, c) => {
+      const f = (r0, c0) => r >= r0 && r < r0 + 7 && c >= c0 && c < c0 + 7;
+      return f(0, 0) || f(0, n - 7) || f(n - 7, 0);
+    };
+    const finderOn = (r, c) => {
+      const local = (r0, c0) => {
+        const y = r - r0, x = c - c0;
+        if (y < 0 || y > 6 || x < 0 || x > 6) return 0;
+        return (y === 0 || y === 6 || x === 0 || x === 6 || (y >= 2 && y <= 4 && x >= 2 && x <= 4)) ? 1 : 0;
+      };
+      if (r < 7 && c < 7) return local(0, 0);
+      if (r < 7 && c >= n - 7) return local(0, n - 7);
+      if (r >= n - 7 && c < 7) return local(n - 7, 0);
+      return 0;
+    };
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        let on;
+        if (inFinder(r, c)) {
+          on = finderOn(r, c);
+        } else {
+          on = ((r * 31 + c * 17 + seed * 7) % 11) < 5 ? 1 : 0;
+        }
+        out += `<span class="${on ? 'on' : ''}"></span>`;
+      }
+    }
+    el.innerHTML = out;
+  }
+  document.querySelectorAll('[data-qr]').forEach(renderQR);
+
+  // Fake phone home screen injected into every .phone-home
+  const homeHTML = `
+    <div class="statusbar"><span>9:41</span><span>5G  ▮▮▮</span></div>
+    <div class="clock"><div class="t">9:41</div><div class="d">Monday, December 29</div></div>
+    <div class="app-grid">
+      <div class="app"><i class="app-blue">P</i>Phone</div>
+      <div class="app"><i class="app-green">M</i>Messages</div>
+      <div class="app"><i class="app-amber">C</i>Camera</div>
+      <div class="app"><i class="app-rose">M</i>Maps</div>
+      <div class="app"><i class="app-violet">P</i>Photos</div>
+      <div class="app"><i class="app-slate">C</i>Clock</div>
+      <div class="app"><i class="app-teal">F</i>Files</div>
+      <div class="app"><i class="app-red">S</i>Settings</div>
+    </div>
+    <div class="dock">
+      <i class="app-blue">P</i><i class="app-green">M</i><i class="app-amber">C</i><i class="app-violet">P</i>
+    </div>`;
+  document.querySelectorAll('.phone-home').forEach(el => { el.innerHTML = homeHTML; });
+
+  // Variant switcher
+  const variants = [...document.querySelectorAll('.variant')].map(el => ({
+    key: el.dataset.variant,
+    name: el.dataset.name,
+    el
+  }));
+  let index = 0;
+  const label = document.getElementById('variant-label');
+
+  function show(i, push) {
+    index = (i + variants.length) % variants.length;
+    variants.forEach((v, idx) => v.el.classList.toggle('active', idx === index));
+    const v = variants[index];
+    label.textContent = `${v.key} — ${v.name}`;
+    if (push !== false) {
+      const url = new URL(location.href);
+      url.searchParams.set('variant', v.key);
+      history.replaceState(null, '', url);
+    }
+  }
+  const fromUrl = new URLSearchParams(location.search).get('variant');
+  show(Math.max(0, variants.findIndex(v => v.key === fromUrl)), false);
+  document.getElementById('prev').onclick = () => show(index - 1);
+  document.getElementById('next').onclick = () => show(index + 1);
+
+  // Connected / disconnected toggle
+  const stateToggle = document.getElementById('state-toggle');
+  const stateLabel = document.getElementById('state-label');
+  function setState(connected) {
+    document.body.classList.toggle('state-connected', connected);
+    document.body.classList.toggle('state-disconnected', !connected);
+    stateLabel.textContent = connected ? 'Connected' : 'Disconnected';
+  }
+  stateToggle.onclick = () => setState(!document.body.classList.contains('state-connected'));
+
+  // Arrow keys cycle variants (ignored while typing)
+  document.addEventListener('keydown', (e) => {
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    if (e.key === 'ArrowLeft') show(index - 1);
+    if (e.key === 'ArrowRight') show(index + 1);
+  });
+</script>
+</body>
+</html>
