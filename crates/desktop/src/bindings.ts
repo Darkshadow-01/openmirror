@@ -501,16 +501,16 @@ export type DeviceInfo = { serial: string; state: string }
 export type DiagnosticCheck = { id: string; status: CheckStatus; summary: string; hint: string | null }
 export type DiagnosticsReport = { version: number; session: SessionDiagnostics; checks: DiagnosticCheck[] }
 export type LanEndpointPayload = { fingerprint: string; label: string; platform: string; capabilities: number; host: string; port: number }
-export type LanPairingPayload = { fingerprint: string; label: string;
+export type LanPairingPayload = { fingerprint: string; label: string; 
 /**
  * 6-word SAS for first pairing; identical to `QuicTransport::sas`.
  */
-sas: string;
+sas: string; 
 /**
  * True when the peer key was already pinned (silent reconnect).
  */
 trusted: boolean }
-export type LanPairingQrPayload = {
+export type LanPairingQrPayload = { 
 /**
  * `openmirror://pair?...` URI to display as a QR code.
  */
@@ -531,11 +531,11 @@ export type PairedDevicePermissionsPayload = { clipboard: boolean; notifications
  * Live session facts supplied by the caller when available. Fields stay
  * `None`/false when the caller has no real data — diagnostics never guesses.
  */
-export type SessionDiagnostics = { connected: boolean; transport: string | null; port: number | null;
+export type SessionDiagnostics = { connected: boolean; transport: string | null; port: number | null; 
 /**
  * Handoff route/state (`usb_active`, `lan_fallback`, …) when known.
  */
-route: string | null; key_epoch: number | null; sas_verified: boolean | null; rtt_ms: number | null; abr_bitrate_kbps: number | null;
+route: string | null; key_epoch: number | null; sas_verified: boolean | null; rtt_ms: number | null; abr_bitrate_kbps: number | null; 
 /**
  * Short error slug (e.g. `connect_failed`), never arbitrary text.
  */
@@ -547,23 +547,23 @@ export type SessionHistoryPayload = { id: number; device_id: string; transport: 
  * (not the DPR-scaled backing store); `frame_w`/`frame_h` are the device frame.
  */
 export type TouchInput = { action: string; x: number; y: number; pointer_id: number; width: number; height: number; frame_w: number; frame_h: number }
-export type TransferUpdatePayload = { id: string; name: string; size: number; transferred: number;
+export type TransferUpdatePayload = { id: string; name: string; size: number; transferred: number; 
 /**
  * `"queued"`, `"transferring"`, `"paused"`, `"completed"`, `"error"` or
  * `"cancelled"`.
  */
 status: string; error: string | null; path: string | null }
-export type TransportHandoffPayload = { serial: string;
+export type TransportHandoffPayload = { serial: string; 
 /**
  * Current (or last) carrier: `"usb"` or `"lan"`.
  */
 transport: string; handoff: string; rttMs?: number | null }
-export type VideoCapabilitiesPayload = {
+export type VideoCapabilitiesPayload = { 
 /**
  * Paired-device fingerprint when the capability report is bound to a
  * registry row (LAN, or a sole paired device over USB).
  */
-fingerprint: string | null;
+fingerprint: string | null; 
 /**
  * Active USB ADB serial when the report arrived over USB.
  */
