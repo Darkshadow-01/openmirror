@@ -1,0 +1,188 @@
+//! Background LAN host worker: listener, mDNS advertisement, and UI command/update channels.
+
+use std::io::ErrorKind;
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use openmirror_core::crypto::keypair::{KeyPair, PublicKey};
+use openmirror_core::trust::{Endpoint, FileTrustStore};
+use openmirror_core::wire::ControlEvent;
+
+use crate::discovery::{local_ipv4, Advertisement};
+use crate::host::{HostSession, HostSnapshot};
+use crate::identity::HostIdentity;
+use crate::link::TcpLink;
+
+enum HostCommand {
+    ConfirmSas,
+    RefreshQr,
+    SendControl(ControlEvent),
+    Shutdown,
+}
+
+pub struct HostRuntime {
+    command_tx: Sender<HostCommand>,
+    update_rx: Receiver<HostSnapshot>,
+}
+
+impl HostRuntime {
+    pub fn start() -> Result<Self, String> {
+        let config_dir = config_dir();
+        let identity =
+            HostIdentity::load_or_generate(&config_dir).map_err(|e| format!("identity: {e}"))?;
+        let trust = FileTrustStore::open(config_dir.join("trust.json"))
+            .map_err(|e| format!("trust store: {e}"))?;
+        let listener = TcpListener::bind(("0.0.0.0", 0)).map_err(|e| format!("listener: {e}"))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("listener: {e}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| format!("listener address: {e}"))?
+            .port();
+        let endpoint = Endpoint {
+            address: local_ipv4().to_string(),
+            port,
+        };
+        let host_public = identity.keypair.public();
+
+        let (command_tx, command_rx) = mpsc::channel();
+        let (update_tx, update_rx) = mpsc::channel();
+        thread::Builder::new()
+            .name("openmirror-host-lan".into())
+            .spawn(move || {
+                run_worker(
+                    listener,
+                    identity.keypair,
+                    trust,
+                    endpoint,
+                    host_public,
+                    command_rx,
+                    update_tx,
+                );
+            })
+            .map_err(|e| format!("network thread: {e}"))?;
+
+        Ok(Self {
+            command_tx,
+            update_rx,
+        })
+    }
+
+    pub fn confirm_sas(&self) {
+        let _ = self.command_tx.send(HostCommand::ConfirmSas);
+    }
+
+    pub fn refresh_qr(&self) {
+        let _ = self.command_tx.send(HostCommand::RefreshQr);
+    }
+
+    pub fn send_control(&self, event: ControlEvent) {
+        let _ = self.command_tx.send(HostCommand::SendControl(event));
+    }
+
+    pub fn drain_updates(&self) -> Option<HostSnapshot> {
+        let mut latest = None;
+        while let Ok(snapshot) = self.update_rx.try_recv() {
+            latest = Some(snapshot);
+        }
+        latest
+    }
+}
+
+impl Drop for HostRuntime {
+    fn drop(&mut self) {
+        let _ = self.command_tx.send(HostCommand::Shutdown);
+    }
+}
+
+fn config_dir() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from(".config"))
+        .join("openmirror")
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn run_worker(
+    listener: TcpListener,
+    identity: KeyPair,
+    trust: FileTrustStore,
+    endpoint: Endpoint,
+    host_public: PublicKey,
+    command_rx: Receiver<HostCommand>,
+    update_tx: Sender<HostSnapshot>,
+) {
+    let now = now_unix();
+    let mut session = match HostSession::new(identity, Box::new(trust), endpoint.clone(), now) {
+        Ok(session) => session,
+        Err(err) => {
+            eprintln!("OpenMirror: failed to start Host session: {err}");
+            return;
+        }
+    };
+    let advertisement = match Advertisement::start(&endpoint, &host_public) {
+        Ok(advertisement) => Some(advertisement),
+        Err(err) => {
+            eprintln!("OpenMirror: mDNS advertisement unavailable: {err}");
+            None
+        }
+    };
+    let mut last = session.snapshot();
+    let _ = update_tx.send(last.clone());
+
+    loop {
+        let now = now_unix();
+        let mut shutdown = false;
+        while let Ok(command) = command_rx.try_recv() {
+            match command {
+                HostCommand::ConfirmSas => {
+                    let _ = session.confirm_sas(now);
+                }
+                HostCommand::RefreshQr => {
+                    let _ = session.refresh_qr(now);
+                }
+                HostCommand::SendControl(event) => {
+                    let _ = session.send_control(event, now);
+                }
+                HostCommand::Shutdown => shutdown = true,
+            }
+        }
+        if shutdown {
+            break;
+        }
+
+        if !session.has_link() {
+            match listener.accept() {
+                Ok((stream, _peer_addr)) => match TcpLink::new(stream) {
+                    Ok(link) => session.attach_link(Box::new(link)),
+                    Err(err) => eprintln!("OpenMirror: rejected LAN connection: {err}"),
+                },
+                Err(err) if err.kind() == ErrorKind::WouldBlock => {}
+                Err(err) => eprintln!("OpenMirror: LAN accept failed: {err}"),
+            }
+        }
+
+        if session.has_link() {
+            session.poll(now, Duration::from_millis(15));
+        } else {
+            session.tick(now);
+            thread::sleep(Duration::from_millis(15));
+        }
+
+        let snapshot = session.snapshot();
+        if snapshot != last {
+            last = snapshot.clone();
+            let _ = update_tx.send(snapshot);
+        }
+    }
+    drop(advertisement);
+}
