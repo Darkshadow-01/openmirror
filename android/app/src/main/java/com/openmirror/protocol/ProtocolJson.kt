@@ -27,6 +27,14 @@ internal fun JsonObject.requireString(name: String, context: String): String {
     return element.content
 }
 
+internal fun JsonObject.optionalString(name: String, context: String): String? {
+    val element = this[name] ?: return null
+    if (element !is JsonPrimitive || !element.isString) {
+        throw ProtocolException("$context: invalid $name")
+    }
+    return element.content
+}
+
 internal fun JsonObject.requireLong(name: String, context: String): Long {
     val element = this[name] ?: throw ProtocolException("$context: missing $name")
     if (element !is JsonPrimitive || element.isString) {

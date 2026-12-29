@@ -19,7 +19,7 @@ Existing `wire.rs` framing stays the outer byte stream:
 `[u32 LE payload_len][u8 FrameKind][payload]`, max payload 16 MiB.
 
 `FrameKind`: `Pairing=0x01`, `Video=0x02`, `Control=0x03`, `ControlAck=0x04`,
-`Heartbeat=0x05`, `Handshake=0x06`.
+`Heartbeat=0x05`, `Handshake=0x06`, `Capability=0x07`.
 
 - `Pairing` frames carry unencrypted `PairingMessage` JSON during initial pairing.
 - `Handshake` frames carry unencrypted `SessionHandshakeMessage` JSON on reconnect.
@@ -46,7 +46,7 @@ JSON UTF-8 string; default TTL 120 s, maximum 300 s; token is 16 random bytes.
 Internally tagged with `"type":"hello" | "response" | "confirm"`:
 
 ```json
-{"type":"hello","version":1,"role":"companion","identity_public_key":"<b64url32>","ephemeral_public_key":"<b64url32>","token_proof":"<b64url32>"}
+{"type":"hello","version":1,"role":"companion","identity_public_key":"<b64url32>","ephemeral_public_key":"<b64url32>","token_proof":"<b64url32>","device_name":"Pixel 9"}
 ```
 
 ```json
@@ -143,10 +143,14 @@ but transcript domain is `"openmirror-v1-session-transcript"` and confirm MAC me
 `"openmirror-v1-confirm"` construction with that transcript. Messages:
 
 ```json
-{"type":"hello","version":1,"role":"companion","identity_public_key":"<b64url32>","ephemeral_public_key":"<b64url32>"}
+{"type":"hello","version":1,"role":"companion","identity_public_key":"<b64url32>","ephemeral_public_key":"<b64url32>","device_name":"Pixel 9"}
 {"type":"response","version":1,"role":"host","identity_public_key":"<b64url32>","ephemeral_public_key":"<b64url32>"}
 {"type":"confirm","version":1,"role":"host","key_confirmation":"<b64url32>"}
 ```
+
+`device_name` is optional in both pairing and reconnect `hello` messages. When present and
+non-empty, the Host uses it as the peer name in the Mirror View title and Trust record; older
+peers that omit it fall back to the saved/default name.
 
 Responder rejects a `hello` whose identity key is not in its Trust store. Initiator rejects a
 `response` whose identity key differs from the pinned peer. Both exchange confirm MACs; only
@@ -160,3 +164,74 @@ sequence spaces reset safely without reusing AES/ChaCha nonces.
 and `connect_failed` goes to `Reconnecting` when a peer is known else `Disconnected`.
 `can_send_control()` is true only in `Connected`. Connecting/reconnecting requires the peer key
 to exist in the Trust store.
+
+## Video capability handshake
+
+After a session becomes `Connected` (either the final pairing confirms or the reconnect confirm
+completes), the Host immediately sends an encrypted `FrameKind::Capability` frame. Its plaintext
+payload is JSON UTF-8:
+
+```json
+{"type":"video_capability","version":1,"codecs":["h264"],"profiles":["baseline","main"]}
+```
+
+- `codecs` lists `"h264"`; `profiles` lists the H.264 profiles the Host can decode
+  (`"baseline"` and `"main"`).
+- `version` must be `1`; both `codecs` and `profiles` must be non-empty.
+- The Companion waits for this frame before entering `Connected`, pinning Trust, starting screen
+  capture, or sending any `Video` frames. If the frame is missing, malformed, or does not offer
+  H.264 baseline/main, the Companion fails the connection and shows an error/retry state.
+- The Host never sends video; the capability frame uses the same encrypted envelope as all other
+  session frames and consumes Host->Companion sequence number `1` on a new session.
+
+## Video frames (H.264)
+
+`FrameKind::Video` plaintext payloads carry a compact binary packet:
+
+```
+offset  size  field
+0       1     version          = 1
+1       1     packet_type      1 = Config, 2 = Frame
+2       1     flags            bit 0 = keyframe; all other bits MUST be 0
+3       1     rotation         clockwise quarter turns, 0..=3 (currently always 0)
+4       2     width            encoded luma width, u16 LE, non-zero
+6       2     height           encoded luma height, u16 LE, non-zero
+8       4     sequence         frame sequence, u32 LE (Config uses 0)
+12      8     timestamp_us     capture timestamp in microseconds, u64 LE
+20      4     payload_len      payload byte length, u32 LE
+24      ...   payload          Annex-B H.264 bytes (SPS/PPS or one access unit)
+```
+
+All multi-byte integers are little-endian. `payload_len` must equal the remaining payload
+length exactly; unknown types, non-zero flag bits, rotation > 3, zero dimensions, and truncated
+headers are malformed.
+
+- **Config** (`packet_type=1`): Annex-B SPS and PPS (`00 00 00 01` or `00 00 01` start codes),
+  emitted before the first frame and whenever the encoder output format changes (Android
+  `csd-0` + `csd-1`). `flags` bit 0 is 0. `sequence`/`timestamp_us` are informational.
+- **Frame** (`packet_type=2`): one encoded H.264 access unit in Annex-B form. The first frame
+  after Config is an IDR keyframe (`flags` bit 0 set). Android MediaCodec output is normalized
+  from start-code or AVCC 4-byte length-prefixed NALs into Annex-B; no B-frames are emitted
+  (Constrained Baseline, ~720p short side, device aspect, 30 fps, ~2 Mbps, 1 s I-frame interval).
+- The packet itself is carried as the plaintext of an encrypted `FrameKind::Video` frame; outer
+  wire framing and the encrypted envelope are unchanged.
+
+### Host decode and rendering behavior
+
+- The Host decodes with a pure-Rust H.264 software decoder (`rusty_h264`) behind a `VideoDecoder`
+  seam so a later ticket can add hardware decode. Decode supports H.264 baseline/main streams.
+- A Config packet resets the decoder and installs SPS/PPS. The Host only produces frames for
+  complete access units; frames before a keyframe or malformed H.264 packets are counted/ignored
+  without dropping the session or crashing.
+- Newest-frame backpressure: only one undecoded packet and one decoded frame are retained. If
+  frames arrive faster than they can be decoded, stale pending frames are overwritten and only
+  the newest complete frame is uploaded/rendered.
+- The Mirror View renders the newest decoded RGBA frame edge-to-edge with aspect-fit
+  letterboxing/pillarboxing (never stretched). On disconnect, session failure, or reconnect, the
+  last frame and GPU texture are cleared immediately and control remains gated.
+- `rotation` is currently emitted as `0` and not applied by the Host (rotation/ABR is deferred).
+  Screen audio, touch injection, and hardware decode are not part of this video path.
+
+Shared cross-language fixtures for the capability JSON and Config/Frame packets live in
+`crates/core/tests/protocol-fixtures.json` under `video`, checked by both
+`crates/core/tests/protocol_fixtures.rs` and Kotlin `ProtocolFixturesTest`.

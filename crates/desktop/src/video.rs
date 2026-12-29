@@ -1,0 +1,434 @@
+//! H.264 software decode behind a seam, plus newest-frame video pipeline semantics.
+
+use std::sync::Arc;
+
+use openmirror_core::error::ProtocolError;
+use openmirror_core::video::{decode_video_packet, VideoPacket, VideoPacketType};
+use rusty_h264::{Decoder, YuvFrame};
+
+#[derive(Clone, Debug)]
+pub struct DecodedFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rotation_quarter_turns: u8,
+    pub sequence: u32,
+    pub timestamp_us: u64,
+    pub rgba: Vec<u8>,
+}
+
+impl PartialEq for DecodedFrame {
+    fn eq(&self, other: &Self) -> bool {
+        self.sequence == other.sequence
+            && self.width == other.width
+            && self.height == other.height
+            && self.rotation_quarter_turns == other.rotation_quarter_turns
+            && self.timestamp_us == other.timestamp_us
+    }
+}
+
+impl Eq for DecodedFrame {}
+
+/// Decoder seam so a later ticket can add platform hardware decoders.
+pub trait VideoDecoder {
+    fn configure(&mut self, config: &VideoPacket) -> Result<(), String>;
+    fn decode(&mut self, frame: &VideoPacket) -> Result<Option<DecodedFrame>, String>;
+    fn reset(&mut self);
+}
+
+pub struct SoftwareH264Decoder {
+    decoder: Decoder,
+}
+
+impl SoftwareH264Decoder {
+    pub fn new() -> Self {
+        Self {
+            decoder: Decoder::new(),
+        }
+    }
+}
+
+impl Default for SoftwareH264Decoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VideoDecoder for SoftwareH264Decoder {
+    fn configure(&mut self, config: &VideoPacket) -> Result<(), String> {
+        self.decoder = Decoder::new();
+        // SPS/PPS are cached inside the decoder; a config-only AU yields no picture.
+        self.decoder
+            .decode(&config.data)
+            .map(|_| ())
+            .map_err(|err| format!("H.264 config rejected: {err}"))
+    }
+
+    fn decode(&mut self, frame: &VideoPacket) -> Result<Option<DecodedFrame>, String> {
+        let decoded = self
+            .decoder
+            .decode(&frame.data)
+            .map_err(|err| format!("H.264 decode failed: {err}"))?;
+        Ok(decoded.map(|yuv| DecodedFrame {
+            width: yuv.width as u32,
+            height: yuv.height as u32,
+            rotation_quarter_turns: frame.rotation_quarter_turns,
+            sequence: frame.sequence,
+            timestamp_us: frame.timestamp_us,
+            rgba: yuv_to_rgba(&yuv),
+        }))
+    }
+
+    fn reset(&mut self) {
+        self.decoder = Decoder::new();
+    }
+}
+
+fn clamp_u8(value: i32) -> u8 {
+    value.clamp(0, 255) as u8
+}
+
+/// BT.601 limited-range YUV 4:2:0 to RGBA8888.
+fn yuv_to_rgba(frame: &YuvFrame) -> Vec<u8> {
+    let width = frame.width;
+    let height = frame.height;
+    let chroma_width = width / 2;
+    let mut rgba = vec![0u8; width * height * 4];
+    for y in 0..height {
+        for x in 0..width {
+            let luma = frame.y[y * width + x] as i32;
+            let c = (luma - 16).max(0);
+            let chroma_index = (y / 2) * chroma_width + (x / 2);
+            let u = frame.u[chroma_index] as i32 - 128;
+            let v = frame.v[chroma_index] as i32 - 128;
+            let r = (298 * c + 409 * v + 128) >> 8;
+            let g = (298 * c - 100 * u - 208 * v + 128) >> 8;
+            let b = (298 * c + 516 * u + 128) >> 8;
+            let out = (y * width + x) * 4;
+            rgba[out] = clamp_u8(r);
+            rgba[out + 1] = clamp_u8(g);
+            rgba[out + 2] = clamp_u8(b);
+            rgba[out + 3] = 255;
+        }
+    }
+    rgba
+}
+
+/// Fits a decoded frame inside an area without stretching (letterbox or pillarbox).
+pub fn aspect_fit_size(frame: (u32, u32), area: (f32, f32)) -> (f32, f32) {
+    let (fw, fh) = (frame.0.max(1) as f32, frame.1.max(1) as f32);
+    let (aw, ah) = (area.0.max(1.0), area.1.max(1.0));
+    if fw / fh > aw / ah {
+        (aw, aw * fh / fw)
+    } else {
+        (ah * fw / fh, ah)
+    }
+}
+
+/// Bounded video path: only one undecoded packet and one decoded frame are kept.
+/// Offering frames overwrites stale pending ones; `decode_pending` decodes the newest.
+pub struct VideoPipeline {
+    decoder: Box<dyn VideoDecoder>,
+    pending: Option<VideoPacket>,
+    current: Option<Arc<DecodedFrame>>,
+    decode_errors: u64,
+}
+
+impl VideoPipeline {
+    pub fn new(decoder: Box<dyn VideoDecoder>) -> Self {
+        Self {
+            decoder,
+            pending: None,
+            current: None,
+            decode_errors: 0,
+        }
+    }
+
+    pub fn offer_bytes(&mut self, payload: &[u8]) -> Result<(), ProtocolError> {
+        match decode_video_packet(payload) {
+            Ok(packet) => {
+                self.offer(packet);
+                Ok(())
+            }
+            Err(err) => {
+                self.decode_errors += 1;
+                Err(err)
+            }
+        }
+    }
+
+    pub fn offer(&mut self, packet: VideoPacket) {
+        match packet.packet_type {
+            VideoPacketType::Config => {
+                if self.decoder.configure(&packet).is_err() {
+                    self.decode_errors += 1;
+                }
+            }
+            VideoPacketType::Frame => {
+                // Drop any stale undecoded frame: newest wins, no unbounded queue.
+                self.pending = Some(packet);
+            }
+        }
+    }
+
+    pub fn decode_pending(&mut self) {
+        let Some(packet) = self.pending.take() else {
+            return;
+        };
+        match self.decoder.decode(&packet) {
+            Ok(Some(frame)) => self.current = Some(Arc::new(frame)),
+            Ok(None) => {}
+            Err(_) => self.decode_errors += 1,
+        }
+    }
+
+    pub fn current(&self) -> Option<Arc<DecodedFrame>> {
+        self.current.clone()
+    }
+
+    pub fn decode_errors(&self) -> u64 {
+        self.decode_errors
+    }
+
+    pub fn clear(&mut self) {
+        self.pending = None;
+        self.current = None;
+        self.decoder.reset();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openmirror_core::video::encode_video_packet;
+    use rusty_h264::{Encoder, EncoderConfig};
+
+    fn packet(
+        packet_type: VideoPacketType,
+        keyframe: bool,
+        sequence: u32,
+        data: Vec<u8>,
+    ) -> VideoPacket {
+        VideoPacket {
+            packet_type,
+            keyframe,
+            rotation_quarter_turns: 0,
+            width: 64,
+            height: 64,
+            sequence,
+            timestamp_us: sequence as u64 * 16_666,
+            data,
+        }
+    }
+
+    struct FakeDecoder {
+        calls: Vec<u32>,
+        fail_on: Option<u32>,
+        configured: bool,
+    }
+
+    impl FakeDecoder {
+        fn new() -> Self {
+            Self {
+                calls: Vec::new(),
+                fail_on: None,
+                configured: false,
+            }
+        }
+    }
+
+    impl VideoDecoder for FakeDecoder {
+        fn configure(&mut self, _config: &VideoPacket) -> Result<(), String> {
+            self.configured = true;
+            Ok(())
+        }
+
+        fn decode(&mut self, frame: &VideoPacket) -> Result<Option<DecodedFrame>, String> {
+            self.calls.push(frame.sequence);
+            if self.fail_on == Some(frame.sequence) || !self.configured {
+                return Err("decode failed".into());
+            }
+            Ok(Some(DecodedFrame {
+                width: frame.width as u32,
+                height: frame.height as u32,
+                rotation_quarter_turns: frame.rotation_quarter_turns,
+                sequence: frame.sequence,
+                timestamp_us: frame.timestamp_us,
+                rgba: vec![0; frame.width as usize * frame.height as usize * 4],
+            }))
+        }
+
+        fn reset(&mut self) {
+            self.configured = false;
+        }
+    }
+
+    fn split_nals(stream: &[u8]) -> Vec<Vec<u8>> {
+        let mut starts = Vec::new();
+        let mut i = 0;
+        while i + 3 <= stream.len() {
+            if stream[i] == 0 && stream[i + 1] == 0 && stream[i + 2] == 1 {
+                let start = if i > 0 && stream[i - 1] == 0 {
+                    i - 1
+                } else {
+                    i
+                };
+                starts.push((start, i + 3));
+                i += 3;
+            } else {
+                i += 1;
+            }
+        }
+        let mut out = Vec::new();
+        for (idx, &(start, body)) in starts.iter().enumerate() {
+            let end = starts.get(idx + 1).map_or(stream.len(), |next| next.0);
+            if body < end {
+                let mut nal = vec![0, 0, 0, 1];
+                nal.extend_from_slice(&stream[body..end]);
+                let _ = start;
+                out.push(nal);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn aspect_fit_letterboxes_and_pillarboxes() {
+        assert_eq!(aspect_fit_size((1280, 720), (400.0, 700.0)), (400.0, 225.0));
+        assert_eq!(
+            aspect_fit_size((720, 1280), (400.0, 700.0)),
+            (393.75, 700.0)
+        );
+        assert_eq!(aspect_fit_size((100, 100), (400.0, 700.0)), (400.0, 400.0));
+    }
+
+    #[test]
+    fn yuv_to_rgba_primary_colors() {
+        let frame = YuvFrame {
+            width: 4,
+            height: 2,
+            y: vec![16, 235, 81, 81, 16, 235, 81, 81],
+            u: vec![128, 90],
+            v: vec![128, 240],
+        };
+        let rgba = yuv_to_rgba(&frame);
+        assert_eq!(&rgba[0..4], &[0, 0, 0, 255]);
+        assert_eq!(&rgba[4..8], &[255, 255, 255, 255]);
+        let red = &rgba[8..12];
+        assert!(red[0] > 240 && red[1] < 15 && red[2] < 15 && red[3] == 255);
+    }
+
+    #[test]
+    fn pipeline_drops_stale_frames_and_keeps_newest() {
+        let mut pipeline = VideoPipeline::new(Box::new(FakeDecoder::new()));
+        let config = packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1, 0x67]);
+        assert!(encode_video_packet(&config).is_ok());
+        pipeline.offer(config);
+        for sequence in 1..=5 {
+            pipeline.offer(packet(
+                VideoPacketType::Frame,
+                sequence == 1,
+                sequence,
+                vec![0, 0, 0, 1, 0x65],
+            ));
+        }
+        pipeline.decode_pending();
+        let current = pipeline.current().expect("newest frame");
+        assert_eq!(current.sequence, 5);
+        assert_eq!(current.width, 64);
+        assert_eq!(pipeline.decode_errors(), 0);
+
+        pipeline.clear();
+        assert!(pipeline.current().is_none());
+        pipeline.decode_pending();
+        assert!(pipeline.current().is_none());
+    }
+
+    #[test]
+    fn pipeline_ignores_decode_errors_without_crashing() {
+        let mut decoder = FakeDecoder::new();
+        decoder.fail_on = Some(2);
+        let mut pipeline = VideoPipeline::new(Box::new(decoder));
+        pipeline.offer(packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1]));
+        pipeline.offer(packet(VideoPacketType::Frame, true, 1, vec![0, 0, 0, 1]));
+        pipeline.decode_pending();
+        assert_eq!(pipeline.current().unwrap().sequence, 1);
+
+        pipeline.offer(packet(VideoPacketType::Frame, false, 2, vec![0, 0, 0, 1]));
+        pipeline.decode_pending();
+        assert_eq!(pipeline.current().unwrap().sequence, 1);
+        assert_eq!(pipeline.decode_errors(), 1);
+
+        pipeline.offer(packet(VideoPacketType::Frame, false, 3, vec![0, 0, 0, 1]));
+        pipeline.decode_pending();
+        assert_eq!(pipeline.current().unwrap().sequence, 3);
+    }
+
+    #[test]
+    fn software_decoder_decodes_tiny_real_h264_stream() {
+        let width = 64;
+        let height = 64;
+        let mut config = EncoderConfig::new(width, height);
+        config.lookahead = 0;
+        config.scenecut = 0;
+        let mut encoder = Encoder::new(config).unwrap();
+        let mut bitstream = encoder.encode(&YuvFrame::black(width, height));
+        bitstream.extend_from_slice(&encoder.flush());
+        assert!(!bitstream.is_empty(), "encoder produced a bitstream");
+
+        let nals = split_nals(&bitstream);
+        let mut config_bytes = Vec::new();
+        let mut frame_bytes = Vec::new();
+        for nal in &nals {
+            assert!(nal.len() > 4);
+            match nal[4] & 0x1f {
+                7 | 8 => config_bytes.extend_from_slice(nal),
+                5 | 1 => frame_bytes.extend_from_slice(nal),
+                _ => {}
+            }
+        }
+        assert!(!config_bytes.is_empty(), "SPS/PPS present");
+        assert!(!frame_bytes.is_empty(), "IDR slice present");
+
+        let mut decoder = SoftwareH264Decoder::new();
+        let config_packet = VideoPacket {
+            packet_type: VideoPacketType::Config,
+            keyframe: false,
+            rotation_quarter_turns: 0,
+            width: width as u16,
+            height: height as u16,
+            sequence: 0,
+            timestamp_us: 0,
+            data: config_bytes,
+        };
+        decoder.configure(&config_packet).unwrap();
+        let frame_packet = VideoPacket {
+            packet_type: VideoPacketType::Frame,
+            keyframe: true,
+            rotation_quarter_turns: 0,
+            width: width as u16,
+            height: height as u16,
+            sequence: 1,
+            timestamp_us: 16_666,
+            data: frame_bytes,
+        };
+        let decoded = decoder
+            .decode(&frame_packet)
+            .unwrap()
+            .expect("decoded frame");
+        assert_eq!(
+            (decoded.width, decoded.height),
+            (width as u32, height as u32)
+        );
+        assert_eq!(decoded.sequence, 1);
+        assert_eq!(decoded.rgba.len(), width * height * 4);
+        assert_eq!(&decoded.rgba[0..4], &[0, 0, 0, 255]);
+
+        // Garbage input returns an error (never panics) and can be ignored.
+        let bad = VideoPacket {
+            data: vec![0, 0, 0, 1, 0x65, 0xff, 0xff],
+            sequence: 2,
+            ..frame_packet
+        };
+        assert!(decoder.decode(&bad).is_err());
+    }
+}

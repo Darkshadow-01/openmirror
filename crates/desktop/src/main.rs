@@ -1,13 +1,15 @@
 // OpenMirror Host — Floating Capsule shell (variant B from prototype/desktop-android-ui).
 // One minimal window: the phone screen with a floating bottom control capsule.
 
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke, Vec2};
 use openmirror_core::wire::{ControlEvent, NavAction};
 use openmirror_desktop::host::{HostSnapshot, HostStatus};
 use openmirror_desktop::qr::QrMatrix;
-use openmirror_desktop::runtime::HostRuntime;
+use openmirror_desktop::runtime::{HostRuntime, VideoUpdate};
+use openmirror_desktop::video::{aspect_fit_size, DecodedFrame};
 
 const STAGE: Color32 = Color32::from_rgb(238, 242, 247);
 const CARD: Color32 = Color32::from_rgb(252, 253, 254);
@@ -39,6 +41,10 @@ struct App {
     qr_cache: Option<(String, QrMatrix)>,
     qr_error: Option<String>,
     usb_notice: bool,
+    video_frame: Option<Arc<DecodedFrame>>,
+    video_generation: u64,
+    video_texture: Option<egui::TextureHandle>,
+    video_texture_key: Option<u64>,
 }
 
 impl App {
@@ -51,6 +57,10 @@ impl App {
                 qr_cache: None,
                 qr_error: None,
                 usb_notice: false,
+                video_frame: None,
+                video_generation: 0,
+                video_texture: None,
+                video_texture_key: None,
             },
             Err(err) => Self {
                 runtime: None,
@@ -59,6 +69,10 @@ impl App {
                 qr_cache: None,
                 qr_error: None,
                 usb_notice: false,
+                video_frame: None,
+                video_generation: 0,
+                video_texture: None,
+                video_texture_key: None,
             },
         }
     }
@@ -68,6 +82,25 @@ impl App {
             if let Some(snapshot) = runtime.drain_updates() {
                 self.snapshot = Some(snapshot);
             }
+            match runtime.drain_video() {
+                Some(VideoUpdate::Frame { frame, generation }) => {
+                    self.video_frame = Some(frame);
+                    self.video_generation = generation;
+                }
+                Some(VideoUpdate::Cleared) => self.video_frame = None,
+                None => {}
+            }
+        }
+        let connected = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.status == HostStatus::Connected);
+        if !connected {
+            self.video_frame = None;
+        }
+        if self.video_frame.is_none() {
+            self.video_texture = None;
+            self.video_texture_key = None;
         }
         let qr_json = self
             .snapshot
@@ -97,9 +130,34 @@ impl App {
     }
 }
 
+impl App {
+    fn sync_video_texture(&mut self, ctx: &egui::Context) {
+        let Some(frame) = &self.video_frame else {
+            return;
+        };
+        let key = self.video_generation;
+        if self.video_texture_key == Some(key) && self.video_texture.is_some() {
+            return;
+        }
+        let image = egui::ColorImage::from_rgba_unmultiplied(
+            [frame.width as usize, frame.height as usize],
+            &frame.rgba,
+        );
+        match &mut self.video_texture {
+            Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
+            None => {
+                self.video_texture =
+                    Some(ctx.load_texture("mirror-video", image, egui::TextureOptions::LINEAR));
+            }
+        }
+        self.video_texture_key = Some(key);
+    }
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump();
+        self.sync_video_texture(ctx);
         egui::CentralPanel::default()
             .frame(Frame::new().fill(STAGE).inner_margin(Margin::same(20)))
             .show(ctx, |ui| {
@@ -426,23 +484,42 @@ impl App {
         painter: &egui::Painter,
         screen_rect: egui::Rect,
     ) {
-        painter.circle_filled(
-            egui::pos2(screen_rect.left() + 90.0, screen_rect.top() + 110.0),
-            120.0,
-            Color32::from_rgba_unmultiplied(37, 99, 235, 70),
-        );
-        painter.circle_filled(
-            egui::pos2(screen_rect.right() - 50.0, screen_rect.top() + 190.0),
-            110.0,
-            Color32::from_rgba_unmultiplied(124, 58, 237, 60),
-        );
-        painter.text(
-            screen_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "Waiting for phone screen",
-            egui::FontId::proportional(13.0),
-            Color32::from_rgb(148, 163, 184),
-        );
+        let painted_video = match (&self.video_frame, &self.video_texture) {
+            (Some(frame), Some(texture)) => {
+                let (w, h) = aspect_fit_size(
+                    (frame.width, frame.height),
+                    (screen_rect.width(), screen_rect.height()),
+                );
+                let rect = egui::Rect::from_center_size(screen_rect.center(), Vec2::new(w, h));
+                painter.image(
+                    texture.id(),
+                    rect,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                true
+            }
+            _ => false,
+        };
+        if !painted_video {
+            painter.circle_filled(
+                egui::pos2(screen_rect.left() + 90.0, screen_rect.top() + 110.0),
+                120.0,
+                Color32::from_rgba_unmultiplied(37, 99, 235, 70),
+            );
+            painter.circle_filled(
+                egui::pos2(screen_rect.right() - 50.0, screen_rect.top() + 190.0),
+                110.0,
+                Color32::from_rgba_unmultiplied(124, 58, 237, 60),
+            );
+            painter.text(
+                screen_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Waiting for phone screen",
+                egui::FontId::proportional(13.0),
+                Color32::from_rgb(148, 163, 184),
+            );
+        }
 
         let capsule_size = Vec2::new(292.0, 46.0);
         let capsule_rect = egui::Rect::from_center_size(

@@ -187,6 +187,8 @@ pub struct SessionHello {
     pub identity_public_key: PublicKey,
     #[serde(with = "b64_public_key")]
     pub ephemeral_public_key: PublicKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,6 +300,7 @@ impl SessionInitiator {
             role: self.local_role,
             identity_public_key: self.identity.public(),
             ephemeral_public_key: self.ephemeral.public(),
+            device_name: None,
         }
     }
 
@@ -706,6 +709,7 @@ mod tests {
             role: Role::Companion,
             identity_public_key: key,
             ephemeral_public_key: key,
+            device_name: None,
         });
         let bytes = encode_session_handshake(&message).unwrap();
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();

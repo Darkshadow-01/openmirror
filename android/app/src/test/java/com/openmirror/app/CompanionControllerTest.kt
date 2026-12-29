@@ -1,5 +1,6 @@
 package com.openmirror.app
 
+import com.openmirror.protocol.EncryptedSession
 import com.openmirror.protocol.Endpoint
 import com.openmirror.protocol.Frame
 import com.openmirror.protocol.FrameKind
@@ -14,10 +15,16 @@ import com.openmirror.protocol.SessionHandshakeMessage
 import com.openmirror.protocol.SessionResponder
 import com.openmirror.protocol.TrustStore
 import com.openmirror.protocol.TrustedPeer
+import com.openmirror.protocol.VideoCapability
+import com.openmirror.protocol.VideoPacket
+import com.openmirror.protocol.VideoPacketType
 import com.openmirror.protocol.decodePairingMessage
 import com.openmirror.protocol.decodeSessionHandshake
+import com.openmirror.protocol.decodeVideoCapability
+import com.openmirror.protocol.decodeVideoPacket
 import com.openmirror.protocol.encodePairingMessage
 import com.openmirror.protocol.encodeSessionHandshake
+import com.openmirror.protocol.encodeVideoCapability
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -59,17 +66,33 @@ private class FakePairingHostLink(
     private val tamperResponse: Boolean = false,
     private val badConfirm: Boolean = false,
     private val hostConfirms: Boolean = true,
+    private val sendCapability: Boolean = true,
+    private val capability: VideoCapability = VideoCapability.HOST_H264_V1,
+    private val failVideoSend: Boolean = false,
 ) : Link {
     val host = PairingHost(hostId, payload)
     var closed = false
         private set
+    var lastHelloDeviceName: String? = null
+        private set
+    val receivedVideoFrames = mutableListOf<Frame>()
+    private var hostSession: EncryptedSession? = null
     private val inbox = ArrayDeque<Frame>()
+
+    fun openFromCompanion(frame: Frame): Frame =
+        hostSession?.open(frame) ?: error("no host session")
 
     override fun send(frame: Frame) {
         check(!closed) { "link closed" }
+        if (frame.kind == FrameKind.VIDEO) {
+            if (failVideoSend) throw IOException("link closed")
+            receivedVideoFrames.add(frame)
+            return
+        }
         val message = decodePairingMessage(frame.payload)
         when (message) {
             is PairingMessage.Hello -> {
+                lastHelloDeviceName = message.deviceName
                 val response = host.handleHello(message, nowUnix)
                 val outgoing = if (tamperResponse) {
                     PairingMessage.Response(
@@ -99,6 +122,18 @@ private class FakePairingHostLink(
                         confirm
                     }
                     inbox.add(Frame(FrameKind.PAIRING, encodePairingMessage(outgoing)))
+                    if (sendCapability && host.isComplete()) {
+                        val session = EncryptedSession(host.sessionKeys(), Role.HOST)
+                        hostSession = session
+                        inbox.add(
+                            session.seal(
+                                Frame(
+                                    FrameKind.CAPABILITY,
+                                    encodeVideoCapability(capability),
+                                ),
+                            ),
+                        )
+                    }
                 }
             }
             is PairingMessage.Response -> error("unexpected response from companion")
@@ -115,22 +150,49 @@ private class FakePairingHostLink(
 private class FakeSessionHostLink(
     hostId: KeyPair,
     private val hostTrust: TrustStore,
+    private val sendCapability: Boolean = true,
 ) : Link {
     var closed = false
         private set
+    var lastHelloDeviceName: String? = null
+        private set
+    val receivedVideoFrames = mutableListOf<Frame>()
     private val responder = SessionResponder(hostId, Role.HOST)
+    private var hostSession: EncryptedSession? = null
     private val inbox = ArrayDeque<Frame>()
+
+    fun openFromCompanion(frame: Frame): Frame =
+        hostSession?.open(frame) ?: error("no host session")
 
     override fun send(frame: Frame) {
         check(!closed) { "link closed" }
+        if (frame.kind == FrameKind.VIDEO) {
+            receivedVideoFrames.add(frame)
+            return
+        }
         when (val message = decodeSessionHandshake(frame.payload)) {
             is SessionHandshakeMessage.Hello -> {
+                lastHelloDeviceName = message.deviceName
                 val response = responder.handleHello(message, hostTrust)
                 val confirm = responder.confirm()
                 inbox.add(Frame(FrameKind.HANDSHAKE, encodeSessionHandshake(response)))
                 inbox.add(Frame(FrameKind.HANDSHAKE, encodeSessionHandshake(confirm)))
             }
-            is SessionHandshakeMessage.Confirm -> responder.handleConfirm(message)
+            is SessionHandshakeMessage.Confirm -> {
+                responder.handleConfirm(message)
+                if (sendCapability && responder.isComplete()) {
+                    val session = EncryptedSession(responder.sessionKeys(), Role.HOST)
+                    hostSession = session
+                    inbox.add(
+                        session.seal(
+                            Frame(
+                                FrameKind.CAPABILITY,
+                                encodeVideoCapability(VideoCapability.HOST_H264_V1),
+                            ),
+                        ),
+                    )
+                }
+            }
             is SessionHandshakeMessage.Response -> error("unexpected response from companion")
         }
     }
@@ -153,6 +215,8 @@ class CompanionControllerTest {
         connector: LinkConnector,
         clock: () -> Long = { now },
         listener: (CompanionState) -> Unit = {},
+        deviceName: String? = null,
+        videoCapture: VideoCaptureControl = NoVideoCapture,
     ): CompanionController = CompanionController(
         identityManager = IdentityManager(identityStore),
         trustStore = trust,
@@ -160,6 +224,8 @@ class CompanionControllerTest {
         nowUnix = clock,
         receiveTimeoutMs = 1000,
         listener = listener,
+        deviceName = deviceName,
+        videoCapture = videoCapture,
     )
 
     @Test
@@ -394,5 +460,188 @@ class CompanionControllerTest {
 
         assertTrue(controller.state is CompanionState.Failed)
         assertTrue(trust.list().isEmpty())
+    }
+
+    private class RecordingCapture : VideoCaptureControl {
+        var starts = 0
+            private set
+        var stops = 0
+            private set
+
+        override fun start() {
+            starts++
+        }
+
+        override fun stop() {
+            stops++
+        }
+    }
+
+    private fun sampleVideoPacket(sequence: Long, keyframe: Boolean = true) = VideoPacket(
+        type = if (keyframe) VideoPacketType.FRAME else VideoPacketType.CONFIG,
+        keyframe = keyframe,
+        rotationQuarterTurns = 0,
+        width = 720,
+        height = 1280,
+        sequence = sequence,
+        timestampUs = sequence * 16_666L,
+        data = byteArrayOf(0, 0, 0, 1, 0x65, 0x01),
+    )
+
+    @Test
+    fun pairingNegotiatesVideoCapabilityStartsCaptureAndSendsEncryptedFrames() {
+        lateinit var link: FakePairingHostLink
+        val capture = RecordingCapture()
+        val connector = FakeConnector { _, _ ->
+            FakePairingHostLink(hostId, payload, now).also { link = it }
+        }
+        val controller = controller(
+            connector = connector,
+            deviceName = "Pixel Test",
+            videoCapture = capture,
+        )
+        controller.pairFromQr(payload.encode())
+        assertEquals("Pixel Test", link.lastHelloDeviceName)
+        assertEquals(0, capture.starts)
+        // Video is dropped before the session has negotiated capability.
+        controller.sendVideoPacket(sampleVideoPacket(1))
+        assertTrue(link.receivedVideoFrames.isEmpty())
+
+        controller.confirmSas()
+        assertTrue(controller.state is CompanionState.Connected)
+        assertEquals(1, capture.starts)
+
+        val packet = sampleVideoPacket(2)
+        controller.sendVideoPacket(packet)
+        assertEquals(1, link.receivedVideoFrames.size)
+        val opened = link.openFromCompanion(link.receivedVideoFrames.single())
+        assertEquals(FrameKind.VIDEO, opened.kind)
+        assertEquals(packet, decodeVideoPacket(opened.payload))
+
+        controller.endSession()
+        assertTrue(controller.state is CompanionState.Pairing)
+        assertEquals(1, capture.stops)
+        controller.sendVideoPacket(sampleVideoPacket(3))
+        assertEquals(1, link.receivedVideoFrames.size)
+    }
+
+    @Test
+    fun reconnectNegotiatesCapabilityAndStartsCapture() {
+        val identityStore = MemoryIdentityStore()
+        val companionId = IdentityManager(identityStore).loadOrCreate()
+        val hostTrust = InMemoryTrustStore().apply {
+            add(TrustedPeer(companionId.public, "Phone", null, now))
+        }
+        val trust = InMemoryTrustStore().apply {
+            add(TrustedPeer(hostId.public, "Office Desktop", Endpoint("127.0.0.1", 5000), now))
+        }
+        var links = mutableListOf<FakeSessionHostLink>()
+        val capture = RecordingCapture()
+        val connector = FakeConnector { _, _ ->
+            FakeSessionHostLink(hostId, hostTrust).also { links.add(it) }
+        }
+        val controller = controller(
+            trust = trust,
+            identityStore = identityStore,
+            connector = connector,
+            deviceName = "Pixel Reconnect",
+            videoCapture = capture,
+        )
+        controller.reconnect(trust.list().single())
+        assertTrue(controller.state is CompanionState.Connected)
+        assertEquals("Pixel Reconnect", links.single().lastHelloDeviceName)
+        assertEquals(1, capture.starts)
+
+        val packet = sampleVideoPacket(10)
+        controller.sendVideoPacket(packet)
+        val opened = links.single().openFromCompanion(links.single().receivedVideoFrames.single())
+        assertEquals(packet, decodeVideoPacket(opened.payload))
+
+        controller.endSession()
+        assertEquals(1, capture.stops)
+        controller.autoReconnect()
+        assertTrue(controller.state is CompanionState.Connected)
+        assertEquals(2, capture.starts)
+    }
+
+    @Test
+    fun missingOrUnsupportedCapabilityFailsWithoutPinningTrustOrStartingCapture() {
+        val trust = InMemoryTrustStore()
+        val capture = RecordingCapture()
+        val connector = FakeConnector { _, _ ->
+            FakePairingHostLink(hostId, payload, now, sendCapability = false)
+        }
+        val controller = controller(
+            trust = trust,
+            connector = connector,
+            videoCapture = capture,
+        )
+        controller.pairFromQr(payload.encode())
+        controller.confirmSas()
+        assertTrue(controller.state is CompanionState.Failed)
+        assertTrue(trust.list().isEmpty())
+        assertEquals(0, capture.starts)
+    }
+
+    @Test
+    fun unsupportedCapabilityFailsWithoutStartingCapture() {
+        val trust = InMemoryTrustStore()
+        val capture = RecordingCapture()
+        val connector = FakeConnector { _, _ ->
+            FakePairingHostLink(
+                hostId,
+                payload,
+                now,
+                capability = VideoCapability(1, listOf("h264"), listOf("high")),
+            )
+        }
+        val controller = controller(trust = trust, connector = connector, videoCapture = capture)
+        controller.pairFromQr(payload.encode())
+        controller.confirmSas()
+        val failed = controller.state as CompanionState.Failed
+        assertTrue(failed.message.contains("H.264"))
+        assertTrue(trust.list().isEmpty())
+        assertEquals(0, capture.starts)
+    }
+
+    @Test
+    fun captureFailureStopsCaptureShowsErrorAndKeepsTrustForRetry() {
+        val trust = InMemoryTrustStore()
+        val capture = RecordingCapture()
+        lateinit var link: FakePairingHostLink
+        val connector = FakeConnector { _, _ ->
+            FakePairingHostLink(hostId, payload, now).also { link = it }
+        }
+        val controller = controller(trust = trust, connector = connector, videoCapture = capture)
+        controller.pairFromQr(payload.encode())
+        controller.confirmSas()
+        assertEquals(1, capture.starts)
+
+        controller.captureFailed("Screen capture permission is required.")
+        val failed = controller.state as CompanionState.Failed
+        assertEquals("Screen capture permission is required.", failed.message)
+        assertTrue(link.closed)
+        assertEquals(1, capture.stops)
+        assertEquals(1, trust.list().size)
+
+        controller.retry()
+        assertTrue(controller.state is CompanionState.Pairing)
+    }
+
+    @Test
+    fun failedVideoSendEndsSessionAndStopsCapture() {
+        val trust = InMemoryTrustStore()
+        val capture = RecordingCapture()
+        val connector = FakeConnector { _, _ ->
+            FakePairingHostLink(hostId, payload, now, failVideoSend = true)
+        }
+        val controller = controller(trust = trust, connector = connector, videoCapture = capture)
+        controller.pairFromQr(payload.encode())
+        controller.confirmSas()
+        controller.sendVideoPacket(sampleVideoPacket(1))
+        val failed = controller.state as CompanionState.Failed
+        assertTrue(failed.message.contains("Connection lost"))
+        assertEquals(1, capture.stops)
+        assertEquals(1, trust.list().size)
     }
 }

@@ -119,6 +119,7 @@ sealed class SessionHandshakeMessage {
         override val role: Role,
         val identityPublicKey: PublicKey,
         val ephemeralPublicKey: PublicKey,
+        val deviceName: String? = null,
     ) : SessionHandshakeMessage()
 
     data class Response(
@@ -158,6 +159,7 @@ fun encodeSessionHandshake(message: SessionHandshakeMessage): ByteArray {
             put("role", message.role.jsonName)
             put("identity_public_key", b64UrlEncode(message.identityPublicKey.bytes))
             put("ephemeral_public_key", b64UrlEncode(message.ephemeralPublicKey.bytes))
+            message.deviceName?.let { put("device_name", it) }
         }
         is SessionHandshakeMessage.Response -> buildJsonObject {
             put("type", "response")
@@ -188,6 +190,7 @@ fun decodeSessionHandshake(bytes: ByteArray): SessionHandshakeMessage {
             role,
             obj.requirePublicKey("identity_public_key", context),
             obj.requirePublicKey("ephemeral_public_key", context),
+            obj.optionalString("device_name", context),
         )
         "response" -> SessionHandshakeMessage.Response(
             version,
@@ -233,6 +236,7 @@ class SessionInitiator(
     private val localRole: Role,
     private val peerIdentity: PublicKey,
     private val ephemeral: KeyPair = KeyPair.generate(),
+    private val deviceName: String? = null,
 ) {
     private var peerEphemeral: PublicKey? = null
     private var staticShared: ByteArray? = null
@@ -249,6 +253,7 @@ class SessionInitiator(
             localRole,
             identity.public,
             ephemeral.public,
+            deviceName,
         )
 
     fun handleResponse(response: SessionHandshakeMessage.Response) {

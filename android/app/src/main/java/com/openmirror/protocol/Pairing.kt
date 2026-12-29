@@ -273,6 +273,7 @@ sealed class PairingMessage {
         val identityPublicKey: PublicKey,
         val ephemeralPublicKey: PublicKey,
         tokenProof: ByteArray,
+        val deviceName: String? = null,
     ) : PairingMessage() {
         val tokenProof: ByteArray = tokenProof.copyOf()
 
@@ -282,7 +283,8 @@ sealed class PairingMessage {
                 role == other.role &&
                 identityPublicKey == other.identityPublicKey &&
                 ephemeralPublicKey == other.ephemeralPublicKey &&
-                tokenProof.contentEquals(other.tokenProof)
+                tokenProof.contentEquals(other.tokenProof) &&
+                deviceName == other.deviceName
 
         override fun hashCode(): Int {
             var result = version
@@ -290,6 +292,7 @@ sealed class PairingMessage {
             result = 31 * result + identityPublicKey.hashCode()
             result = 31 * result + ephemeralPublicKey.hashCode()
             result = 31 * result + tokenProof.contentHashCode()
+            result = 31 * result + (deviceName?.hashCode() ?: 0)
             return result
         }
     }
@@ -355,6 +358,7 @@ fun encodePairingMessage(message: PairingMessage): ByteArray {
             put("identity_public_key", b64UrlEncode(message.identityPublicKey.bytes))
             put("ephemeral_public_key", b64UrlEncode(message.ephemeralPublicKey.bytes))
             put("token_proof", b64UrlEncode(message.tokenProof))
+            message.deviceName?.let { put("device_name", it) }
         }
         is PairingMessage.Response -> buildJsonObject {
             put("type", "response")
@@ -388,6 +392,7 @@ fun decodePairingMessage(bytes: ByteArray): PairingMessage {
             obj.requirePublicKey("identity_public_key", context),
             obj.requirePublicKey("ephemeral_public_key", context),
             obj.requireBytes32("token_proof", context),
+            obj.optionalString("device_name", context),
         )
         "response" -> PairingMessage.Response(
             version,
@@ -531,6 +536,7 @@ class PairingCompanion(
     val payload: PairingPayload,
     nowUnix: Long,
     private val ephemeral: KeyPair = KeyPair.generate(),
+    private val deviceName: String? = null,
 ) {
     private var hostEphemeral: PublicKey? = null
     private var staticShared: ByteArray? = null
@@ -554,6 +560,7 @@ class PairingCompanion(
             identityPublic,
             ephemeralPublic,
             tokenProof(payload.token, Role.COMPANION, identityPublic, ephemeralPublic),
+            deviceName,
         )
     }
 

@@ -4,6 +4,7 @@ use std::io::ErrorKind;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,6 +16,7 @@ use crate::discovery::{local_ipv4, Advertisement};
 use crate::host::{HostSession, HostSnapshot};
 use crate::identity::HostIdentity;
 use crate::link::TcpLink;
+use crate::video::DecodedFrame;
 
 enum HostCommand {
     ConfirmSas,
@@ -23,9 +25,24 @@ enum HostCommand {
     Shutdown,
 }
 
+struct WorkerChannels {
+    command_rx: Receiver<HostCommand>,
+    update_tx: Sender<HostSnapshot>,
+    video_tx: Sender<VideoUpdate>,
+}
+
+pub enum VideoUpdate {
+    Frame {
+        frame: Arc<DecodedFrame>,
+        generation: u64,
+    },
+    Cleared,
+}
+
 pub struct HostRuntime {
     command_tx: Sender<HostCommand>,
     update_rx: Receiver<HostSnapshot>,
+    video_rx: Receiver<VideoUpdate>,
 }
 
 impl HostRuntime {
@@ -51,6 +68,7 @@ impl HostRuntime {
 
         let (command_tx, command_rx) = mpsc::channel();
         let (update_tx, update_rx) = mpsc::channel();
+        let (video_tx, video_rx) = mpsc::channel();
         thread::Builder::new()
             .name("openmirror-host-lan".into())
             .spawn(move || {
@@ -60,8 +78,11 @@ impl HostRuntime {
                     trust,
                     endpoint,
                     host_public,
-                    command_rx,
-                    update_tx,
+                    WorkerChannels {
+                        command_rx,
+                        update_tx,
+                        video_tx,
+                    },
                 );
             })
             .map_err(|e| format!("network thread: {e}"))?;
@@ -69,6 +90,7 @@ impl HostRuntime {
         Ok(Self {
             command_tx,
             update_rx,
+            video_rx,
         })
     }
 
@@ -88,6 +110,14 @@ impl HostRuntime {
         let mut latest = None;
         while let Ok(snapshot) = self.update_rx.try_recv() {
             latest = Some(snapshot);
+        }
+        latest
+    }
+
+    pub fn drain_video(&self) -> Option<VideoUpdate> {
+        let mut latest = None;
+        while let Ok(update) = self.video_rx.try_recv() {
+            latest = Some(update);
         }
         latest
     }
@@ -118,9 +148,13 @@ fn run_worker(
     trust: FileTrustStore,
     endpoint: Endpoint,
     host_public: PublicKey,
-    command_rx: Receiver<HostCommand>,
-    update_tx: Sender<HostSnapshot>,
+    channels: WorkerChannels,
 ) {
+    let WorkerChannels {
+        command_rx,
+        update_tx,
+        video_tx,
+    } = channels;
     let now = now_unix();
     let mut session = match HostSession::new(identity, Box::new(trust), endpoint.clone(), now) {
         Ok(session) => session,
@@ -137,6 +171,8 @@ fn run_worker(
         }
     };
     let mut last = session.snapshot();
+    let mut last_video: Option<(u32, u64)> = None;
+    let mut video_generation = 0u64;
     let _ = update_tx.send(last.clone());
 
     loop {
@@ -182,6 +218,25 @@ fn run_worker(
         if snapshot != last {
             last = snapshot.clone();
             let _ = update_tx.send(snapshot);
+        }
+
+        let current_video = session.video_frame();
+        let video_key = current_video
+            .as_ref()
+            .map(|frame| (frame.sequence, frame.timestamp_us));
+        if video_key != last_video {
+            last_video = video_key;
+            let update = match current_video {
+                Some(frame) => {
+                    video_generation = video_generation.wrapping_add(1);
+                    VideoUpdate::Frame {
+                        frame,
+                        generation: video_generation,
+                    }
+                }
+                None => VideoUpdate::Cleared,
+            };
+            let _ = video_tx.send(update);
         }
     }
     drop(advertisement);

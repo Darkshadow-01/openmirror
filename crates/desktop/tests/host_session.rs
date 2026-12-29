@@ -14,8 +14,12 @@ use openmirror_core::session::{
     SessionInitiator,
 };
 use openmirror_core::trust::{Endpoint, FileTrustStore, InMemoryTrustStore};
+use openmirror_core::video::{
+    decode_video_capability, encode_video_packet, VideoPacket, VideoPacketType,
+};
 use openmirror_core::wire::{ControlEvent, Frame, FrameKind, NavAction};
 use openmirror_desktop::host::{HostSession, HostStatus, Link};
+use rusty_h264::{Encoder, EncoderConfig, YuvFrame};
 
 const NOW: u64 = 1_700_000_000;
 
@@ -162,6 +166,15 @@ fn finish_pairing(
     assert!(companion.is_complete());
 }
 
+fn expect_capability(peer: &FakePeer, session: &mut EncryptedSession) {
+    let sealed = peer.recv().expect("host video capability");
+    assert_eq!(sealed.kind, FrameKind::Capability);
+    let opened = session.open(&sealed).unwrap();
+    let capability = decode_video_capability(&opened.payload).unwrap();
+    assert!(capability.supports_h264());
+    assert_eq!(capability.profiles, vec!["baseline", "main"]);
+}
+
 fn pair_host(
     session: &mut HostSession,
     peer: &FakePeer,
@@ -171,7 +184,9 @@ fn pair_host(
     let mut companion = start_pairing(session, peer, companion_id, now);
     finish_pairing(session, peer, &mut companion, now);
     let keys = companion.session_keys().unwrap();
-    (companion, EncryptedSession::new(keys, Role::Companion))
+    let mut encrypted = EncryptedSession::new(keys, Role::Companion);
+    expect_capability(peer, &mut encrypted);
+    (companion, encrypted)
 }
 
 fn run_session_handshake(
@@ -209,7 +224,99 @@ fn run_session_handshake(
     )));
     session.poll(now, Duration::ZERO);
     let keys = initiator.session_keys().unwrap();
-    EncryptedSession::new(keys, Role::Companion)
+    let mut encrypted = EncryptedSession::new(keys, Role::Companion);
+    expect_capability(peer, &mut encrypted);
+    encrypted
+}
+
+fn split_nals(stream: &[u8]) -> Vec<Vec<u8>> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 <= stream.len() {
+        if stream[i] == 0 && stream[i + 1] == 0 && stream[i + 2] == 1 {
+            let start = if i > 0 && stream[i - 1] == 0 {
+                i - 1
+            } else {
+                i
+            };
+            starts.push((start, i + 3));
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    starts
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &(_start, body))| {
+            let end = starts.get(idx + 1).map_or(stream.len(), |next| next.0);
+            (body < end).then(|| {
+                let mut nal = vec![0, 0, 0, 1];
+                nal.extend_from_slice(&stream[body..end]);
+                nal
+            })
+        })
+        .collect()
+}
+
+/// Encodes tiny all-intra 64x64 H.264 keyframes, returning config (SPS/PPS) and frame AUs.
+fn h264_config_and_frames(count: usize) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let mut config = EncoderConfig::new(64, 64);
+    config.lookahead = 0;
+    config.scenecut = 0;
+    config.gop_size = 1;
+    let mut encoder = Encoder::new(config).unwrap();
+    let mut config_bytes = Vec::new();
+    let mut frames = Vec::new();
+    for _ in 0..count {
+        let bitstream = encoder.encode(&YuvFrame::black(64, 64));
+        let mut frame_bytes = Vec::new();
+        for nal in split_nals(&bitstream) {
+            match nal[4] & 0x1f {
+                7 | 8 => config_bytes.extend_from_slice(&nal),
+                5 | 1 => frame_bytes.extend_from_slice(&nal),
+                _ => {}
+            }
+        }
+        if !frame_bytes.is_empty() {
+            frames.push(frame_bytes);
+        }
+    }
+    (config_bytes, frames)
+}
+
+fn video_config_packet(data: Vec<u8>) -> VideoPacket {
+    VideoPacket {
+        packet_type: VideoPacketType::Config,
+        keyframe: false,
+        rotation_quarter_turns: 0,
+        width: 64,
+        height: 64,
+        sequence: 0,
+        timestamp_us: 0,
+        data,
+    }
+}
+
+fn video_frame_packet(sequence: u32, data: Vec<u8>) -> VideoPacket {
+    VideoPacket {
+        packet_type: VideoPacketType::Frame,
+        keyframe: true,
+        rotation_quarter_turns: 0,
+        width: 64,
+        height: 64,
+        sequence,
+        timestamp_us: u64::from(sequence) * 16_666,
+        data,
+    }
+}
+
+fn sealed_video(session: &mut EncryptedSession, packet: &VideoPacket) -> Frame {
+    let frame = Frame {
+        kind: FrameKind::Video,
+        payload: encode_video_packet(packet).unwrap(),
+    };
+    session.seal(&frame).unwrap()
 }
 
 #[test]
@@ -429,15 +536,18 @@ fn trusted_phone_persists_and_reconnects_without_qr_while_untrusted_is_rejected(
     let qr_json = session.snapshot().qr_json;
     assert!(qr_json.is_none());
 
-    // Encrypted round trip with the resumed session.
-    let ping = Frame {
-        kind: FrameKind::Video,
-        payload: vec![0x11, 0x22, 0x33],
-    };
-    let sealed = peer_session.seal(&ping).unwrap();
-    peer.send(sealed);
+    // Encrypted config + keyframe round trip with the resumed session.
+    let (config_bytes, frames) = h264_config_and_frames(1);
+    let config = sealed_video(&mut peer_session, &video_config_packet(config_bytes));
+    peer.send(config);
     session.poll(NOW + 102, Duration::ZERO);
-    assert_eq!(session.last_frame(), Some(&ping.payload[..]));
+    assert!(session.video_frame().is_none());
+    let frame = sealed_video(&mut peer_session, &video_frame_packet(1, frames[0].clone()));
+    peer.send(frame);
+    session.poll(NOW + 102, Duration::ZERO);
+    let decoded = session.video_frame().expect("decoded video frame");
+    assert_eq!(decoded.sequence, 1);
+    assert_eq!((decoded.width, decoded.height), (64, 64));
 
     // Unknown phone is rejected and adds no trust.
     let stranger = KeyPair::generate();
@@ -464,6 +574,61 @@ fn trusted_phone_persists_and_reconnects_without_qr_while_untrusted_is_rejected(
 }
 
 #[test]
+fn companion_device_name_labels_peer_and_reconnect_updates_it() {
+    let (mut session, identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+
+    let payload = session.qr_payload().clone();
+    let mut companion = PairingCompanion::new(companion_id.clone(), payload, NOW + 1).unwrap();
+    let mut hello = companion.hello();
+    hello.device_name = Some("Pixel 9".into());
+    peer.send(pairing_frame(&PairingMessage::Hello(hello)));
+    session.poll(NOW + 1, Duration::ZERO);
+    let PairingMessage::Response(response) = decode_pairing(&peer.recv().unwrap()) else {
+        panic!("expected pairing response");
+    };
+    companion.handle_response(&response).unwrap();
+    finish_pairing(&mut session, &peer, &mut companion, NOW + 2);
+    assert_eq!(session.snapshot().peer_name.as_deref(), Some("Pixel 9"));
+    assert_eq!(session.trusted_peers()[0].name, "Pixel 9");
+
+    peer.disconnect();
+    session.poll(NOW + 3, Duration::ZERO);
+    assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+
+    let (peer2, link2) = FakePeer::pair();
+    session.attach_link(Box::new(link2));
+    let mut initiator =
+        SessionInitiator::new(companion_id.clone(), Role::Companion, identity.public());
+    let mut hello = initiator.hello();
+    hello.device_name = Some("Pixel 9 Pro".into());
+    peer2.send(handshake_frame(&SessionHandshakeMessage::Hello(hello)));
+    session.poll(NOW + 4, Duration::ZERO);
+    assert_eq!(session.snapshot().status, HostStatus::Connecting);
+    assert_eq!(session.snapshot().peer_name.as_deref(), Some("Pixel 9 Pro"));
+    assert_eq!(session.trusted_peers()[0].name, "Pixel 9 Pro");
+    let SessionHandshakeMessage::Response(response) = decode_handshake(&peer2.recv().unwrap())
+    else {
+        panic!("expected session response");
+    };
+    initiator.handle_response(&response).unwrap();
+    let initiator_confirm = initiator.confirm().unwrap();
+    let SessionHandshakeMessage::Confirm(host_confirm) = decode_handshake(&peer2.recv().unwrap())
+    else {
+        panic!("expected host session confirm");
+    };
+    initiator.handle_confirm(&host_confirm).unwrap();
+    peer2.send(handshake_frame(&SessionHandshakeMessage::Confirm(
+        initiator_confirm,
+    )));
+    session.poll(NOW + 5, Duration::ZERO);
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    assert_eq!(session.snapshot().peer_name.as_deref(), Some("Pixel 9 Pro"));
+}
+
+#[test]
 fn drop_clears_frame_shows_reconnecting_and_gates_control_until_trusted_reconnect() {
     let (mut session, identity) = session_with_memory(NOW);
     let companion_id = KeyPair::generate();
@@ -474,14 +639,42 @@ fn drop_clears_frame_shows_reconnecting_and_gates_control_until_trusted_reconnec
     assert_eq!(session.snapshot().status, HostStatus::Connected);
     assert!(session.can_send_control());
 
-    // Live video frame is held and control is accepted while connected.
-    let video = Frame {
-        kind: FrameKind::Video,
-        payload: vec![1, 2, 3, 4, 5, 6, 7, 8],
-    };
-    peer.send(companion_session.seal(&video).unwrap());
+    // Live video config + frames decode; newest frame wins and control is accepted.
+    let (config_bytes, frames) = h264_config_and_frames(2);
+    peer.send(sealed_video(
+        &mut companion_session,
+        &video_config_packet(config_bytes),
+    ));
     session.poll(NOW + 2, Duration::ZERO);
-    assert_eq!(session.last_frame(), Some(&video.payload[..]));
+    assert!(session.video_frame().is_none());
+    let frame1 = sealed_video(
+        &mut companion_session,
+        &video_frame_packet(1, frames[0].clone()),
+    );
+    let frame2 = sealed_video(
+        &mut companion_session,
+        &video_frame_packet(2, frames[1].clone()),
+    );
+    peer.send(frame1);
+    peer.send(frame2);
+    session.poll(NOW + 2, Duration::ZERO);
+    let decoded = session.video_frame().expect("newest frame decoded");
+    assert_eq!(decoded.sequence, 2);
+    assert_eq!((decoded.width, decoded.height), (64, 64));
+    assert_eq!(session.video_decode_errors(), 0);
+
+    // A malformed video packet is counted and ignored; the session and last frame stay.
+    let malformed = companion_session
+        .seal(&Frame {
+            kind: FrameKind::Video,
+            payload: vec![0xFF; 8],
+        })
+        .unwrap();
+    peer.send(malformed);
+    session.poll(NOW + 2, Duration::ZERO);
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    assert_eq!(session.video_decode_errors(), 1);
+    assert_eq!(session.video_frame().unwrap().sequence, 2);
 
     session
         .send_control(ControlEvent::Nav(NavAction::Back), NOW + 2)
@@ -501,7 +694,7 @@ fn drop_clears_frame_shows_reconnecting_and_gates_control_until_trusted_reconnec
     assert_eq!(snapshot.status, HostStatus::Reconnecting);
     assert_eq!(snapshot.peer_name.as_deref(), Some("Android phone"));
     assert!(snapshot.error.is_some());
-    assert_eq!(session.last_frame(), None);
+    assert!(session.video_frame().is_none());
     assert!(!session.can_send_control());
     assert!(session
         .send_control(ControlEvent::Nav(NavAction::Home), NOW + 3)
@@ -520,6 +713,6 @@ fn drop_clears_frame_shows_reconnecting_and_gates_control_until_trusted_reconnec
         true,
     );
     assert_eq!(session.snapshot().status, HostStatus::Connected);
-    assert_eq!(session.last_frame(), None);
+    assert!(session.video_frame().is_none());
     assert!(session.can_send_control());
 }
