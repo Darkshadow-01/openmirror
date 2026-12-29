@@ -41,6 +41,14 @@ pub fn fingerprint_to_sas_string(fingerprint: &Fingerprint) -> String {
     words.join(" ")
 }
 
+/// Convert a fingerprint to a 6-digit numeric SAS for compact UI display.
+/// Big-endian u32 of the first 4 fingerprint bytes modulo 1,000,000, zero-padded.
+pub fn fingerprint_to_sas_digits(fingerprint: &Fingerprint) -> String {
+    let bytes = fingerprint.as_bytes();
+    let value = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) % 1_000_000;
+    format!("{value:06}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,5 +69,14 @@ mod tests {
         ]);
         let sas = fingerprint_to_sas_string(&fp);
         assert_eq!(sas, "abandon ability able about above absent");
+    }
+
+    #[test]
+    fn test_sas_digits() {
+        let zero = Fingerprint([0u8; 32]);
+        assert_eq!(fingerprint_to_sas_digits(&zero), "000000");
+        let mut fp = [0u8; 32];
+        fp[..4].copy_from_slice(&[0x45, 0x91, 0x01, 0x3e]);
+        assert_eq!(fingerprint_to_sas_digits(&Fingerprint(fp)), "130942");
     }
 }

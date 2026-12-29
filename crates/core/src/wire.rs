@@ -17,6 +17,7 @@ pub enum FrameKind {
     Control = 0x03,
     ControlAck = 0x04,
     Heartbeat = 0x05,
+    Handshake = 0x06,
 }
 
 impl TryFrom<u8> for FrameKind {
@@ -29,6 +30,7 @@ impl TryFrom<u8> for FrameKind {
             0x03 => Ok(Self::Control),
             0x04 => Ok(Self::ControlAck),
             0x05 => Ok(Self::Heartbeat),
+            0x06 => Ok(Self::Handshake),
             other => Err(WireError::InvalidFrameType(other)),
         }
     }
