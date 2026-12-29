@@ -1,0 +1,16 @@
+[package]
+name = "openmirror-desktop"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+description = "OpenMirror desktop host (pure Rust UI)"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["wgpu", "x11", "wayland", "default_fonts"] }
+egui = "0.31"
+openmirror-core = { path = "../core" }

@@ -1,0 +1,8 @@
+/target
+*.db
+.DS_Store
+.gradle/
+/local.properties
+android/.gradle/
+android/app/build/
+android/build/
