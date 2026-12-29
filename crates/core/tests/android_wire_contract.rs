@@ -96,6 +96,7 @@ fn android_wire_format_matches_rust_contract() {
 /// the trust gate must stay byte/cap-aligned with the Rust source of truth.
 #[test]
 fn phase2a_kotlin_mirror_and_dispatch_match_rust_contract() {
+    use openmirror_core::protocol::continuity::SESSION_INFO_FRAME_TYPE;
     use openmirror_core::protocol::continuity::{
         ABR_MAX_BITRATE_KBPS, ABR_MAX_DECODE_P50_US, ABR_MAX_RTT_US, ABR_MIN_BITRATE_KBPS,
         AUDIO_MAX_CHANNELS, AUDIO_OPUS_FRAME_DURATION_MS, AUDIO_OPUS_MAX_BYTES,
@@ -109,7 +110,7 @@ fn phase2a_kotlin_mirror_and_dispatch_match_rust_contract() {
         NOTIFICATION_TITLE_MAX_BYTES, PROTOCOL_VERSION, QUICK_REPLY_TEXT_MAX_BYTES,
     };
     use openmirror_core::protocol::control::CLIPBOARD_TEXT_MAX_BYTES;
-    use openmirror_core::protocol::frame::{SESSION_INFO_FRAME_TYPE, SESSION_INFO_MAX_BYTES};
+    use openmirror_core::protocol::frame::SESSION_INFO_MAX_BYTES;
 
     // Rust side pins the literal values the Kotlin mirror also hard-codes.
     assert_eq!(SESSION_INFO_FRAME_TYPE, 0x05);

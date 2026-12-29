@@ -20,7 +20,12 @@ pub const STREAM_ID_CLIPBOARD: u32 = 4;
 pub const STREAM_ID_NOTIFICATIONS: u32 = 5;
 pub const STREAM_ID_FILE_TRANSFER: u32 = 6;
 
-// Raw envelope frame_type values — append-only after prior 0x02/0x03/0x05.
+// Raw envelope frame_type values on the wire — the single source of truth
+// for Rust encoding/TryFrom. Values are append-only and mirrored verbatim by
+// Android `WireProtocol.kt`.
+pub const FRAME_TYPE_VIDEO: u32 = 0x02;
+pub const FRAME_TYPE_CONTROL_EVENT: u32 = 0x03;
+pub const SESSION_INFO_FRAME_TYPE: u32 = 0x05;
 pub const FRAME_TYPE_AUDIO: u32 = 0x06;
 pub const FRAME_TYPE_NOTIFICATION: u32 = 0x07;
 pub const FRAME_TYPE_NOTIFICATION_REPLY: u32 = 0x08;

@@ -1,14 +1,14 @@
 // RENDERING ARCHITECTURE
 // ----------------------
 // Phase 4 (#71) reverses the old "no wgpu surface" prohibition documented
-// here. The intended primary path is a native wgpu surface:
+// here. The primary path is a native wgpu surface (default when a window
+// handle and compatible adapter exist):
 //   H.264 → FFmpeg decode → NV12 → wgpu GPU textures (Y + UV) → native surface
 //   composite (bezel + scale, aligned to the DOM frame rect / Wayland subsurface)
 //
-// The legacy `frame://` Canvas2D pull is kept as the default/fallback when no
-// native surface is created or presented (headless runs, unsupported window
-// compositors, or opt-in `OPENMIRROR_NATIVE_SURFACE=1` not set — the dedicated
-// child subsurface is still pending display verification):
+// The legacy `frame://` Canvas2D pull is the deterministic fallback when the
+// native surface cannot be created/presented (headless runs, unsupported
+// window compositors, or opt-out `OPENMIRROR_DISABLE_NATIVE_SURFACE=1`):
 //   H.264 → ffmpeg decode → NV12 → wgpu compute shader → RGBA → frame: slot → <canvas>
 // Both paths emit `render:frame` {width,height,native_surface}; when native is
 // true the WebView keeps its accessible/input `<canvas>` layer and skips the
@@ -32,9 +32,67 @@ pub use frame_queue::{DecodedFrame, FrameQueue};
 #[cfg(feature = "ffmpeg")]
 use decoder::FfmpegDecoder;
 use gpu_convert::GpuConvert;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter};
+
+/// Opt out of the native wgpu surface and force the `frame://` fallback.
+pub const DISABLE_NATIVE_SURFACE_ENV: &str = "OPENMIRROR_DISABLE_NATIVE_SURFACE";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeSurfaceSelection {
+    Enabled,
+    DisabledByEnv,
+}
+
+/// Native surface is the default; only an explicit truthy opt-out disables it.
+pub fn native_surface_selection(disable_env: Option<&str>) -> NativeSurfaceSelection {
+    match disable_env
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("1" | "true" | "yes" | "on") => NativeSurfaceSelection::DisabledByEnv,
+        _ => NativeSurfaceSelection::Enabled,
+    }
+}
+
+pub fn native_surface_requested() -> bool {
+    native_surface_selection(std::env::var(DISABLE_NATIVE_SURFACE_ENV).ok().as_deref())
+        == NativeSurfaceSelection::Enabled
+}
+
+/// Runtime state of the native surface, reported by `get_capabilities`.
+/// Updated from what actually initialized/presented, never a build flag.
+pub struct NativeSurfaceStatus(AtomicBool);
+
+impl NativeSurfaceStatus {
+    const fn new() -> Self {
+        Self(AtomicBool::new(false))
+    }
+
+    fn active(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn set(&self, active: bool) {
+        self.0.store(active, Ordering::Relaxed);
+    }
+
+    fn record_init(&self, result: &Result<(), String>) -> bool {
+        let active = result.is_ok();
+        self.set(active);
+        active
+    }
+}
+
+static NATIVE_SURFACE_STATUS: NativeSurfaceStatus = NativeSurfaceStatus::new();
+
+/// True only while a native wgpu surface is actually initialized and active.
+pub fn native_surface_active() -> bool {
+    NATIVE_SURFACE_STATUS.active()
+}
 
 /// Native-surface setup created on the UI thread before the renderer task
 /// spawns (see `surface::SurfaceTargetHandle`).
@@ -121,25 +179,27 @@ impl Renderer {
         // Adapter/device creation is async; surface creation itself already ran
         // on the UI thread (macOS Metal requirement). Failure is non-fatal:
         // the renderer falls back to the frame:// Canvas2D pull.
-        let native_surface = match native.target {
-            Some(target) => match surface::NativeSurface::from_target(target).await {
-                Ok(s) => {
+        let native_init = match native.target {
+            Some(target) => surface::NativeSurface::from_target(target)
+                .await
+                .map(|s| {
                     let (w, h) = s.size();
                     tracing::info!("[diag] native wgpu surface ready {w}x{h}");
-                    Some(s)
-                }
-                Err(e) => {
+                    s
+                })
+                .map_err(|e| {
                     tracing::warn!(
                         "[diag] native wgpu surface unavailable: {e}; using frame:// fallback"
                     );
-                    None
-                }
-            },
+                    e
+                }),
             None => {
                 tracing::info!("[diag] no native surface target; using frame:// fallback");
-                None
+                Err("no native surface target".to_string())
             }
         };
+        NATIVE_SURFACE_STATUS.record_init(&native_init.as_ref().map(|_| ()).map_err(Clone::clone));
+        let native_surface = native_init.ok();
         // ponytail: GPU converter init deferred to first fallback/screenshot frame
         let renderer = Arc::new(Self {
             #[cfg(feature = "ffmpeg")]
@@ -315,12 +375,16 @@ impl Renderer {
                     surface::ScaleMode::Fit,
                     aligned,
                 ) {
-                    Ok(()) => true,
+                    Ok(()) => {
+                        NATIVE_SURFACE_STATUS.set(true);
+                        true
+                    }
                     Err(e) => {
                         tracing::warn!(
                             "[diag] native surface present failed: {e}; using frame:// fallback"
                         );
                         *guard = None;
+                        NATIVE_SURFACE_STATUS.set(false);
                         false
                     }
                 }
@@ -493,6 +557,40 @@ fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_surface_defaults_on_and_honors_opt_out() {
+        assert_eq!(
+            native_surface_selection(None),
+            NativeSurfaceSelection::Enabled
+        );
+        for value in ["0", "", "false", "no", "off"] {
+            assert_eq!(
+                native_surface_selection(Some(value)),
+                NativeSurfaceSelection::Enabled,
+                "{value:?} should not disable the native surface"
+            );
+        }
+        for value in ["1", "true", "YES", " on "] {
+            assert_eq!(
+                native_surface_selection(Some(value)),
+                NativeSurfaceSelection::DisabledByEnv,
+                "{value:?} should disable the native surface"
+            );
+        }
+    }
+
+    #[test]
+    fn native_init_failure_keeps_frame_fallback_status() {
+        let status = NativeSurfaceStatus::new();
+        assert!(!status.active(), "no surface until initialized");
+        assert!(!status.record_init(&Err("no adapter".into())));
+        assert!(!status.active(), "init failure must report fallback");
+        assert!(status.record_init(&Ok(())));
+        assert!(status.active(), "successful init reports native active");
+        status.set(false);
+        assert!(!status.active(), "present failure must revert to fallback");
+    }
 
     #[test]
     fn test_compute_render_rect_fit_landscape() {

@@ -27,14 +27,14 @@ use openmirror_core::protocol::continuity::{
     validate_file_name, FileHashHeader, FileTransferHeader, HandoffAck, HandoffTransport,
     Heartbeat, NotificationMessage, QuickReply, ABR_MAX_RTT_US, CAPABILITY_AUDIO,
     CAPABILITY_CLIPBOARD, CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, FRAME_TYPE_AUDIO,
-    FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_TRANSFER_HEADER,
-    FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_HEARTBEAT, FRAME_TYPE_NOTIFICATION, STREAM_ID_AUDIO,
-    STREAM_ID_CLIPBOARD, STREAM_ID_FILE_TRANSFER, STREAM_ID_HANDSHAKE, STREAM_ID_NOTIFICATIONS,
+    FRAME_TYPE_CONTROL_EVENT, FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH,
+    FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_HEARTBEAT,
+    FRAME_TYPE_NOTIFICATION, STREAM_ID_AUDIO, STREAM_ID_CLIPBOARD, STREAM_ID_FILE_TRANSFER,
+    STREAM_ID_HANDSHAKE, STREAM_ID_NOTIFICATIONS,
 };
 use openmirror_core::protocol::control::{
     clipboard_text_sha256_hex, parse_clipboard_event, validate_clipboard_text,
 };
-use openmirror_core::protocol::frame::FrameType;
 use openmirror_core::transport::file_transfer::{
     verify_file_digest, FileTransferReceiver, FileTransferSender, TransferRate,
     DEFAULT_TRANSFER_RATE_MBPS,
@@ -508,7 +508,7 @@ pub fn dispatch_incoming(
     continuity: &ContinuityState,
 ) -> Option<LanEvent> {
     match (frame.stream_id, frame.frame_type) {
-        (STREAM_ID_CLIPBOARD, kind) if kind == FrameType::ControlEvent as u32 => {
+        (STREAM_ID_CLIPBOARD, kind) if kind == FRAME_TYPE_CONTROL_EVENT => {
             let text = parse_clipboard_event(&frame.payload).ok()?;
             if !continuity.accept_incoming_clipboard(&text) {
                 return None;
@@ -1339,7 +1339,7 @@ mod tests {
         let payload = bincode::serialize(&event).unwrap();
         let frame = IncomingFrame {
             stream_id: STREAM_ID_CLIPBOARD,
-            frame_type: FrameType::ControlEvent as u32,
+            frame_type: FRAME_TYPE_CONTROL_EVENT,
             seq: 0,
             payload: payload.clone(),
         };
@@ -1354,7 +1354,7 @@ mod tests {
         // Wrong channel: dropped.
         let wrong_channel = IncomingFrame {
             stream_id: STREAM_ID_HANDSHAKE,
-            frame_type: FrameType::ControlEvent as u32,
+            frame_type: FRAME_TYPE_CONTROL_EVENT,
             seq: 0,
             payload,
         };
@@ -1366,7 +1366,7 @@ mod tests {
         // Truncated / garbage payload: fail closed.
         let garbage = IncomingFrame {
             stream_id: STREAM_ID_CLIPBOARD,
-            frame_type: FrameType::ControlEvent as u32,
+            frame_type: FRAME_TYPE_CONTROL_EVENT,
             seq: 0,
             payload: vec![1, 2, 3],
         };
@@ -1386,7 +1386,7 @@ mod tests {
         });
         let frame = IncomingFrame {
             stream_id: STREAM_ID_CLIPBOARD,
-            frame_type: FrameType::ControlEvent as u32,
+            frame_type: FRAME_TYPE_CONTROL_EVENT,
             seq: 0,
             payload: bincode::serialize(&event).unwrap(),
         };

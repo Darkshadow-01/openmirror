@@ -46,6 +46,7 @@ export interface MockSeed {
     file_transfer: boolean;
     ios_control: boolean;
     rotate: boolean;
+    native_surface: boolean;
   }>;
 }
 
@@ -263,6 +264,8 @@ export async function installTauriMock(
               file_transfer: true,
               ios_control: false,
               rotate: false,
+              // Headless mock has no initialized native surface unless seeded.
+              native_surface: false,
               ...(s.capabilities ?? {}),
             });
           case "get_app_settings":

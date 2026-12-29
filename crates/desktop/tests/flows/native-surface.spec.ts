@@ -84,6 +84,35 @@ test.describe("Native video surface path (#71)", () => {
     expect(pageErrors).toEqual([]);
   });
 
+  test("headless fallback pulls frame:// and paints deterministically", async ({ page }) => {
+    const pageErrors = await openMirrorSession(page, "fit", {
+      capabilities: { native_surface: false },
+    });
+    await waitForSessionPage(page);
+    expect(
+      await page.evaluate(() =>
+        window.__TAURI_MOCK__.calls.some((c) => c.cmd === "get_capabilities"),
+      ),
+    ).toBe(true);
+    expect(await page.evaluate(() => window.__TAURI_MOCK__.frameFetches)).toBe(0);
+
+    // No native presentation: the renderer must take the frame:// pull path.
+    await feedFrame(page, FRAME_W, FRAME_H);
+    await expect
+      .poll(() => page.evaluate(() => window.__TAURI_MOCK__.frameFetches))
+      .toBe(1);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const c = document.querySelector("#mirror-canvas") as HTMLCanvasElement;
+          const d = c.getContext("2d")!.getImageData(c.width / 2, c.height / 2, 1, 1).data;
+          return d[2] > d[0] && d[3] === 255;
+        }),
+      )
+      .toBe(true);
+    expect(pageErrors).toEqual([]);
+  });
+
   test("emits the DOM frame rect for native surface alignment", async ({ page }) => {
     const pageErrors = await openMirrorSession(page, "fit");
     await waitForSessionPage(page);

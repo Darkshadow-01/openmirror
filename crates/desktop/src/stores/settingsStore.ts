@@ -17,6 +17,7 @@ const DEFAULT_CAPABILITIES: BackendCapabilities = {
   fileTransfer: false,
   iosControl: false,
   rotate: false,
+  nativeSurface: false,
 };
 
 function isThemeMode(value: string): value is ThemeMode {
@@ -147,6 +148,7 @@ export const useSettingsStore = create<SettingsStore>()((set, get) => ({
             fileTransfer: !!capsResult.value.file_transfer,
             iosControl: !!capsResult.value.ios_control,
             rotate: !!capsResult.value.rotate,
+            nativeSurface: !!capsResult.value.native_surface,
           }
         : { ...DEFAULT_CAPABILITIES };
 

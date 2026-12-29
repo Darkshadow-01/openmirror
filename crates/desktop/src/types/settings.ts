@@ -28,4 +28,5 @@ export interface BackendCapabilities {
   fileTransfer: boolean;
   iosControl: boolean;
   rotate: boolean;
+  nativeSurface: boolean;
 }

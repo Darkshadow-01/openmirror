@@ -1,60 +1,61 @@
-// Frame types: VideoFrame (0x02), ControlEvent (0x03), SESSION_INFO (0x05),
-// plus Phase 2a append-only raw envelope types 0x06..=0x0F.
+// Typed view over the canonical raw envelope frame_type constants in
+// `protocol::continuity` (0x02..=0x0F). The constants are the single wire
+// source of truth; `FrameType` is a convenience mapping.
 //
 // `FrameType` serde discriminants remain declaration-order (0, 1) for the
-// existing bincode `Frame` bytes; the `repr`/TryFrom values are the raw
-// envelope frame_type field used by control/session-info frames.
+// existing bincode `Frame` bytes; the `repr`/TryFrom values mirror the raw
+// envelope frame_type field.
 
 use crate::crypto::aead::Ciphertext;
 use crate::error::{CryptoError, ProtocolError};
+use crate::protocol::continuity::{
+    FRAME_TYPE_ABR_FEEDBACK, FRAME_TYPE_AUDIO, FRAME_TYPE_CAPABILITY_NEGOTIATION,
+    FRAME_TYPE_CONTROL_EVENT, FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_RESUME,
+    FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_HEARTBEAT, FRAME_TYPE_NOTIFICATION,
+    FRAME_TYPE_NOTIFICATION_REPLY, FRAME_TYPE_VIDEO, SESSION_INFO_FRAME_TYPE,
+};
 use crate::protocol::control::ControlEvent;
 use serde::{Deserialize, Serialize};
 
-// Re-export the Phase 2a message types/constants under `protocol::frame` too,
-// next to the existing Frame/VideoFrame definitions.
-pub use crate::protocol::continuity::*;
-
-/// G1: desktop→device display-name frame (raw envelope frame_type 0x05).
-pub const SESSION_INFO_FRAME_TYPE: u32 = 0x05;
 /// Maximum UTF-8 byte length of a display name (1..=64 inclusive).
 pub const SESSION_INFO_MAX_BYTES: usize = 64;
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FrameType {
-    VideoFrame = 0x02,
-    ControlEvent = 0x03,
-    SessionInfo = 0x05,
-    AudioFrame = 0x06,
-    Notification = 0x07,
-    NotificationReply = 0x08,
-    FileTransferHeader = 0x09,
-    FileChunk = 0x0A,
-    FileResume = 0x0B,
-    FileHash = 0x0C,
-    CapabilityNegotiation = 0x0D,
-    Heartbeat = 0x0E,
-    AbrFeedback = 0x0F,
+    VideoFrame = FRAME_TYPE_VIDEO as u8,
+    ControlEvent = FRAME_TYPE_CONTROL_EVENT as u8,
+    SessionInfo = SESSION_INFO_FRAME_TYPE as u8,
+    AudioFrame = FRAME_TYPE_AUDIO as u8,
+    Notification = FRAME_TYPE_NOTIFICATION as u8,
+    NotificationReply = FRAME_TYPE_NOTIFICATION_REPLY as u8,
+    FileTransferHeader = FRAME_TYPE_FILE_TRANSFER_HEADER as u8,
+    FileChunk = FRAME_TYPE_FILE_CHUNK as u8,
+    FileResume = FRAME_TYPE_FILE_RESUME as u8,
+    FileHash = FRAME_TYPE_FILE_HASH as u8,
+    CapabilityNegotiation = FRAME_TYPE_CAPABILITY_NEGOTIATION as u8,
+    Heartbeat = FRAME_TYPE_HEARTBEAT as u8,
+    AbrFeedback = FRAME_TYPE_ABR_FEEDBACK as u8,
 }
 
 impl TryFrom<u8> for FrameType {
     type Error = CryptoError;
 
     fn try_from(value: u8) -> Result<Self, CryptoError> {
-        match value {
-            0x02 => Ok(FrameType::VideoFrame),
-            0x03 => Ok(FrameType::ControlEvent),
-            0x05 => Ok(FrameType::SessionInfo),
-            0x06 => Ok(FrameType::AudioFrame),
-            0x07 => Ok(FrameType::Notification),
-            0x08 => Ok(FrameType::NotificationReply),
-            0x09 => Ok(FrameType::FileTransferHeader),
-            0x0A => Ok(FrameType::FileChunk),
-            0x0B => Ok(FrameType::FileResume),
-            0x0C => Ok(FrameType::FileHash),
-            0x0D => Ok(FrameType::CapabilityNegotiation),
-            0x0E => Ok(FrameType::Heartbeat),
-            0x0F => Ok(FrameType::AbrFeedback),
+        match u32::from(value) {
+            FRAME_TYPE_VIDEO => Ok(FrameType::VideoFrame),
+            FRAME_TYPE_CONTROL_EVENT => Ok(FrameType::ControlEvent),
+            SESSION_INFO_FRAME_TYPE => Ok(FrameType::SessionInfo),
+            FRAME_TYPE_AUDIO => Ok(FrameType::AudioFrame),
+            FRAME_TYPE_NOTIFICATION => Ok(FrameType::Notification),
+            FRAME_TYPE_NOTIFICATION_REPLY => Ok(FrameType::NotificationReply),
+            FRAME_TYPE_FILE_TRANSFER_HEADER => Ok(FrameType::FileTransferHeader),
+            FRAME_TYPE_FILE_CHUNK => Ok(FrameType::FileChunk),
+            FRAME_TYPE_FILE_RESUME => Ok(FrameType::FileResume),
+            FRAME_TYPE_FILE_HASH => Ok(FrameType::FileHash),
+            FRAME_TYPE_CAPABILITY_NEGOTIATION => Ok(FrameType::CapabilityNegotiation),
+            FRAME_TYPE_HEARTBEAT => Ok(FrameType::Heartbeat),
+            FRAME_TYPE_ABR_FEEDBACK => Ok(FrameType::AbrFeedback),
             _ => Err(CryptoError::InvalidFrameType(value)),
         }
     }

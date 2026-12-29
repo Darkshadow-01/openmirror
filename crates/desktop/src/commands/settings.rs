@@ -40,14 +40,21 @@ pub struct CapabilitiesPayload {
     pub file_transfer: bool,
     pub ios_control: bool,
     pub rotate: bool,
+    pub native_surface: bool,
 }
 
 impl CapabilitiesPayload {
     // Phase 2d (#66) LAN discovery/pairing/handoff, Phase 2f (#68) clipboard,
     // notifications and file transfer, and Phase 3 (#70) desktop audio + ABR
     // are wired end-to-end, so their flags are truthfully on. iOS control is
-    // read-only Year 1; rotate is still a no-op on device.
-    pub const fn current() -> Self {
+    // read-only Year 1; rotate is still a no-op on device. `native_surface`
+    // reports whether the wgpu surface actually initialized (not the build
+    // feature), so headless/fallback runs truthfully report false.
+    pub fn current() -> Self {
+        Self::with_native_surface(crate::render::native_surface_active())
+    }
+
+    pub const fn with_native_surface(native_surface: bool) -> Self {
         Self {
             lan: true,
             audio: true,
@@ -56,6 +63,7 @@ impl CapabilitiesPayload {
             file_transfer: true,
             ios_control: false,
             rotate: false,
+            native_surface,
         }
     }
 }
@@ -162,6 +170,9 @@ mod tests {
         assert!(caps.file_transfer);
         assert!(!caps.ios_control);
         assert!(!caps.rotate);
+        assert_eq!(caps.native_surface, crate::render::native_surface_active());
+        assert!(!CapabilitiesPayload::with_native_surface(false).native_surface);
+        assert!(CapabilitiesPayload::with_native_surface(true).native_surface);
     }
 
     #[test]

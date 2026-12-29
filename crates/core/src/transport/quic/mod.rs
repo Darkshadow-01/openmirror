@@ -32,17 +32,16 @@ use crate::protocol::continuity::{
     QuickReply, ABR_MAX_BITRATE_KBPS, ABR_MIN_BITRATE_KBPS, CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD,
     CAPABILITY_CONTROL, CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, CAPABILITY_VIDEO,
     FRAME_TYPE_ABR_FEEDBACK, FRAME_TYPE_AUDIO, FRAME_TYPE_CAPABILITY_NEGOTIATION,
-    FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_RESUME,
+    FRAME_TYPE_CONTROL_EVENT, FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_RESUME,
     FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_HEARTBEAT,
-    FRAME_TYPE_NOTIFICATION, FRAME_TYPE_NOTIFICATION_REPLY, KNOWN_CAPABILITIES, PROTOCOL_VERSION,
-    STREAM_ID_AUDIO, STREAM_ID_CLIPBOARD, STREAM_ID_FILE_TRANSFER, STREAM_ID_HANDSHAKE,
-    STREAM_ID_INPUT_CONTROL, STREAM_ID_NOTIFICATIONS, STREAM_ID_VIDEO,
+    FRAME_TYPE_NOTIFICATION, FRAME_TYPE_NOTIFICATION_REPLY, FRAME_TYPE_VIDEO, KNOWN_CAPABILITIES,
+    PROTOCOL_VERSION, STREAM_ID_AUDIO, STREAM_ID_CLIPBOARD, STREAM_ID_FILE_TRANSFER,
+    STREAM_ID_HANDSHAKE, STREAM_ID_INPUT_CONTROL, STREAM_ID_NOTIFICATIONS, STREAM_ID_VIDEO,
 };
 use crate::protocol::control::{validate_clipboard_text, ClipboardEvent, ControlEvent};
-use crate::protocol::frame::FrameType;
 use crate::protocol::replay_guard::ReplayGuard;
 use crate::transport::{BitrateHint, Transport, VideoFrameData};
-use framing::{open_frame, seal_frame, EnvelopeDecoder, PlainFrameDecoder};
+use framing::{open_frame, seal_frame, Envelope, EnvelopeDecoder, PlainFrameDecoder};
 use handshake::{
     derive_keys, read_capability_frame, read_pubkey_frame, sas_for, verify_peer_identity,
     write_capability_frame, write_plain_frame, write_pubkey_frame, HandshakeState, QuicKeys,
@@ -340,11 +339,13 @@ impl QuicTransport {
                     "duplicate LAN channel {channel}"
                 )));
             }
-            spawn_data_reader(
+            spawn_reader(
                 recv,
-                channel,
-                self.keys.clone(),
-                self.replay_guard.clone(),
+                ReaderKind::Data {
+                    channel,
+                    keys: self.keys.clone(),
+                    replay_guard: self.replay_guard.clone(),
+                },
                 self.inbound_tx.clone(),
             );
             Ok(sender)
@@ -395,7 +396,7 @@ impl QuicTransport {
     pub async fn send_video(&self, frame: &QuicVideoFrame) -> Result<(), TransportError> {
         let payload = bincode::serialize(frame)
             .map_err(|e| TransportError::Protocol(ProtocolError::InvalidFrame(e.to_string())))?;
-        self.send_frame(FrameType::VideoFrame as u32, STREAM_ID_VIDEO, &payload)
+        self.send_frame(FRAME_TYPE_VIDEO, STREAM_ID_VIDEO, &payload)
             .await
     }
 
@@ -415,12 +416,8 @@ impl QuicTransport {
         });
         let payload = bincode::serialize(&event)
             .map_err(|e| TransportError::Protocol(ProtocolError::InvalidFrame(e.to_string())))?;
-        self.send_frame(
-            FrameType::ControlEvent as u32,
-            STREAM_ID_CLIPBOARD,
-            &payload,
-        )
-        .await
+        self.send_frame(FRAME_TYPE_CONTROL_EVENT, STREAM_ID_CLIPBOARD, &payload)
+            .await
     }
 
     pub async fn send_notification(
@@ -560,9 +557,7 @@ impl Transport for QuicTransport {
     async fn read_video_frame(&mut self) -> Result<VideoFrameData, TransportError> {
         loop {
             let frame = self.recv().await?;
-            if frame.frame_type != FrameType::VideoFrame as u32
-                || frame.stream_id != STREAM_ID_VIDEO
-            {
+            if frame.frame_type != FRAME_TYPE_VIDEO || frame.stream_id != STREAM_ID_VIDEO {
                 continue;
             }
             let video: QuicVideoFrame = bincode::deserialize(&frame.payload).map_err(|e| {
@@ -582,12 +577,8 @@ impl Transport for QuicTransport {
     async fn send_control(&self, event: &ControlEvent) -> Result<(), TransportError> {
         let payload = bincode::serialize(event)
             .map_err(|e| TransportError::Protocol(ProtocolError::InvalidFrame(e.to_string())))?;
-        self.send_frame(
-            FrameType::ControlEvent as u32,
-            STREAM_ID_INPUT_CONTROL,
-            &payload,
-        )
-        .await
+        self.send_frame(FRAME_TYPE_CONTROL_EVENT, STREAM_ID_INPUT_CONTROL, &payload)
+            .await
     }
 
     async fn send_bitrate_hint(&self, hint: BitrateHint) -> Result<(), TransportError> {
@@ -966,7 +957,11 @@ fn build_transport(args: BuildArgs) -> QuicTransport {
     let (inbound_tx, inbound) = mpsc::channel(INBOUND_QUEUE);
     let authorized = Arc::new(AtomicBool::new(!args.first_pairing));
 
-    spawn_handshake_reader(args.handshake_recv, inbound_tx.clone());
+    spawn_reader(
+        args.handshake_recv,
+        ReaderKind::Handshake,
+        inbound_tx.clone(),
+    );
     if args.role == Role::Server {
         spawn_accept_loop(
             args.conn.clone(),
@@ -1048,38 +1043,116 @@ fn spawn_accept_loop(
                     let _ = recv.stop(2u32.into());
                     return;
                 }
-                spawn_data_reader(recv, channel, keys, replay_guard, inbound_tx);
+                spawn_reader(
+                    recv,
+                    ReaderKind::Data {
+                        channel,
+                        keys,
+                        replay_guard,
+                    },
+                    inbound_tx,
+                );
             });
         }
     });
 }
 
-fn spawn_data_reader(
-    mut recv: RecvStream,
-    channel: u32,
-    keys: Arc<QuicKeys>,
-    replay_guard: Arc<Mutex<ReplayGuard>>,
-    inbound_tx: mpsc::Sender<IncomingFrame>,
-) {
+/// Which logical stream a reader owns; selects the decoder and frame mapping.
+enum ReaderKind {
+    Data {
+        channel: u32,
+        keys: Arc<QuicKeys>,
+        replay_guard: Arc<Mutex<ReplayGuard>>,
+    },
+    Handshake,
+}
+
+impl ReaderKind {
+    fn read_label(&self) -> &'static str {
+        match self {
+            Self::Data { .. } => "stream",
+            Self::Handshake => "handshake stream",
+        }
+    }
+
+    fn malformed_label(&self) -> &'static str {
+        match self {
+            Self::Data { .. } => "malformed stream frame",
+            Self::Handshake => "malformed handshake stream frame",
+        }
+    }
+}
+
+enum StreamDecoder {
+    Data(EnvelopeDecoder),
+    Handshake(PlainFrameDecoder),
+}
+
+enum DecodedFrame {
+    Data(Envelope),
+    Handshake { frame_type: u32, payload: Vec<u8> },
+}
+
+impl StreamDecoder {
+    fn new(kind: &ReaderKind) -> Self {
+        match kind {
+            ReaderKind::Data { .. } => Self::Data(EnvelopeDecoder::new()),
+            ReaderKind::Handshake => Self::Handshake(PlainFrameDecoder::new()),
+        }
+    }
+
+    fn feed(&mut self, data: &[u8]) {
+        match self {
+            Self::Data(decoder) => decoder.feed(data),
+            Self::Handshake(decoder) => decoder.feed(data),
+        }
+    }
+
+    fn next_frame(&mut self) -> Result<Option<DecodedFrame>, ProtocolError> {
+        Ok(match self {
+            Self::Data(decoder) => decoder.next_frame()?.map(DecodedFrame::Data),
+            Self::Handshake(decoder) => {
+                decoder
+                    .next_frame()?
+                    .map(|(frame_type, payload)| DecodedFrame::Handshake {
+                        frame_type,
+                        payload,
+                    })
+            }
+        })
+    }
+}
+
+/// Shared reader loop for stream-0 plaintext frames and encrypted data
+/// channels: read chunks, decode complete frames, hand them to `inbound_tx`.
+fn spawn_reader(mut recv: RecvStream, kind: ReaderKind, inbound_tx: mpsc::Sender<IncomingFrame>) {
     tokio::spawn(async move {
-        let mut decoder = EnvelopeDecoder::new();
+        let mut decoder = StreamDecoder::new(&kind);
         let mut buf = vec![0u8; READ_CHUNK];
         loop {
             let n = match recv.read(&mut buf).await {
                 Ok(Some(n)) => n,
                 Ok(None) => break,
                 Err(error) => {
-                    tracing::warn!(%error, "[quic] stream read failed");
+                    tracing::warn!(%error, "[quic] {} read failed", kind.read_label());
                     break;
                 }
             };
             decoder.feed(&buf[..n]);
             loop {
                 match decoder.next_frame() {
-                    Ok(Some(envelope)) => {
+                    Ok(Some(DecodedFrame::Data(envelope))) => {
+                        let ReaderKind::Data {
+                            channel,
+                            keys,
+                            replay_guard,
+                        } = &kind
+                        else {
+                            unreachable!("data frame decoded by handshake reader")
+                        };
                         let opened = {
                             let mut guard = replay_guard.lock().await;
-                            open_frame(&envelope, channel, &keys.rx, &mut guard)
+                            open_frame(&envelope, *channel, &keys.rx, &mut guard)
                         };
                         match opened {
                             Ok(payload) => {
@@ -1098,34 +1171,10 @@ fn spawn_data_reader(
                             }
                         }
                     }
-                    Ok(None) => break,
-                    Err(error) => {
-                        tracing::warn!(%error, "[quic] malformed stream frame");
-                        return;
-                    }
-                }
-            }
-        }
-    });
-}
-
-fn spawn_handshake_reader(mut recv: RecvStream, inbound_tx: mpsc::Sender<IncomingFrame>) {
-    tokio::spawn(async move {
-        let mut decoder = PlainFrameDecoder::new();
-        let mut buf = vec![0u8; READ_CHUNK];
-        loop {
-            let n = match recv.read(&mut buf).await {
-                Ok(Some(n)) => n,
-                Ok(None) => break,
-                Err(error) => {
-                    tracing::warn!(%error, "[quic] handshake stream read failed");
-                    break;
-                }
-            };
-            decoder.feed(&buf[..n]);
-            loop {
-                match decoder.next_frame() {
-                    Ok(Some((frame_type, payload))) => {
+                    Ok(Some(DecodedFrame::Handshake {
+                        frame_type,
+                        payload,
+                    })) => {
                         let frame = IncomingFrame {
                             stream_id: STREAM_ID_HANDSHAKE,
                             frame_type,
@@ -1138,7 +1187,7 @@ fn spawn_handshake_reader(mut recv: RecvStream, inbound_tx: mpsc::Sender<Incomin
                     }
                     Ok(None) => break,
                     Err(error) => {
-                        tracing::warn!(%error, "[quic] malformed handshake stream frame");
+                        tracing::warn!(%error, "[quic] {}", kind.malformed_label());
                         return;
                     }
                 }

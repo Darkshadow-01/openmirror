@@ -108,10 +108,9 @@ pub fn run() {
             serve_frame(req.method(), &frame_slot_protocol)
         })
         .setup(move |app| {
-            // Native surface is opt-in until its presentation has been verified
-            // on a display: the shared Tauri toplevel also hosts the WebView,
-            // and a dedicated child subsurface is still pending. Default stays
-            // on the proven `frame://` Canvas2D path.
+            // Native wgpu surface is the default; any window/surface/GPU
+            // creation failure falls back to the `frame://` Canvas2D path.
+            // `OPENMIRROR_DISABLE_NATIVE_SURFACE=1` forces the fallback.
             let surface_rect: Arc<Mutex<Option<render::surface::SurfaceRect>>> = Arc::default();
             let rect_sink = surface_rect.clone();
             app.listen("surface:rect", move |event| {
@@ -123,7 +122,7 @@ pub fn run() {
                     }
                 }
             });
-            let (native_target, native_window) = if native_surface_requested() {
+            let (native_target, native_window) = if render::native_surface_requested() {
                 match app.get_webview_window("main") {
                     Some(window) => match window.inner_size() {
                         Ok(size) => match render::surface::SurfaceTargetHandle::from_window(
@@ -133,18 +132,31 @@ pub fn run() {
                         ) {
                             Ok(target) => (Some(target), Some(window)),
                             Err(e) => {
-                                tracing::warn!("[diag] native surface init failed: {e}");
+                                tracing::warn!(
+                                    "[diag] native surface init failed: {e}; using frame:// fallback"
+                                );
                                 (None, None)
                             }
                         },
                         Err(e) => {
-                            tracing::warn!("[diag] native surface inner_size failed: {e}");
+                            tracing::warn!(
+                                "[diag] native surface inner_size failed: {e}; using frame:// fallback"
+                            );
                             (None, None)
                         }
                     },
-                    None => (None, None),
+                    None => {
+                        tracing::warn!(
+                            "[diag] main window missing; using frame:// fallback"
+                        );
+                        (None, None)
+                    }
                 }
             } else {
+                tracing::info!(
+                    "[diag] native surface disabled by {}; using frame:// fallback",
+                    render::DISABLE_NATIVE_SURFACE_ENV
+                );
                 (None, None)
             };
             let native_init = NativeSurfaceInit {
@@ -188,15 +200,6 @@ pub fn run() {
         .invoke_handler(builder.invoke_handler())
         .run(tauri::generate_context!())
         .expect("error while running OpenMirror");
-}
-
-/// Native surface is opt-in for now (`OPENMIRROR_NATIVE_SURFACE=1`):
-/// `SurfaceTargetHandle` currently targets the shared Tauri toplevel, which
-/// would paint over the WebView until the dedicated child surface lands.
-fn native_surface_requested() -> bool {
-    std::env::var("OPENMIRROR_NATIVE_SURFACE")
-        .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false)
 }
 
 /// Pure body of the `frame:` URI-scheme handler (Track C — binary frame

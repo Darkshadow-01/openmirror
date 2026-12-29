@@ -10,8 +10,7 @@ use openmirror_core::protocol::control::{
     KeyAction, KeyEvent, RekeyEvent, RotateEvent, ScrollEvent, TouchAction, TouchEvent,
 };
 use openmirror_core::protocol::frame::{
-    parse_session_info_name, Frame, FramePayload, FrameType, SESSION_INFO_FRAME_TYPE,
-    SESSION_INFO_MAX_BYTES,
+    parse_session_info_name, Frame, FramePayload, FrameType, SESSION_INFO_MAX_BYTES,
 };
 use openmirror_core::protocol::frame_codec::FrameDecoder;
 
@@ -134,8 +133,12 @@ fn frame_decoder_preflights_clipboard_length_without_allocating() {
 
 #[test]
 fn session_info_type_and_name_bounds_match_kotlin() {
+    assert_eq!(FRAME_TYPE_VIDEO, 0x02);
+    assert_eq!(FRAME_TYPE_CONTROL_EVENT, 0x03);
     assert_eq!(SESSION_INFO_FRAME_TYPE, 0x05);
     assert_eq!(SESSION_INFO_MAX_BYTES, 64);
+    assert_eq!(FrameType::try_from(0x02).unwrap(), FrameType::VideoFrame);
+    assert_eq!(FrameType::try_from(0x03).unwrap(), FrameType::ControlEvent);
     assert_eq!(FrameType::try_from(0x05).unwrap(), FrameType::SessionInfo);
     for (raw, ty) in [
         (0x06, FrameType::AudioFrame),

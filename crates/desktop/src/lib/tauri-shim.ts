@@ -56,6 +56,8 @@ function installTauriBrowserShim(): void {
             file_transfer: true,
             ios_control: false,
             rotate: false,
+            // Web preview has no native wgpu surface; report runtime state honestly.
+            native_surface: false,
           });
         case "get_app_settings":
           return Promise.resolve({
