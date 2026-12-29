@@ -1,8 +1,13 @@
 // OpenMirror Host — Floating Capsule shell (variant B from prototype/desktop-android-ui).
 // One minimal window: the phone screen with a floating bottom control capsule.
-// Pairing and mirroring state are wired in the next slices; this file owns layout only.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke, Vec2};
+use openmirror_core::wire::{ControlEvent, NavAction};
+use openmirror_desktop::host::{HostSnapshot, HostStatus};
+use openmirror_desktop::qr::QrMatrix;
+use openmirror_desktop::runtime::HostRuntime;
 
 const STAGE: Color32 = Color32::from_rgb(238, 242, 247);
 const CARD: Color32 = Color32::from_rgb(252, 253, 254);
@@ -10,30 +15,91 @@ const INK: Color32 = Color32::from_rgb(15, 23, 42);
 const MUTED: Color32 = Color32::from_rgb(100, 116, 139);
 const LINE: Color32 = Color32::from_rgb(219, 226, 234);
 const CAPSULE: Color32 = Color32::from_rgb(15, 23, 42);
+const DANGER: Color32 = Color32::from_rgb(185, 28, 28);
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([400.0, 720.0])
-            .with_min_inner_size([300.0, 520.0])
+            .with_min_inner_size([320.0, 560.0])
             .with_title("OpenMirror"),
         ..Default::default()
     };
     eframe::run_native(
         "OpenMirror",
         options,
-        Box::new(|_cc| Ok(Box::new(App::default()))),
+        Box::new(|_cc| Ok(Box::new(App::new()))),
     )
 }
 
-#[derive(Default)]
 struct App {
-    // False until the session engine reports a connected Mirror Session.
-    connected: bool,
+    runtime: Option<HostRuntime>,
+    startup_error: Option<String>,
+    snapshot: Option<HostSnapshot>,
+    qr_cache: Option<(String, QrMatrix)>,
+    qr_error: Option<String>,
+    usb_notice: bool,
+}
+
+impl App {
+    fn new() -> Self {
+        match HostRuntime::start() {
+            Ok(runtime) => Self {
+                runtime: Some(runtime),
+                startup_error: None,
+                snapshot: None,
+                qr_cache: None,
+                qr_error: None,
+                usb_notice: false,
+            },
+            Err(err) => Self {
+                runtime: None,
+                startup_error: Some(err),
+                snapshot: None,
+                qr_cache: None,
+                qr_error: None,
+                usb_notice: false,
+            },
+        }
+    }
+
+    fn pump(&mut self) {
+        if let Some(runtime) = &self.runtime {
+            if let Some(snapshot) = runtime.drain_updates() {
+                self.snapshot = Some(snapshot);
+            }
+        }
+        let qr_json = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.qr_json.clone());
+        match qr_json {
+            Some(qr_json) => {
+                let stale = self
+                    .qr_cache
+                    .as_ref()
+                    .is_none_or(|(cached, _)| cached != &qr_json);
+                if stale {
+                    match QrMatrix::encode(&qr_json) {
+                        Ok(matrix) => {
+                            self.qr_cache = Some((qr_json, matrix));
+                            self.qr_error = None;
+                        }
+                        Err(err) => {
+                            self.qr_cache = None;
+                            self.qr_error = Some(format!("Could not draw QR code: {err}"));
+                        }
+                    }
+                }
+            }
+            None => self.qr_cache = None,
+        }
+    }
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.pump();
         egui::CentralPanel::default()
             .frame(Frame::new().fill(STAGE).inner_margin(Margin::same(20)))
             .show(ctx, |ui| {
@@ -42,67 +108,254 @@ impl eframe::App for App {
                     Vec2::new(width, ui.available_height()),
                     egui::Layout::top_down(egui::Align::Center),
                     |ui| {
-                        if self.connected {
-                            self.mirror_view(ui, width);
+                        if let Some(err) = self.startup_error.clone() {
+                            self.startup_error_card(ui, &err);
+                        } else if let Some(snapshot) = self.snapshot.clone() {
+                            match snapshot.status.clone() {
+                                HostStatus::Disconnected => self.pair_card(ui, &snapshot),
+                                HostStatus::PairingSas {
+                                    sas_digits,
+                                    sas_words,
+                                    host_confirmed,
+                                } => self.sas_card(
+                                    ui,
+                                    &snapshot,
+                                    &sas_digits,
+                                    &sas_words,
+                                    host_confirmed,
+                                ),
+                                HostStatus::Connecting => {
+                                    self.host_shell(ui, width, &snapshot, ShellMode::Connecting)
+                                }
+                                HostStatus::Connected => {
+                                    self.host_shell(ui, width, &snapshot, ShellMode::Connected)
+                                }
+                                HostStatus::Reconnecting => {
+                                    self.host_shell(ui, width, &snapshot, ShellMode::Reconnecting)
+                                }
+                            }
                         } else {
-                            self.pair_card(ui);
+                            self.pair_card_loading(ui);
                         }
                     },
                 );
             });
+        ctx.request_repaint_after(Duration::from_millis(100));
     }
 }
 
 impl App {
-    fn pair_card(&self, ui: &mut egui::Ui) {
-        ui.add_space(ui.available_height() * 0.28);
-        Frame::new()
-            .fill(CARD)
-            .corner_radius(CornerRadius::same(22))
-            .stroke(Stroke::new(1.0_f32, LINE))
-            .inner_margin(Margin::same(22))
-            .show(ui, |ui| {
-                ui.set_width(236.0);
-                ui.vertical_centered(|ui| {
-                    let (qr_rect, _) =
-                        ui.allocate_exact_size(Vec2::splat(132.0), egui::Sense::hover());
-                    paint_qr(ui, qr_rect, 21);
-                    ui.add_space(14.0);
-                    ui.label(
-                        RichText::new("Pair with your desktop")
-                            .size(16.0)
-                            .strong()
-                            .color(INK),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("Scan this code from the OpenMirror app on your phone.")
-                            .size(11.0)
-                            .color(MUTED),
-                    );
-                    ui.add_space(14.0);
-                    let usb = egui::Button::new(
-                        RichText::new("Connect with USB cable")
-                            .size(12.0)
-                            .strong()
-                            .color(INK),
-                    )
-                    .fill(CARD)
-                    .stroke(Stroke::new(1.0_f32, LINE))
-                    .corner_radius(CornerRadius::same(10))
-                    .min_size(Vec2::new(ui.available_width(), 34.0));
-                    let _ = ui.add(usb);
-                });
-            });
+    fn startup_error_card(&mut self, ui: &mut egui::Ui, err: &str) {
+        ui.add_space(ui.available_height() * 0.24);
+        card(ui, |ui| {
+            ui.label(
+                RichText::new("OpenMirror couldn't start")
+                    .size(16.0)
+                    .strong()
+                    .color(INK),
+            );
+            ui.add_space(6.0);
+            ui.label(RichText::new(err).size(11.0).color(DANGER));
+        });
     }
 
-    fn mirror_view(&self, ui: &mut egui::Ui, width: f32) {
+    fn pair_card_loading(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(ui.available_height() * 0.28);
+        card(ui, |ui| {
+            ui.add_space(30.0);
+            ui.label(RichText::new("Starting Host…").size(13.0).color(MUTED));
+            ui.add_space(30.0);
+        });
+    }
+
+    fn pair_card(&mut self, ui: &mut egui::Ui, snapshot: &HostSnapshot) {
+        ui.add_space(ui.available_height() * 0.18);
+        let mut refresh_clicked = false;
+        let qr_matrix = self.qr_cache.as_ref().map(|(_, matrix)| matrix.clone());
+        let qr_error = self.qr_error.clone();
+        let runtime = self.runtime.as_ref();
+        card(ui, |ui| {
+            if let Some(matrix) = qr_matrix {
+                let (qr_rect, _) = ui.allocate_exact_size(Vec2::splat(168.0), egui::Sense::hover());
+                paint_qr(ui, qr_rect, &matrix);
+            } else {
+                let (placeholder, _) =
+                    ui.allocate_exact_size(Vec2::splat(168.0), egui::Sense::hover());
+                ui.painter().rect_filled(
+                    placeholder,
+                    CornerRadius::same(8),
+                    Color32::from_rgb(241, 245, 249),
+                );
+            }
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new("Pair with your desktop")
+                    .size(16.0)
+                    .strong()
+                    .color(INK),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Scan this code from the OpenMirror app on your phone.")
+                    .size(11.0)
+                    .color(MUTED),
+            );
+            if let Some(err) = &qr_error {
+                ui.add_space(6.0);
+                ui.label(RichText::new(err).size(10.5).color(DANGER));
+            }
+            if let Some(err) = &snapshot.error {
+                ui.add_space(8.0);
+                ui.label(RichText::new(err).size(10.5).color(DANGER));
+                ui.add_space(4.0);
+                let retry =
+                    egui::Button::new(RichText::new("Try again").size(11.0).strong().color(INK))
+                        .fill(Color32::WHITE)
+                        .stroke(Stroke::new(1.0_f32, LINE))
+                        .corner_radius(CornerRadius::same(8));
+                if ui.add(retry).clicked() {
+                    refresh_clicked = true;
+                }
+            }
+            if let Some(expires_at) = snapshot.qr_expires_at {
+                ui.add_space(8.0);
+                let remaining = expires_at.saturating_sub(now_unix());
+                ui.horizontal(|ui| {
+                    ui.add_space(18.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "New code in {}:{:02}",
+                            remaining / 60,
+                            remaining % 60
+                        ))
+                        .size(10.5)
+                        .color(MUTED),
+                    );
+                    let refresh = egui::Button::new(
+                        RichText::new("Refresh")
+                            .size(10.5)
+                            .strong()
+                            .color(Color32::from_rgb(37, 99, 235)),
+                    )
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(6));
+                    if ui.add(refresh).clicked() {
+                        refresh_clicked = true;
+                    }
+                });
+            }
+            ui.add_space(10.0);
+            let usb = egui::Button::new(
+                RichText::new("Connect with USB cable")
+                    .size(12.0)
+                    .strong()
+                    .color(INK),
+            )
+            .fill(CARD)
+            .stroke(Stroke::new(1.0_f32, LINE))
+            .corner_radius(CornerRadius::same(10))
+            .min_size(Vec2::new(ui.available_width(), 34.0));
+            if ui.add(usb).clicked() {
+                self.usb_notice = true;
+            }
+            if self.usb_notice {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("USB Link arrives in a later build. Pair over Wi-Fi for now.")
+                        .size(10.0)
+                        .color(MUTED),
+                );
+            }
+        });
+        if refresh_clicked {
+            if let Some(runtime) = runtime {
+                runtime.refresh_qr();
+            }
+        }
+    }
+
+    fn sas_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &HostSnapshot,
+        sas_digits: &str,
+        sas_words: &str,
+        host_confirmed: bool,
+    ) {
+        ui.add_space(ui.available_height() * 0.2);
+        let mut confirm_clicked = false;
+        card(ui, |ui| {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Confirm pairing")
+                    .size(16.0)
+                    .strong()
+                    .color(INK),
+            );
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Check this code matches your phone.")
+                    .size(11.0)
+                    .color(MUTED),
+            );
+            ui.add_space(18.0);
+            ui.label(
+                RichText::new(space_digits(sas_digits))
+                    .size(32.0)
+                    .monospace()
+                    .strong()
+                    .color(INK),
+            );
+            ui.add_space(8.0);
+            ui.label(RichText::new(sas_words).size(11.0).color(MUTED));
+            ui.add_space(18.0);
+            if host_confirmed {
+                ui.label(
+                    RichText::new("Waiting for your phone to confirm…")
+                        .size(11.0)
+                        .color(MUTED),
+                );
+                ui.add_space(10.0);
+            } else {
+                let confirm = egui::Button::new(
+                    RichText::new("Confirm code")
+                        .size(12.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(INK)
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(10))
+                .min_size(Vec2::new(ui.available_width(), 36.0));
+                if ui.add(confirm).clicked() {
+                    confirm_clicked = true;
+                }
+                ui.add_space(8.0);
+            }
+            if let Some(err) = &snapshot.error {
+                ui.label(RichText::new(err).size(10.5).color(DANGER));
+            }
+        });
+        if confirm_clicked {
+            if let Some(runtime) = &self.runtime {
+                runtime.confirm_sas();
+            }
+        }
+    }
+
+    fn host_shell(
+        &mut self,
+        ui: &mut egui::Ui,
+        width: f32,
+        snapshot: &HostSnapshot,
+        mode: ShellMode,
+    ) {
         let host_height = ui.available_height().min(700.0);
         let host_size = Vec2::new(width, host_height);
         let (host_rect, _) = ui.allocate_exact_size(host_size, egui::Sense::hover());
-        let painter = ui.painter();
+        let painter = ui.painter().clone();
 
-        // Floating light host surface.
         painter.rect_filled(host_rect, CornerRadius::same(24), CARD);
         painter.rect_stroke(
             host_rect,
@@ -111,7 +364,6 @@ impl App {
             egui::StrokeKind::Inside,
         );
 
-        // Window strip: traffic dots + device name.
         let top_y = host_rect.top() + 18.0;
         for (i, color) in [
             Color32::from_rgb(255, 95, 87),
@@ -127,15 +379,15 @@ impl App {
                 color,
             );
         }
+        let peer_name = snapshot.peer_name.as_deref().unwrap_or("Android phone");
         painter.text(
             egui::pos2(host_rect.center().x, top_y),
             egui::Align2::CENTER_CENTER,
-            "Pixel 9",
+            peer_name,
             egui::FontId::proportional(11.0),
             MUTED,
         );
 
-        // Mirror View placeholder (capture pipeline lands in a later slice).
         let screen_rect = egui::Rect::from_min_max(
             egui::pos2(host_rect.left(), host_rect.top() + 34.0),
             egui::pos2(host_rect.right(), host_rect.bottom()),
@@ -145,6 +397,35 @@ impl App {
             CornerRadius::same(18),
             Color32::from_rgb(11, 17, 32),
         );
+
+        match mode {
+            ShellMode::Connected => {
+                self.paint_connected_screen(ui, &painter, screen_rect);
+            }
+            ShellMode::Connecting => {
+                paint_status(
+                    &painter,
+                    screen_rect,
+                    "Connecting…",
+                    "Establishing encrypted session with trusted phone.",
+                );
+            }
+            ShellMode::Reconnecting => {
+                let detail = snapshot
+                    .error
+                    .as_deref()
+                    .unwrap_or("Waiting for your phone to reconnect.");
+                paint_status(&painter, screen_rect, "Reconnecting…", detail);
+            }
+        }
+    }
+
+    fn paint_connected_screen(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        screen_rect: egui::Rect,
+    ) {
         painter.circle_filled(
             egui::pos2(screen_rect.left() + 90.0, screen_rect.top() + 110.0),
             120.0,
@@ -163,7 +444,6 @@ impl App {
             Color32::from_rgb(148, 163, 184),
         );
 
-        // Floating bottom control capsule: concise primary set + overflow.
         let capsule_size = Vec2::new(292.0, 46.0);
         let capsule_rect = egui::Rect::from_center_size(
             egui::pos2(screen_rect.center().x, screen_rect.bottom() - 30.0),
@@ -178,12 +458,41 @@ impl App {
         );
 
         let labels = ["Home", "Back", "Recents", "Lock", "Rotate", "More"];
+        let actions: [Option<ControlEvent>; 6] = [
+            Some(ControlEvent::Nav(NavAction::Home)),
+            Some(ControlEvent::Nav(NavAction::Back)),
+            Some(ControlEvent::Nav(NavAction::Recents)),
+            Some(ControlEvent::Nav(NavAction::Lock)),
+            None,
+            None,
+        ];
         let step = capsule_rect.width() / labels.len() as f32;
+        let mut clicked_action = None;
         for (i, label) in labels.iter().enumerate() {
             let center = egui::pos2(
                 capsule_rect.left() + step * (i as f32 + 0.5),
                 capsule_rect.center().y,
             );
+            let button_rect = egui::Rect::from_center_size(center, Vec2::splat(38.0));
+            let response = ui.interact(
+                button_rect,
+                ui.id().with(("capsule", i)),
+                egui::Sense::click(),
+            );
+            if response.hovered() {
+                painter.circle_filled(
+                    center,
+                    16.0,
+                    if *label == "Home" {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 34)
+                    },
+                );
+            }
+            if response.clicked() {
+                clicked_action = actions[i].clone();
+            }
             let color = if *label == "Home" {
                 Color32::from_rgb(15, 23, 42)
             } else {
@@ -200,10 +509,52 @@ impl App {
                 color,
             );
         }
+        if let Some(action) = clicked_action {
+            if let Some(runtime) = &self.runtime {
+                runtime.send_control(action);
+            }
+        }
     }
 }
 
-fn paint_qr(ui: &egui::Ui, rect: egui::Rect, cells: usize) {
+#[derive(Clone, Copy)]
+enum ShellMode {
+    Connecting,
+    Connected,
+    Reconnecting,
+}
+
+fn paint_status(painter: &egui::Painter, rect: egui::Rect, title: &str, detail: &str) {
+    let title_pos = rect.center() - Vec2::new(0.0, 10.0);
+    painter.text(
+        title_pos,
+        egui::Align2::CENTER_CENTER,
+        title,
+        egui::FontId::proportional(15.0),
+        Color32::from_rgb(226, 232, 240),
+    );
+    painter.text(
+        title_pos + Vec2::new(0.0, 24.0),
+        egui::Align2::CENTER_CENTER,
+        detail,
+        egui::FontId::proportional(11.0),
+        Color32::from_rgb(148, 163, 184),
+    );
+}
+
+fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    Frame::new()
+        .fill(CARD)
+        .corner_radius(CornerRadius::same(22))
+        .stroke(Stroke::new(1.0_f32, LINE))
+        .inner_margin(Margin::same(22))
+        .show(ui, |ui| {
+            ui.set_width(248.0);
+            ui.vertical_centered(|ui| add_contents(ui));
+        });
+}
+
+fn paint_qr(ui: &egui::Ui, rect: egui::Rect, matrix: &QrMatrix) {
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(8), Color32::WHITE);
     painter.rect_stroke(
@@ -212,42 +563,34 @@ fn paint_qr(ui: &egui::Ui, rect: egui::Rect, cells: usize) {
         Stroke::new(1.0_f32, LINE),
         egui::StrokeKind::Inside,
     );
-    let inner = rect.shrink(8.0);
-    let cell = inner.width() / cells as f32;
-    for r in 0..cells {
-        for c in 0..cells {
-            let in_finder = |r0: usize, c0: usize| r >= r0 && r < r0 + 7 && c >= c0 && c < c0 + 7;
-            let finder = in_finder(0, 0) || in_finder(0, cells - 7) || in_finder(cells - 7, 0);
-            let on = if finder {
-                let local = |r0: usize, c0: usize| {
-                    let y = r - r0;
-                    let x = c - c0;
-                    y == 0
-                        || y == 6
-                        || x == 0
-                        || x == 6
-                        || ((2..=4).contains(&y) && (2..=4).contains(&x))
-                };
-                if r < 7 && c < 7 {
-                    local(0, 0)
-                } else if r < 7 && c >= cells - 7 {
-                    local(0, cells - 7)
-                } else {
-                    local(cells - 7, 0)
-                }
-            } else {
-                ((r * 31 + c * 17 + 49) % 11) < 5
-            };
-            if on {
+    let inner = rect.shrink(10.0);
+    let cell = inner.width() / matrix.width as f32;
+    for y in 0..matrix.width {
+        for x in 0..matrix.width {
+            if matrix.is_dark(x, y) {
                 let cell_rect = egui::Rect::from_min_size(
                     egui::pos2(
-                        inner.left() + c as f32 * cell,
-                        inner.top() + r as f32 * cell,
+                        inner.left() + x as f32 * cell,
+                        inner.top() + y as f32 * cell,
                     ),
-                    Vec2::splat(cell),
+                    Vec2::new(cell + 0.25, cell + 0.25),
                 );
                 painter.rect_filled(cell_rect, CornerRadius::ZERO, INK);
             }
         }
     }
+}
+
+fn space_digits(digits: &str) -> String {
+    match digits.as_bytes() {
+        [..] if digits.len() == 6 => format!("{} {} {}", &digits[..2], &digits[2..4], &digits[4..]),
+        _ => digits.to_string(),
+    }
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
 }

@@ -1,0 +1,567 @@
+//! Host Pairing, Trust, reconnect, and session state over an injected Link seam.
+
+use std::time::Duration;
+
+use openmirror_core::crypto::keypair::{KeyPair, PublicKey};
+use openmirror_core::error::ProtocolError;
+use openmirror_core::pairing::{
+    decode_pairing_message, encode_pairing_message, PairingConfirm, PairingHello, PairingHost,
+    PairingMessage, PairingPayload, Role,
+};
+use openmirror_core::session::{
+    decode_session_handshake, encode_session_handshake, EncryptedSession, SessionHandshakeMessage,
+    SessionHello, SessionResponder, SessionState, SessionStateMachine,
+};
+use openmirror_core::trust::{Endpoint, TrustStore, TrustedPeer};
+use openmirror_core::wire::{encode_control, ControlEvent, Frame, FrameKind};
+
+pub use crate::link::Link;
+
+const DEFAULT_PEER_NAME: &str = "Android phone";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostStatus {
+    Disconnected,
+    PairingSas {
+        sas_digits: String,
+        sas_words: String,
+        host_confirmed: bool,
+    },
+    Connecting,
+    Connected,
+    Reconnecting,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostSnapshot {
+    pub status: HostStatus,
+    pub qr_json: Option<String>,
+    pub qr_expires_at: Option<u64>,
+    pub peer_name: Option<String>,
+    pub error: Option<String>,
+    pub can_send_control: bool,
+}
+
+struct PendingPairing {
+    host: PairingHost,
+    expires_at: u64,
+    sas_digits: String,
+    sas_words: String,
+    host_confirmed: bool,
+}
+
+struct PendingSession {
+    responder: SessionResponder,
+}
+
+pub struct HostSession {
+    identity: KeyPair,
+    trust: Box<dyn TrustStore>,
+    endpoint: Endpoint,
+    state: SessionStateMachine,
+    qr_payload: PairingPayload,
+    pairing: Option<PendingPairing>,
+    session_handshake: Option<PendingSession>,
+    encrypted: Option<EncryptedSession>,
+    link: Option<Box<dyn Link>>,
+    peer: Option<TrustedPeer>,
+    last_frame: Option<Vec<u8>>,
+    error: Option<String>,
+}
+
+impl HostSession {
+    pub fn new(
+        identity: KeyPair,
+        trust: Box<dyn TrustStore>,
+        endpoint: Endpoint,
+        now_unix: u64,
+    ) -> Result<Self, ProtocolError> {
+        let qr_payload = PairingPayload::generate(
+            endpoint.address.clone(),
+            endpoint.port,
+            identity.public(),
+            now_unix,
+        )?;
+        Ok(Self {
+            identity,
+            trust,
+            endpoint,
+            state: SessionStateMachine::new(),
+            qr_payload,
+            pairing: None,
+            session_handshake: None,
+            encrypted: None,
+            link: None,
+            peer: None,
+            last_frame: None,
+            error: None,
+        })
+    }
+
+    pub fn qr_payload(&self) -> &PairingPayload {
+        &self.qr_payload
+    }
+
+    pub fn identity_public(&self) -> PublicKey {
+        self.identity.public()
+    }
+
+    pub fn attach_link(&mut self, link: Box<dyn Link>) {
+        self.link = Some(link);
+    }
+
+    pub fn has_link(&self) -> bool {
+        self.link.is_some()
+    }
+
+    pub fn can_send_control(&self) -> bool {
+        self.state.can_send_control()
+    }
+
+    pub fn last_frame(&self) -> Option<&[u8]> {
+        self.last_frame.as_deref()
+    }
+
+    pub fn trusted_peers(&self) -> Vec<TrustedPeer> {
+        self.trust.list()
+    }
+
+    pub fn refresh_qr(&mut self, now_unix: u64) -> Result<(), ProtocolError> {
+        if self.pairing.is_some() || self.state.state() != SessionState::Disconnected {
+            return Err(ProtocolError::InvalidStateTransition);
+        }
+        self.qr_payload = self.new_qr(now_unix)?;
+        self.error = None;
+        Ok(())
+    }
+
+    pub fn tick(&mut self, now_unix: u64) {
+        let pairing_expired = self
+            .pairing
+            .as_ref()
+            .is_some_and(|pairing| now_unix >= pairing.expires_at);
+        if pairing_expired {
+            self.link = None;
+            self.handle_failure(
+                "Pairing expired. Scan the new code to try again.".into(),
+                now_unix,
+            );
+            return;
+        }
+        if self.state.state() == SessionState::Disconnected && self.qr_payload.is_expired(now_unix)
+        {
+            if let Ok(payload) = self.new_qr(now_unix) {
+                self.qr_payload = payload;
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> HostSnapshot {
+        let status = match self.state.state() {
+            SessionState::Disconnected => HostStatus::Disconnected,
+            SessionState::Pairing => match &self.pairing {
+                Some(pairing) => HostStatus::PairingSas {
+                    sas_digits: pairing.sas_digits.clone(),
+                    sas_words: pairing.sas_words.clone(),
+                    host_confirmed: pairing.host_confirmed,
+                },
+                None => HostStatus::Disconnected,
+            },
+            SessionState::Connecting => HostStatus::Connecting,
+            SessionState::Connected => HostStatus::Connected,
+            SessionState::Reconnecting => HostStatus::Reconnecting,
+        };
+        let disconnected = status == HostStatus::Disconnected;
+        HostSnapshot {
+            status,
+            qr_json: disconnected
+                .then(|| self.qr_payload.encode().ok())
+                .flatten(),
+            qr_expires_at: disconnected.then_some(self.qr_payload.expires_at),
+            peer_name: self
+                .peer
+                .as_ref()
+                .map(|peer| peer.name.clone())
+                .filter(|name| !name.is_empty()),
+            error: self.error.clone(),
+            can_send_control: self.state.can_send_control(),
+        }
+    }
+
+    pub fn poll(&mut self, now_unix: u64, timeout: Duration) {
+        self.tick(now_unix);
+        let Some(mut link) = self.link.take() else {
+            return;
+        };
+        let mut keep_link = true;
+        let mut wait = timeout;
+        loop {
+            match link.recv_frame(wait) {
+                Ok(Some(frame)) => {
+                    wait = Duration::ZERO;
+                    if !self.handle_frame(link.as_mut(), frame, now_unix) {
+                        keep_link = false;
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    self.handle_link_error(err.to_string(), now_unix);
+                    keep_link = false;
+                    break;
+                }
+            }
+        }
+        if keep_link {
+            self.link = Some(link);
+        }
+    }
+
+    pub fn confirm_sas(&mut self, now_unix: u64) -> Result<(), ProtocolError> {
+        let pairing_expired = self
+            .pairing
+            .as_ref()
+            .is_some_and(|pairing| now_unix >= pairing.expires_at);
+        if pairing_expired {
+            self.link = None;
+            self.handle_failure(
+                "Pairing expired. Scan the new code to try again.".into(),
+                now_unix,
+            );
+            return Err(ProtocolError::PairingExpired);
+        }
+
+        let (frame, complete) = {
+            let pairing = self
+                .pairing
+                .as_mut()
+                .ok_or(ProtocolError::UnexpectedMessage)?;
+            if pairing.host_confirmed {
+                return Err(ProtocolError::UnexpectedMessage);
+            }
+            let confirm = pairing.host.confirm_sas()?;
+            pairing.host_confirmed = true;
+            let frame = Frame {
+                kind: FrameKind::Pairing,
+                payload: encode_pairing_message(&PairingMessage::Confirm(confirm))?,
+            };
+            (frame, pairing.host.is_complete())
+        };
+        let send_result = match self.link.as_mut() {
+            Some(link) => link.send_frame(&frame),
+            None => Err(ProtocolError::Io("no active link".into())),
+        };
+        if let Err(err) = send_result {
+            self.link = None;
+            self.handle_failure(err.to_string(), now_unix);
+            return Err(err);
+        }
+        if complete {
+            if let Err(err) = self.finish_pairing() {
+                self.link = None;
+                self.handle_failure(err.to_string(), now_unix);
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn send_control(
+        &mut self,
+        event: ControlEvent,
+        now_unix: u64,
+    ) -> Result<(), ProtocolError> {
+        if !self.state.can_send_control() {
+            return Err(ProtocolError::InvalidStateTransition);
+        }
+        let frame = Frame {
+            kind: FrameKind::Control,
+            payload: encode_control(&event)?,
+        };
+        let sealed = {
+            let session = self
+                .encrypted
+                .as_mut()
+                .ok_or(ProtocolError::InvalidStateTransition)?;
+            session.seal(&frame)?
+        };
+        let send_result = match self.link.as_mut() {
+            Some(link) => link.send_frame(&sealed),
+            None => Err(ProtocolError::Io("no active link".into())),
+        };
+        if let Err(err) = send_result {
+            self.link = None;
+            self.handle_failure(err.to_string(), now_unix);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn new_qr(&self, now_unix: u64) -> Result<PairingPayload, ProtocolError> {
+        PairingPayload::generate(
+            self.endpoint.address.clone(),
+            self.endpoint.port,
+            self.identity.public(),
+            now_unix,
+        )
+    }
+
+    fn handle_frame(&mut self, link: &mut dyn Link, frame: Frame, now_unix: u64) -> bool {
+        let result = match frame.kind {
+            FrameKind::Pairing => self.handle_pairing_frame(link, frame.payload, now_unix),
+            FrameKind::Handshake => self.handle_handshake_frame(link, frame.payload),
+            _ => self.handle_encrypted_frame(frame),
+        };
+        match result {
+            Ok(()) => true,
+            Err(err) => {
+                self.handle_failure(err.to_string(), now_unix);
+                false
+            }
+        }
+    }
+
+    fn handle_link_error(&mut self, message: String, now_unix: u64) {
+        let active = self.state.state() == SessionState::Connected
+            || self.pairing.is_some()
+            || self.session_handshake.is_some();
+        if active {
+            self.handle_failure(message, now_unix);
+        }
+    }
+
+    fn handle_failure(&mut self, message: String, now_unix: u64) {
+        if self.state.state() == SessionState::Pairing || self.pairing.is_some() {
+            self.pairing = None;
+            self.session_handshake = None;
+            self.encrypted = None;
+            self.last_frame = None;
+            self.peer = None;
+            let _ = self.state.pairing_failed();
+            if let Ok(payload) = self.new_qr(now_unix) {
+                self.qr_payload = payload;
+            }
+            self.error = Some(message);
+            return;
+        }
+        match self.state.state() {
+            SessionState::Connected => {
+                self.encrypted = None;
+                self.session_handshake = None;
+                self.last_frame = None;
+                self.state.connection_lost();
+                self.error = Some(message);
+            }
+            SessionState::Connecting => {
+                self.encrypted = None;
+                self.session_handshake = None;
+                self.last_frame = None;
+                let _ = self.state.connect_failed();
+                self.error = Some(message);
+            }
+            SessionState::Reconnecting => {
+                self.encrypted = None;
+                self.session_handshake = None;
+                self.last_frame = None;
+                let _ = self.state.connect_failed();
+                self.error = Some(message);
+            }
+            SessionState::Disconnected => {
+                self.pairing = None;
+                self.session_handshake = None;
+                self.encrypted = None;
+                self.last_frame = None;
+                self.error = Some(message);
+            }
+            SessionState::Pairing => unreachable!(),
+        }
+    }
+
+    fn handle_pairing_frame(
+        &mut self,
+        link: &mut dyn Link,
+        payload: Vec<u8>,
+        now_unix: u64,
+    ) -> Result<(), ProtocolError> {
+        match decode_pairing_message(&payload)? {
+            PairingMessage::Hello(hello) => self.handle_pairing_hello(link, hello, now_unix),
+            PairingMessage::Confirm(confirm) => self.handle_pairing_confirm(confirm, now_unix),
+            PairingMessage::Response(_) => Err(ProtocolError::UnexpectedMessage),
+        }
+    }
+
+    fn handle_pairing_hello(
+        &mut self,
+        link: &mut dyn Link,
+        hello: PairingHello,
+        now_unix: u64,
+    ) -> Result<(), ProtocolError> {
+        if self.pairing.is_some() || self.state.state() != SessionState::Disconnected {
+            return Err(ProtocolError::UnexpectedMessage);
+        }
+        let mut host = PairingHost::new(self.identity.clone(), self.qr_payload.clone())?;
+        let response = host.handle_hello(&hello, now_unix)?;
+        let sas_digits = host.sas_digits()?;
+        let sas_words = host.sas()?;
+        let expires_at = self.qr_payload.expires_at;
+        let frame = Frame {
+            kind: FrameKind::Pairing,
+            payload: encode_pairing_message(&PairingMessage::Response(response))?,
+        };
+        self.state.begin_pairing()?;
+        link.send_frame(&frame)?;
+        self.pairing = Some(PendingPairing {
+            host,
+            expires_at,
+            sas_digits,
+            sas_words,
+            host_confirmed: false,
+        });
+        self.error = None;
+        Ok(())
+    }
+
+    fn handle_pairing_confirm(
+        &mut self,
+        confirm: PairingConfirm,
+        now_unix: u64,
+    ) -> Result<(), ProtocolError> {
+        let complete = {
+            let pairing = self
+                .pairing
+                .as_mut()
+                .ok_or(ProtocolError::UnexpectedMessage)?;
+            if now_unix >= pairing.expires_at {
+                return Err(ProtocolError::PairingExpired);
+            }
+            pairing.host.handle_confirm(&confirm)?;
+            pairing.host_confirmed && pairing.host.is_complete()
+        };
+        if complete {
+            self.finish_pairing()?;
+        }
+        Ok(())
+    }
+
+    fn finish_pairing(&mut self) -> Result<(), ProtocolError> {
+        if self.state.state() != SessionState::Pairing {
+            return Err(ProtocolError::InvalidStateTransition);
+        }
+        let pairing = self
+            .pairing
+            .as_ref()
+            .ok_or(ProtocolError::HandshakeIncomplete)?;
+        let mut peer = pairing
+            .host
+            .trusted_peer()
+            .ok_or(ProtocolError::HandshakeIncomplete)?;
+        let keys = pairing.host.session_keys()?;
+        if peer.name.is_empty() {
+            peer.name = DEFAULT_PEER_NAME.into();
+        }
+        self.trust.add(peer.clone())?;
+        self.pairing = None;
+        self.state.pairing_succeeded(peer.public_key)?;
+        self.peer = Some(peer);
+        self.encrypted = Some(EncryptedSession::new(keys, Role::Host));
+        self.last_frame = None;
+        self.error = None;
+        Ok(())
+    }
+
+    fn handle_handshake_frame(
+        &mut self,
+        link: &mut dyn Link,
+        payload: Vec<u8>,
+    ) -> Result<(), ProtocolError> {
+        match decode_session_handshake(&payload)? {
+            SessionHandshakeMessage::Hello(hello) => self.handle_session_hello(link, hello),
+            SessionHandshakeMessage::Confirm(confirm) => self.handle_session_confirm(confirm),
+            SessionHandshakeMessage::Response(_) => Err(ProtocolError::UnexpectedMessage),
+        }
+    }
+
+    fn handle_session_hello(
+        &mut self,
+        link: &mut dyn Link,
+        hello: SessionHello,
+    ) -> Result<(), ProtocolError> {
+        if self.pairing.is_some() || self.session_handshake.is_some() {
+            return Err(ProtocolError::UnexpectedMessage);
+        }
+        if !matches!(
+            self.state.state(),
+            SessionState::Disconnected | SessionState::Reconnecting
+        ) {
+            return Err(ProtocolError::UnexpectedMessage);
+        }
+        let mut responder = SessionResponder::new(self.identity.clone(), Role::Host);
+        let response = responder.handle_hello(&hello, self.trust.as_ref())?;
+        let peer = responder
+            .peer()
+            .cloned()
+            .ok_or(ProtocolError::HandshakeIncomplete)?;
+        self.state
+            .begin_connect(peer.public_key, self.trust.as_ref())?;
+        self.peer = Some(peer);
+        let response_frame = Frame {
+            kind: FrameKind::Handshake,
+            payload: encode_session_handshake(&SessionHandshakeMessage::Response(response))?,
+        };
+        let confirm = responder.confirm()?;
+        let confirm_frame = Frame {
+            kind: FrameKind::Handshake,
+            payload: encode_session_handshake(&SessionHandshakeMessage::Confirm(confirm))?,
+        };
+        link.send_frame(&response_frame)?;
+        link.send_frame(&confirm_frame)?;
+        self.session_handshake = Some(PendingSession { responder });
+        self.error = None;
+        Ok(())
+    }
+
+    fn handle_session_confirm(
+        &mut self,
+        confirm: openmirror_core::session::SessionConfirm,
+    ) -> Result<(), ProtocolError> {
+        let complete = {
+            let pending = self
+                .session_handshake
+                .as_mut()
+                .ok_or(ProtocolError::UnexpectedMessage)?;
+            pending.responder.handle_confirm(&confirm)?;
+            pending.responder.is_complete()
+        };
+        if complete {
+            let pending = self
+                .session_handshake
+                .take()
+                .ok_or(ProtocolError::HandshakeIncomplete)?;
+            let keys = pending.responder.session_keys()?;
+            self.state.connected()?;
+            self.encrypted = Some(EncryptedSession::new(keys, Role::Host));
+            self.last_frame = None;
+            self.error = None;
+        }
+        Ok(())
+    }
+
+    fn handle_encrypted_frame(&mut self, frame: Frame) -> Result<(), ProtocolError> {
+        if self.state.state() != SessionState::Connected {
+            return Err(ProtocolError::InvalidStateTransition);
+        }
+        let session = self
+            .encrypted
+            .as_mut()
+            .ok_or(ProtocolError::HandshakeIncomplete)?;
+        let opened = session.open(&frame)?;
+        match opened.kind {
+            FrameKind::Video => self.last_frame = Some(opened.payload),
+            FrameKind::Heartbeat | FrameKind::Control | FrameKind::ControlAck => {}
+            FrameKind::Pairing | FrameKind::Handshake => {
+                return Err(ProtocolError::UnexpectedMessage);
+            }
+        }
+        Ok(())
+    }
+}
