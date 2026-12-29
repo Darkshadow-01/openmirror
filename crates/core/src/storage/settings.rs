@@ -31,6 +31,8 @@ const BOOL_SETTING_KEYS: &[&str] = &[
     SETTING_CLIPBOARD_PAUSED,
     SETTING_NOTIFICATION_MIRRORING,
     SETTING_DRAG_DROP_TRANSFER,
+    SETTING_AUDIO_FORWARDING,
+    SETTING_AUDIO_MUTED,
 ];
 
 pub const ALLOWED_SETTING_KEYS: &[&str] = &[
@@ -126,12 +128,6 @@ pub fn validate_setting_value(key: &str, value_json: &str) -> Result<String, Sto
                 )))
             }
         }
-        SETTING_AUDIO_FORWARDING | SETTING_AUDIO_MUTED => {
-            let parsed: bool = serde_json::from_str(value_json)
-                .map_err(|_| StorageError::InvalidData(format!("invalid JSON for {key}")))?;
-            serde_json::to_string(&parsed)
-                .map_err(|_| StorageError::InvalidData(format!("encode failed for {key}")))
-        }
         SETTING_AUDIO_VOLUME => {
             let parsed: u8 = serde_json::from_str(value_json)
                 .map_err(|_| StorageError::InvalidData(format!("invalid JSON for {key}")))?;
@@ -223,6 +219,8 @@ impl Database {
                 &mut out.notification_mirroring,
             ),
             (SETTING_DRAG_DROP_TRANSFER, &mut out.drag_drop_transfer),
+            (SETTING_AUDIO_FORWARDING, &mut out.audio_forwarding),
+            (SETTING_AUDIO_MUTED, &mut out.audio_muted),
         ] {
             if let Some(raw) = self.get_setting(key)? {
                 match serde_json::from_str::<bool>(&raw) {
@@ -239,26 +237,6 @@ impl Database {
                 }
                 _ => tracing::warn!(
                     key = SETTING_DEFAULT_SCALE_MODE,
-                    "corrupt app_settings value; falling back to default"
-                ),
-            }
-        }
-
-        if let Some(raw) = self.get_setting(SETTING_AUDIO_FORWARDING)? {
-            match serde_json::from_str::<bool>(&raw) {
-                Ok(v) => out.audio_forwarding = v,
-                _ => tracing::warn!(
-                    key = SETTING_AUDIO_FORWARDING,
-                    "corrupt app_settings value; falling back to default"
-                ),
-            }
-        }
-
-        if let Some(raw) = self.get_setting(SETTING_AUDIO_MUTED)? {
-            match serde_json::from_str::<bool>(&raw) {
-                Ok(v) => out.audio_muted = v,
-                _ => tracing::warn!(
-                    key = SETTING_AUDIO_MUTED,
                     "corrupt app_settings value; falling back to default"
                 ),
             }

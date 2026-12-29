@@ -42,6 +42,10 @@ wgpu = { version = "24", optional = true }
 bytemuck = { version = "1", features = ["derive"], optional = true }
 # Phase 3 (#70): desktop audio output (PipeWire/ALSA, WASAPI, CoreAudio).
 cpal = "0.15.3"
+# Native OS clipboard (X11/Wayland) and desktop notifications (freedesktop
+# D-Bus via notify-rust's pure-Rust zbus backend; no libdbus link).
+arboard = { version = "3.7", default-features = false }
+notify-rust = { version = "4.19", default-features = false, features = ["z"] }
 
 [build-dependencies]
 tauri-build = { version = "2.0", features = [] }

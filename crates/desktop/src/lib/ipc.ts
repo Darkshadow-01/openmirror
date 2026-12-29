@@ -68,7 +68,12 @@ type ArgsMap = {
   send_scroll: { serial: string; hscroll: number; vscroll: number };
   send_rotate: { serial: string; rotation: number };
   take_screenshot: { serial: string };
+  discover_lan_devices: { timeoutMs?: number | null };
+  save_lan_endpoint: { endpoint: import("../bindings").LanEndpointPayload };
+  delete_saved_lan_endpoint: { fingerprint: string };
   pair_lan_device: { host: string; port: number; label?: string | null };
+  write_clipboard_text: { text: string };
+  show_native_notification: { appName: string; title: string; body: string };
   sync_clipboard: { text: string; sha256: string };
   send_notification_reply: { id: number; text: string };
   send_file: {

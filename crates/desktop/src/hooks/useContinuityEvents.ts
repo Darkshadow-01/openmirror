@@ -1,18 +1,26 @@
 import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
+import { invoke } from "@/lib/ipc";
 import { useContinuityStore } from "@/stores/continuityStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useTransferStore, type TransferUpdatePayload } from "@/stores/transferStore";
 import type {
+  ClipboardRemotePayload,
+  NotificationPermissionStatus,
   NotificationReceivedPayload,
-  RemoteClipboardPayload,
-  TransportHandoffEvent,
+  TransportHandoffPayload,
 } from "@/types/continuity";
 
+const NOTIFICATION_PERMISSIONS: NotificationPermissionStatus[] = [
+  "default",
+  "granted",
+  "denied",
+  "unsupported",
+];
+
 /** Subscribes to Phase 2 Tauri backend events only when the corresponding
- *  backend capability flag is enabled. No listeners are registered on the
- *  current USB-only build. */
+ *  backend capability flag is enabled. */
 export function useContinuityEvents(): void {
   const lan = useSettingsStore((s) => s.capabilities.lan);
   const clipboardSync = useSettingsStore((s) => s.capabilities.clipboardSync);
@@ -24,7 +32,7 @@ export function useContinuityEvents(): void {
 
     if (lan) {
       cleanups.push(
-        listen<TransportHandoffEvent>("transport:handoff", (event) => {
+        listen<TransportHandoffPayload>("transport:handoff", (event) => {
           useContinuityStore.getState().setHandoff(event.payload);
         }),
       );
@@ -32,7 +40,7 @@ export function useContinuityEvents(): void {
 
     if (clipboardSync) {
       cleanups.push(
-        listen<RemoteClipboardPayload>("clipboard:remote", async (event) => {
+        listen<ClipboardRemotePayload>("clipboard:remote", async (event) => {
           const settings = useSettingsStore.getState();
           if (!settings.clipboardSync || settings.clipboardPaused) return;
           const text = event.payload?.text;
@@ -40,11 +48,12 @@ export function useContinuityEvents(): void {
           const result = await useContinuityStore
             .getState()
             .recordClipboard(text, "remote");
-          if (result === "added" && typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+          if (result === "added") {
             try {
-              await navigator.clipboard.writeText(text);
-            } catch {
-              // Clipboard write requires focused document / permission.
+              await invoke("write_clipboard_text", { text });
+            } catch (err) {
+              const message = err instanceof Error ? err.message : String(err);
+              toast.error(message || "Could not write to the OS clipboard");
             }
           }
         }),
@@ -52,12 +61,28 @@ export function useContinuityEvents(): void {
     }
 
     if (notifications) {
+      void invoke("notification_permission")
+        .then((status) => {
+          if (
+            NOTIFICATION_PERMISSIONS.includes(
+              status as NotificationPermissionStatus,
+            )
+          ) {
+            useContinuityStore
+              .getState()
+              .setNotificationPermission(status as NotificationPermissionStatus);
+          }
+        })
+        .catch(() => {
+          useContinuityStore.getState().setNotificationPermission("unsupported");
+        });
       cleanups.push(
         listen<NotificationReceivedPayload>("notification:received", (event) => {
           const settings = useSettingsStore.getState();
           if (!settings.notificationMirroring) return;
           const payload = event.payload;
-          useContinuityStore.getState().addNotification({
+          const store = useContinuityStore.getState();
+          store.addNotification({
             id: String(payload.id),
             appName: payload.appName,
             title: payload.title,
@@ -65,12 +90,16 @@ export function useContinuityEvents(): void {
             timestamp: payload.timestamp,
             supportsQuickReply: payload.supportsQuickReply,
           });
-          if (
-            typeof Notification !== "undefined" &&
-            Notification.permission === "granted"
-          ) {
-            new Notification(`${payload.appName}: ${payload.title}`, {
+          if (store.notificationPermission === "granted") {
+            // shortcut: native notifications have no OS quick-reply action;
+            // replies stay in the in-app reply field over LAN.
+            void invoke("show_native_notification", {
+              appName: payload.appName,
+              title: payload.title,
               body: payload.body,
+            }).catch((err) => {
+              const message = err instanceof Error ? err.message : String(err);
+              console.warn("show_native_notification failed:", message);
             });
           }
         }),

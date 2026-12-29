@@ -24,12 +24,13 @@ use openmirror_core::discovery::pairing::{
 use openmirror_core::discovery::{discovery_fingerprint, LanEndpoint, Platform};
 use openmirror_core::error::TransportError;
 use openmirror_core::protocol::continuity::{
-    validate_file_name, FileHashHeader, FileTransferHeader, HandoffAck, HandoffTransport,
-    Heartbeat, NotificationMessage, QuickReply, ABR_MAX_RTT_US, CAPABILITY_AUDIO,
-    CAPABILITY_CLIPBOARD, CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS, FRAME_TYPE_AUDIO,
-    FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_TRANSFER_HEADER,
-    FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_HEARTBEAT, FRAME_TYPE_NOTIFICATION, STREAM_ID_AUDIO,
-    STREAM_ID_CLIPBOARD, STREAM_ID_FILE_TRANSFER, STREAM_ID_HANDSHAKE, STREAM_ID_NOTIFICATIONS,
+    validate_file_name, FileHashHeader, FileResume, FileTransferHeader, HandoffAck,
+    HandoffTransport, Heartbeat, NotificationMessage, QuickReply, ABR_MAX_RTT_US,
+    CAPABILITY_AUDIO, CAPABILITY_CLIPBOARD, CAPABILITY_FILE_TRANSFER, CAPABILITY_NOTIFICATIONS,
+    FRAME_TYPE_AUDIO, FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_RESUME,
+    FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_HANDOFF_ACK, FRAME_TYPE_HEARTBEAT,
+    FRAME_TYPE_NOTIFICATION, STREAM_ID_AUDIO, STREAM_ID_CLIPBOARD, STREAM_ID_FILE_TRANSFER,
+    STREAM_ID_HANDSHAKE, STREAM_ID_NOTIFICATIONS,
 };
 use openmirror_core::protocol::control::{
     clipboard_text_sha256_hex, parse_clipboard_event, validate_clipboard_text,
@@ -565,26 +566,6 @@ async fn forward_events(mut rx: mpsc::Receiver<LanEvent>, app: AppHandle) {
     }
 }
 
-fn transfer_update(
-    id: &str,
-    name: &str,
-    size: u64,
-    transferred: u64,
-    status: &str,
-    error: Option<String>,
-    path: Option<String>,
-) -> TransferUpdatePayload {
-    TransferUpdatePayload {
-        id: id.to_string(),
-        name: name.to_string(),
-        size,
-        transferred,
-        status: status.to_string(),
-        error,
-        path,
-    }
-}
-
 async fn emit_transfer(event_tx: &mpsc::Sender<LanEvent>, payload: TransferUpdatePayload) {
     let _ = event_tx.send(LanEvent::Transfer(payload)).await;
 }
@@ -597,9 +578,111 @@ struct OutgoingFile {
     sha256: [u8; 32],
 }
 
+/// Wait for the receiver's `FileResume` acknowledgement after the header.
+/// Other frames that arrive meanwhile keep flowing through the normal runtime
+/// handlers. `shortcut: a peer that never sends FileResume falls back to
+/// offset 0 after 5s; upgrade once every peer acks the header.`
+async fn wait_for_file_resume(
+    transport: &mut QuicTransport,
+    transfer_id: u64,
+    total_size: u64,
+    ui_id: &str,
+    file_name: &str,
+    fingerprint: &str,
+    continuity: &ContinuityState,
+    event_tx: &mpsc::Sender<LanEvent>,
+) -> Result<u64, String> {
+    const RESUME_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+    let deadline = Instant::now() + RESUME_WAIT_TIMEOUT;
+    loop {
+        if continuity.is_transfer_cancelled(ui_id) {
+            emit_transfer(
+                event_tx,
+                TransferUpdatePayload {
+                    id: ui_id.to_string(),
+                    name: file_name.to_string(),
+                    size: total_size,
+                    transferred: 0,
+                    status: "cancelled".into(),
+                    error: None,
+                    path: None,
+                },
+            )
+            .await;
+            return Err("transfer cancelled".into());
+        }
+        if Instant::now() >= deadline {
+            tracing::warn!(
+                transfer_id,
+                "[lan] peer never sent FileResume; starting at offset 0"
+            );
+            return Ok(0);
+        }
+        let frame = tokio::select! {
+            frame = transport.recv() => match frame {
+                Ok(frame) => frame,
+                Err(error) => {
+                    let message = error.to_string();
+                    emit_transfer(
+                        event_tx,
+                        TransferUpdatePayload {
+                            id: ui_id.to_string(),
+                            name: file_name.to_string(),
+                            size: total_size,
+                            transferred: 0,
+                            status: "error".into(),
+                            error: Some(message.clone()),
+                            path: None,
+                        },
+                    )
+                    .await;
+                    return Err(message);
+                }
+            },
+            _ = tokio::time::sleep(Duration::from_millis(100)) => continue,
+        };
+        if frame.stream_id == STREAM_ID_FILE_TRANSFER {
+            if frame.frame_type == FRAME_TYPE_FILE_RESUME {
+                let Ok(resume) = FileResume::decode(&frame.payload) else {
+                    continue;
+                };
+                if resume.transfer_id != transfer_id {
+                    continue;
+                }
+                if resume.next_offset > total_size {
+                    let message = "peer resume offset exceeds file size".to_string();
+                    emit_transfer(
+                        event_tx,
+                        TransferUpdatePayload {
+                            id: ui_id.to_string(),
+                            name: file_name.to_string(),
+                            size: total_size,
+                            transferred: 0,
+                            status: "error".into(),
+                            error: Some(message.clone()),
+                            path: None,
+                        },
+                    )
+                    .await;
+                    return Err(message);
+                }
+                return Ok(resume.next_offset);
+            }
+            handle_incoming_file_frame(transport, frame, continuity, event_tx).await;
+        } else if frame.stream_id == STREAM_ID_HANDSHAKE && frame.frame_type == FRAME_TYPE_HEARTBEAT {
+            continue;
+        } else if let Some(event) =
+            dispatch_incoming(frame, &continuity.handoff, fingerprint, continuity)
+        {
+            let _ = event_tx.send(event).await;
+        }
+    }
+}
+
 async fn send_file_frames(
-    transport: &QuicTransport,
+    transport: &mut QuicTransport,
     file: OutgoingFile,
+    fingerprint: &str,
     continuity: &ContinuityState,
     event_tx: &mpsc::Sender<LanEvent>,
 ) -> Result<(), String> {
@@ -610,28 +693,68 @@ async fn send_file_frames(
         data,
         sha256,
     } = file;
-    let ui_id = ui_id.as_str();
-    let file_name = file_name.as_str();
-    let sender = FileTransferSender::new(transfer_id, file_name, data, None, Some(sha256))
+    let sender = FileTransferSender::new(transfer_id, file_name.as_str(), data, None, Some(sha256))
         .map_err(|e| e.to_string())?;
     let header = sender.header(0).map_err(|e| e.to_string())?;
     let size = sender.total_size();
-    let rate = TransferRate::from_mbps(DEFAULT_TRANSFER_RATE_MBPS);
+    if continuity.is_transfer_cancelled(ui_id.as_str()) {
+        emit_transfer(
+            event_tx,
+            TransferUpdatePayload {
+                id: ui_id.clone(),
+                name: file_name.clone(),
+                size,
+                transferred: 0,
+                status: "cancelled".into(),
+                error: None,
+                path: None,
+            },
+        )
+        .await;
+        return Err("transfer cancelled".into());
+    }
     transport
         .send_file_header(&header)
         .await
         .map_err(|e| e.to_string())?;
+    let mut offset = wait_for_file_resume(
+        transport,
+        transfer_id,
+        size,
+        ui_id.as_str(),
+        file_name.as_str(),
+        fingerprint,
+        continuity,
+        event_tx,
+    )
+    .await?;
+    let rate = TransferRate::from_mbps(DEFAULT_TRANSFER_RATE_MBPS);
     emit_transfer(
         event_tx,
-        transfer_update(ui_id, file_name, size, 0, "transferring", None, None),
+        TransferUpdatePayload {
+            id: ui_id.clone(),
+            name: file_name.clone(),
+            size,
+            transferred: offset,
+            status: "transferring".into(),
+            error: None,
+            path: None,
+        },
     )
     .await;
-    let mut offset = 0u64;
     while let Some(chunk) = sender.chunk_at(offset) {
-        if continuity.is_transfer_cancelled(ui_id) {
+        if continuity.is_transfer_cancelled(ui_id.as_str()) {
             emit_transfer(
                 event_tx,
-                transfer_update(ui_id, file_name, size, offset, "cancelled", None, None),
+                TransferUpdatePayload {
+                    id: ui_id,
+                    name: file_name,
+                    size,
+                    transferred: offset,
+                    status: "cancelled".into(),
+                    error: None,
+                    path: None,
+                },
             )
             .await;
             return Err("transfer cancelled".into());
@@ -643,7 +766,15 @@ async fn send_file_frames(
         offset += chunk.data.len() as u64;
         emit_transfer(
             event_tx,
-            transfer_update(ui_id, file_name, size, offset, "transferring", None, None),
+            TransferUpdatePayload {
+                id: ui_id.clone(),
+                name: file_name.clone(),
+                size,
+                transferred: offset,
+                status: "transferring".into(),
+                error: None,
+                path: None,
+            },
         )
         .await;
         let delay = rate.delay_for(chunk.data.len());
@@ -651,10 +782,18 @@ async fn send_file_frames(
             tokio::time::sleep(delay).await;
         }
     }
-    if continuity.is_transfer_cancelled(ui_id) {
+    if continuity.is_transfer_cancelled(ui_id.as_str()) {
         emit_transfer(
             event_tx,
-            transfer_update(ui_id, file_name, size, offset, "cancelled", None, None),
+            TransferUpdatePayload {
+                id: ui_id,
+                name: file_name,
+                size,
+                transferred: offset,
+                status: "cancelled".into(),
+                error: None,
+                path: None,
+            },
         )
         .await;
         return Err("transfer cancelled".into());
@@ -668,7 +807,15 @@ async fn send_file_frames(
         .map_err(|e| e.to_string())?;
     emit_transfer(
         event_tx,
-        transfer_update(ui_id, file_name, size, offset, "completed", None, None),
+        TransferUpdatePayload {
+            id: ui_id,
+            name: file_name,
+            size,
+            transferred: offset,
+            status: "completed".into(),
+            error: None,
+            path: None,
+        },
     )
     .await;
     Ok(())
@@ -700,15 +847,15 @@ async fn handle_incoming_file_frame(
                 Err(error) => {
                     emit_transfer(
                         event_tx,
-                        transfer_update(
-                            &ui_id,
-                            &header.file_name,
-                            header.total_size,
-                            0,
-                            "error",
-                            Some(error.to_string()),
-                            None,
-                        ),
+                        TransferUpdatePayload {
+                            id: ui_id,
+                            name: header.file_name,
+                            size: header.total_size,
+                            transferred: 0,
+                            status: "error".into(),
+                            error: Some(error.to_string()),
+                            path: None,
+                        },
                     )
                     .await;
                     return;
@@ -725,7 +872,15 @@ async fn handle_incoming_file_frame(
                 .insert(header.transfer_id, receiver);
             emit_transfer(
                 event_tx,
-                transfer_update(&ui_id, &name, total, received, "transferring", None, None),
+                TransferUpdatePayload {
+                    id: ui_id,
+                    name,
+                    size: total,
+                    transferred: received,
+                    status: "transferring".into(),
+                    error: None,
+                    path: None,
+                },
             )
             .await;
             let _ = transport.send_file_resume(&resume).await;
@@ -747,28 +902,28 @@ async fn handle_incoming_file_frame(
                     .map(|receiver| receiver.on_chunk(&chunk));
                 match result {
                     Some(Ok(())) => files.get(&chunk.transfer_id).map(|receiver| {
-                        transfer_update(
-                            &ui_id,
-                            receiver.file_name(),
-                            receiver.total_size(),
-                            receiver.received(),
-                            "transferring",
-                            None,
-                            None,
-                        )
+                        TransferUpdatePayload {
+                            id: ui_id,
+                            name: receiver.file_name().to_string(),
+                            size: receiver.total_size(),
+                            transferred: receiver.received(),
+                            status: "transferring".into(),
+                            error: None,
+                            path: None,
+                        }
                     }),
                     Some(Err(error)) => {
                         let message = error.to_string();
                         files.remove(&chunk.transfer_id).map(|receiver| {
-                            let payload = transfer_update(
-                                &ui_id,
-                                receiver.file_name(),
-                                receiver.total_size(),
-                                receiver.received(),
-                                "error",
-                                Some(message),
-                                None,
-                            );
+                            let payload = TransferUpdatePayload {
+                                id: ui_id,
+                                name: receiver.file_name().to_string(),
+                                size: receiver.total_size(),
+                                transferred: receiver.received(),
+                                status: "error".into(),
+                                error: Some(message),
+                                path: None,
+                            };
                             receiver.abort();
                             payload
                         })
@@ -803,24 +958,24 @@ async fn handle_incoming_file_frame(
                                 let name = receiver.file_name().to_string();
                                 let size = receiver.total_size();
                                 match receiver.finish() {
-                                    Ok(path) => transfer_update(
-                                        &ui_id,
-                                        &name,
+                                    Ok(path) => TransferUpdatePayload {
+                                        id: ui_id,
+                                        name,
                                         size,
+                                        transferred: size,
+                                        status: "completed".into(),
+                                        error: None,
+                                        path: Some(path.to_string_lossy().into_owned()),
+                                    },
+                                    Err(error) => TransferUpdatePayload {
+                                        id: ui_id,
+                                        name,
                                         size,
-                                        "completed",
-                                        None,
-                                        Some(path.to_string_lossy().into_owned()),
-                                    ),
-                                    Err(error) => transfer_update(
-                                        &ui_id,
-                                        &name,
-                                        size,
-                                        size,
-                                        "error",
-                                        Some(error.to_string()),
-                                        None,
-                                    ),
+                                        transferred: size,
+                                        status: "error".into(),
+                                        error: Some(error.to_string()),
+                                        path: None,
+                                    },
                                 }
                             })
                         } else {
@@ -828,15 +983,15 @@ async fn handle_incoming_file_frame(
                         }
                     }
                     Some(false) => files.remove(&hash.transfer_id).map(|receiver| {
-                        let payload = transfer_update(
-                            &ui_id,
-                            receiver.file_name(),
-                            receiver.total_size(),
-                            receiver.received(),
-                            "error",
-                            Some("file hash verification failed".into()),
-                            None,
-                        );
+                        let payload = TransferUpdatePayload {
+                            id: ui_id,
+                            name: receiver.file_name().to_string(),
+                            size: receiver.total_size(),
+                            transferred: receiver.received(),
+                            status: "error".into(),
+                            error: Some("file hash verification failed".into()),
+                            path: None,
+                        };
                         receiver.abort();
                         payload
                     }),
@@ -974,7 +1129,7 @@ async fn run_lan_session(
                 reply,
             })) => {
                 let result = send_file_frames(
-                    &transport,
+                    &mut transport,
                     OutgoingFile {
                         ui_id,
                         transfer_id,
@@ -982,6 +1137,7 @@ async fn run_lan_session(
                         data,
                         sha256,
                     },
+                    &fingerprint,
                     &continuity,
                     &event_tx,
                 )
@@ -1599,10 +1755,11 @@ mod tests {
         }
     }
 
-    fn pair_session(client: &QuicTransport) -> PairingSession {
+    fn pair_session_for(transport: &QuicTransport) -> PairingSession {
         let local = KeyPair::generate();
-        let peer = openmirror_core::crypto::keypair::PublicKey::from_slice(&client.peer_identity())
-            .unwrap();
+        let peer =
+            openmirror_core::crypto::keypair::PublicKey::from_slice(&transport.peer_identity())
+                .unwrap();
         PairingSession::begin(
             LanEndpoint {
                 fingerprint_hex: "0011223344556677".into(),
@@ -1616,6 +1773,10 @@ mod tests {
             peer,
         )
         .unwrap()
+    }
+
+    fn pair_session(client: &QuicTransport) -> PairingSession {
+        pair_session_for(client)
     }
 
     #[tokio::test]
@@ -1859,24 +2020,32 @@ mod tests {
             .await;
 
         let data = b"hello openmirror file".to_vec();
+        let size = data.len() as u64;
         let digest = file_sha256(&data);
-        continuity
-            .send_file(
-                "ui-transfer".into(),
-                "note.txt".into(),
-                data.clone(),
-                digest,
-            )
-            .await
-            .expect("send file");
+        let sender_continuity = continuity.clone();
+        let send_data = data.clone();
+        let send_task = tokio::spawn(async move {
+            sender_continuity
+                .send_file("ui-transfer".into(), "note.txt".into(), send_data, digest)
+                .await
+        });
 
         let header_frame = next_data_frame(&mut device.transport).await;
         assert_eq!(header_frame.stream_id, STREAM_ID_FILE_TRANSFER);
         assert_eq!(header_frame.frame_type, FRAME_TYPE_FILE_TRANSFER_HEADER);
         let header = FileTransferHeader::decode(&header_frame.payload).unwrap();
         assert_eq!(header.file_name, "note.txt");
-        assert_eq!(header.total_size, data.len() as u64);
+        assert_eq!(header.total_size, size);
         assert_eq!(header.sha256, digest);
+        // Receiver acknowledges the header so the sender streams from offset 0.
+        device
+            .transport
+            .send_file_resume(&FileResume {
+                transfer_id: header.transfer_id,
+                next_offset: 0,
+            })
+            .await
+            .unwrap();
 
         let chunk_frame = next_data_frame(&mut device.transport).await;
         assert_eq!(chunk_frame.frame_type, FRAME_TYPE_FILE_CHUNK);
@@ -1887,8 +2056,13 @@ mod tests {
         let hash_frame = next_data_frame(&mut device.transport).await;
         assert_eq!(hash_frame.frame_type, FRAME_TYPE_FILE_HASH);
         let hash = FileHashHeader::decode(&hash_frame.payload).unwrap();
-        assert_eq!(hash.offset, data.len() as u64);
+        assert_eq!(hash.offset, size);
         assert_eq!(hash.sha256, digest);
+        tokio::time::timeout(Duration::from_secs(5), send_task)
+            .await
+            .expect("send task timeout")
+            .expect("send task join")
+            .expect("send file");
 
         let mut statuses = Vec::new();
         while let Ok(event) = event_rx.try_recv() {
@@ -1901,6 +2075,143 @@ mod tests {
         assert!(statuses.contains(&("completed".to_string(), data.len() as u64)));
 
         continuity.stop_lan().await;
+    }
+
+    #[tokio::test]
+    async fn loopback_desktop_sender_resumes_from_peer_acknowledged_offset_after_interruption()
+    {
+        let (client, device) = loopback().await;
+        let sender_pairing = pair_session(&client);
+        let receiver_pairing = pair_session_for(&device.transport);
+        let dir = tempfile::tempdir().unwrap();
+        let sender = Arc::new(ContinuityState::new());
+        let receiver = Arc::new(ContinuityState::new());
+        receiver.set_transfer_dir(dir.path().to_path_buf());
+        let (sender_tx, mut sender_events) = mpsc::channel(128);
+        let (receiver_tx, mut receiver_events) = mpsc::channel(128);
+        sender
+            .install_lan(client, sender_pairing, true, "sender-fp".into(), sender_tx)
+            .await;
+        receiver
+            .install_lan(
+                device.transport,
+                receiver_pairing,
+                true,
+                "receiver-fp".into(),
+                receiver_tx,
+            )
+            .await;
+
+        let data: Vec<u8> = (0..700_000usize).map(|i| (i % 251) as u8).collect();
+        let digest = file_sha256(&data);
+        let size = data.len() as u64;
+
+        // First attempt is interrupted after the receiver has persisted a prefix.
+        let first = tokio::spawn({
+            let sender = sender.clone();
+            let data = data.clone();
+            async move {
+                sender
+                    .send_file("ui-resume-1".into(), "resume.bin".into(), data, digest)
+                    .await
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut cancelled = false;
+        while Instant::now() < deadline {
+            let event = tokio::time::timeout(Duration::from_secs(5), sender_events.recv())
+                .await
+                .expect("sender event timeout")
+                .expect("sender event");
+            if let LanEvent::Transfer(payload) = event {
+                if payload.status == "transferring"
+                    && payload.transferred > 0
+                    && payload.transferred < size
+                {
+                    sender.cancel_transfer("ui-resume-1");
+                    cancelled = true;
+                    break;
+                }
+            }
+        }
+        assert!(cancelled, "first transfer never reached an interruptible chunk");
+        let error = first
+            .await
+            .expect("first join")
+            .expect_err("first transfer must be cancelled");
+        assert!(error.contains("cancelled"));
+
+        // Wait until the receiver has written the partial prefix to disk.
+        let partial = loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), receiver_events.recv())
+                .await
+                .expect("receiver event timeout")
+                .expect("receiver event");
+            if let LanEvent::Transfer(payload) = event {
+                if payload.status == "transferring"
+                    && payload.transferred > 0
+                    && payload.transferred < size
+                {
+                    break payload.transferred;
+                }
+            }
+        };
+        assert!(dir.path().join("resume.bin.part").exists());
+
+        // Second attempt: the receiver advertises the partial offset via
+        // FileResume; the sender streams only the remainder and SHA-256 passes.
+        let second = tokio::spawn({
+            let sender = sender.clone();
+            let data = data.clone();
+            async move {
+                sender
+                    .send_file("ui-resume-2".into(), "resume.bin".into(), data, digest)
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(10), second)
+            .await
+            .expect("second send timeout")
+            .expect("second join")
+            .expect("resumed send succeeds");
+
+        let mut sender_offsets = Vec::new();
+        while let Ok(event) = sender_events.try_recv() {
+            if let LanEvent::Transfer(payload) = event {
+                if payload.id == "ui-resume-2" {
+                    sender_offsets.push((payload.status, payload.transferred));
+                }
+            }
+        }
+        let first_second = sender_offsets
+            .iter()
+            .find(|(status, _)| status == "transferring")
+            .map(|(status, offset)| (status.clone(), *offset))
+            .expect("second transfer start event");
+        assert_eq!(first_second.1, partial);
+        assert!(first_second.1 > 0);
+        assert!(sender_offsets.contains(&("completed".to_string(), size)));
+
+        let completed = loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), receiver_events.recv())
+                .await
+                .expect("receiver event timeout")
+                .expect("receiver event");
+            if let LanEvent::Transfer(payload) = event {
+                if payload.status == "completed" {
+                    break payload;
+                }
+            }
+        };
+        assert_eq!(completed.name, "resume.bin");
+        assert_eq!(completed.transferred, size);
+        let path = completed.path.expect("final path");
+        assert_eq!(std::fs::read(path).unwrap(), data);
+        assert!(!dir.path().join("resume.bin.part").exists());
+        assert!(!dir.path().join("resume.bin.part.meta").exists());
+
+        sender.stop_lan().await;
+        receiver.stop_lan().await;
     }
 
     #[tokio::test]

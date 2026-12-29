@@ -199,6 +199,7 @@ pub struct FileTransferReceiver {
     received: u64,
     hasher: Sha256,
     part_path: PathBuf,
+    meta_path: PathBuf,
     final_path: PathBuf,
     file: Option<File>,
 }
@@ -212,6 +213,8 @@ impl FileTransferReceiver {
         fs::create_dir_all(dir).map_err(|e| io_error("create dir", e))?;
         let final_path = dir.join(&header.file_name);
         let part_path = dir.join(format!("{}.part", header.file_name));
+        let meta_path = dir.join(format!("{}.part.meta", header.file_name));
+        let meta = format!("{}:{}", hex::encode(header.sha256), header.total_size);
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -224,19 +227,33 @@ impl FileTransferReceiver {
             .metadata()
             .map_err(|e| io_error("stat partial", e))?
             .len();
-        if existing < header.resume_offset {
-            return Err(invalid("partial file is shorter than resume_offset"));
-        }
-        if existing > header.resume_offset {
-            file.set_len(header.resume_offset)
+        // An interrupted transfer with the same file leaves a `.part` and a
+        // sidecar digest/size tag. The sender starts at 0 and learns the
+        // receiver's offset from FileResume; only trust the partial when the
+        // sidecar proves it belongs to this file.
+        let sidecar_matches =
+            existing > 0 && fs::read_to_string(&meta_path).ok().as_deref() == Some(meta.as_str());
+        let resume_from = if header.resume_offset > 0 {
+            if existing < header.resume_offset {
+                return Err(invalid("partial file is shorter than resume_offset"));
+            }
+            header.resume_offset
+        } else if sidecar_matches {
+            existing.min(header.total_size)
+        } else {
+            0
+        };
+        if existing > resume_from {
+            file.set_len(resume_from)
                 .map_err(|e| io_error("truncate partial", e))?;
         }
+        fs::write(&meta_path, &meta).map_err(|e| io_error("write partial metadata", e))?;
 
         let mut hasher = Sha256::new();
         let mut consumed = 0u64;
         let mut buf = vec![0u8; 64 * 1024];
-        while consumed < header.resume_offset {
-            let want = (header.resume_offset - consumed).min(buf.len() as u64) as usize;
+        while consumed < resume_from {
+            let want = (resume_from - consumed).min(buf.len() as u64) as usize;
             file.read_exact(&mut buf[..want])
                 .map_err(|e| io_error("read partial", e))?;
             hasher.update(&buf[..want]);
@@ -251,9 +268,10 @@ impl FileTransferReceiver {
             total_size: header.total_size,
             chunk_size: header.chunk_size,
             expected_sha256: header.sha256,
-            received: header.resume_offset,
+            received: resume_from,
             hasher,
             part_path,
+            meta_path,
             final_path,
             file: Some(file),
         })
@@ -335,8 +353,10 @@ impl FileTransferReceiver {
         }
         fs::rename(&self.part_path, &self.final_path).map_err(|e| {
             let _ = fs::remove_file(&self.part_path);
+            let _ = fs::remove_file(&self.meta_path);
             io_error("finalize", e)
         })?;
+        let _ = fs::remove_file(&self.meta_path);
         Ok(self.final_path)
     }
 
@@ -344,6 +364,7 @@ impl FileTransferReceiver {
     pub fn abort(mut self) {
         self.file.take();
         let _ = fs::remove_file(&self.part_path);
+        let _ = fs::remove_file(&self.meta_path);
     }
 }
 
@@ -429,6 +450,50 @@ mod tests {
         }
         let path = receiver.finish().unwrap();
         assert_eq!(fs::read(path).unwrap(), data);
+    }
+
+    #[test]
+    fn receiver_resumes_tagged_partial_when_sender_starts_at_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = b"0123456789";
+        let sender = sender(data);
+        // First attempt persists a partial prefix plus the sidecar tag.
+        {
+            let mut first = FileTransferReceiver::start(&sender.header(0).unwrap(), dir.path())
+                .unwrap();
+            first.on_chunk(&sender.chunk_at(0).unwrap()).unwrap();
+            assert_eq!(first.received(), 4);
+            // Drop the handle mid-transfer, as a disconnect would (no abort).
+            drop(first);
+        }
+        let header = sender.header(0).unwrap();
+        let mut resumed = FileTransferReceiver::start(&header, dir.path()).unwrap();
+        assert_eq!(resumed.received(), 4);
+        assert_eq!(resumed.resume_message().next_offset, 4);
+        while let Some(chunk) = sender.chunk_at(resumed.received()) {
+            resumed.on_chunk(&chunk).unwrap();
+        }
+        assert!(resumed.on_hash(&sender.hash_at(10).unwrap()));
+        let path = resumed.finish().unwrap();
+        assert_eq!(fs::read(path).unwrap(), data);
+        assert!(!dir.path().join("photo.bin.part").exists());
+        assert!(!dir.path().join("photo.bin.part.meta").exists());
+    }
+
+    #[test]
+    fn receiver_discards_untagged_partial_when_sender_starts_at_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("photo.bin.part"), b"stale").unwrap();
+        let sender = sender(b"0123456789");
+        let mut receiver =
+            FileTransferReceiver::start(&sender.header(0).unwrap(), dir.path()).unwrap();
+        assert_eq!(receiver.received(), 0);
+        while let Some(chunk) = sender.chunk_at(receiver.received()) {
+            receiver.on_chunk(&chunk).unwrap();
+        }
+        assert!(receiver.on_hash(&sender.hash_at(10).unwrap()));
+        let path = receiver.finish().unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"0123456789");
     }
 
     #[test]

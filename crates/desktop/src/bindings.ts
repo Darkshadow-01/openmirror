@@ -140,6 +140,66 @@ async pairLanDevice(host: string, port: number, label: string | null) : Promise<
 }
 },
 /**
+ * Read the OS clipboard as UTF-8 text (native arboard; no WebView clipboard
+ * permission prompt applies).
+ */
+async readClipboardText() : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("read_clipboard_text") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Write UTF-8 clipboard text to the OS clipboard.
+ */
+async writeClipboardText(text: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("write_clipboard_text", { text }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Current notification permission status for this process:
+ * `default`, `granted`, `denied` or `unsupported`.
+ */
+async notificationPermission() : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("notification_permission") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Explicitly enable desktop notifications. Probes the platform notification
+ * service and records whether it is available.
+ */
+async requestNotificationPermission() : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("request_notification_permission") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Show a native desktop notification. Requires the user to have enabled
+ * notifications in this process. Linux has no OS quick-reply action wired, so
+ * replies stay in the OpenMirror in-app field over the encrypted LAN channel.
+ */
+async showNativeNotification(appName: string, title: string, body: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("show_native_notification", { appName, title, body }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Send UTF-8 clipboard text to the paired device over the encrypted LAN
  * clipboard channel. The caller supplies the SHA-256 echo-loop digest.
  */

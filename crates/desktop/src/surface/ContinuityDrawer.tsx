@@ -16,9 +16,14 @@ import {
 import * as Tabs from "@radix-ui/react-tabs";
 import { toast } from "sonner";
 import { invoke } from "@/lib/ipc";
-import { sha256TextHex, useContinuityStore } from "@/stores/continuityStore";
+import { parseLanAddress, sha256TextHex, useContinuityStore } from "@/stores/continuityStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import type { AudioOutputDevice } from "@/types/continuity";
+import type {
+  AudioOutputDevice,
+  LanEndpointPayload,
+  LanPairingPayload,
+  NotificationPermissionStatus,
+} from "@/types/continuity";
 import { usePopoverAnchor, usePopoverDismiss } from "./usePopover";
 import { CONTINUITY_DRAWER_ID } from "./overlayIds";
 
@@ -36,16 +41,34 @@ const HANDOFF_LABEL: Record<string, string> = {
   reconnecting_lan: "Reconnecting over LAN…",
 };
 
+const NOTIFICATION_STATUSES: NotificationPermissionStatus[] = [
+  "default",
+  "granted",
+  "denied",
+  "unsupported",
+];
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
   const [tab, setTab] = useState<DrawerTab>("notifications");
   const [addressInput, setAddressInput] = useState("");
   const [labelInput, setLabelInput] = useState("");
   const [endpointError, setEndpointError] = useState<string | null>(null);
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
-  const [notifPerm, setNotifPerm] = useState<NotificationPermission | "unsupported">(
-    typeof Notification !== "undefined" ? Notification.permission : "unsupported",
-  );
   const [audioDevices, setAudioDevices] = useState<AudioOutputDevice[]>([]);
+  const [discoveredEndpoints, setDiscoveredEndpoints] = useState<LanEndpointPayload[]>([]);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoverError, setDiscoverError] = useState<string | null>(null);
+  const [savedLoading, setSavedLoading] = useState(false);
+  const [savedError, setSavedError] = useState<string | null>(null);
+  const [savingFingerprint, setSavingFingerprint] = useState<string | null>(null);
+  const [deletingFingerprint, setDeletingFingerprint] = useState<string | null>(null);
+  const [pairing, setPairing] = useState(false);
+  const [pendingPair, setPendingPair] = useState<LanPairingPayload | null>(null);
+  const [pairActionPending, setPairActionPending] = useState(false);
 
   const popRef = useRef<HTMLDivElement>(null);
   const left = usePopoverAnchor("continuity", 360);
@@ -57,9 +80,12 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
     handoffState,
     lastRttMs,
     notifications,
+    notificationPermission,
     clipboardEntries,
-    addEndpoint,
+    loadSavedEndpoints,
+    saveEndpoint,
     removeEndpoint,
+    setNotificationPermission,
     markNotificationRead,
     dismissNotification,
     clearNotifications,
@@ -87,39 +113,68 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
     };
   }, [audioAvailable]);
 
+  useEffect(() => {
+    if (!settings.capabilities.lan) return;
+    let cancelled = false;
+    setSavedLoading(true);
+    setSavedError(null);
+    loadSavedEndpoints()
+      .catch((err) => {
+        if (!cancelled) setSavedError(errorMessage(err));
+      })
+      .finally(() => {
+        if (!cancelled) setSavedLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.capabilities.lan, loadSavedEndpoints]);
+
   const handleRequestNotifications = async () => {
-    if (typeof Notification === "undefined") {
-      toast.info("Desktop notifications are not supported in this browser.");
+    if (!settings.capabilities.notifications) {
+      toast.info("Notification mirroring is not available in this build.");
       return;
     }
     try {
-      const permission = await Notification.requestPermission();
-      setNotifPerm(permission);
-      if (permission === "granted") toast.success("Desktop notifications enabled");
-    } catch {
-      toast.error("Could not request notification permission");
+      const status = await invoke("request_notification_permission");
+      if (NOTIFICATION_STATUSES.includes(status as NotificationPermissionStatus)) {
+        const next = status as NotificationPermissionStatus;
+        setNotificationPermission(next);
+        if (next === "granted") toast.success("Desktop notifications enabled");
+        else if (next === "denied") toast.error("Desktop notifications were denied.");
+        else if (next === "unsupported")
+          toast.error("No desktop notification service is available.");
+      } else {
+        setNotificationPermission("unsupported");
+        toast.error("Unexpected notification permission status.");
+      }
+    } catch (err) {
+      setNotificationPermission("unsupported");
+      toast.error(errorMessage(err) || "Could not request notification permission");
     }
   };
 
   const handleSyncLocalClipboard = async () => {
     if (!settings.capabilities.clipboardSync) {
-      toast.info("Clipboard sync backend is not implemented yet (Phase 2).");
+      toast.info("Clipboard sync is not available in this build.");
       return;
     }
     if (!settings.clipboardSync || settings.clipboardPaused) {
       toast.info("Clipboard sync is paused. Resume it first.");
       return;
     }
-    if (!navigator.clipboard?.readText) {
-      toast.info("Clipboard read API is unavailable in this context.");
+    let text: string;
+    try {
+      text = await invoke("read_clipboard_text");
+    } catch (err) {
+      toast.error(errorMessage(err) || "Could not read the OS clipboard");
+      return;
+    }
+    if (!text.trim()) {
+      toast.info("Clipboard is empty.");
       return;
     }
     try {
-      const text = await navigator.clipboard.readText();
-      if (!text.trim()) {
-        toast.info("Clipboard is empty.");
-        return;
-      }
       const res = await recordClipboard(text, "local");
       if (res === "duplicate") {
         toast.info("Already synced (SHA-256 matched)");
@@ -129,37 +184,116 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
       await invoke("sync_clipboard", { text, sha256 });
       toast.success("Clipboard sent over encrypted LAN");
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (/clipboard|permission|denied|not allowed|read/i.test(message)) {
-        toast.error("Allow clipboard access to read clipboard text.");
-      } else {
-        toast.error(message || "Could not sync clipboard");
-      }
+      toast.error(errorMessage(err) || "Could not sync clipboard");
     }
   };
 
   const handleCopyBack = async (text: string) => {
     try {
-      await navigator.clipboard.writeText(text);
+      await invoke("write_clipboard_text", { text });
       toast.success("Copied to clipboard");
-    } catch {
-      toast.error("Could not write to clipboard");
+    } catch (err) {
+      toast.error(errorMessage(err) || "Could not write to clipboard");
     }
   };
 
-  const handleAddEndpoint = (e: React.FormEvent) => {
+  const handleDiscoverEndpoints = async () => {
+    if (!settings.capabilities.lan) return;
+    setDiscovering(true);
+    setDiscoverError(null);
+    try {
+      const endpoints = await invoke("discover_lan_devices", { timeoutMs: 1500 });
+      setDiscoveredEndpoints(endpoints);
+      if (endpoints.length === 0) toast.info("No LAN devices found.");
+    } catch (err) {
+      const message = errorMessage(err);
+      setDiscoverError(message);
+      toast.error(message || "LAN discovery failed");
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
+  const handleSaveEndpoint = async (endpoint: LanEndpointPayload) => {
+    setSavingFingerprint(endpoint.fingerprint);
+    try {
+      await saveEndpoint(endpoint);
+      toast.success(`Saved ${endpoint.label}`);
+    } catch (err) {
+      toast.error(errorMessage(err) || "Could not save LAN endpoint");
+    } finally {
+      setSavingFingerprint(null);
+    }
+  };
+
+  const handleDeleteEndpoint = async (endpoint: LanEndpointPayload) => {
+    setDeletingFingerprint(endpoint.fingerprint);
+    try {
+      await removeEndpoint(endpoint.fingerprint);
+      toast.success(`Deleted ${endpoint.label}`);
+    } catch (err) {
+      toast.error(errorMessage(err) || "Could not delete LAN endpoint");
+    } finally {
+      setDeletingFingerprint(null);
+    }
+  };
+
+  const handlePairEndpoint = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = addEndpoint(addressInput, labelInput);
-    if (!res.ok) {
-      setEndpointError(res.error);
+    if (!settings.capabilities.lan) return;
+    const parsed = parseLanAddress(addressInput);
+    if (!parsed) {
+      setEndpointError("Enter a valid host or IP (optional :port).");
       return;
     }
     setEndpointError(null);
-    setAddressInput("");
-    setLabelInput("");
-    toast.info(
-      `Added ${res.endpoint.label} in memory`,
-    );
+    setPairing(true);
+    try {
+      const result = await invoke("pair_lan_device", {
+        host: parsed.host,
+        port: parsed.port,
+        label: labelInput.trim() || null,
+      });
+      setAddressInput("");
+      setLabelInput("");
+      if (result.trusted) {
+        toast.success(`Connected to ${result.label}`);
+      } else {
+        setPendingPair(result);
+      }
+    } catch (err) {
+      setEndpointError(errorMessage(err) || "Could not pair LAN device");
+    } finally {
+      setPairing(false);
+    }
+  };
+
+  const handleVerifyPair = async () => {
+    if (!pendingPair) return;
+    setPairActionPending(true);
+    try {
+      await invoke("verify_fingerprint");
+      toast.success(`Verified ${pendingPair.label}`);
+      setPendingPair(null);
+    } catch (err) {
+      toast.error(errorMessage(err) || "Could not verify LAN device");
+    } finally {
+      setPairActionPending(false);
+    }
+  };
+
+  const handleRejectPair = async () => {
+    if (!pendingPair) return;
+    setPairActionPending(true);
+    try {
+      await invoke("reject_fingerprint", { serial: pendingPair.fingerprint });
+      toast.info(`Rejected ${pendingPair.label}`);
+      setPendingPair(null);
+    } catch (err) {
+      toast.error(errorMessage(err) || "Could not reject LAN device");
+    } finally {
+      setPairActionPending(false);
+    }
   };
 
   const handleQuickReply = async (id: string) => {
@@ -239,16 +373,16 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
             <span className="text-xs text-[rgb(var(--color-text-secondary))]">
               Desktop alerts:{" "}
               <strong className="font-medium text-[rgb(var(--color-text))]">
-                {notifPerm === "granted"
+                {notificationPermission === "granted"
                   ? "Allowed"
-                  : notifPerm === "denied"
+                  : notificationPermission === "denied"
                     ? "Blocked"
-                    : notifPerm === "unsupported"
+                    : notificationPermission === "unsupported"
                       ? "Unavailable"
                       : "Not enabled"}
               </strong>
             </span>
-            {notifPerm === "default" && (
+            {notificationPermission === "default" && (
               <button
                 type="button"
                 onClick={() => void handleRequestNotifications()}
@@ -258,6 +392,9 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
               </button>
             )}
           </div>
+          <p className="px-1 text-[10px] text-[rgb(var(--color-text-secondary))]">
+            Native notifications have no OS quick-reply action; replies are sent from this hub over encrypted LAN.
+          </p>
 
           {!settings.capabilities.notifications && (
             <p className="rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] px-3 py-2 text-[11px] text-[rgb(var(--color-text-secondary))]">
@@ -453,7 +590,7 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
               <span className="font-medium text-[rgb(var(--color-text))]">
                 {settings.capabilities.lan
                   ? (HANDOFF_LABEL[handoffState] ?? handoffState)
-                  : "USB only (Phase 2)"}
+                  : "Unavailable in this build"}
               </span>
             </div>
             <p className="mt-1 text-[11px] text-[rgb(var(--color-text-secondary))]">
@@ -473,7 +610,7 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
                 ) : (
                   <Volume2 className="h-3.5 w-3.5 text-[rgb(var(--color-brand))]" aria-hidden="true" />
                 )}
-                <span>Opus Audio{!settings.capabilities.audio ? " (Phase 3)" : ""}</span>
+                <span>Opus Audio{!settings.capabilities.audio ? " (unavailable)" : ""}</span>
               </label>
               <button
                 type="button"
@@ -539,7 +676,7 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
                 htmlFor="bitrate-slider"
                 className="text-xs font-medium text-[rgb(var(--color-text))]"
               >
-                LAN bitrate ceiling{!settings.capabilities.lan ? " (Phase 3)" : ""}
+                LAN bitrate ceiling{!settings.capabilities.lan ? " (unavailable)" : ""}
               </label>
               <span className="text-[11px] text-[rgb(var(--color-text-secondary))] tabular-nums">
                 {Math.round(settings.maxBitrateKbps / 1000)} Mbps
@@ -559,14 +696,79 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
             />
           </div>
 
-          <form onSubmit={handleAddEndpoint} className="space-y-2">
+          <div className="space-y-2 rounded-xl border border-[rgb(var(--color-border))] px-3 py-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[rgb(var(--color-text-secondary))]">
+                Discovered LAN devices
+              </p>
+              <button
+                type="button"
+                disabled={!settings.capabilities.lan || discovering}
+                aria-label="Discover LAN devices"
+                onClick={() => void handleDiscoverEndpoints()}
+                className="btn-secondary px-2.5 py-1 text-[11px] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {discovering ? "Discovering…" : "Discover"}
+              </button>
+            </div>
+            {discoverError && (
+              <p className="text-[11px] text-[rgb(var(--color-error))]">{discoverError}</p>
+            )}
+            {discoveredEndpoints.length === 0 ? (
+              <p className="text-[11px] text-[rgb(var(--color-text-secondary))]">
+                No devices discovered yet. Devices on the same Wi-Fi network advertise{" "}
+                <span className="font-mono">_openmirror._tcp.local</span>.
+              </p>
+            ) : (
+              <ul className="max-h-32 space-y-1.5 overflow-y-auto pr-0.5">
+                {discoveredEndpoints.map((ep) => {
+                  const saved = savedEndpoints.some(
+                    (item) => item.fingerprint === ep.fingerprint,
+                  );
+                  return (
+                    <li
+                      key={ep.fingerprint}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-medium text-[rgb(var(--color-text))]">
+                          {ep.label}
+                        </p>
+                        <p className="truncate font-mono text-[10px] text-[rgb(var(--color-text-secondary))]">
+                          {ep.host}:{ep.port} · {ep.fingerprint.slice(0, 8)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={
+                          !settings.capabilities.lan || saved || savingFingerprint === ep.fingerprint
+                        }
+                        aria-label={`Save ${ep.label}`}
+                        onClick={() => void handleSaveEndpoint(ep)}
+                        className="btn-secondary px-2 py-1 text-[11px] disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {saved
+                          ? "Saved"
+                          : savingFingerprint === ep.fingerprint
+                            ? "Saving…"
+                            : "Save"}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+
+          <form onSubmit={handlePairEndpoint} className="space-y-2 rounded-xl border border-[rgb(var(--color-border))] px-3 py-2.5">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-[rgb(var(--color-text-secondary))]">
-              Draft LAN endpoints (in-memory only)
+              Pair LAN device
             </p>
             <div className="flex gap-1.5">
               <input
                 type="text"
-                disabled={!settings.capabilities.lan}
+                aria-label="LAN device address"
+                disabled={!settings.capabilities.lan || pairing}
                 value={addressInput}
                 onChange={(e) => {
                   setAddressInput(e.target.value);
@@ -577,11 +779,11 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
               />
               <button
                 type="submit"
-                disabled={!settings.capabilities.lan}
+                disabled={!settings.capabilities.lan || pairing}
                 aria-label={
                   !settings.capabilities.lan
-                    ? "Add LAN endpoint unavailable — LAN backend not implemented yet (Phase 2)"
-                    : "Save LAN endpoint"
+                    ? "Pair LAN device unavailable in this build"
+                    : "Pair LAN device"
                 }
                 className="btn-primary px-2.5 py-1.5 disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -590,44 +792,109 @@ export function ContinuityDrawer({ onClose }: ContinuityDrawerProps) {
             </div>
             <input
               type="text"
-              disabled={!settings.capabilities.lan}
+              aria-label="LAN device nickname"
+              disabled={!settings.capabilities.lan || pairing}
               value={labelInput}
               onChange={(e) => setLabelInput(e.target.value)}
               placeholder="Optional nickname (e.g. Pixel 9 LAN)"
               className="input w-full px-2.5 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
             />
             {endpointError && (
-              <p className="text-[11px] text-[rgb(var(--color-error))]">{endpointError}</p>
+              <p role="alert" className="text-[11px] text-[rgb(var(--color-error))]">
+                {endpointError}
+              </p>
+            )}
+            {pairing && (
+              <p className="text-[11px] text-[rgb(var(--color-text-secondary))]">
+                Connecting to LAN device…
+              </p>
             )}
           </form>
 
-          {savedEndpoints.length > 0 && (
-            <ul className="max-h-32 space-y-1.5 overflow-y-auto pr-0.5">
-              {savedEndpoints.map((ep) => (
-                <li
-                  key={ep.id}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] px-2.5 py-1.5"
+          {pendingPair && (
+            <div
+              role="group"
+              aria-label="Verify LAN pairing"
+              className="space-y-2 rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] px-3 py-2.5"
+            >
+              <p className="text-xs font-medium text-[rgb(var(--color-text))]">
+                Compare this code on {pendingPair.label}
+              </p>
+              <p className="break-words font-mono text-sm font-semibold text-[rgb(var(--color-brand))]">
+                {pendingPair.sas}
+              </p>
+              <p className="truncate font-mono text-[10px] text-[rgb(var(--color-text-secondary))]">
+                Fingerprint {pendingPair.fingerprint}
+              </p>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  disabled={pairActionPending}
+                  onClick={() => void handleVerifyPair()}
+                  className="btn-primary flex-1 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  <div className="min-w-0">
-                    <p className="truncate text-xs font-medium text-[rgb(var(--color-text))]">
-                      {ep.label}
-                    </p>
-                    <p className="truncate font-mono text-[10px] text-[rgb(var(--color-text-secondary))]">
-                      {ep.host}:{ep.port}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => removeEndpoint(ep.id)}
-                    aria-label={`Remove ${ep.label}`}
-                    className="rounded p-1 text-[rgb(var(--color-text-secondary))] hover:bg-[rgb(var(--color-bg-tertiary))] hover:text-[rgb(var(--color-error))]"
-                  >
-                    <Trash2 className="h-3 w-3" aria-hidden="true" />
-                  </button>
-                </li>
-              ))}
-            </ul>
+                  Verify fingerprint
+                </button>
+                <button
+                  type="button"
+                  disabled={pairActionPending}
+                  onClick={() => void handleRejectPair()}
+                  className="btn-secondary flex-1 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Reject
+                </button>
+              </div>
+            </div>
           )}
+
+          <div className="space-y-1.5 rounded-xl border border-[rgb(var(--color-border))] px-3 py-2.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[rgb(var(--color-text-secondary))]">
+              Saved LAN endpoints
+            </p>
+            {savedLoading && (
+              <p className="text-[11px] text-[rgb(var(--color-text-secondary))]">
+                Loading saved endpoints…
+              </p>
+            )}
+            {savedError && (
+              <p role="alert" className="text-[11px] text-[rgb(var(--color-error))]">
+                {savedError}
+              </p>
+            )}
+            {!savedLoading && !savedError && savedEndpoints.length === 0 && (
+              <p className="text-[11px] text-[rgb(var(--color-text-secondary))]">
+                Saved LAN devices appear here.
+              </p>
+            )}
+            {savedEndpoints.length > 0 && (
+              <ul className="max-h-32 space-y-1.5 overflow-y-auto pr-0.5">
+                {savedEndpoints.map((ep) => (
+                  <li
+                    key={ep.fingerprint}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-bg))] px-2.5 py-1.5"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-medium text-[rgb(var(--color-text))]">
+                        {ep.label}
+                      </p>
+                      <p className="truncate font-mono text-[10px] text-[rgb(var(--color-text-secondary))]">
+                        {ep.host}:{ep.port} · {ep.fingerprint.slice(0, 8)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={deletingFingerprint === ep.fingerprint}
+                      onClick={() => void handleDeleteEndpoint(ep)}
+                      aria-label={`Delete ${ep.label}`}
+                      className="rounded p-1 text-[rgb(var(--color-text-secondary))] hover:bg-[rgb(var(--color-bg-tertiary))] hover:text-[rgb(var(--color-error))] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </Tabs.Content>
       </Tabs.Root>
     </div>

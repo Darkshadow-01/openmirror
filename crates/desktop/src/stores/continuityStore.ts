@@ -1,10 +1,12 @@
 import { create } from "zustand";
+import { invoke } from "@/lib/ipc";
 import type {
   ClipboardEntry,
   HandoffState,
-  LanEndpoint,
+  LanEndpointPayload,
   MirroredNotification,
-  TransportHandoffEvent,
+  NotificationPermissionStatus,
+  TransportHandoffPayload,
 } from "@/types/continuity";
 
 const DEFAULT_LAN_PORT = 7200;
@@ -47,19 +49,21 @@ export function parseLanAddress(raw: string): { host: string; port: number } | n
 }
 
 interface ContinuityStore {
-  // Volatile in-memory state only (SQLite/keychain backend arrives in Phase 2)
-  savedEndpoints: LanEndpoint[];
+  savedEndpoints: LanEndpointPayload[];
 
   handoffState: HandoffState;
   lastRttMs: number | null;
   notifications: MirroredNotification[];
+  notificationPermission: NotificationPermissionStatus;
   clipboardEntries: ClipboardEntry[];
   lastClipboardHash: string | null;
 
-  // Actions — LAN endpoints
-  addEndpoint: (rawAddress: string, label?: string) => { ok: true; endpoint: LanEndpoint } | { ok: false; error: string };
-  removeEndpoint: (id: string) => void;
-  setHandoff: (event: TransportHandoffEvent) => void;
+  // Actions — LAN endpoints (SQLite-backed through Tauri commands)
+  loadSavedEndpoints: () => Promise<void>;
+  saveEndpoint: (endpoint: LanEndpointPayload) => Promise<void>;
+  removeEndpoint: (fingerprint: string) => Promise<void>;
+  setHandoff: (event: TransportHandoffPayload) => void;
+  setNotificationPermission: (status: NotificationPermissionStatus) => void;
 
   // Actions — Notifications
   addNotification: (n: Omit<MirroredNotification, "read">) => void;
@@ -78,42 +82,44 @@ export const useContinuityStore = create<ContinuityStore>()((set, get) => ({
   handoffState: "idle",
   lastRttMs: null,
   notifications: [],
+  notificationPermission: "default",
   clipboardEntries: [],
   lastClipboardHash: null,
 
-  addEndpoint: (rawAddress, label) => {
-    const parsed = parseLanAddress(rawAddress);
-    if (!parsed) {
-      return { ok: false, error: "Enter a valid host or IP (optional :port)." };
-    }
-    const existing = get().savedEndpoints.find(
-      (e) => e.host.toLowerCase() === parsed.host.toLowerCase() && e.port === parsed.port,
-    );
-    if (existing) {
-      return { ok: false, error: "This LAN endpoint is already listed." };
-    }
-    const endpoint: LanEndpoint = {
-      id: crypto.randomUUID(),
-      label: label?.trim() || `${parsed.host}:${parsed.port}`,
-      host: parsed.host,
-      port: parsed.port,
-      fingerprint: null,
-      addedAt: Date.now(),
-    };
-    set((state) => ({ savedEndpoints: [endpoint, ...state.savedEndpoints] }));
-    return { ok: true, endpoint };
+  loadSavedEndpoints: async () => {
+    const endpoints = await invoke("list_saved_lan_endpoints");
+    set({ savedEndpoints: endpoints });
   },
 
-  removeEndpoint: (id) =>
+  saveEndpoint: async (endpoint) => {
+    await invoke("save_lan_endpoint", { endpoint });
     set((state) => ({
-      savedEndpoints: state.savedEndpoints.filter((e) => e.id !== id),
-    })),
+      savedEndpoints: [
+        endpoint,
+        ...state.savedEndpoints.filter(
+          (existing) => existing.fingerprint !== endpoint.fingerprint,
+        ),
+      ],
+    }));
+  },
+
+  removeEndpoint: async (fingerprint) => {
+    await invoke("delete_saved_lan_endpoint", { fingerprint });
+    set((state) => ({
+      savedEndpoints: state.savedEndpoints.filter(
+        (existing) => existing.fingerprint !== fingerprint,
+      ),
+    }));
+  },
 
   setHandoff: (event) =>
     set({
-      handoffState: event.handoff,
+      handoffState: event.handoff as HandoffState,
       lastRttMs: event.rttMs ?? null,
     }),
+
+  setNotificationPermission: (status) =>
+    set({ notificationPermission: status }),
 
   addNotification: (n) =>
     set((state) => ({

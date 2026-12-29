@@ -18,11 +18,12 @@ use openmirror_core::discovery::pairing::PairingSession;
 use openmirror_core::discovery::{LanEndpoint, Platform};
 use openmirror_core::protocol::continuity::NotificationMessage;
 use openmirror_core::protocol::continuity::{
-    FileChunk, FileHashHeader, FileTransferHeader, QuickReply, FRAME_TYPE_FILE_CHUNK,
-    FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_TRANSFER_HEADER, FRAME_TYPE_NOTIFICATION_REPLY,
-    STREAM_ID_CLIPBOARD, STREAM_ID_FILE_TRANSFER, STREAM_ID_NOTIFICATIONS,
+    FileChunk, FileHashHeader, FileResume, FileTransferHeader, QuickReply,
+    FRAME_TYPE_FILE_CHUNK, FRAME_TYPE_FILE_HASH, FRAME_TYPE_FILE_TRANSFER_HEADER,
+    FRAME_TYPE_NOTIFICATION_REPLY, STREAM_ID_CLIPBOARD, STREAM_ID_FILE_TRANSFER,
+    STREAM_ID_NOTIFICATIONS,
 };
-use openmirror_core::protocol::control::parse_clipboard_event;
+use openmirror_core::protocol::control::{parse_clipboard_event, validate_clipboard_text};
 use openmirror_core::storage::settings::validate_setting_value;
 use openmirror_core::storage::Database;
 use openmirror_core::transport::file_transfer::verify_file_digest;
@@ -37,8 +38,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::commands::CapabilitiesPayload;
 use crate::commands::{
-    validate_clipboard_sync, AppSettingsPayload, ContinuityState, DatabaseState, LanEvent,
-    DESKTOP_LAN_CAPABILITIES, EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED,
+    validate_clipboard_sync, AppSettingsPayload, ContinuityState, DatabaseState, LanEndpointPayload,
+    LanEvent, DESKTOP_LAN_CAPABILITIES, EVENT_CLIPBOARD_REMOTE, EVENT_NOTIFICATION_RECEIVED,
     EVENT_TRANSFER_UPDATE, EVENT_TRANSPORT_HANDOFF,
 };
 
@@ -56,6 +57,11 @@ struct BridgeState {
     events: Arc<StdMutex<Vec<Value>>>,
     recorder: Arc<StdMutex<Recorder>>,
     device_tx: mpsc::Sender<DeviceCommand>,
+    // Deterministic stand-in for OS clipboard/notification APIs so automated
+    // system flows never touch the host clipboard or notification daemon.
+    native_clipboard: StdMutex<String>,
+    notification_permission: StdMutex<String>,
+    native_notifications: StdMutex<Vec<Value>>,
 }
 
 enum DeviceCommand {
@@ -174,6 +180,9 @@ pub async fn run() -> Result<(), String> {
         events,
         recorder,
         device_tx,
+        native_clipboard: StdMutex::new(String::new()),
+        notification_permission: StdMutex::new("default".into()),
+        native_notifications: StdMutex::new(Vec::new()),
     });
 
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -201,7 +210,11 @@ async fn run_device(
         tokio::select! {
             frame = transport.recv() => {
                 match frame {
-                    Ok(frame) => record_frame(&recorder, &frame),
+                    Ok(frame) => {
+                        if let Some(resume) = record_frame(&recorder, &frame) {
+                            let _ = transport.send_file_resume(&resume).await;
+                        }
+                    }
                     Err(_) => break,
                 }
             }
@@ -228,7 +241,7 @@ async fn run_device(
     }
 }
 
-fn record_frame(recorder: &StdMutex<Recorder>, frame: &IncomingFrame) {
+fn record_frame(recorder: &StdMutex<Recorder>, frame: &IncomingFrame) -> Option<FileResume> {
     match (frame.stream_id, frame.frame_type) {
         (STREAM_ID_CLIPBOARD, _) => {
             if let Ok(text) = parse_clipboard_event(&frame.payload) {
@@ -255,6 +268,10 @@ fn record_frame(recorder: &StdMutex<Recorder>, frame: &IncomingFrame) {
                     .unwrap_or_else(|e| e.into_inner())
                     .files
                     .insert(header.transfer_id, (header.file_name, Vec::new()));
+                return Some(FileResume {
+                    transfer_id: header.transfer_id,
+                    next_offset: 0,
+                });
             }
         }
         (STREAM_ID_FILE_TRANSFER, FRAME_TYPE_FILE_CHUNK) => {
@@ -286,6 +303,7 @@ fn record_frame(recorder: &StdMutex<Recorder>, frame: &IncomingFrame) {
         }
         _ => {}
     }
+    None
 }
 
 fn recorder_snapshot(recorder: &StdMutex<Recorder>) -> Value {
@@ -454,6 +472,25 @@ async fn handle_request(state: &BridgeState, method: &str, path: &str, body: &[u
     if method == "GET" && path == "/device/received" {
         return json!({ "ok": true, "value": recorder_snapshot(&state.recorder) });
     }
+    if method == "POST" && path == "/native/clipboard" {
+        let args = body_json();
+        let text = args.get("text").and_then(Value::as_str).unwrap_or("");
+        if validate_clipboard_text(text).is_err() {
+            return json!({ "ok": false, "error": "invalid clipboard text" });
+        }
+        *state.native_clipboard.lock().unwrap_or_else(|e| e.into_inner()) = text.to_string();
+        return json!({ "ok": true, "value": null });
+    }
+    if method == "GET" && path == "/native/state" {
+        return json!({
+            "ok": true,
+            "value": {
+                "clipboard": state.native_clipboard.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                "permission": state.notification_permission.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                "notifications": state.native_notifications.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            }
+        });
+    }
     if method == "POST" && path.starts_with("/invoke/") {
         let cmd = &path["/invoke/".len()..];
         return match invoke_command(state, cmd, body_json()).await {
@@ -555,6 +592,91 @@ async fn invoke_command(state: &BridgeState, cmd: &str, args: Value) -> Result<V
             state.continuity.cancel_transfer(transfer_id);
             Ok(Value::Null)
         }
+        "read_clipboard_text" => Ok(Value::String(
+            state
+                .native_clipboard
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        )),
+        "write_clipboard_text" => {
+            let text = field("text")?;
+            validate_clipboard_text(text).map_err(|e| e.to_string())?;
+            *state.native_clipboard.lock().unwrap_or_else(|e| e.into_inner()) = text.to_string();
+            Ok(Value::Null)
+        }
+        "notification_permission" => Ok(Value::String(
+            state
+                .notification_permission
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        )),
+        "request_notification_permission" => {
+            *state
+                .notification_permission
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = "granted".into();
+            Ok(Value::String("granted".into()))
+        }
+        "show_native_notification" => {
+            let app_name = field("appName")?;
+            let title = field("title")?;
+            let body = field("body")?;
+            if state
+                .notification_permission
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_str()
+                != "granted"
+            {
+                return Err("desktop notification permission is not granted".into());
+            }
+            state
+                .native_notifications
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(json!({ "title": format!("{app_name}: {title}"), "body": body }));
+            Ok(Value::Null)
+        }
+        "list_saved_lan_endpoints" => {
+            let guard = state.db.db.lock().await;
+            let db = guard
+                .as_ref()
+                .ok_or_else(|| "settings database is not initialized".to_string())?;
+            let endpoints = db.list_lan_endpoints().map_err(|e| e.to_string())?;
+            let payload: Vec<LanEndpointPayload> = endpoints.into_iter().map(Into::into).collect();
+            serde_json::to_value(payload).map_err(|e| e.to_string())
+        }
+        "save_lan_endpoint" => {
+            let endpoint: LanEndpointPayload = args
+                .get("endpoint")
+                .cloned()
+                .ok_or_else(|| "missing argument endpoint".to_string())
+                .and_then(|value| {
+                    serde_json::from_value(value).map_err(|e| format!("invalid endpoint: {e}"))
+                })?;
+            let endpoint = LanEndpoint::try_from(endpoint)?;
+            let guard = state.db.db.lock().await;
+            let db = guard
+                .as_ref()
+                .ok_or_else(|| "settings database is not initialized".to_string())?;
+            db.save_lan_endpoint(&endpoint).map_err(|e| e.to_string())?;
+            Ok(Value::Null)
+        }
+        "delete_saved_lan_endpoint" => {
+            let fingerprint = field("fingerprint")?;
+            let guard = state.db.db.lock().await;
+            let db = guard
+                .as_ref()
+                .ok_or_else(|| "settings database is not initialized".to_string())?;
+            let removed = db
+                .delete_lan_endpoint(fingerprint)
+                .map_err(|e| e.to_string())?;
+            Ok(Value::Bool(removed))
+        }
+        "discover_lan_devices" => Ok(json!([])),
+        "pair_lan_device" => Err("LAN pairing is not available in the test bridge".into()),
         "forward_port" | "establish_forward" | "start_raw_session" | "stop_session"
         | "send_touch" | "send_key" | "send_keycode" | "send_scroll" | "send_rotate"
         | "take_screenshot" | "verify_fingerprint" | "reject_fingerprint" => Ok(Value::Null),

@@ -45,6 +45,11 @@ pub fn run() {
             save_lan_endpoint,
             delete_saved_lan_endpoint,
             pair_lan_device,
+            read_clipboard_text,
+            write_clipboard_text,
+            notification_permission,
+            request_notification_permission,
+            show_native_notification,
             sync_clipboard,
             send_notification_reply,
             send_file,
@@ -101,6 +106,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(SessionState::new())
         .manage(Arc::new(ContinuityState::new()))
+        .manage(NativeOsState::new())
         .manage(db_state)
         // Scheme registration is Builder-level, NOT ACL'd — no capability entry
         // needed or wanted. The handler serves one in-memory slot only.
@@ -270,6 +276,11 @@ mod tests {
                 save_lan_endpoint,
                 delete_saved_lan_endpoint,
                 pair_lan_device,
+                read_clipboard_text,
+                write_clipboard_text,
+                notification_permission,
+                request_notification_permission,
+                show_native_notification,
                 sync_clipboard,
                 send_notification_reply,
                 send_file,

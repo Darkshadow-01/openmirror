@@ -13,6 +13,7 @@ pub mod continuity;
 pub mod device;
 pub mod input;
 pub mod lan;
+pub mod native_os;
 pub mod session;
 pub mod settings;
 
@@ -21,6 +22,7 @@ pub use continuity::*;
 pub use device::*;
 pub use input::*;
 pub use lan::*;
+pub use native_os::*;
 pub use session::*;
 pub use settings::*;
 
