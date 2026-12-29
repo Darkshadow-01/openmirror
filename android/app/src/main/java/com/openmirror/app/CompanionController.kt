@@ -1,0 +1,271 @@
+package com.openmirror.app
+
+import com.openmirror.protocol.EncryptedSession
+import com.openmirror.protocol.Endpoint
+import com.openmirror.protocol.Frame
+import com.openmirror.protocol.FrameKind
+import com.openmirror.protocol.PairingCompanion
+import com.openmirror.protocol.PairingMessage
+import com.openmirror.protocol.PairingPayload
+import com.openmirror.protocol.ProtocolException
+import com.openmirror.protocol.PublicKey
+import com.openmirror.protocol.Role
+import com.openmirror.protocol.SessionHandshakeMessage
+import com.openmirror.protocol.SessionInitiator
+import com.openmirror.protocol.TrustStore
+import com.openmirror.protocol.TrustedPeer
+import com.openmirror.protocol.decodePairingMessage
+import com.openmirror.protocol.decodeSessionHandshake
+import com.openmirror.protocol.encodePairingMessage
+import com.openmirror.protocol.encodeSessionHandshake
+
+sealed class CompanionState {
+    data object Pairing : CompanionState()
+    data class AwaitingSas(
+        val hostName: String,
+        val sasDigits: String,
+        val sasWords: String,
+    ) : CompanionState()
+    data class Connecting(
+        val hostName: String,
+        val reconnecting: Boolean = false,
+    ) : CompanionState()
+    data class Connected(val host: TrustedPeer) : CompanionState()
+    data class Failed(val message: String) : CompanionState()
+}
+
+private class PendingPairing(
+    val companion: PairingCompanion,
+    val payload: PairingPayload,
+    val pairedAt: Long,
+)
+
+// JVM-testable Companion session controller over injected Link and Trust seams.
+class CompanionController(
+    private val identityManager: IdentityManager,
+    private val trustStore: TrustStore,
+    private val connector: LinkConnector,
+    private val nowUnix: () -> Long = { System.currentTimeMillis() / 1000 },
+    private val receiveTimeoutMs: Long = 30_000,
+    private val connectTimeoutMs: Long = 8_000,
+    private val listener: (CompanionState) -> Unit = {},
+) {
+    var state: CompanionState = CompanionState.Pairing
+        private set
+
+    private var link: Link? = null
+    private var pending: PendingPairing? = null
+    private var encrypted: EncryptedSession? = null
+
+    fun trustedHosts(): List<TrustedPeer> = trustStore.list()
+
+    fun pairFromQr(payloadJson: String) {
+        if (state is CompanionState.Connected ||
+            state is CompanionState.AwaitingSas ||
+            state is CompanionState.Connecting
+        ) {
+            return
+        }
+        val payload = try {
+            PairingPayload.decode(payloadJson)
+        } catch (e: Exception) {
+            fail("Invalid pairing code: ${reason(e)}")
+            return
+        }
+        val now = nowUnix()
+        try {
+            payload.validate(now)
+        } catch (e: Exception) {
+            fail(pairingError(e))
+            return
+        }
+        val companion = try {
+            PairingCompanion(identityManager.loadOrCreate(), payload, now)
+        } catch (e: Exception) {
+            fail(pairingError(e))
+            return
+        }
+        setState(CompanionState.Connecting(payload.address))
+        try {
+            val connection = connector.connect(payload.address, payload.port, connectTimeoutMs)
+            link = connection
+            connection.send(Frame(FrameKind.PAIRING, encodePairingMessage(companion.hello())))
+            val responseFrame = receiveFrame(connection, FrameKind.PAIRING, "desktop response")
+            val response = decodePairingMessage(responseFrame.payload) as? PairingMessage.Response
+                ?: throw ProtocolException("unexpected pairing response")
+            companion.handleResponse(response)
+            pending = PendingPairing(companion, payload, now)
+            setState(
+                CompanionState.AwaitingSas(
+                    hostName = payload.address,
+                    sasDigits = companion.sasDigits(),
+                    sasWords = companion.sas(),
+                ),
+            )
+        } catch (e: Exception) {
+            fail(pairingError(e))
+        }
+    }
+
+    fun confirmSas() {
+        val pendingPairing = pending ?: return
+        val connection = link ?: run {
+            fail("Pairing failed: connection is closed")
+            return
+        }
+        try {
+            connection.send(
+                Frame(FrameKind.PAIRING, encodePairingMessage(pendingPairing.companion.confirmSas())),
+            )
+            val confirmFrame = receiveFrame(connection, FrameKind.PAIRING, "desktop confirmation")
+            val confirm = decodePairingMessage(confirmFrame.payload) as? PairingMessage.Confirm
+                ?: throw ProtocolException("unexpected pairing confirmation")
+            pendingPairing.companion.handleConfirm(confirm)
+            if (!pendingPairing.companion.isComplete()) {
+                throw ProtocolException("pairing did not complete")
+            }
+            val trusted = pendingPairing.companion.trustedPeer()
+                ?: throw ProtocolException("pairing did not complete")
+            val peer = TrustedPeer(
+                publicKey = trusted.publicKey,
+                name = pendingPairing.payload.address,
+                endpoint = pendingPairing.payload.endpoint(),
+                pairedAt = pendingPairing.pairedAt,
+            )
+            trustStore.add(peer)
+            encrypted = EncryptedSession(pendingPairing.companion.sessionKeys(), Role.COMPANION)
+            pending = null
+            setState(CompanionState.Connected(peer))
+        } catch (e: Exception) {
+            fail(pairingError(e))
+        }
+    }
+
+    fun rejectSas() {
+        fail("Pairing rejected. Nothing was saved.")
+    }
+
+    fun retry() {
+        if (state is CompanionState.Failed) {
+            resetConnection()
+            setState(CompanionState.Pairing)
+        }
+    }
+
+    fun reconnect(host: TrustedPeer) {
+        if (state !is CompanionState.Pairing) return
+        reconnectInternal(host, host.endpoint, manual = true)
+    }
+
+    fun autoReconnect() {
+        if (state !is CompanionState.Pairing) return
+        val host = trustedHosts().maxByOrNull { it.pairedAt } ?: return
+        reconnectInternal(host, host.endpoint, manual = false)
+    }
+
+    fun onDiscoveredEndpoint(endpoint: Endpoint) {
+        if (state !is CompanionState.Pairing) return
+        val host = trustedHosts().maxByOrNull { it.pairedAt } ?: return
+        reconnectInternal(host, endpoint, manual = false)
+    }
+
+    fun endSession() {
+        resetConnection()
+        setState(CompanionState.Pairing)
+    }
+
+    fun forgetHost(publicKey: PublicKey) {
+        val connectedToHost = (state as? CompanionState.Connected)?.host?.publicKey == publicKey
+        val pairingHost = pending?.payload?.hostPublicKey == publicKey
+        trustStore.remove(publicKey)
+        if (connectedToHost || pairingHost) {
+            resetConnection()
+            setState(CompanionState.Pairing)
+        } else {
+            listener(state)
+        }
+    }
+
+    fun shutdown() {
+        resetConnection()
+    }
+
+    private fun reconnectInternal(host: TrustedPeer, endpoint: Endpoint?, manual: Boolean) {
+        if (endpoint == null) {
+            if (manual) fail("Could not reconnect: no saved desktop address")
+            return
+        }
+        setState(CompanionState.Connecting(host.name, reconnecting = true))
+        try {
+            val initiator = SessionInitiator(
+                identityManager.loadOrCreate(),
+                Role.COMPANION,
+                host.publicKey,
+            )
+            val connection = connector.connect(endpoint.address, endpoint.port, connectTimeoutMs)
+            link = connection
+            connection.send(Frame(FrameKind.HANDSHAKE, encodeSessionHandshake(initiator.hello())))
+            val responseFrame = receiveFrame(connection, FrameKind.HANDSHAKE, "desktop response")
+            val response = decodeSessionHandshake(responseFrame.payload) as? SessionHandshakeMessage.Response
+                ?: throw ProtocolException("unexpected session response")
+            initiator.handleResponse(response)
+            connection.send(Frame(FrameKind.HANDSHAKE, encodeSessionHandshake(initiator.confirm())))
+            val confirmFrame = receiveFrame(connection, FrameKind.HANDSHAKE, "desktop confirmation")
+            val confirm = decodeSessionHandshake(confirmFrame.payload) as? SessionHandshakeMessage.Confirm
+                ?: throw ProtocolException("unexpected session confirmation")
+            initiator.handleConfirm(confirm)
+            if (!initiator.isComplete()) {
+                throw ProtocolException("session handshake did not complete")
+            }
+            val updated = if (host.endpoint == endpoint) host else host.copy(endpoint = endpoint)
+            if (updated != host) trustStore.add(updated)
+            encrypted = EncryptedSession(initiator.sessionKeys(), Role.COMPANION)
+            setState(CompanionState.Connected(updated))
+        } catch (e: Exception) {
+            if (manual) {
+                fail("Could not reconnect: ${reason(e)}")
+            } else {
+                resetConnection()
+                setState(CompanionState.Pairing)
+            }
+        }
+    }
+
+    private fun receiveFrame(connection: Link, expectedKind: FrameKind, what: String): Frame {
+        val frame = connection.receive(receiveTimeoutMs)
+            ?: throw LinkException("Timed out waiting for $what")
+        if (frame.kind != expectedKind) {
+            throw ProtocolException("unexpected frame while waiting for $what")
+        }
+        return frame
+    }
+
+    private fun pairingError(e: Exception): String {
+        val message = e.message.orEmpty()
+        return if (message.contains("expired", ignoreCase = true)) {
+            "Pairing code expired. Scan a new QR code."
+        } else {
+            "Pairing failed: ${reason(e)}"
+        }
+    }
+
+    private fun reason(e: Exception): String =
+        e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+
+    private fun fail(message: String) {
+        resetConnection()
+        setState(CompanionState.Failed(message))
+    }
+
+    private fun resetConnection() {
+        pending = null
+        encrypted = null
+        link?.let { connection -> runCatching { connection.close() } }
+        link = null
+    }
+
+    private fun setState(next: CompanionState) {
+        state = next
+        listener(next)
+    }
+}

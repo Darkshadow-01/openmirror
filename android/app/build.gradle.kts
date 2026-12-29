@@ -29,5 +29,11 @@ dependencies {
     // ChaCha20-Poly1305, kotlinx.serialization JSON for protocol message parsing.
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+    // Minimal camera QR path: CameraX core/camera2/lifecycle + ZXing core (no Play Services).
+    implementation("androidx.activity:activity:1.9.3")
+    implementation("androidx.camera:camera-core:1.4.1")
+    implementation("androidx.camera:camera-camera2:1.4.1")
+    implementation("androidx.camera:camera-lifecycle:1.4.1")
+    implementation("com.google.zxing:core:3.5.3")
     testImplementation("junit:junit:4.13.2")
 }
