@@ -40,3 +40,6 @@ pub fn compute_combined_fingerprint(
 
 /// Convert a fingerprint to a human-readable 6-word SAS string.
 pub use crate::crypto::sas::fingerprint_to_sas_string;
+
+/// Convert a fingerprint to a 6-digit numeric SAS for compact UI display.
+pub use crate::crypto::sas::fingerprint_to_sas_digits;

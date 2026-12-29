@@ -7,7 +7,7 @@ use zeroize::Zeroize;
 pub const PUBLIC_KEY_LEN: usize = 32;
 pub const PRIVATE_KEY_LEN: usize = 32;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct PublicKey(pub [u8; PUBLIC_KEY_LEN]);
 
 impl PublicKey {
