@@ -1,0 +1,340 @@
+package com.openmirror.protocol
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+private fun JsonObject.str(key: String): String = this[key]!!.jsonPrimitive.content
+private fun JsonObject.long(key: String): Long = this[key]!!.jsonPrimitive.longOrNull!!
+private fun JsonObject.int(key: String): Int = long(key).toInt()
+private fun JsonObject.obj(key: String): JsonObject = this[key]!!.jsonObject
+private fun JsonObject.arr(key: String): JsonArray = this[key]!!.jsonArray
+
+private fun <T> expectFailure(block: () -> T) {
+    try {
+        block()
+        fail("expected ProtocolException")
+    } catch (_: ProtocolException) {
+        // expected
+    }
+}
+
+class ProtocolFixturesTest {
+    private val fixture = Fixtures.loadJson("protocol-fixtures.json")
+
+    private fun keyPair(field: String): KeyPair =
+        KeyPair.fromPrivateBytes(Fixtures.hexToBytes(field))
+
+    private fun expectedControls(): Map<String, ControlEvent> = mapOf(
+        "touch_down" to ControlEvent.Touch(TouchEvent(0, TouchAction.DOWN, 0.5f, 0.25f)),
+        "touch_up" to ControlEvent.Touch(TouchEvent(7, TouchAction.UP, 0.0f, 1.0f)),
+        "touch_move" to ControlEvent.Touch(TouchEvent(2, TouchAction.MOVE, 0.125f, 0.75f)),
+        "touch_cancel" to ControlEvent.Touch(TouchEvent(-1, TouchAction.CANCEL, 0.25f, 0.5f)),
+        "key_down_none" to ControlEvent.Key(KeyEvent(66, KeyAction.DOWN, null, 0)),
+        "key_up_char_ascii" to ControlEvent.Key(KeyEvent(29, KeyAction.UP, "A", 1)),
+        "key_down_char_eacute" to ControlEvent.Key(KeyEvent(31, KeyAction.DOWN, "é", 0)),
+        "key_down_char_emoji" to ControlEvent.Key(KeyEvent(32, KeyAction.DOWN, "😀", 2)),
+        "scroll" to ControlEvent.Scroll(ScrollEvent(0.25f, 0.5f, -0.75f, 1.0f)),
+        "nav_home" to ControlEvent.Nav(NavAction.HOME),
+        "nav_back" to ControlEvent.Nav(NavAction.BACK),
+        "nav_recents" to ControlEvent.Nav(NavAction.RECENTS),
+        "nav_notifications" to ControlEvent.Nav(NavAction.NOTIFICATIONS),
+        "nav_quick_settings" to ControlEvent.Nav(NavAction.QUICK_SETTINGS),
+        "nav_lock" to ControlEvent.Nav(NavAction.LOCK),
+        "rotate_270" to ControlEvent.Rotate(270),
+    )
+
+    @Test
+    fun constantsRolesDirectionsAndWordlistMatchRustFixture() {
+        assertEquals(1, fixture.int("protocol_version"))
+        assertEquals(MAX_FRAME_SIZE, fixture.int("max_frame_size"))
+        assertEquals(DEFAULT_PAIRING_TTL_SECS, fixture.long("default_pairing_ttl_secs"))
+        assertEquals(MAX_PAIRING_TTL_SECS, fixture.long("max_pairing_ttl_secs"))
+        assertEquals(0, fixture.obj("roles").int("host"))
+        assertEquals(1, fixture.obj("roles").int("companion"))
+        assertEquals(1, fixture.obj("directions").int("host_to_companion"))
+        assertEquals(2, fixture.obj("directions").int("companion_to_host"))
+        assertEquals(0, Role.HOST.code)
+        assertEquals(1, Role.COMPANION.code)
+        assertEquals("host", Role.HOST.jsonName)
+        assertEquals("companion", Role.COMPANION.jsonName)
+        assertEquals(1, Direction.HOST_TO_COMPANION.streamId)
+        assertEquals(2, Direction.COMPANION_TO_HOST.streamId)
+        assertEquals(
+            fixture.arr("sas_wordlist").map { it.jsonPrimitive.content },
+            SAS_WORDLIST,
+        )
+    }
+
+    @Test
+    fun pairingPayloadAndHandshakeMatchRustFixture() {
+        val pp = fixture.obj("pairing_payload")
+        val hostId = keyPair(pp.str("host_identity_private_hex"))
+        assertEquals(pp.str("host_public_key_hex"), Fixtures.bytesToHex(hostId.public.bytes))
+        val payload = PairingPayload.decode(pp.str("json"))
+        assertEquals(pp.str("json"), payload.encode())
+        assertEquals(1, payload.version)
+        assertEquals(pp.str("address"), payload.address)
+        assertEquals(pp.int("port"), payload.port)
+        assertEquals(pp.long("issued_at"), payload.issuedAt)
+        assertEquals(pp.long("expires_at"), payload.expiresAt)
+        assertEquals(pp.str("token_hex"), Fixtures.bytesToHex(payload.token))
+        assertEquals(pp.str("host_public_key_hex"), Fixtures.bytesToHex(payload.hostPublicKey.bytes))
+        assertArrayEquals(hostId.public.bytes, payload.hostPublicKey.bytes)
+        assertEquals(
+            pp.str("json_base64url_host_key"),
+            Fixtures.b64UrlEncode(payload.hostPublicKey.bytes),
+        )
+        payload.validate(pp.long("issued_at"))
+        assertFalse(payload.isExpired(pp.long("expires_at") - 1))
+        assertTrue(payload.isExpired(pp.long("expires_at")))
+        expectFailure { payload.validate(pp.long("expires_at")) }
+
+        val p = fixture.obj("pairing")
+        val companionId = keyPair(p.str("companion_identity_private_hex"))
+        val hostEph = keyPair(p.str("host_ephemeral_private_hex"))
+        val companionEph = keyPair(p.str("companion_ephemeral_private_hex"))
+        assertEquals(p.str("host_ephemeral_public_key_hex"), Fixtures.bytesToHex(hostEph.public.bytes))
+        assertEquals(
+            p.str("companion_ephemeral_public_key_hex"),
+            Fixtures.bytesToHex(companionEph.public.bytes),
+        )
+        val now = p.long("now_unix")
+        val host = PairingHost(hostId, payload, hostEph)
+        val companion = PairingCompanion(companionId, payload, now, companionEph)
+
+        val hello = companion.hello()
+        assertEquals(
+            p.str("hello_json"),
+            String(encodePairingMessage(hello), Charsets.UTF_8),
+        )
+        assertEquals(p.str("token_proof_companion_hex"), Fixtures.bytesToHex(hello.tokenProof))
+        val decodedHello = decodePairingMessage(p.str("hello_json").toByteArray()) as PairingMessage.Hello
+        assertEquals(hello, decodedHello)
+
+        val response = host.handleHello(decodedHello, now)
+        assertEquals(
+            p.str("response_json"),
+            String(encodePairingMessage(response), Charsets.UTF_8),
+        )
+        assertEquals(p.str("token_proof_host_hex"), Fixtures.bytesToHex(response.tokenProof))
+        companion.handleResponse(response)
+
+        assertEquals(p.str("fingerprint_hex"), Fixtures.bytesToHex(host.fingerprint().bytes))
+        assertEquals(p.str("sas_words"), host.sas())
+        assertEquals(p.str("sas_digits"), host.sasDigits())
+        assertEquals(host.sas(), companion.sas())
+        assertEquals(host.sasDigits(), companion.sasDigits())
+        assertNull(host.trustedPeer())
+        assertNull(companion.trustedPeer())
+        expectFailure { host.sessionKeys() }
+
+        val companionConfirm = companion.confirmSas()
+        assertEquals(
+            p.str("confirm_mac_companion_hex"),
+            Fixtures.bytesToHex(companionConfirm.confirmMac),
+        )
+        assertEquals(
+            p.str("confirm_companion_json"),
+            String(encodePairingMessage(companionConfirm), Charsets.UTF_8),
+        )
+        host.handleConfirm(companionConfirm)
+        assertNull(host.trustedPeer())
+        val hostConfirm = host.confirmSas()
+        assertEquals(p.str("confirm_mac_host_hex"), Fixtures.bytesToHex(hostConfirm.confirmMac))
+        assertEquals(
+            p.str("confirm_host_json"),
+            String(encodePairingMessage(hostConfirm), Charsets.UTF_8),
+        )
+        companion.handleConfirm(hostConfirm)
+        assertTrue(host.isComplete())
+        assertTrue(companion.isComplete())
+
+        val hostPeer = host.trustedPeer()!!
+        val hostPeerFixture = p.obj("host_trusted_peer")
+        assertEquals(hostPeerFixture.str("public_key_hex"), Fixtures.bytesToHex(hostPeer.publicKey.bytes))
+        assertEquals(hostPeerFixture.str("name"), hostPeer.name)
+        assertNull(hostPeer.endpoint)
+        assertEquals(hostPeerFixture.long("paired_at"), hostPeer.pairedAt)
+
+        val companionPeer = companion.trustedPeer()!!
+        val companionPeerFixture = p.obj("companion_trusted_peer")
+        assertEquals(
+            companionPeerFixture.str("public_key_hex"),
+            Fixtures.bytesToHex(companionPeer.publicKey.bytes),
+        )
+        val ep = companionPeerFixture.obj("endpoint")
+        assertEquals(Endpoint(ep.str("address"), ep.int("port")), companionPeer.endpoint)
+        assertEquals(companionPeerFixture.long("paired_at"), companionPeer.pairedAt)
+
+        val hostKeys = host.sessionKeys()
+        assertEquals(p.str("d2s_key_hex"), Fixtures.bytesToHex(hostKeys.companionToHost.bytes))
+        assertEquals(p.str("s2d_key_hex"), Fixtures.bytesToHex(hostKeys.hostToCompanion.bytes))
+        assertArrayEquals(hostKeys.companionToHost.bytes, companion.sessionKeys().companionToHost.bytes)
+        assertArrayEquals(hostKeys.hostToCompanion.bytes, companion.sessionKeys().hostToCompanion.bytes)
+    }
+
+    @Test
+    fun deterministicSessionReconnectAndEncryptedEnvelopesMatchRustFixture() {
+        val p = fixture.obj("pairing")
+        val s = fixture.obj("session")
+        val hostId = keyPair(p.str("host_identity_private_hex"))
+        val companionId = keyPair(p.str("companion_identity_private_hex"))
+        val hostSessionEph = keyPair(s.str("host_ephemeral_private_hex"))
+        val companionSessionEph = keyPair(s.str("companion_ephemeral_private_hex"))
+        assertEquals(
+            s.str("host_ephemeral_public_key_hex"),
+            Fixtures.bytesToHex(hostSessionEph.public.bytes),
+        )
+        assertEquals(
+            s.str("companion_ephemeral_public_key_hex"),
+            Fixtures.bytesToHex(companionSessionEph.public.bytes),
+        )
+
+        val hostStore = InMemoryTrustStore()
+        hostStore.add(
+            TrustedPeer(companionId.public, "", null, p.long("now_unix")),
+        )
+        val initiator = SessionInitiator(companionId, Role.COMPANION, hostId.public, companionSessionEph)
+        val responder = SessionResponder(hostId, Role.HOST, hostSessionEph)
+
+        val hello = initiator.hello()
+        assertEquals(
+            s.str("hello_json"),
+            String(encodeSessionHandshake(hello), Charsets.UTF_8),
+        )
+        val decodedHello =
+            decodeSessionHandshake(s.str("hello_json").toByteArray()) as SessionHandshakeMessage.Hello
+        val response = responder.handleHello(decodedHello, hostStore)
+        assertEquals(
+            s.str("response_json"),
+            String(encodeSessionHandshake(response), Charsets.UTF_8),
+        )
+        initiator.handleResponse(response)
+
+        val initiatorConfirm = initiator.confirm()
+        val responderConfirm = responder.confirm()
+        assertEquals(
+            s.str("confirm_mac_companion_hex"),
+            Fixtures.bytesToHex(initiatorConfirm.keyConfirmation),
+        )
+        assertEquals(
+            s.str("confirm_mac_host_hex"),
+            Fixtures.bytesToHex(responderConfirm.keyConfirmation),
+        )
+        assertEquals(
+            s.str("confirm_companion_json"),
+            String(encodeSessionHandshake(initiatorConfirm), Charsets.UTF_8),
+        )
+        assertEquals(
+            s.str("confirm_host_json"),
+            String(encodeSessionHandshake(responderConfirm), Charsets.UTF_8),
+        )
+        responder.handleConfirm(initiatorConfirm)
+        initiator.handleConfirm(responderConfirm)
+        assertTrue(initiator.isComplete())
+        assertTrue(responder.isComplete())
+        assertEquals(hostStore.get(companionId.public), responder.peer())
+
+        val hostKeys = responder.sessionKeys()
+        val companionKeys = initiator.sessionKeys()
+        assertEquals(s.str("d2s_key_hex"), Fixtures.bytesToHex(hostKeys.companionToHost.bytes))
+        assertEquals(s.str("s2d_key_hex"), Fixtures.bytesToHex(hostKeys.hostToCompanion.bytes))
+        assertEquals(s.str("companion_d2s_key_hex"), Fixtures.bytesToHex(companionKeys.companionToHost.bytes))
+        assertEquals(s.str("companion_s2d_key_hex"), Fixtures.bytesToHex(companionKeys.hostToCompanion.bytes))
+
+        val envelopes = fixture.arr("encrypted_frames")
+        val hostSession = EncryptedSession(hostKeys, Role.HOST)
+        val companionSession = EncryptedSession(companionKeys, Role.COMPANION)
+        val sealedControl = hostSession.seal(
+            Frame(FrameKind.CONTROL, encodeControl(expectedControls().getValue("touch_down"))),
+        )
+        assertEquals(
+            envelopes[0].jsonObject.str("envelope_hex"),
+            Fixtures.bytesToHex(sealedControl.payload),
+        )
+        val sealedHeartbeat = companionSession.seal(
+            Frame(
+                FrameKind.HEARTBEAT,
+                Fixtures.hexToBytes(envelopes[1].jsonObject.str("plaintext_hex")),
+            ),
+        )
+        assertEquals(
+            envelopes[1].jsonObject.str("envelope_hex"),
+            Fixtures.bytesToHex(sealedHeartbeat.payload),
+        )
+        val sealedSecond = hostSession.seal(
+            Frame(
+                FrameKind.HEARTBEAT,
+                Fixtures.hexToBytes(envelopes[2].jsonObject.str("plaintext_hex")),
+            ),
+        )
+        assertEquals(
+            envelopes[2].jsonObject.str("envelope_hex"),
+            Fixtures.bytesToHex(sealedSecond.payload),
+        )
+        assertEquals(
+            encodeControl(expectedControls().getValue("touch_down")).toList(),
+            companionSession.open(sealedControl).payload.toList(),
+        )
+        assertArrayEquals(
+            Fixtures.hexToBytes(envelopes[1].jsonObject.str("plaintext_hex")),
+            hostSession.open(sealedHeartbeat).payload,
+        )
+    }
+
+    @Test
+    fun frameCodecAndControlPayloadsMatchRustFixture() {
+        for (element in fixture.arr("frames")) {
+            val entry = element.jsonObject
+            val payload = Fixtures.hexToBytes(entry.str("payload_hex"))
+            val frame = Frame(FrameKind.fromCode(entry.int("kind")), payload)
+            val encoded = encodeFrame(frame)
+            assertEquals(entry.str("frame_hex"), Fixtures.bytesToHex(encoded))
+            val decoder = FrameDecoder()
+            decoder.feed(encoded)
+            assertEquals(frame, decoder.tryDecode())
+            assertNull(decoder.tryDecode())
+        }
+
+        val controls = expectedControls()
+        val fixtureControls = fixture.arr("control_events")
+        assertEquals(controls.size, fixtureControls.size)
+        for (element in fixtureControls) {
+            val entry = element.jsonObject
+            val name = entry.str("name")
+            val expected = controls.getValue(name)
+            val payload = Fixtures.hexToBytes(entry.str("payload_hex"))
+            assertEquals(name, entry.str("payload_hex"), Fixtures.bytesToHex(encodeControl(expected)))
+            assertEquals(name, expected, decodeControl(payload))
+        }
+    }
+
+    @Test
+    fun pairingAndSessionMessageJsonRoundTrip() {
+        val p = fixture.obj("pairing")
+        for (field in listOf("hello_json", "response_json", "confirm_host_json", "confirm_companion_json")) {
+            val bytes = p.str(field).toByteArray()
+            val message = decodePairingMessage(bytes)
+            assertEquals(p.str(field), String(encodePairingMessage(message), Charsets.UTF_8))
+        }
+        val s = fixture.obj("session")
+        for (field in listOf("hello_json", "response_json", "confirm_host_json", "confirm_companion_json")) {
+            val bytes = s.str(field).toByteArray()
+            val message = decodeSessionHandshake(bytes)
+            assertEquals(s.str(field), String(encodeSessionHandshake(message), Charsets.UTF_8))
+        }
+    }
+}
