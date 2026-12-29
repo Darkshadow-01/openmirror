@@ -44,7 +44,23 @@ Crypto uses BouncyCastle (`bcprov-jdk18on`); JSON uses `kotlinx-serialization-js
 Changing protocol behavior requires updating the Rust core and fixture, then confirming both
 the Rust and Kotlin suites pass.
 
+## Companion pairing and session shell
+
+`com.openmirror.app` adds the v1 Companion shell on top of the protocol package:
+
+- `CompanionController.kt`: JVM-testable state machine for QR Pairing, SAS confirm/reject,
+  LAN reconnect, End session, and Forget Trust over injected `Link`/`TrustStore` seams.
+- `Link.kt`: `TcpLink` framed byte-stream transport to the Host LAN listener.
+- `Identity.kt` / `FileTrustStore.kt`: Companion identity private key wrapped by a
+  non-exportable Android Keystore AES-GCM key; Host public keys/endpoints stored in
+  app-private `files/trust.json` (no private keys).
+- `NsdDiscovery.kt`: Android `NsdManager` discovery for `_openmirror._tcp.local.`.
+- `QrAnalyzer.kt` / `LuminanceRotation.kt`: CameraX analysis + ZXing core QR decoding.
+- `MainActivity.kt`: card-based Pairing UI, SAS confirmation, Connected session shell,
+  runtime CAMERA permission, camera error/retry, and trusted desktop Reconnect/Forget.
+
 ## Manifest
 
-The manifest declares internet/network access, foreground media-projection service support,
-and the accessibility service used for input injection. No Google Play services are required.
+The manifest declares internet/network/multicast/camera access, foreground media-projection
+service support, and the accessibility service used for input injection. No Google Play
+services are required.

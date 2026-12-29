@@ -1,18 +1,829 @@
 package com.openmirror.app
 
-import android.app.Activity
+import android.Manifest
+import android.app.AlertDialog
+import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.SurfaceTexture
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
+import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import com.openmirror.protocol.TrustedPeer
+import java.io.File
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
-// Minimal Companion shell: pair with a Host and start a Mirror Session.
-class MainActivity : Activity() {
+private val INK = Color.parseColor("#0F172A")
+private val MUTED = Color.parseColor("#64748B")
+private val SUBTLE = Color.parseColor("#94A3B8")
+private val LINE = Color.parseColor("#DBE2EA")
+private val PAGE_TOP = Color.parseColor("#F8FAFC")
+private val PAGE_BOTTOM = Color.parseColor("#EEF2F7")
+private val BLUE_SOFT = Color.parseColor("#EFF6FF")
+private val BLUE_STRONG = Color.parseColor("#1D4ED8")
+private val GREEN_SOFT = Color.parseColor("#DCFCE7")
+private val GREEN_STRONG = Color.parseColor("#16A34A")
+private val USB_BUTTON_COLOR = Color.parseColor("#38BDF8")
+private val USB_BUTTON_END = Color.parseColor("#2563EB")
+
+class MainActivity : ComponentActivity() {
+    private lateinit var controller: CompanionController
+    private lateinit var discovery: HostDiscovery
+    private lateinit var connectivity: ConnectivityManager
+    private val executor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainExecutor = Executor { command -> mainHandler.post(command) }
+
+    private var scannerVisible = false
+    private var scannerHandled = false
+    private var cameraProvider: ProcessCameraProvider? = null
+    private var cameraExecutor: ExecutorService? = null
+    private var scannerTexture: TextureView? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private val cameraPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                showScanner()
+            } else {
+                showCameraError("Camera permission is required to scan the QR code.")
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val label = TextView(this).apply {
-            text = "OpenMirror\nScan the QR on your desktop to pair"
-            gravity = Gravity.CENTER
+        val identityManager = IdentityManager(KeystoreIdentityStore(this))
+        val trustStore = FileTrustStore(File(filesDir, "trust.json"))
+        controller = CompanionController(
+            identityManager = identityManager,
+            trustStore = trustStore,
+            connector = TcpLinkConnector(),
+            listener = { state ->
+                mainHandler.post {
+                    if (!isDestroyed && !scannerVisible) render(state)
+                }
+            },
+        )
+        discovery = NsdDiscovery(this)
+        connectivity = getSystemService(ConnectivityManager::class.java)
+        render(controller.state)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        discovery.start { endpoint -> runOnController { controller.onDiscoveredEndpoint(endpoint) } }
+        registerNetworkCallback()
+        runOnController { controller.autoReconnect() }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        discovery.stop()
+        unregisterNetworkCallback()
+        if (scannerVisible) {
+            closeScanner()
+            render(controller.state)
         }
-        setContentView(label)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        closeScanner()
+        controller.shutdown()
+        executor.shutdownNow()
+        discovery.stop()
+    }
+
+    private fun runOnController(action: () -> Unit) {
+        if (executor.isShutdown) return
+        runCatching { executor.execute(action) }
+    }
+
+    private fun registerNetworkCallback() {
+        if (networkCallback != null) return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                runOnController { controller.autoReconnect() }
+            }
+        }
+        networkCallback = callback
+        runCatching { connectivity.registerDefaultNetworkCallback(callback) }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val callback = networkCallback ?: return
+        networkCallback = null
+        runCatching { connectivity.unregisterNetworkCallback(callback) }
+    }
+
+    private fun render(state: CompanionState) {
+        if (isDestroyed) return
+        when (state) {
+            CompanionState.Pairing -> setContentView(buildPairingView())
+            is CompanionState.AwaitingSas -> setContentView(buildSasView(state))
+            is CompanionState.Connecting -> setContentView(buildConnectingView(state))
+            is CompanionState.Connected -> setContentView(buildConnectedView(state))
+            is CompanionState.Failed -> setContentView(buildFailedView(state.message))
+        }
+    }
+
+    // ---- Pairing card ----
+
+    private fun buildPairingView(): View {
+        val (root, content) = pageWithContent(paddingTop = 48)
+        content.addView(brandRow())
+        content.addView(title("Pair with your desktop"), matchTop(30))
+        content.addView(
+            description("Connect once, then your phone reconnects over Wi-Fi automatically."),
+            matchTop(10),
+        )
+        content.addView(
+            actionButton("Scan QR code", R.drawable.ic_qr, primary = true) { requestScanner() },
+            matchTop(24),
+        )
+        content.addView(
+            actionButton("Connect with USB", R.drawable.ic_usb, primary = false) { showUsbStub() },
+            matchTop(10),
+        )
+        val hosts = controller.trustedHosts().sortedByDescending { it.pairedAt }
+        if (hosts.isNotEmpty()) {
+            content.addView(sectionLabel("TRUSTED DESKTOPS"), matchTop(30))
+            hosts.forEach { host ->
+                content.addView(trustedHostRow(host), matchTop(10))
+            }
+        }
+        return root
+    }
+
+    private fun trustedHostRow(host: TrustedPeer): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(Color.WHITE, 14, LINE)
+            setPadding(dp(14), dp(12), dp(10), dp(12))
+        }
+        val labels = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        labels.addView(mediumText(host.name, 13f, INK))
+        val subtitle = host.endpoint?.let { "Last connected · ${it.address}" } ?: "Last connected"
+        labels.addView(plainText(subtitle, 11f, SUBTLE), matchTop(2))
+        row.addView(labels)
+        row.addView(
+            pillText("Forget", MUTED, Color.TRANSPARENT) { confirmForget(host) },
+        )
+        row.addView(
+            pillText("Reconnect", BLUE_STRONG, BLUE_SOFT) {
+                runOnController { controller.reconnect(host) }
+            },
+        )
+        return row
+    }
+
+    private fun confirmForget(host: TrustedPeer) {
+        AlertDialog.Builder(this)
+            .setTitle("Forget ${host.name}?")
+            .setMessage("You will need to pair with this desktop again.")
+            .setPositiveButton("Forget") { _, _ ->
+                runOnController { controller.forgetHost(host.publicKey) }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showUsbStub() {
+        AlertDialog.Builder(this)
+            .setTitle("Connect with USB")
+            .setMessage("USB pairing is not available yet. Use Scan QR code over Wi-Fi for now.")
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    // ---- SAS confirmation ----
+
+    private fun buildSasView(state: CompanionState.AwaitingSas): View {
+        val (root, content) = pageWithContent(paddingTop = 50)
+        content.addView(brandRow())
+        content.addView(title("Confirm pairing"), matchTop(34))
+        content.addView(
+            description(
+                "Check that this 6-digit code matches the one shown on ${state.hostName}.",
+            ),
+            matchTop(10),
+        )
+        val digits = TextView(this).apply {
+            text = state.sasDigits.chunked(3).joinToString(" ")
+            textSize = 38f
+            setTextColor(INK)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            letterSpacing = 0.08f
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(28) }
+        }
+        content.addView(digits)
+        content.addView(
+            TextView(this).apply {
+                text = state.sasWords
+                textSize = 12f
+                setTextColor(SUBTLE)
+                gravity = Gravity.CENTER
+                layoutParams = matchTop(6)
+            },
+        )
+        val status = TextView(this).apply {
+            textSize = 12f
+            setTextColor(MUTED)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            layoutParams = matchTop(16)
+        }
+        content.addView(status)
+        lateinit var confirm: LinearLayout
+        lateinit var reject: LinearLayout
+        confirm = actionButton("Confirm", R.drawable.ic_check, primary = true) {
+            status.text = "Waiting for your desktop to confirm…"
+            status.visibility = View.VISIBLE
+            confirm.isEnabled = false
+            confirm.alpha = 0.6f
+            reject.isEnabled = false
+            reject.alpha = 0.6f
+            runOnController { controller.confirmSas() }
+        }
+        reject = actionButton("Reject", null, primary = false) {
+            confirm.isEnabled = false
+            reject.isEnabled = false
+            runOnController { controller.rejectSas() }
+        }
+        confirm.layoutParams = matchTop(26)
+        reject.layoutParams = matchTop(10)
+        content.addView(confirm)
+        content.addView(reject)
+        return root
+    }
+
+    // ---- Reconnecting / session shell ----
+
+    private fun buildConnectingView(state: CompanionState.Connecting): View {
+        val root = pageRoot()
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+        column.addView(
+            ProgressBar(this).apply {
+                indeterminateTintList = ColorStateList.valueOf(INK)
+            },
+        )
+        val heading = if (state.reconnecting) {
+            "Reconnecting to ${state.hostName}"
+        } else {
+            "Connecting to ${state.hostName}"
+        }
+        column.addView(
+            title(heading).apply {
+                gravity = Gravity.CENTER
+                layoutParams = matchTop(20)
+            },
+        )
+        column.addView(
+            description("Looking for your trusted desktop on this network.").apply {
+                gravity = Gravity.CENTER
+                layoutParams = matchTop(8)
+            },
+        )
+        root.addView(column)
+        return root
+    }
+
+    private fun buildConnectedView(state: CompanionState.Connected): View {
+        val root = pageRoot()
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+        val ring = FrameLayout(this).apply {
+            background = circleBg(GREEN_SOFT)
+            layoutParams = LinearLayout.LayoutParams(dp(68), dp(68))
+        }
+        ring.addView(
+            ImageView(this).apply {
+                setImageResource(R.drawable.ic_check)
+                imageTintList = ColorStateList.valueOf(GREEN_STRONG)
+                layoutParams = FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER)
+            },
+        )
+        column.addView(ring)
+        column.addView(
+            title("Mirroring to ${state.host.name}").apply {
+                gravity = Gravity.CENTER
+                layoutParams = matchTop(22)
+            },
+        )
+        column.addView(
+            description("Session is open. Screen sharing and control are not enabled yet.").apply {
+                gravity = Gravity.CENTER
+                layoutParams = matchTop(8)
+            },
+        )
+        val end = actionButton("End session", null, primary = false) {
+            runOnController { controller.endSession() }
+        }
+        end.layoutParams = LinearLayout.LayoutParams(dp(190), dp(52)).apply { topMargin = dp(24) }
+        column.addView(end)
+        root.addView(column)
+        return root
+    }
+
+    // ---- Error / failed ----
+
+    private fun buildFailedView(message: String): View {
+        val (root, content) = pageWithContent(paddingTop = 56)
+        content.addView(brandRow())
+        content.addView(title("Couldn't connect"), matchTop(34))
+        content.addView(description(message), matchTop(10))
+        content.addView(
+            actionButton("Try again", null, primary = true) {
+                runOnController { controller.retry() }
+            },
+            matchTop(26),
+        )
+        return root
+    }
+
+    // ---- Camera scanner ----
+
+    private fun requestScanner() {
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            showScanner()
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    private fun showScanner() {
+        if (scannerVisible) return
+        scannerVisible = true
+        scannerHandled = false
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        applyInsets(root)
+        val textureView = TextureView(this).apply {
+            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(
+                    surface: SurfaceTexture,
+                    width: Int,
+                    height: Int,
+                ) {
+                    bindCamera(this@apply)
+                }
+
+                override fun onSurfaceTextureSizeChanged(
+                    surface: SurfaceTexture,
+                    width: Int,
+                    height: Int,
+                ) = Unit
+
+                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true
+
+                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+            }
+        }
+        scannerTexture = textureView
+        root.addView(
+            textureView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        root.addView(
+            ScannerOverlay(this),
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(18), dp(16), dp(18), dp(14))
+            background = roundedBg(Color.parseColor("#CC0B1120"), 18)
+        }
+        panel.addView(
+            TextView(this).apply {
+                text = "Scan the QR on your desktop"
+                textSize = 17f
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            },
+        )
+        panel.addView(
+            TextView(this).apply {
+                text = "Point your camera at the code shown in the OpenMirror Host window."
+                textSize = 12f
+                setTextColor(Color.parseColor("#CBD5E1"))
+                gravity = Gravity.CENTER
+                layoutParams = matchTop(6)
+            },
+        )
+        panel.addView(
+            TextView(this).apply {
+                text = "Cancel"
+                textSize = 13f
+                setTextColor(Color.WHITE)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                gravity = Gravity.CENTER
+                isClickable = true
+                setPadding(dp(20), dp(10), dp(20), dp(4))
+                setOnClickListener {
+                    closeScanner()
+                    render(controller.state)
+                }
+                layoutParams = matchTop(10)
+            },
+        )
+        root.addView(
+            panel,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM,
+            ).apply { setMargins(dp(20), 0, dp(20), dp(28)) },
+        )
+        setContentView(root)
+    }
+
+    private fun bindCamera(textureView: TextureView) {
+        val providerFuture = ProcessCameraProvider.getInstance(this)
+        providerFuture.addListener(
+            {
+                if (!scannerVisible) return@addListener
+                try {
+                    val provider = providerFuture.get()
+                    cameraProvider = provider
+                    val preview = Preview.Builder().build()
+                    preview.setSurfaceProvider { request ->
+                        val surfaceTexture = textureView.surfaceTexture
+                        if (surfaceTexture == null || !textureView.isAvailable) {
+                            request.willNotProvideSurface()
+                        } else {
+                            val surface = android.view.Surface(surfaceTexture)
+                            request.provideSurface(surface, mainExecutor) { surface.release() }
+                        }
+                    }
+                    val analysisExecutor = Executors.newSingleThreadExecutor()
+                    cameraExecutor = analysisExecutor
+                    val analysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                        .also {
+                            it.setAnalyzer(
+                                analysisExecutor,
+                                QrAnalyzer { text ->
+                                    mainHandler.post { onQrDecoded(text) }
+                                },
+                            )
+                        }
+                    provider.unbindAll()
+                    provider.bindToLifecycle(
+                        this,
+                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        preview,
+                        analysis,
+                    )
+                } catch (e: Exception) {
+                    showCameraError("Camera unavailable: ${e.message ?: e.javaClass.simpleName}")
+                }
+            },
+            mainExecutor,
+        )
+    }
+
+    private fun onQrDecoded(text: String) {
+        if (!scannerVisible || scannerHandled) return
+        scannerHandled = true
+        closeScanner()
+        render(controller.state)
+        runOnController { controller.pairFromQr(text) }
+    }
+
+    private fun closeScanner() {
+        scannerVisible = false
+        scannerTexture?.surfaceTextureListener = null
+        scannerTexture = null
+        runCatching { cameraProvider?.unbindAll() }
+        cameraProvider = null
+        cameraExecutor?.shutdownNow()
+        cameraExecutor = null
+    }
+
+    private fun showCameraError(message: String) {
+        closeScanner()
+        val (root, content) = pageWithContent(paddingTop = 56)
+        content.addView(brandRow())
+        content.addView(title("Camera unavailable"), matchTop(34))
+        content.addView(description(message), matchTop(10))
+        content.addView(
+            actionButton("Retry", null, primary = true) { requestScanner() },
+            matchTop(26),
+        )
+        content.addView(
+            actionButton("Back", null, primary = false) {
+                render(controller.state)
+            },
+            matchTop(10),
+        )
+        setContentView(root)
+    }
+
+    // ---- Shared view helpers ----
+
+    private fun pageRoot(): FrameLayout = FrameLayout(this).apply {
+        background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(PAGE_TOP, PAGE_BOTTOM),
+        )
+        applyInsets(this)
+    }
+
+    private fun pageWithContent(paddingTop: Int): Pair<FrameLayout, LinearLayout> {
+        val root = pageRoot()
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            clipToPadding = false
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(paddingTop), dp(24), dp(32))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        scroll.addView(content)
+        root.addView(
+            scroll,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        return root to content
+    }
+
+    private fun applyInsets(root: View) {
+        root.setOnApplyWindowInsetsListener { view, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val bars = insets.getInsets(WindowInsets.Type.systemBars())
+                view.setPadding(0, bars.top, 0, bars.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                view.setPadding(
+                    0,
+                    insets.systemWindowInsetTop,
+                    0,
+                    insets.systemWindowInsetBottom,
+                )
+            }
+            insets
+        }
+    }
+
+    private fun brandRow(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(
+            View(this@MainActivity).apply {
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    intArrayOf(USB_BUTTON_COLOR, USB_BUTTON_END),
+                ).apply { cornerRadius = dp(9).toFloat() }
+                layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+            },
+        )
+        addView(
+            mediumText("OpenMirror", 17f, INK).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { marginStart = dp(10) }
+            },
+        )
+    }
+
+    private fun title(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 24f
+        setTextColor(INK)
+        typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        letterSpacing = -0.01f
+        layoutParams = matchTop(0)
+    }
+
+    private fun description(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 13f
+        setTextColor(MUTED)
+        setLineSpacing(0f, 1.25f)
+        layoutParams = matchTop(0)
+    }
+
+    private fun sectionLabel(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 11f
+        setTextColor(SUBTLE)
+        letterSpacing = 0.12f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    }
+
+    private fun mediumText(text: String, sizeSp: Float, color: Int): TextView = TextView(this).apply {
+        this.text = text
+        textSize = sizeSp
+        setTextColor(color)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    }
+
+    private fun plainText(text: String, sizeSp: Float, color: Int): TextView = TextView(this).apply {
+        this.text = text
+        textSize = sizeSp
+        setTextColor(color)
+    }
+
+    private fun actionButton(
+        text: String,
+        iconRes: Int?,
+        primary: Boolean,
+        onClick: () -> Unit,
+    ): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { onClick() }
+        val background = roundedBg(
+            if (primary) INK else Color.WHITE,
+            13,
+            if (primary) null else LINE,
+        )
+        this.background = RippleDrawable(
+            ColorStateList.valueOf(if (primary) 0x33FFFFFF else 0x140F172A),
+            background,
+            null,
+        )
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(52),
+        )
+        if (iconRes != null) {
+            addView(
+                ImageView(this@MainActivity).apply {
+                    setImageResource(iconRes)
+                    imageTintList = ColorStateList.valueOf(if (primary) Color.WHITE else INK)
+                    layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+                        marginEnd = dp(8)
+                    }
+                },
+            )
+        }
+        addView(
+            TextView(this@MainActivity).apply {
+                this.text = text
+                textSize = 14f
+                setTextColor(if (primary) Color.WHITE else INK)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            },
+        )
+    }
+
+    private fun pillText(
+        text: String,
+        textColor: Int,
+        backgroundColor: Int,
+        onClick: () -> Unit,
+    ): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 12f
+        setTextColor(textColor)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        gravity = Gravity.CENTER
+        isClickable = true
+        setOnClickListener { onClick() }
+        if (backgroundColor == Color.TRANSPARENT) {
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        } else {
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = RippleDrawable(
+                ColorStateList.valueOf(0x220F172A),
+                roundedBg(backgroundColor, 8),
+                null,
+            )
+        }
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+    }
+
+    private fun roundedBg(
+        color: Int,
+        radiusDp: Int,
+        strokeColor: Int? = null,
+    ): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        setColor(color)
+        cornerRadius = dp(radiusDp).toFloat()
+        if (strokeColor != null) {
+            setStroke(dp(1), strokeColor)
+        }
+    }
+
+    private fun circleBg(color: Int): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(color)
+    }
+
+    private fun matchTop(topDp: Int): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(topDp) }
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    private inner class ScannerOverlay(context: Context) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val size = minOf(w, h) * 0.62f
+            val left = (w - size) / 2f
+            val top = ((h - size) / 2f - dp(30)).coerceAtLeast(dp(64).toFloat())
+            val right = left + size
+            val bottom = top + size
+            paint.style = Paint.Style.FILL
+            paint.color = 0x99000000.toInt()
+            canvas.drawRect(0f, 0f, w, top, paint)
+            canvas.drawRect(0f, bottom, w, h, paint)
+            canvas.drawRect(0f, top, left, bottom, paint)
+            canvas.drawRect(right, top, w, bottom, paint)
+            paint.style = Paint.Style.STROKE
+            paint.color = Color.WHITE
+            paint.strokeWidth = dp(3).toFloat()
+            paint.strokeCap = Paint.Cap.ROUND
+            val c = dp(26).toFloat()
+            canvas.drawLine(left, top + c, left, top, paint)
+            canvas.drawLine(left, top, left + c, top, paint)
+            canvas.drawLine(right - c, top, right, top, paint)
+            canvas.drawLine(right, top, right, top + c, paint)
+            canvas.drawLine(left, bottom - c, left, bottom, paint)
+            canvas.drawLine(left, bottom, left + c, bottom, paint)
+            canvas.drawLine(right - c, bottom, right, bottom, paint)
+            canvas.drawLine(right, bottom, right, bottom - c, paint)
+        }
     }
 }
