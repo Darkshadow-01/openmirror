@@ -1,0 +1,31 @@
+[package]
+name = "openmirror-cli"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+authors = { workspace = true }
+description = "OpenMirror headless CLI and automation interface"
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "openmirror"
+path = "src/main.rs"
+
+[dependencies]
+# `version` pins the path dep so cargo-deny's wildcard check passes (a bare
+# path dep is treated as `*`); it also keeps the pair honest if republished.
+openmirror-core = { path = "../core", version = "0.2.0" }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+hex = { workspace = true }
+rand = { workspace = true }
+dirs = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

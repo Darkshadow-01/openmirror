@@ -1,0 +1,11 @@
+post_install() {
+  echo ":: Reloading udev rules for non-root Android USB access..."
+  udevadm control --reload-rules 2>/dev/null || true
+  udevadm trigger 2>/dev/null || true
+  echo ":: For Wayland + NVIDIA WebKitGTK issues, launch with:"
+  echo "   WEBKIT_DISABLE_DMABUF_RENDERER=1 openmirror-desktop"
+}
+
+post_upgrade() {
+  post_install
+}

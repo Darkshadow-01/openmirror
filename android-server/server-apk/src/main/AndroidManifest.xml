@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.INJECT_EVENTS" />
+    <!-- Android 13+: the SAS trust prompt is a notification action, so without
+         this runtime permission the device can never confirm trust. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- F1: needed so this app itself passes the TRUST broadcast permission
+         check when its notification PendingIntent sends TRUST_DESKTOP. -->
+    <uses-permission android:name="com.openmirror.server.permission.TRUST" />
+    <!-- Phase 2e: AudioPlaybackCapture (API 29+) needs RECORD_AUDIO; the
+         mirror still starts if the user denies it (audio stays off). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!-- F1: pre-API 33 has no RECEIVER_NOT_EXPORTED, so the trust-confirmation
+         broadcast is gated on this signature permission (registerReceiver's
+         broadcastPermission arg). Only apps signed with this app's key can
+         hold it — any other app's TRUST_DESKTOP broadcast is dropped at
+         delivery instead of granting itself remote control. Declaring it here
+         also reserves the name against a third party squatting it. -->
+    <permission
+        android:name="com.openmirror.server.permission.TRUST"
+        android:protectionLevel="signature" />
+
+    <application
+        android:allowBackup="false"
+        android:supportsRtl="true"
+        android:hasFragileUserData="true">
+
+        <activity
+            android:name=".PermissionActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:windowSoftInputMode="stateAlwaysHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- F1: never externally startable — only PermissionActivity (same
+             app) grants the projection; the system restarts sticky services
+             regardless of this flag. exported=true let any app start/stop the
+             pipeline with forged extras. -->
+        <service
+            android:name=".MirrorService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <!-- Phase 2e: notification mirroring + quick reply. User must grant
+             notification access in system settings; system-only binding via
+             the signature permission. -->
+        <service
+            android:name=".NotificationRelay"
+            android:exported="false"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+    </application>
+
+</manifest>

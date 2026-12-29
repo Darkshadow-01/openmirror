@@ -1,34 +1,27 @@
-// OpenMirror desktop: one window that is just the phone screen when connected.
-// V1 scaffold: empty shell with a centered connect prompt; no toolbar or overlays.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use eframe::egui;
+use std::io::Write;
 
-fn main() -> eframe::Result<()> {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([390.0, 844.0])
-            .with_min_inner_size([240.0, 480.0])
-            .with_title("OpenMirror"),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "OpenMirror",
-        options,
-        Box::new(|_cc| Ok(Box::new(App::default()))),
-    )
+fn fail(message: &str) -> ! {
+    // Ignore write failures: a missing console/redirected handle must not
+    // change the smoke exit code into a panic.
+    let _ = writeln!(std::io::stderr(), "{message}");
+    std::process::exit(1);
 }
 
-#[derive(Default)]
-struct App;
-
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(15, 23, 42)))
-            .show(ctx, |ui| {
-                ui.centered_and_justified(|ui| {
-                    ui.label(egui::RichText::new("Connect your phone").weak());
-                });
-            });
+fn main() {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--release-smoke") {
+        let Some(resource_dir) = args.next() else {
+            fail("usage: openmirror-desktop --release-smoke <resource-dir>");
+        };
+        match openmirror_desktop::run_release_smoke(std::path::PathBuf::from(resource_dir)) {
+            Ok(report) => {
+                let _ = writeln!(std::io::stdout(), "{report}");
+            }
+            Err(error) => fail(&format!("release smoke failed: {error}")),
+        }
+        return;
     }
+    openmirror_desktop::run();
 }

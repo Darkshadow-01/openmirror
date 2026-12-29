@@ -1,0 +1,1375 @@
+<!DOCTYPE html>
+<!-- MOTION SPEC — Concept A · single spring curve: cubic-bezier(.32,.72,0,1); only transform/opacity.
+     1.  Page load             → .intro / .unit / .statusline   → 480/560/620ms → spring (opacity 0→1, translateY 18px→0; +0/70/140ms stagger)
+     2.  Hover control         → .pill / .ibtn                  → 170ms        → spring (surface + hairline lift, translateY −1px)
+     3.  Pointer-down          → .pill / .ibtn / .btn           → 90ms         → spring (scale → .965) — feedback on press, not release
+     4.  Focus                 → :focus-visible ring            → instant      → none (never animated)
+     5.  Click Connect (off)   → body[data-conn] → .spinner     → 900ms        → linear, infinite (rotate; constant angular velocity)
+     6.  State → connecting    → #hint icon→spinner, #hintTitle → 260ms        → spring (crossfade + scale .96→1)
+     7.  State → connected     → #hint                          → 320ms        → spring (opacity 1→0, scale .97→1, then visibility)
+     8.  State → connected     → #latency .chip-dot             → 700ms ×2     → spring (scale .6→1 pop, once)
+     9.  State change          → #btnSnap / #btnClip / #btnDisc → 240ms        → spring (opacity .42→1, color)
+     10. State change          → #statusText + .status .dot     → 250ms        → spring (color/opacity crossfade)
+     11. Connect → connecting  → .status .dot                   → 1100ms       → spring, infinite (opacity .35↔1 pulse)
+     12. Click Screenshot        → #flash                         → 90in/360out → spring (opacity 0→.55→0)
+     13. Any confirmation      → #toast                         → 300/220ms    → spring (translateY 14px→0 + fade), 1.9s hold
+     14. Open Settings         → #sheet                         → 420ms        → spring (translateY 101%→0, origin bottom center)
+     15. Open Settings         → #scrim                         → 300ms        → spring (opacity 0→1)
+     16. Close Settings        → #sheet / #scrim                → 340/220ms    → spring (mirrored exit, same path)
+     17. Open Send clipboard   → #pop                           → 260ms        → spring (opacity 0→1, scale .94→1, origin right center = trigger)
+     18. Close Send clipboard  → #pop                           → 200ms        → spring (mirrored exit)
+     19. Send clipboard        → #popForm → #popSent            → 240ms        → spring (crossfade + translateY 6px→0)
+     20. Toggle switch         → .knob                          → 260ms        → spring (translateX 0↔22px)
+     21. Click Rotate          → #btnRot svg                    → 420ms        → spring (rotate +90deg per click)
+     22. Disabled control click→ .pill.is-off::after tooltip    → 180ms        → spring (opacity 0→1, translateX −4px→0)
+     23. prefers-reduced-motion: reduce → every duration above collapses to ~0ms; infinite loops stop; spinner becomes a static ring;
+         sheet/popover/toast become instant visibility swaps; all feedback (colour, state text, focus) is preserved.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>OpenMirror — Concept A · Floating frame</title>
+<style>
+/* ============================================================
+   THEME TOKENS — "Studio Midnight"
+   Direction: dark. ONE accent (signal blue) carries every live,
+   active and primary signal. Everything else is neutral.
+   ============================================================ */
+:root{
+  --bg:            #0A0B0E;
+  --bg-lift:       #101218;
+  --panel:         rgba(22,24,31,.62);   /* translucent material  */
+  --panel-solid:   #16181F;
+  --glass-hi:      rgba(255,255,255,.07);
+  --glass-brd:     rgba(255,255,255,.11);
+  --glass-brd-hi:  rgba(255,255,255,.18);
+
+  --ink:           #F4F5F7;
+  --ink-2:         #A6ACB8;
+  --ink-3:         #767C88;
+
+  --hairline:      rgba(255,255,255,.09);
+  --hairline-2:    rgba(255,255,255,.15);
+
+  --accent:        #4E8BFF;
+  --accent-ink:    #06101F;             /* text on solid accent (AA) */
+  --accent-2:      #B9D0FF;             /* accent as text on dark    */
+  --accent-tint:   rgba(78,139,255,.16);
+  --accent-line:   rgba(78,139,255,.44);
+  --accent-glow:   rgba(78,139,255,.18);
+
+  --spring:        cubic-bezier(.32,.72,0,1);
+  --t-press:       90ms;
+  --t-fast:        170ms;
+  --t:             260ms;
+  --t-slow:        420ms;
+
+  --r-sm:          14px;
+  --r:             20px;
+  --r-lg:          28px;
+  --r-xl:          40px;
+
+  --dev-w:         356px;
+  --dev-h:         740px;
+  --rail-w:        88px;
+
+  --font:          -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "Helvetica Neue", sans-serif;
+}
+@media (min-width:1700px) and (min-height:1000px){
+  :root{ --dev-w:384px; --dev-h:796px; --rail-w:92px; }
+}
+@media (max-height:1000px){
+  :root{ --dev-w:312px; --dev-h:648px; --rail-w:82px; }
+}
+@media (max-height:880px){
+  :root{ --dev-w:274px; --dev-h:566px; --rail-w:78px; }
+}
+
+*,*::before,*::after{ box-sizing:border-box; }
+
+html,body{ height:100%; }
+body{
+  margin:0;
+  background:var(--bg);
+  color:var(--ink);
+  font-family:var(--font);
+  font-size:16px;
+  line-height:1.5;
+  -webkit-font-smoothing:antialiased;
+  text-rendering:optimizeLegibility;
+  overflow-x:hidden;
+}
+/* film grain — inline SVG, zero network requests */
+body::before{
+  content:"";
+  position:fixed; inset:0; z-index:0; pointer-events:none;
+  opacity:.05;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+body::after{
+  content:"";
+  position:fixed; inset:0; z-index:0; pointer-events:none;
+  background:
+    radial-gradient(900px 620px at 50% 44%, var(--accent-glow), transparent 70%),
+    radial-gradient(1200px 760px at 50% 118%, rgba(78,139,255,.07), transparent 72%),
+    radial-gradient(1400px 900px at 50% -18%, rgba(255,255,255,.05), transparent 70%);
+}
+
+:focus-visible{
+  outline:2px solid var(--accent);
+  outline-offset:3px;
+  border-radius:6px;
+}
+::selection{ background:rgba(78,139,255,.35); }
+
+/* ------------------------------------------------------------
+   STAGE — 1920x1080 centred composition
+   ------------------------------------------------------------ */
+.stage{
+  position:relative; z-index:1;
+  min-height:100dvh;
+  display:flex; flex-direction:column;
+  align-items:center; justify-content:center;
+  padding:40px 28px 56px;
+}
+
+.intro{
+  text-align:center;
+  max-width:600px;
+  opacity:0; transform:translateY(18px);
+  animation:rise 480ms var(--spring) forwards;
+}
+.intro h1{
+  margin:0;
+  font-size:clamp(28px,2.5vw,42px);
+  font-weight:650;
+  line-height:1.06;
+  letter-spacing:-.028em;
+}
+.intro .sub{
+  margin:12px auto 0;
+  max-width:52ch;
+  font-size:clamp(13.5px,.95vw,15.5px);
+  line-height:1.55;
+  color:var(--ink-2);
+  letter-spacing:.002em;
+}
+
+.unit{
+  position:relative;
+  display:flex; align-items:center;
+  margin-top:26px;
+  opacity:0; transform:translateY(18px);
+  animation:rise 560ms var(--spring) 70ms forwards;
+}
+@keyframes rise{ to{ opacity:1; transform:translateY(0); } }
+
+/* ------------------------------------------------------------
+   DEVICE — floating frame, layered depth
+   ------------------------------------------------------------ */
+.device{
+  position:relative;
+  width:var(--dev-w); height:var(--dev-h);
+  flex:0 0 auto;
+}
+.device::after{ /* ground pool */
+  content:"";
+  position:absolute; left:6%; right:6%; bottom:-30px; height:64px;
+  background:radial-gradient(50% 50% at 50% 50%, rgba(0,0,0,.8), transparent 70%);
+  filter:blur(16px);
+  z-index:-1;
+}
+.bezel{
+  position:relative;
+  width:100%; height:100%;
+  padding:11px;
+  border-radius:44px;
+  background:linear-gradient(160deg,#26282F 0%,#131419 38%,#0C0D11 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.16),
+    inset 0 0 0 1px rgba(255,255,255,.06),
+    0 2px 6px rgba(0,0,0,.45),
+    0 22px 46px rgba(0,0,0,.5),
+    0 64px 120px rgba(0,0,0,.6),
+    0 0 110px rgba(78,139,255,.10);
+}
+.island{ /* camera cutout — generic, drawn in CSS */
+  position:absolute; top:22px; left:50%; transform:translateX(-50%);
+  width:78px; height:22px; border-radius:999px;
+  background:#050609;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.06);
+  z-index:6;
+}
+.island::after{
+  content:""; position:absolute; right:9px; top:50%; transform:translateY(-50%);
+  width:7px; height:7px; border-radius:50%;
+  background:radial-gradient(circle at 32% 30%, #2A3550, #0A0D14 70%);
+}
+
+.screen{
+  position:relative;
+  width:100%; height:100%;
+  border-radius:34px;
+  overflow:hidden;
+  background:#0C0E14;
+  display:flex; flex-direction:column;
+  padding:16px 18px 14px;
+  isolation:isolate;
+}
+.wall{
+  position:absolute; inset:0; z-index:0;
+  background:
+    radial-gradient(120% 70% at 18% -6%, #1D2C5E 0%, transparent 62%),
+    radial-gradient(110% 66% at 88% 104%, #3A1F55 0%, transparent 60%),
+    radial-gradient(70% 40% at 60% 44%, rgba(78,139,255,.20), transparent 70%),
+    linear-gradient(#0B0D13,#14161F);
+}
+
+/* status row — time, signal, wifi */
+.sbar{
+  position:relative; z-index:2;
+  display:flex; align-items:center; justify-content:space-between;
+  font-size:12px; font-weight:600; letter-spacing:.01em;
+  color:rgba(255,255,255,.92);
+  padding:0 6px;
+}
+.sbar .s-icons{ display:flex; align-items:center; gap:6px; color:rgba(255,255,255,.85); }
+.sbar svg{ display:block; }
+
+.widget{
+  position:relative; z-index:2;
+  margin-top:16px;
+  padding:14px 18px 15px;
+  border-radius:24px;
+  background:rgba(255,255,255,.10);
+  border:1px solid rgba(255,255,255,.15);
+  backdrop-filter:blur(14px);
+  -webkit-backdrop-filter:blur(14px);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.20), 0 10px 24px rgba(0,0,0,.28);
+}
+.widget .w-date{
+  font-size:11.5px; font-weight:600; letter-spacing:.03em;
+  color:rgba(255,255,255,.72);
+}
+.widget .w-time{
+  font-size:44px; font-weight:300; line-height:1.02;
+  letter-spacing:-.022em; color:#fff;
+  font-variant-numeric:tabular-nums;
+}
+
+.grid{
+  position:relative; z-index:2;
+  margin-top:22px;
+  display:grid; grid-template-columns:repeat(4,1fr);
+  gap:16px 14px;
+}
+.app{ display:flex; flex-direction:column; align-items:center; gap:5px; }
+.tile{
+  width:100%; aspect-ratio:1/1;
+  border-radius:16px;
+  display:grid; place-items:center;
+  color:rgba(255,255,255,.95);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.24), 0 6px 14px rgba(0,0,0,.30);
+}
+.tile svg{ width:23px; height:23px; }
+.app-l{
+  font-size:9.5px; font-weight:500; letter-spacing:.01em;
+  color:rgba(255,255,255,.76);
+  text-shadow:0 1px 2px rgba(0,0,0,.5);
+}
+/* muted, harmonised tile set — screen content, not chrome */
+.t-cam{ background:linear-gradient(160deg,#4E6C8F,#2C3E55); }
+.t-notes{ background:linear-gradient(160deg,#C1A055,#84662B); }
+.t-weather{ background:linear-gradient(160deg,#5FA8C7,#2F6E8C); }
+.t-maps{ background:linear-gradient(160deg,#5EA37A,#2F6B4F); }
+.t-music{ background:linear-gradient(160deg,#B76A93,#6E3B5A); }
+.t-files{ background:linear-gradient(160deg,#6C74C4,#3C4285); }
+.t-chat{ background:linear-gradient(160deg,#4FB0A5,#2A6E68); }
+.t-timer{ background:linear-gradient(160deg,#C97A5B,#84442E); }
+.t-cal{ background:linear-gradient(160deg,#6E86B8,#3A4C77); }
+.t-photos{ background:linear-gradient(160deg,#8E7BB8,#524477); }
+.t-clock{ background:linear-gradient(160deg,#7C8794,#454E58); }
+.t-home{ background:linear-gradient(160deg,#C08A5B,#7A5233); }
+
+.spacer{ flex:1 1 auto; }
+
+.dock{
+  position:relative; z-index:2;
+  margin:0 -2px;
+  padding:12px 14px;
+  display:flex; justify-content:space-between; gap:14px;
+  border-radius:26px;
+  background:rgba(255,255,255,.11);
+  border:1px solid rgba(255,255,255,.14);
+  backdrop-filter:blur(16px);
+  -webkit-backdrop-filter:blur(16px);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.20), 0 10px 26px rgba(0,0,0,.30);
+}
+.dock .tile{ width:56px; height:56px; aspect-ratio:auto; }
+.homebar{
+  position:relative; z-index:2;
+  width:112px; height:5px; margin:14px auto 0;
+  border-radius:3px;
+  background:rgba(255,255,255,.45);
+}
+
+/* screen flash (Screenshot) */
+.flash{
+  position:absolute; inset:0; z-index:9;
+  background:#fff; opacity:0; pointer-events:none;
+}
+.flash.on{ animation:flash 450ms var(--spring); }
+@keyframes flash{ 0%{opacity:0} 22%{opacity:.55} 100%{opacity:0} }
+
+/* empty / connecting state over the screen */
+.hint{
+  position:absolute; inset:0; z-index:5;
+  display:flex; flex-direction:column; align-items:center; justify-content:center;
+  gap:8px; padding:26px; text-align:center;
+  background:rgba(8,9,13,.62);
+  backdrop-filter:blur(9px) saturate(120%);
+  -webkit-backdrop-filter:blur(9px) saturate(120%);
+  transition:opacity 320ms var(--spring), transform 320ms var(--spring), visibility 320ms;
+}
+.hint-card{
+  width:100%; max-width:238px;
+  padding:24px 20px 20px;
+  border-radius:26px;
+  background:rgba(22,24,31,.78);
+  border:1px solid var(--glass-brd);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.10), 0 24px 48px rgba(0,0,0,.5);
+}
+.hint-ic{
+  width:46px; height:46px; margin:0 auto 14px;
+  display:grid; place-items:center;
+  border-radius:50%;
+  background:var(--accent-tint);
+  border:1px solid var(--accent-line);
+  color:var(--accent-2);
+}
+.hint-ic svg{ width:22px; height:22px; }
+#hintSpinner{ display:none; width:22px; height:22px; margin:0 auto 14px; }
+body[data-conn="connecting"] #hintIc{ display:none; }
+body[data-conn="connecting"] #hintSpinner{ display:block; }
+body[data-conn="on"] .hint{
+  opacity:0; visibility:hidden; transform:scale(.97);
+}
+.hint h2{
+  margin:0; font-size:17px; font-weight:640;
+  letter-spacing:-.018em; line-height:1.2;
+}
+.hint p{
+  margin:7px 0 0; font-size:12.5px; line-height:1.5;
+  color:var(--ink-2);
+}
+.hint .btn{ margin-top:16px; width:100%; }
+
+/* ------------------------------------------------------------
+   CONTROL RAIL — translucent material on the frame's right edge
+   ------------------------------------------------------------ */
+.rail{
+  position:absolute; z-index:3;
+  top:18px; left:50%;
+  transform:translateX(-50%);
+  width:auto;
+  padding:6px 8px;
+  display:flex; flex-direction:row; align-items:center; gap:6px;
+  border-radius:999px;
+  background:var(--panel);
+  border:1px solid var(--glass-brd);
+  backdrop-filter:blur(26px) saturate(165%);
+  -webkit-backdrop-filter:blur(26px) saturate(165%);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.14),
+    0 18px 40px rgba(0,0,0,.5),
+    0 44px 90px rgba(0,0,0,.45);
+}
+
+.chip{
+  display:flex; align-items:center; justify-content:center; gap:6px;
+  height:26px; padding:0 8px; white-space:nowrap;
+  border-radius:999px;
+  background:rgba(255,255,255,.06);
+  border:1px solid var(--hairline);
+  font-size:10px; font-weight:640; letter-spacing:.04em;
+  color:var(--ink-3);
+  font-variant-numeric:tabular-nums;
+  transition:color var(--t) var(--spring), background-color var(--t) var(--spring), border-color var(--t) var(--spring);
+}
+.chip .chip-dot{
+  width:6px; height:6px; border-radius:50%;
+  background:var(--ink-3);
+  transition:background-color var(--t) var(--spring), box-shadow var(--t) var(--spring), transform var(--t) var(--spring);
+}
+body[data-conn="on"] .chip{
+  color:var(--accent-2);
+  background:var(--accent-tint);
+  border-color:var(--accent-line);
+}
+body[data-conn="on"] .chip .chip-dot{
+  background:var(--accent);
+  box-shadow:0 0 8px rgba(78,139,255,.9);
+  animation:pop 700ms var(--spring) 1;
+}
+@keyframes pop{ 0%{transform:scale(.6)} 60%{transform:scale(1.25)} 100%{transform:scale(1)} }
+
+.tier{ display:flex; flex-direction:row; gap:6px; }
+
+.pill{
+  position:relative;
+  display:flex; flex-direction:column; align-items:center; justify-content:center;
+  gap:5px;
+  min-height:68px; padding:9px 6px;
+  border-radius:999px;
+  background:rgba(255,255,255,.06);
+  border:1px solid var(--glass-brd);
+  color:var(--ink);
+  font-family:inherit;
+  cursor:pointer;
+  appearance:none;
+  transition:
+    background-color var(--t-fast) var(--spring),
+    border-color var(--t-fast) var(--spring),
+    color var(--t-fast) var(--spring),
+    opacity 240ms var(--spring),
+    transform var(--t-press) var(--spring),
+    box-shadow var(--t-fast) var(--spring);
+}
+.pill svg{ width:19px; height:19px; color:var(--ink); transition:color var(--t-fast) var(--spring); }
+.pill .lbl{
+  font-size:10px; font-weight:600; line-height:1.18;
+  letter-spacing:.012em; text-align:center;
+  color:var(--ink-2);
+  transition:color var(--t-fast) var(--spring);
+}
+@media (hover:hover){
+  .pill:hover{ background:rgba(255,255,255,.11); border-color:var(--glass-brd-hi); transform:translateY(-1px); }
+  .pill:hover svg{ color:var(--ink); }
+  .pill:hover .lbl{ color:var(--ink); }
+}
+.pill:active{ transform:scale(.965); transition-duration:var(--t-press); }
+
+/* Connect is the single confident accent moment when there is no link */
+.pill.is-primary{
+  background:var(--accent);
+  border-color:transparent;
+  box-shadow:0 8px 20px rgba(78,139,255,.32), inset 0 1px 0 rgba(255,255,255,.35);
+}
+.pill.is-primary .lbl{ color:var(--accent-ink); font-weight:700; }
+.pill.is-primary svg{ color:var(--accent-ink); }
+@media (hover:hover){
+  .pill.is-primary:hover{ background:#5E97FF; border-color:transparent; box-shadow:0 12px 26px rgba(78,139,255,.42), inset 0 1px 0 rgba(255,255,255,.4); }
+  .pill.is-primary:hover .lbl, .pill.is-primary:hover svg{ color:var(--accent-ink); }
+}
+/* connected: the accent relaxes into a tint */
+.pill.is-linked{
+  background:var(--accent-tint);
+  border-color:var(--accent-line);
+  box-shadow:none;
+}
+.pill.is-linked .lbl, .pill.is-linked svg{ color:var(--accent-2); }
+@media (hover:hover){
+  .pill.is-linked:hover{ background:rgba(78,139,255,.26); border-color:var(--accent); }
+  .pill.is-linked:hover .lbl, .pill.is-linked:hover svg{ color:#D6E4FF; }
+}
+
+/* honest-disabled */
+.pill.is-off{
+  opacity:.42;
+  cursor:not-allowed;
+  background:rgba(255,255,255,.04);
+  border-color:rgba(255,255,255,.07);
+  box-shadow:none;
+}
+.pill.is-off svg, .pill.is-off .lbl{ color:var(--ink-3); }
+@media (hover:hover){
+  .pill.is-off:hover{ transform:none; background:rgba(255,255,255,.05); border-color:rgba(255,255,255,.08); }
+}
+
+/* spinner inside Connect while linking */
+#connectSpinner{ display:none; width:19px; height:19px; }
+body[data-conn="connecting"] #connectIcon{ display:none; }
+body[data-conn="connecting"] #connectSpinner{ display:block; }
+.spinner{
+  border-radius:50%;
+  border:2px solid rgba(6,16,31,.28);
+  border-top-color:var(--accent-ink);
+  animation:spin 900ms linear infinite;
+}
+.spinner.light{ border-color:rgba(255,255,255,.22); border-top-color:var(--accent-2); }
+@keyframes spin{ to{ transform:rotate(360deg); } }
+
+.rule{
+  height:1px; margin:2px 2px;
+  background:linear-gradient(90deg, transparent, var(--hairline-2) 22%, var(--hairline-2) 78%, transparent);
+}
+
+.tier-sec{ display:flex; align-items:center; justify-content:center; gap:6px; }
+.ibtn{
+  position:relative;
+  width:32px; height:32px;
+  display:grid; place-items:center;
+  border-radius:50%;
+  background:transparent;
+  border:1px solid transparent;
+  color:var(--ink-3);
+  cursor:pointer;
+  appearance:none;
+  transition:
+    background-color var(--t-fast) var(--spring),
+    color var(--t-fast) var(--spring),
+    border-color var(--t-fast) var(--spring),
+    opacity 240ms var(--spring),
+    transform var(--t-press) var(--spring);
+}
+.ibtn svg{ width:16px; height:16px; }
+@media (hover:hover){
+  .ibtn:hover{ background:rgba(255,255,255,.09); color:var(--ink); border-color:var(--hairline); }
+}
+.ibtn:active{ transform:scale(.92); transition-duration:var(--t-press); }
+.ibtn.is-off{ opacity:.38; cursor:not-allowed; }
+@media (hover:hover){ .ibtn.is-off:hover{ background:transparent; color:var(--ink-3); border-color:transparent; } }
+#btnRot svg{ transition:transform 420ms var(--spring); }
+
+/* tooltips — reason for disabled, name for enabled */
+[data-tip]::after{
+  content:attr(data-tip);
+  position:absolute; left:50%; top:calc(100% + 10px);
+  transform:translateX(-50%) translateY(-5px);
+  z-index:20;
+  padding:7px 11px;
+  border-radius:10px;
+  background:rgba(16,18,24,.94);
+  border:1px solid var(--glass-brd);
+  box-shadow:0 12px 28px rgba(0,0,0,.5);
+  color:var(--ink);
+  font-size:11.5px; font-weight:550; letter-spacing:.01em; white-space:nowrap;
+  opacity:0; visibility:hidden;
+  pointer-events:none;
+  transition:opacity var(--t-fast) var(--spring), transform var(--t-fast) var(--spring), visibility var(--t-fast);
+}
+[data-tip]:hover::after,
+[data-tip]:focus-visible::after,
+[data-tip].tip-show::after{
+  opacity:1; visibility:visible;
+  transform:translateX(-50%) translateY(0);
+}
+.pill.is-off[data-tip]::after, .ibtn.is-off[data-tip]::after{
+  border-color:var(--accent-line);
+}
+
+/* ------------------------------------------------------------
+   TINY TOP DOCK — icon-only overrides (user feedback:
+   "small icons in upper tiny floating device dock")
+   ------------------------------------------------------------ */
+.rail .pill{ width:40px; height:40px; min-height:0; padding:0; }
+.rail .pill .lbl{ display:none; }
+.rail .rule{
+  width:1px; height:22px; margin:0 3px;
+  background:var(--hairline-2);
+}
+
+/* ------------------------------------------------------------
+   STATUS LINE
+   ------------------------------------------------------------ */
+.statusline{
+  display:flex; align-items:center; gap:9px;
+  margin-top:20px;
+  font-size:13.5px; color:var(--ink-2); letter-spacing:.005em;
+  opacity:0; transform:translateY(18px);
+  animation:rise 620ms var(--spring) 140ms forwards;
+}
+.status .dot{
+  width:8px; height:8px; border-radius:50%;
+  background:var(--ink-3);
+  transition:background-color var(--t) var(--spring), box-shadow var(--t) var(--spring);
+}
+body[data-conn="connecting"] .status .dot{
+  background:var(--accent);
+  animation:pulse 1100ms var(--spring) infinite;
+}
+body[data-conn="on"] .status .dot{
+  background:var(--accent);
+  box-shadow:0 0 10px rgba(78,139,255,.9);
+}
+@keyframes pulse{ 0%,100%{opacity:.35} 50%{opacity:1} }
+#statusText{ transition:opacity var(--t) var(--spring); }
+
+/* ------------------------------------------------------------
+   BUTTONS (in-card)
+   ------------------------------------------------------------ */
+.btn{
+  display:inline-flex; align-items:center; justify-content:center; gap:8px;
+  padding:11px 18px;
+  border-radius:999px;
+  font-family:inherit; font-size:13.5px; font-weight:640; letter-spacing:.005em;
+  border:1px solid transparent;
+  cursor:pointer;
+  appearance:none;
+  transition:background-color var(--t-fast) var(--spring), border-color var(--t-fast) var(--spring),
+             color var(--t-fast) var(--spring), transform var(--t-press) var(--spring),
+             box-shadow var(--t-fast) var(--spring);
+}
+.btn:active{ transform:scale(.97); transition-duration:var(--t-press); }
+.btn-accent{
+  background:var(--accent); color:var(--accent-ink);
+  box-shadow:0 8px 20px rgba(78,139,255,.3), inset 0 1px 0 rgba(255,255,255,.35);
+}
+@media (hover:hover){
+  .btn-accent:hover{ background:#5E97FF; box-shadow:0 12px 26px rgba(78,139,255,.4), inset 0 1px 0 rgba(255,255,255,.4); }
+}
+.btn-glass{
+  background:rgba(255,255,255,.07);
+  border-color:var(--glass-brd);
+  color:var(--ink);
+}
+@media (hover:hover){
+  .btn-glass:hover{ background:rgba(255,255,255,.12); border-color:var(--glass-brd-hi); }
+}
+/* button-in-button trailing icon */
+.btn .knub{
+  width:22px; height:22px; border-radius:50%;
+  display:grid; place-items:center;
+  background:rgba(6,16,31,.16);
+  transition:transform var(--t-fast) var(--spring);
+}
+.btn-glass .knub{ background:rgba(255,255,255,.10); }
+.btn .knub svg{ width:12px; height:12px; }
+@media (hover:hover){
+  .btn:hover .knub{ transform:translateX(2px); }
+}
+
+/* ------------------------------------------------------------
+   SETTINGS SHEET + SCRIM
+   ------------------------------------------------------------ */
+.scrim{
+  position:fixed; inset:0; z-index:40;
+  background:rgba(5,6,9,.62);
+  backdrop-filter:blur(6px);
+  -webkit-backdrop-filter:blur(6px);
+  opacity:0;
+  transition:opacity 300ms var(--spring);
+}
+.scrim.is-open{ opacity:1; }
+.sheet{
+  position:fixed; z-index:50;
+  left:50%; bottom:0;
+  width:min(470px, calc(100vw - 28px));
+  transform:translateX(-50%) translateY(101%);
+  padding:12px 22px calc(26px + env(safe-area-inset-bottom));
+  border-radius:var(--r-lg) var(--r-lg) 0 0;
+  background:rgba(20,22,29,.92);
+  border:1px solid var(--glass-brd);
+  border-bottom:none;
+  backdrop-filter:blur(30px) saturate(160%);
+  -webkit-backdrop-filter:blur(30px) saturate(160%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.13), 0 -26px 60px rgba(0,0,0,.6);
+  transition:transform var(--t-slow) var(--spring);
+  will-change:transform;
+}
+.sheet.is-open{ transform:translateX(-50%) translateY(0); }
+.grabber{
+  width:38px; height:5px; margin:2px auto 16px;
+  border-radius:3px; background:rgba(255,255,255,.22);
+}
+.sheet-head{
+  display:flex; align-items:baseline; justify-content:space-between; gap:14px;
+  margin-bottom:6px;
+}
+.sheet-head h2{
+  margin:0; font-size:21px; font-weight:660; letter-spacing:-.022em;
+}
+.sheet-head .hint-copy{ font-size:12.5px; color:var(--ink-3); }
+.row{
+  display:flex; align-items:center; justify-content:space-between; gap:18px;
+  padding:16px 2px;
+  border-top:1px solid var(--hairline);
+}
+.row:first-of-type{ border-top:none; }
+.row .rt{ font-size:14.5px; font-weight:600; letter-spacing:-.006em; }
+.row .rs{ margin-top:3px; font-size:12.5px; line-height:1.45; color:var(--ink-2); max-width:34ch; }
+
+.switch{
+  flex:0 0 auto;
+  width:46px; height:28px; padding:0;
+  border-radius:999px;
+  background:rgba(255,255,255,.13);
+  border:1px solid var(--hairline-2);
+  position:relative; cursor:pointer; appearance:none;
+  transition:background-color var(--t) var(--spring), border-color var(--t) var(--spring);
+}
+.switch::after{
+  content:"";
+  position:absolute; top:2px; left:2px;
+  width:22px; height:22px; border-radius:50%;
+  background:#F2F3F6;
+  box-shadow:0 2px 5px rgba(0,0,0,.4);
+  transition:transform var(--t) var(--spring);
+}
+.switch[aria-checked="true"]{
+  background:var(--accent);
+  border-color:transparent;
+  box-shadow:0 4px 12px rgba(78,139,255,.35);
+}
+.switch[aria-checked="true"]::after{ transform:translateX(18px); }
+.sheet-actions{ margin-top:20px; display:flex; justify-content:flex-end; }
+
+/* ------------------------------------------------------------
+   SEND CLIPBOARD POPOVER
+   ------------------------------------------------------------ */
+.slot{ position:relative; }
+.pop{
+  position:absolute; z-index:30;
+  right:calc(100% + 18px); top:50%;
+  transform:translateY(-50%) scale(.94);
+  transform-origin:right center;
+  width:252px;
+  padding:16px;
+  border-radius:var(--r);
+  background:rgba(20,22,29,.94);
+  border:1px solid var(--glass-brd);
+  backdrop-filter:blur(26px) saturate(160%);
+  -webkit-backdrop-filter:blur(26px) saturate(160%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.13), 0 26px 54px rgba(0,0,0,.6);
+  opacity:0; visibility:hidden;
+  transition:opacity 200ms var(--spring), transform 200ms var(--spring), visibility 200ms;
+}
+.pop.is-open{
+  opacity:1; visibility:visible;
+  transform:translateY(-50%) scale(1);
+  transition-duration:var(--t);
+}
+.pop::after{ /* pointer */
+  content:"";
+  position:absolute; left:100%; top:50%;
+  transform:translateY(-50%);
+  border:7px solid transparent;
+  border-left-color:rgba(20,22,29,.94);
+}
+.pop-title{ font-size:14.5px; font-weight:660; letter-spacing:-.014em; }
+.pop-sub{ display:block; margin-top:2px; font-size:11.5px; color:var(--ink-3); }
+.pop-field{
+  width:100%; margin-top:13px;
+  padding:10px 12px;
+  border-radius:12px;
+  background:rgba(255,255,255,.06);
+  border:1px solid var(--glass-brd);
+  color:var(--ink);
+  font-family:inherit; font-size:13px;
+  transition:border-color var(--t-fast) var(--spring), background-color var(--t-fast) var(--spring);
+}
+.pop-field::placeholder{ color:var(--ink-3); }
+.pop-field:focus{ outline:none; border-color:var(--accent-line); background:rgba(78,139,255,.08); }
+.pop-field:focus-visible{ outline:2px solid var(--accent); outline-offset:2px; }
+.pop .btn{ width:100%; margin-top:10px; }
+.pop-sent{
+  display:flex; align-items:center; gap:11px;
+  margin-top:14px;
+  opacity:0; transform:translateY(6px);
+  transition:opacity var(--t) var(--spring), transform var(--t) var(--spring);
+}
+.pop-sent.is-on{ opacity:1; transform:translateY(0); }
+.pop-sent .tick{
+  flex:0 0 auto;
+  width:30px; height:30px; border-radius:50%;
+  display:grid; place-items:center;
+  background:var(--accent-tint); border:1px solid var(--accent-line);
+  color:var(--accent-2);
+}
+.pop-sent .tick svg{ width:15px; height:15px; }
+.pop-sent strong{ display:block; font-size:13.5px; font-weight:660; letter-spacing:-.01em; }
+.pop-sent span{ display:block; font-size:11.5px; color:var(--ink-2); }
+
+/* ------------------------------------------------------------
+   TOAST + CORNER LABEL
+   ------------------------------------------------------------ */
+.toast{
+  position:fixed; z-index:60;
+  left:50%; bottom:12px;
+  transform:translateX(-50%) translateY(14px);
+  display:flex; align-items:center; gap:9px;
+  padding:11px 18px;
+  border-radius:999px;
+  background:rgba(20,22,29,.92);
+  border:1px solid var(--glass-brd);
+  backdrop-filter:blur(22px);
+  -webkit-backdrop-filter:blur(22px);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.12), 0 20px 44px rgba(0,0,0,.55);
+  font-size:13.5px; font-weight:600; letter-spacing:-.004em;
+  opacity:0; visibility:hidden;
+  transition:opacity 220ms var(--spring), transform 220ms var(--spring), visibility 220ms;
+  will-change:transform;
+}
+.toast.is-open{
+  opacity:1; visibility:visible;
+  transform:translateX(-50%) translateY(0);
+  transition-duration:300ms;
+}
+.toast .tick{
+  width:18px; height:18px; border-radius:50%;
+  display:grid; place-items:center;
+  background:var(--accent-tint); border:1px solid var(--accent-line);
+  color:var(--accent-2);
+}
+.toast .tick svg{ width:10px; height:10px; }
+
+.corner{
+  position:fixed; z-index:70;
+  right:22px; bottom:18px;
+  font-size:11px; letter-spacing:.03em;
+  color:var(--ink-3);
+  user-select:none;
+}
+@media (max-width:430px){
+  .corner{ left:16px; right:auto; }
+  .toast{ bottom:46px; }
+}
+
+/* ------------------------------------------------------------
+   RESPONSIVE FALLBACKS
+   ------------------------------------------------------------ */
+@media (max-width:900px){
+  .unit{ flex-direction:column; gap:22px; }
+  .rail{
+    position:static; transform:none;
+    width:100%; max-width:420px;
+    flex-direction:row; align-items:center; flex-wrap:wrap;
+    justify-content:center; gap:10px;
+    padding:10px 12px;
+  }
+  .tier{ flex-direction:row; gap:8px; }
+  .pill{ min-width:74px; }
+  .rule{ width:1px; height:44px; margin:0 2px; background:var(--hairline-2); }
+  .tier-sec{ gap:6px; }
+  [data-tip]::after{
+    left:50%; top:auto; bottom:calc(100% + 10px);
+    transform:translateX(-50%) translateY(5px);
+  }
+  [data-tip]:hover::after,
+  [data-tip]:focus-visible::after,
+  [data-tip].tip-show::after{ transform:translateX(-50%) translateY(0); }
+  .pop{ right:auto; left:50%; top:auto; bottom:calc(100% + 14px); transform:translateX(-50%) scale(.94); transform-origin:bottom center; }
+  .pop.is-open{ transform:translateX(-50%) scale(1); }
+  .pop::after{ left:50%; top:100%; transform:translateX(-50%); border-left-color:transparent; border-top-color:rgba(20,22,29,.94); }
+}
+
+/* ------------------------------------------------------------
+   REDUCED MOTION — durations collapse to ~0, feedback preserved
+   ------------------------------------------------------------ */
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{
+    animation-duration:.001ms !important;
+    animation-iteration-count:1 !important;
+    transition-duration:.001ms !important;
+    scroll-behavior:auto !important;
+  }
+  .spinner{ animation:none !important; border-top-color:currentColor; }
+  .intro,.unit,.statusline{ opacity:1; transform:none; }
+  .status .dot{ animation:none !important; }
+  .chip .chip-dot{ animation:none !important; }
+}
+</style>
+</head>
+<body data-conn="off">
+
+<div class="stage">
+
+  <header class="intro">
+    <h1>Your phone, on your desk.</h1>
+    <p class="sub">One window, one device. OpenMirror mirrors it over USB or your own network — end-to-end encrypted.</p>
+  </header>
+
+  <div class="unit">
+
+    <!-- ============ DEVICE ============ -->
+    <div class="device">
+      <div class="bezel">
+        <div class="island" aria-hidden="true"></div>
+
+        <div class="screen">
+          <div class="wall" aria-hidden="true"></div>
+
+          <!-- status row: time, signal, wifi -->
+          <div class="sbar" aria-hidden="true">
+            <span>10:24</span>
+            <span class="s-icons">
+              <svg width="16" height="12" viewBox="0 0 16 12" fill="currentColor"><rect x="0" y="7.5" width="2.6" height="4.5" rx="1"/><rect x="4.3" y="5.2" width="2.6" height="6.8" rx="1"/><rect x="8.6" y="2.7" width="2.6" height="9.3" rx="1"/><rect x="12.9" y="0" width="2.6" height="12" rx="1" opacity=".4"/></svg>
+              <svg width="15" height="12" viewBox="0 0 15 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.2 4.1a9.2 9.2 0 0 1 12.6 0"/><path d="M3.7 6.8a5.7 5.7 0 0 1 7.6 0"/><path d="M6.3 9.4a2 2 0 0 1 2.4 0"/></svg>
+            </span>
+          </div>
+
+          <!-- clock widget -->
+          <div class="widget" aria-hidden="true">
+            <div class="w-date">FRIDAY 9 OCTOBER</div>
+            <div class="w-time">10:24</div>
+          </div>
+
+          <!-- mock home grid -->
+          <div class="grid" aria-hidden="true">
+            <div class="app"><span class="tile t-cam"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="3.4"/><path d="M12 4.6v1.9M4.6 13h1.9M17.5 13h1.9M6.6 7.6l1.3 1.3M17.4 7.6l-1.3 1.3"/><circle cx="12" cy="13" r="7.4" opacity=".55"/></svg></span><span class="app-l">Camera</span></div>
+            <div class="app"><span class="tile t-notes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="5" y="4" width="14" height="16" rx="3"/><path d="M8.5 9h7M8.5 12.5h7M8.5 16h4"/></svg></span><span class="app-l">Notes</span></div>
+            <div class="app"><span class="tile t-weather"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="9" cy="9" r="3.2"/><path d="M9 3v1.4M9 13.6V15M3 9h1.4M13.6 9H15M4.8 4.8l1 1M12.2 13.2l1 1M13.2 4.8l-1 1M5.8 13.2l-1 1"/><path d="M11 19h6.2a2.8 2.8 0 0 0 0-5.6 4.2 4.2 0 0 0-7.6 1.2A2.4 2.4 0 0 0 11 19z"/></svg></span><span class="app-l">Weather</span></div>
+            <div class="app"><span class="tile t-maps"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s6.2-6.1 6.2-10.4A6.2 6.2 0 0 0 5.8 10.6C5.8 14.9 12 21 12 21z"/><circle cx="12" cy="10.4" r="2.3"/></svg></span><span class="app-l">Maps</span></div>
+            <div class="app"><span class="tile t-music"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17.5V6.2l9-1.9v11"/><circle cx="6.6" cy="17.7" r="2.4"/><circle cx="15.6" cy="15.5" r="2.4"/></svg></span><span class="app-l">Music</span></div>
+            <div class="app"><span class="tile t-files"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h3l2 2.4h6A2.5 2.5 0 0 1 20 9.9v6.6a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/></svg></span><span class="app-l">Files</span></div>
+            <div class="app"><span class="tile t-chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.6c0 3.9-3.6 7-8 7a9 9 0 0 1-2.6-.4L5 19.6l1.3-3.2A6.7 6.7 0 0 1 4 11.6c0-3.9 3.6-7 8-7s8 3.1 8 7z"/></svg></span><span class="app-l">Chat</span></div>
+            <div class="app"><span class="tile t-timer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13.2" r="7.3"/><path d="M12 9.4v3.8l2.4 1.6M9.6 3.4h4.8"/></svg></span><span class="app-l">Timer</span></div>
+            <div class="app"><span class="tile t-cal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4.4" y="5.6" width="15.2" height="14" rx="3"/><path d="M4.4 10h15.2M8.6 3.6v3.4M15.4 3.6v3.4"/><path d="M8.4 14h2.2M13.4 14h2.2M8.4 17h2.2"/></svg></span><span class="app-l">Calendar</span></div>
+            <div class="app"><span class="tile t-photos"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4.4" y="5.6" width="15.2" height="12.8" rx="3"/><circle cx="9.4" cy="10.2" r="1.7"/><path d="M5.6 16.4l3.9-3.6 3 2.6 2.5-2.2 3.6 3.2"/></svg></span><span class="app-l">Photos</span></div>
+            <div class="app"><span class="tile t-clock"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7.6"/><path d="M12 7.6V12l3 1.9"/></svg></span><span class="app-l">Clock</span></div>
+            <div class="app"><span class="tile t-home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 10.6 12 4.6l7.4 6v7.2a1.8 1.8 0 0 1-1.8 1.8H6.4a1.8 1.8 0 0 1-1.8-1.8z"/><path d="M9.8 19.4v-5.2h4.4v5.2"/></svg></span><span class="app-l">Home</span></div>
+          </div>
+
+          <div class="spacer"></div>
+
+          <div class="dock" aria-hidden="true">
+            <span class="tile t-chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.6c0 3.9-3.6 7-8 7a9 9 0 0 1-2.6-.4L5 19.6l1.3-3.2A6.7 6.7 0 0 1 4 11.6c0-3.9 3.6-7 8-7s8 3.1 8 7z"/></svg></span>
+            <span class="tile t-weather"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="7.6"/><path d="M4.6 12h14.8M12 4.6c2 2.2 3 4.8 3 7.4s-1 5.2-3 7.4c-2-2.2-3-4.8-3-7.4s1-5.2 3-7.4z"/></svg></span>
+            <span class="tile t-music"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17.5V6.2l9-1.9v11"/><circle cx="6.6" cy="17.7" r="2.4"/><circle cx="15.6" cy="15.5" r="2.4"/></svg></span>
+            <span class="tile t-cam"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="3.4"/><path d="M12 4.6v1.9M4.6 13h1.9M17.5 13h1.9M6.6 7.6l1.3 1.3M17.4 7.6l-1.3 1.3"/><circle cx="12" cy="13" r="7.4" opacity=".55"/></svg></span>
+          </div>
+
+          <div class="homebar" aria-hidden="true"></div>
+
+          <!-- empty / connecting state -->
+          <div class="hint" id="hint">
+            <div class="hint-card">
+              <div class="hint-ic" id="hintIc" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v6M15 3v6"/><path d="M6 9h12v2.6A6 6 0 0 1 12 17.6 6 6 0 0 1 6 11.6z"/><path d="M12 17.6V21"/></svg>
+              </div>
+              <div class="spinner light" id="hintSpinner" aria-hidden="true"></div>
+              <h2 id="hintTitle">Plug in a device</h2>
+              <p id="hintBody">USB or the same Wi-Fi network. Pairing stays between the two of them.</p>
+              <button class="btn btn-accent" id="hintBtn" type="button">
+                Set up
+                <span class="knub" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 6.5 18.5 12 13 17.5"/></svg></span>
+              </button>
+            </div>
+          </div>
+
+          <div class="flash" id="flash" aria-hidden="true"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ CONTROL RAIL ============ -->
+    <div class="rail" role="group" aria-label="Session controls">
+
+      <div class="chip" id="latency" aria-live="polite">
+        <span class="chip-dot" aria-hidden="true"></span>
+        <span id="latencyVal">no link</span>
+      </div>
+
+      <div class="tier">
+        <button class="pill is-primary" id="btnConnect" type="button" data-tip="Connect a device" aria-label="Connect">
+          <svg id="connectIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v6M15 3v6"/><path d="M6 9h12v2.6A6 6 0 0 1 12 17.6 6 6 0 0 1 6 11.6z"/><path d="M12 17.6V21"/></svg>
+          <span class="spinner" id="connectSpinner" aria-hidden="true"></span>
+          <span class="lbl" id="connectLbl">Connect</span>
+        </button>
+
+        <button class="pill is-off" id="btnSnap" type="button" data-tip="Connect a device first" aria-disabled="true" aria-label="Screenshot">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.4" y="6.6" width="17.2" height="12.8" rx="3.4"/><circle cx="12" cy="13" r="3.3"/><path d="M8.8 6.6 10 4.2h4l1.2 2.4"/></svg>
+          <span class="lbl">Screenshot</span>
+        </button>
+
+        <div class="slot">
+          <button class="pill is-off" id="btnClip" type="button" data-tip="Connect a device first" aria-disabled="true" aria-label="Send clipboard">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.4" y="4.6" width="13.2" height="15.8" rx="3"/><path d="M9.4 4.6V3.8a1.6 1.6 0 0 1 1.6-1.6h2a1.6 1.6 0 0 1 1.6 1.6v.8"/><path d="M12 9.8v5.2M9.8 13l2.2 2.3 2.2-2.3"/></svg>
+            <span class="lbl">Send clipboard</span>
+          </button>
+
+          <!-- SEND CLIPBOARD POPOVER -->
+          <div class="pop" id="pop" role="dialog" aria-label="Send clipboard" hidden>
+            <span class="pop-title">Send clipboard</span>
+            <span class="pop-sub">One shot, desktop to phone.</span>
+            <div id="popForm">
+              <input class="pop-field" id="clipInput" type="text" value="Standup notes — 10:15" aria-label="Text to send to the phone" />
+              <button class="btn btn-accent" id="clipSend" type="button">Send to phone</button>
+            </div>
+            <div class="pop-sent" id="popSent">
+              <span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.6 9.6 17 19 7.4"/></svg></span>
+              <div>
+                <strong>Sent</strong>
+                <span>Clipboard is on your phone.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <button class="pill" id="btnSet" type="button" data-tip="Settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8.4h7.2M15.6 8.4H20M4 15.6h3.2M11.6 15.6H20"/><circle cx="13.4" cy="8.4" r="2.3"/><circle cx="9.4" cy="15.6" r="2.3"/></svg>
+          <span class="lbl">Settings</span>
+        </button>
+      </div>
+
+      <div class="rule" aria-hidden="true"></div>
+
+      <div class="tier-sec">
+        <button class="ibtn is-off" id="btnDisc" type="button" data-tip="Connect a device first" aria-disabled="true" aria-label="Disconnect">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v7.4"/><path d="M7.4 7.2a7 7 0 1 0 9.2 0"/></svg>
+        </button>
+        <button class="ibtn" id="btnRot" type="button" data-tip="Rotate view" aria-label="Rotate">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.6 12a7.4 7.4 0 0 1 12.6-5.2"/><path d="M17.6 3.6v3.6H14"/><path d="M19.4 12a7.4 7.4 0 0 1-12.6 5.2"/><path d="M6.4 20.4v-3.6H10"/></svg>
+        </button>
+        <button class="ibtn" id="btnAuth" type="button" data-tip="Authenticate" aria-label="Authenticate">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4.4a7.6 7.6 0 0 1 7.6 7.6v1.4"/><path d="M8.6 12a3.4 3.4 0 0 1 6.8 0v2.6c0 1-.2 2-.6 2.9"/><path d="M12 12v3.2a8.4 8.4 0 0 1-1 4"/><path d="M5.4 9.6A9.2 9.2 0 0 0 4.4 12v2.2"/><path d="M9.2 18.6c.6-1.3 1-2.7 1-4.2V12"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="statusline status">
+    <span class="dot" aria-hidden="true"></span>
+    <span id="statusText" role="status">No device connected</span>
+  </div>
+</div>
+
+<!-- SETTINGS SHEET -->
+<div class="scrim" id="scrim" hidden></div>
+<section class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" hidden>
+  <div class="grabber" aria-hidden="true"></div>
+  <div class="sheet-head">
+    <h2 id="sheetTitle">Settings</h2>
+    <span class="hint-copy">Applies to this window</span>
+  </div>
+
+  <div class="row">
+    <div>
+      <div class="rt">Theme</div>
+      <div class="rs">Match the system appearance.</div>
+    </div>
+    <button class="switch" type="button" role="switch" aria-checked="true" aria-label="Theme"></button>
+  </div>
+
+  <div class="row">
+    <div>
+      <div class="rt">Privacy</div>
+      <div class="rs">Blur the mirror while OpenMirror is in the background.</div>
+    </div>
+    <button class="switch" type="button" role="switch" aria-checked="true" aria-label="Privacy"></button>
+  </div>
+
+  <div class="row">
+    <div>
+      <div class="rt">Auto-pause</div>
+      <div class="rs">Pause the stream whenever this window is hidden.</div>
+    </div>
+    <button class="switch" type="button" role="switch" aria-checked="false" aria-label="Auto-pause"></button>
+  </div>
+
+  <div class="sheet-actions">
+    <button class="btn btn-glass" id="sheetDone" type="button">Done</button>
+  </div>
+</section>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<div class="corner">Mockup — Concept A · OpenMirror</div>
+
+<script>
+(function(){
+  "use strict";
+  var $ = function(s){ return document.querySelector(s); };
+
+  var body        = document.body;
+  var btnConnect  = $("#btnConnect");
+  var connectLbl  = $("#connectLbl");
+  var btnSnap     = $("#btnSnap");
+  var btnClip     = $("#btnClip");
+  var btnSet      = $("#btnSet");
+  var btnDisc     = $("#btnDisc");
+  var btnRot      = $("#btnRot");
+  var btnAuth     = $("#btnAuth");
+  var hintBtn     = $("#hintBtn");
+  var hintTitle   = $("#hintTitle");
+  var hintBody    = $("#hintBody");
+  var statusText  = $("#statusText");
+  var latencyVal  = $("#latencyVal");
+  var flash       = $("#flash");
+  var toast       = $("#toast");
+  var sheet       = $("#sheet");
+  var scrim       = $("#scrim");
+  var sheetDone   = $("#sheetDone");
+  var pop         = $("#pop");
+  var popForm     = $("#popForm");
+  var popSent     = $("#popSent");
+  var clipInput   = $("#clipInput");
+  var clipSend    = $("#clipSend");
+
+  var state   = "off";      /* off | connecting | on */
+  var linkT   = null;
+  var toastT  = null;
+  var popT    = null;
+  var rotDeg  = 0;
+  var lastTrigger = null;
+
+  /* ---------------- helpers ---------------- */
+
+  function setOff(el, off){
+    if(off){
+      el.classList.add("is-off");
+      el.setAttribute("aria-disabled","true");
+    }else{
+      el.classList.remove("is-off");
+      el.removeAttribute("aria-disabled");
+    }
+  }
+
+  function showTip(el){
+    el.classList.add("tip-show");
+    window.setTimeout(function(){ el.classList.remove("tip-show"); }, 2200);
+  }
+
+  function guarded(el, fn){
+    el.addEventListener("click", function(){
+      if(el.getAttribute("aria-disabled") === "true"){
+        showTip(el);
+        return;
+      }
+      fn();
+    });
+  }
+
+  function showToast(msg){
+    toast.innerHTML =
+      '<span class="tick" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.6 9.6 17 19 7.4"/></svg></span>' +
+      '<span></span>';
+    toast.lastChild.textContent = msg;
+    toast.classList.add("is-open");
+    window.clearTimeout(toastT);
+    toastT = window.setTimeout(hideToast, 1900);
+  }
+  function hideToast(){
+    window.clearTimeout(toastT);
+    toast.classList.remove("is-open");
+  }
+
+  /* ---------------- connection state machine ---------------- */
+
+  function applyState(next){
+    state = next;
+    body.setAttribute("data-conn", next);
+
+    if(next === "off"){
+      connectLbl.textContent = "Connect";
+      btnConnect.classList.add("is-primary");
+      btnConnect.classList.remove("is-linked");
+      btnConnect.setAttribute("data-tip","Connect a device");
+      btnConnect.setAttribute("aria-label","Connect");
+      hintTitle.textContent = "Plug in a device";
+      hintBody.textContent  = "USB or the same Wi-Fi network. Pairing stays between the two of them.";
+      hintBtn.style.display = "";
+      statusText.textContent = "No device connected";
+      latencyVal.textContent = "no link";
+      setOff(btnSnap, true);
+      setOff(btnClip, true);
+      setOff(btnDisc, true);
+      btnSnap.setAttribute("data-tip","Connect a device first");
+      btnClip.setAttribute("data-tip","Connect a device first");
+      btnDisc.setAttribute("data-tip","Connect a device first");
+      closePop();
+    }
+
+    if(next === "connecting"){
+      connectLbl.textContent = "Connecting";
+      btnConnect.classList.add("is-primary");
+      btnConnect.classList.remove("is-linked");
+      btnConnect.setAttribute("data-tip","Cancel connection");
+      hintTitle.textContent = "Connecting…";
+      hintBody.textContent  = "Approve the pairing on your device.";
+      hintBtn.style.display = "none";
+      statusText.textContent = "Connecting to device…";
+      latencyVal.textContent = "linking";
+      setOff(btnSnap, true);
+      setOff(btnClip, true);
+      setOff(btnDisc, true);
+      btnSnap.setAttribute("data-tip","Connect a device first");
+      btnClip.setAttribute("data-tip","Connect a device first");
+      btnDisc.setAttribute("data-tip","Connect a device first");
+      closePop();
+    }
+
+    if(next === "on"){
+      connectLbl.textContent = "Disconnect";
+      btnConnect.classList.remove("is-primary");
+      btnConnect.classList.add("is-linked");
+      btnConnect.setAttribute("data-tip","Disconnect");
+      btnConnect.setAttribute("aria-label","Disconnect");
+      statusText.textContent = "Connected · USB · end-to-end encrypted";
+      latencyVal.textContent = "38 ms";
+      setOff(btnSnap, false);
+      setOff(btnClip, false);
+      setOff(btnDisc, false);
+      btnSnap.setAttribute("data-tip","Take a screenshot");
+      btnClip.setAttribute("data-tip","Send clipboard");
+      btnDisc.setAttribute("data-tip","Disconnect");
+    }
+  }
+
+  function startConnecting(){
+    applyState("connecting");
+    window.clearTimeout(linkT);
+    linkT = window.setTimeout(function(){
+      if(state === "connecting"){
+        applyState("on");
+        showToast("Device connected");
+      }
+    }, 1300);
+  }
+
+  function cancelOrDisconnect(){
+    if(state === "connecting"){
+      window.clearTimeout(linkT);
+      applyState("off");
+      showToast("Connection cancelled");
+      return;
+    }
+    if(state === "on"){
+      window.clearTimeout(linkT);
+      applyState("off");
+      showToast("Device disconnected");
+    }
+  }
+
+  btnConnect.addEventListener("click", function(){
+    if(state === "off"){ startConnecting(); }
+    else { cancelOrDisconnect(); }
+  });
+  hintBtn.addEventListener("click", startConnecting);
+  guarded(btnDisc, function(){
+    window.clearTimeout(linkT);
+    applyState("off");
+    showToast("Device disconnected");
+  });
+
+  /* ---------------- snapshot ---------------- */
+
+  guarded(btnSnap, function(){
+    flash.classList.remove("on");
+    void flash.offsetWidth;              /* restart the animation */
+    flash.classList.add("on");
+    window.setTimeout(function(){ flash.classList.remove("on"); }, 480);
+    showToast("Saved");
+  });
+
+  /* ---------------- send clipboard ---------------- */
+
+  function openPop(){
+    window.clearTimeout(popT);
+    popForm.style.display = "";
+    popSent.classList.remove("is-on");
+    pop.hidden = false;
+    void pop.offsetWidth;
+    pop.classList.add("is-open");
+    window.setTimeout(function(){ clipInput.focus(); clipInput.select(); clipInput.scrollLeft = 0; }, 60);
+  }
+  function closePop(){
+    window.clearTimeout(popT);
+    if(pop.hidden) return;
+    pop.classList.remove("is-open");
+    window.setTimeout(function(){
+      if(!pop.classList.contains("is-open")) pop.hidden = true;
+    }, 220);
+  }
+
+  guarded(btnClip, openPop);
+
+  clipSend.addEventListener("click", function(){
+    popForm.style.display = "none";
+    popSent.classList.add("is-on");
+    showToast("Clipboard sent");
+    popT = window.setTimeout(closePop, 1700);
+  });
+  clipInput.addEventListener("keydown", function(e){
+    if(e.key === "Enter"){ e.preventDefault(); clipSend.click(); }
+  });
+
+  /* ---------------- settings sheet ---------------- */
+
+  function openSheet(trigger){
+    lastTrigger = trigger || null;
+    scrim.hidden = false;
+    sheet.hidden = false;
+    void sheet.offsetWidth;
+    scrim.classList.add("is-open");
+    sheet.classList.add("is-open");
+    window.setTimeout(function(){
+      var first = sheet.querySelector(".switch");
+      if(first) first.focus();
+    }, 90);
+  }
+  function closeSheet(){
+    if(sheet.hidden) return;
+    scrim.classList.remove("is-open");
+    sheet.classList.remove("is-open");
+    window.setTimeout(function(){
+      if(!sheet.classList.contains("is-open")){
+        sheet.hidden = true;
+        scrim.hidden = true;
+      }
+    }, 440);
+    if(lastTrigger){ lastTrigger.focus(); lastTrigger = null; }
+  }
+
+  btnSet.addEventListener("click", function(){ openSheet(btnSet); });
+  sheetDone.addEventListener("click", closeSheet);
+  scrim.addEventListener("click", closeSheet);
+
+  Array.prototype.forEach.call(document.querySelectorAll(".switch"), function(sw){
+    sw.addEventListener("click", function(){
+      var on = sw.getAttribute("aria-checked") === "true";
+      sw.setAttribute("aria-checked", on ? "false" : "true");
+    });
+  });
+
+  /* ---------------- secondary session controls ---------------- */
+
+  var rotSvg = btnRot.querySelector("svg");
+  btnRot.addEventListener("click", function(){
+    rotDeg += 90;
+    rotSvg.style.transform = "rotate(" + rotDeg + "deg)";
+    showToast("Portrait demo — rotation follows the phone");
+  });
+  btnAuth.addEventListener("click", function(){
+    showToast("Biometric check · demo only");
+  });
+
+  /* ---------------- keyboard: Esc closes any overlay, focus trap ---------------- */
+
+  function focusables(root){
+    return Array.prototype.filter.call(
+      root.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'),
+      function(el){ return !el.disabled && el.offsetParent !== null; }
+    );
+  }
+
+  document.addEventListener("keydown", function(e){
+    if(e.key === "Escape" || e.key === "Esc"){
+      if(!sheet.hidden){ closeSheet(); e.preventDefault(); return; }
+      if(!pop.hidden){ closePop(); btnClip.focus(); e.preventDefault(); return; }
+      if(toast.classList.contains("is-open")){ hideToast(); return; }
+    }
+    if(e.key === "Tab" && !sheet.hidden){
+      var list = focusables(sheet);
+      if(!list.length) return;
+      var first = list[0], last = list[list.length - 1];
+      if(e.shiftKey && document.activeElement === first){ e.preventDefault(); last.focus(); }
+      else if(!e.shiftKey && document.activeElement === last){ e.preventDefault(); first.focus(); }
+      else if(!sheet.contains(document.activeElement)){ e.preventDefault(); first.focus(); }
+    }
+  });
+
+  /* clicking outside the popover dismisses it */
+  document.addEventListener("pointerdown", function(e){
+    if(pop.hidden) return;
+    if(pop.contains(e.target) || btnClip.contains(e.target)) return;
+    closePop();
+  });
+
+  /* ---------------- boot ---------------- */
+  applyState("off");
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,44 @@
+# Maestro Flow: Desktop Toolbar Visibility and Content
+# Tests: D2.2.1, D2.2.2, D2.2.3, D2.2.4, D2.2.5
+# Platform: Desktop (Tauri web app)
+# Prerequisites: Active session with Android device
+
+appId: com.openmirror.desktop
+---
+- launchApp
+
+# Navigate directly to a session (assumes session was active before)
+# In practice, connect flow must precede this.
+# For a standalone test, use runFlow to first run android_usb_connect.yaml.
+
+# Move mouse to show toolbar
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 50%"
+
+- waitForAnimationToEnd
+
+# Toolbar should be visible
+- assertVisible:
+    id: "session-toolbar"
+
+# Device name visible
+- assertVisible:
+    id: "device-name"
+
+# Transport badge
+- assertVisible:
+    id: "transport-badge"
+
+# Session elapsed timer visible (format M:SS)
+- assertVisible:
+    id: "session-elapsed"
+
+# Wait 4 seconds for auto-hide
+- wait: 4000
+
+# Toolbar should now be hidden (opacity 0 / pointer-events none)
+# Maestro cannot assert CSS opacity directly, but we can assert
+# the toolbar buttons are not interactable
+- assertNotVisible:
+    id: "disconnect-btn"

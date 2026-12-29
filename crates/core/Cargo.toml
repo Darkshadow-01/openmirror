@@ -4,22 +4,57 @@ version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
 repository = { workspace = true }
-description = "OpenMirror core: E2E crypto and v1 wire framing"
+authors = { workspace = true }
+description = "OpenMirror core library: crypto, protocol"
 publish = false
 
 [lints]
 workspace = true
 
 [dependencies]
-bincode = { workspace = true }
-rand = { workspace = true }
-ring = { workspace = true }
-serde = { workspace = true }
+tokio = { workspace = true }
 thiserror = { workspace = true }
-x25519-dalek = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+bincode = { workspace = true }
+ring = { workspace = true }
+rand = { workspace = true }
 zeroize = { workspace = true }
+bytes = { workspace = true }
+base64 = { workspace = true }
+hex = { workspace = true }
+x25519-dalek = { workspace = true }
+tracing = { workspace = true }
+async-trait = { workspace = true }
+sha2 = { workspace = true }
+quinn = { workspace = true }
+rustls = { workspace = true }
+rcgen = { workspace = true }
+keyring = { workspace = true }
+rusqlite = { workspace = true }
+# G1: local display name for the session-info frame (already in the tree
+# transitively — pinned to the version Cargo.lock resolves).
+hostname = "0.4.2"
+# Phase 2c (#65): mDNS browse adapter for `discovery::browser`.
+mdns-sd = { version = "0.11.5", default-features = false }
+# Phase 3 (#70): pure-Rust Opus decoder (no unsafe, no FFI).
+opus-decoder = "0.1.1"
+specta = { workspace = true }
 
 [dev-dependencies]
-base64 = "0.22"
-hex = "0.4"
-serde_json = "1.0"
+# test-util: paused-clock regression tests (#[tokio::test(start_paused)]),
+# additive so production builds don't ship tokio::time::pause.
+tokio = { workspace = true, features = ["test-util"] }
+proptest = { workspace = true }
+tempfile = "3"
+walkdir = "2"
+
+# M10 latency bench (Mirror_View_Plan U3): zero-dependency Instant harness,
+# prints a markdown table. `--quick` = CI smoke mode.
+[[bench]]
+name = "latency"
+harness = false
+
+[features]
+default = []
+test-utils = []

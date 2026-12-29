@@ -1,0 +1,52 @@
+# Maestro Flow: Android USB Connect and Disconnect (Desktop App)
+# Tests: D2.1.1, D2.1.2, D2.6.1
+# Platform: Desktop (Tauri web app)
+# Prerequisites:
+#   - Android device plugged in via USB with USB debugging enabled
+#   - Server APK built: cd android-server && bash build-apk.sh
+#   - ADB server running: adb start-server
+#   - Desktop app running
+
+appId: com.openmirror.desktop
+---
+- launchApp
+- waitForAnimationToEnd
+
+# Wait for USB device to appear in device list
+- wait: 2000
+- assertVisible:
+    text: "Connected USB"
+
+# Click the first device card Connect button
+- tapOn:
+    id: "connect-btn"
+
+# Assert navigation to session view — connecting overlay should appear
+- waitForAnimationToEnd
+
+# Connecting state overlay
+- assertVisible:
+    text: "Connecting to device"
+
+# Wait for session to start (up to 10s for APK deploy + service start)
+- wait: 10000
+
+# At this point either:
+#   a) Video is rendering (canvas is active)
+#   b) Still connecting (service waiting for permission)
+# We assert the canvas element exists
+- assertVisible:
+    id: "mirror-canvas"
+
+# Assert toolbar is visible with device info
+- assertVisible:
+    id: "session-toolbar"
+
+# Click disconnect button
+- tapOn:
+    id: "disconnect-btn"
+
+# Should navigate back to dashboard
+- waitForAnimationToEnd
+- assertVisible:
+    text: "Connected USB"

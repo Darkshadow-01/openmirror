@@ -1,0 +1,325 @@
+use super::Database;
+use crate::error::StorageError;
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+
+pub const SETTING_THEME: &str = "theme_preference";
+pub const SETTING_AUTO_CONNECT_USB: &str = "auto_connect_usb";
+pub const SETTING_DEFAULT_SCALE_MODE: &str = "default_scale_mode";
+pub const SETTING_AUTO_CONNECT_LAN: &str = "auto_connect_lan";
+pub const SETTING_USB_FALLBACK_TO_LAN: &str = "usb_fallback_to_lan";
+pub const SETTING_CLIPBOARD_SYNC: &str = "clipboard_sync";
+pub const SETTING_CLIPBOARD_PAUSED: &str = "clipboard_paused";
+pub const SETTING_NOTIFICATION_MIRRORING: &str = "notification_mirroring";
+pub const SETTING_DRAG_DROP_TRANSFER: &str = "drag_drop_transfer";
+
+// Phase 3 (#70): audio playback settings.
+pub const SETTING_AUDIO_FORWARDING: &str = "audio_forwarding";
+pub const SETTING_AUDIO_MUTED: &str = "audio_muted";
+pub const SETTING_AUDIO_VOLUME: &str = "audio_volume";
+pub const SETTING_AUDIO_OUTPUT_DEVICE: &str = "audio_output_device";
+pub const SETTING_MAX_BITRATE_KBPS: &str = "max_bitrate_kbps";
+
+pub const AUDIO_VOLUME_MAX: u8 = 100;
+pub const AUDIO_OUTPUT_DEVICE_MAX_BYTES: usize = 256;
+
+pub const ALLOWED_SETTING_KEYS: &[&str] = &[
+    SETTING_THEME,
+    SETTING_AUTO_CONNECT_USB,
+    SETTING_DEFAULT_SCALE_MODE,
+    SETTING_AUTO_CONNECT_LAN,
+    SETTING_USB_FALLBACK_TO_LAN,
+    SETTING_CLIPBOARD_SYNC,
+    SETTING_CLIPBOARD_PAUSED,
+    SETTING_NOTIFICATION_MIRRORING,
+    SETTING_DRAG_DROP_TRANSFER,
+    SETTING_AUDIO_FORWARDING,
+    SETTING_AUDIO_MUTED,
+    SETTING_AUDIO_VOLUME,
+    SETTING_AUDIO_OUTPUT_DEVICE,
+    SETTING_MAX_BITRATE_KBPS,
+];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct AppSettingsValues {
+    pub theme_preference: String,
+    pub auto_connect_usb: bool,
+    pub default_scale_mode: String,
+    pub auto_connect_lan: bool,
+    pub usb_fallback_to_lan: bool,
+    pub clipboard_sync: bool,
+    pub clipboard_paused: bool,
+    pub notification_mirroring: bool,
+    pub drag_drop_transfer: bool,
+    pub audio_forwarding: bool,
+    pub audio_muted: bool,
+    pub audio_volume: u8,
+    pub audio_output_device: String,
+    pub max_bitrate_kbps: u32,
+}
+
+impl Default for AppSettingsValues {
+    fn default() -> Self {
+        Self {
+            theme_preference: "system".to_string(),
+            auto_connect_usb: true,
+            default_scale_mode: "fit".to_string(),
+            auto_connect_lan: false,
+            usb_fallback_to_lan: false,
+            clipboard_sync: false,
+            clipboard_paused: true,
+            notification_mirroring: false,
+            drag_drop_transfer: false,
+            audio_forwarding: false,
+            audio_muted: false,
+            audio_volume: 80,
+            audio_output_device: String::new(),
+            max_bitrate_kbps: 16_000,
+        }
+    }
+}
+
+/// Validate an `audio_output_device` value (empty means system default).
+pub fn valid_audio_output_device(name: &str) -> bool {
+    name.len() <= AUDIO_OUTPUT_DEVICE_MAX_BYTES && !name.chars().any(char::is_control)
+}
+
+fn parse_setting_json<T: serde::de::DeserializeOwned>(
+    key: &str,
+    value_json: &str,
+) -> Result<T, StorageError> {
+    serde_json::from_str(value_json)
+        .map_err(|_| StorageError::InvalidData(format!("invalid JSON for {key}")))
+}
+
+fn encode_setting_json<T: Serialize>(key: &str, value: &T) -> Result<String, StorageError> {
+    serde_json::to_string(value)
+        .map_err(|_| StorageError::InvalidData(format!("encode failed for {key}")))
+}
+
+fn bool_setting_slot<'a>(values: &'a mut AppSettingsValues, key: &str) -> Option<&'a mut bool> {
+    Some(match key {
+        SETTING_AUTO_CONNECT_USB => &mut values.auto_connect_usb,
+        SETTING_AUTO_CONNECT_LAN => &mut values.auto_connect_lan,
+        SETTING_USB_FALLBACK_TO_LAN => &mut values.usb_fallback_to_lan,
+        SETTING_CLIPBOARD_SYNC => &mut values.clipboard_sync,
+        SETTING_CLIPBOARD_PAUSED => &mut values.clipboard_paused,
+        SETTING_NOTIFICATION_MIRRORING => &mut values.notification_mirroring,
+        SETTING_DRAG_DROP_TRANSFER => &mut values.drag_drop_transfer,
+        SETTING_AUDIO_FORWARDING => &mut values.audio_forwarding,
+        SETTING_AUDIO_MUTED => &mut values.audio_muted,
+        _ => return None,
+    })
+}
+
+/// Single key → validate/apply table: validate a JSON value, normalize it,
+/// and write it into `values`. `validate_setting_value` runs the same table
+/// against a scratch value so persistence and live effects cannot drift.
+pub fn apply_setting_value(
+    values: &mut AppSettingsValues,
+    key: &str,
+    value_json: &str,
+) -> Result<String, StorageError> {
+    if let Some(slot) = bool_setting_slot(values, key) {
+        let parsed: bool = parse_setting_json(key, value_json)?;
+        let normalized = encode_setting_json(key, &parsed)?;
+        *slot = parsed;
+        return Ok(normalized);
+    }
+    match key {
+        SETTING_THEME => {
+            let parsed: String = parse_setting_json(key, value_json)?;
+            if !matches!(parsed.as_str(), "system" | "light" | "dark") {
+                return Err(StorageError::InvalidData(format!(
+                    "unsupported {key}: {parsed}"
+                )));
+            }
+            let normalized = encode_setting_json(key, &parsed)?;
+            values.theme_preference = parsed;
+            Ok(normalized)
+        }
+        SETTING_DEFAULT_SCALE_MODE => {
+            let parsed: String = parse_setting_json(key, value_json)?;
+            if !matches!(parsed.as_str(), "fit" | "native" | "integer") {
+                return Err(StorageError::InvalidData(format!(
+                    "unsupported {key}: {parsed}"
+                )));
+            }
+            let normalized = encode_setting_json(key, &parsed)?;
+            values.default_scale_mode = parsed;
+            Ok(normalized)
+        }
+        SETTING_AUDIO_VOLUME => {
+            let parsed: u8 = parse_setting_json(key, value_json)?;
+            if parsed > AUDIO_VOLUME_MAX {
+                return Err(StorageError::InvalidData(format!(
+                    "unsupported {key}: {parsed}"
+                )));
+            }
+            let normalized = encode_setting_json(key, &parsed)?;
+            values.audio_volume = parsed;
+            Ok(normalized)
+        }
+        SETTING_AUDIO_OUTPUT_DEVICE => {
+            let parsed: String = parse_setting_json(key, value_json)?;
+            if !valid_audio_output_device(&parsed) {
+                return Err(StorageError::InvalidData(format!(
+                    "unsupported {key}: {parsed}"
+                )));
+            }
+            let normalized = encode_setting_json(key, &parsed)?;
+            values.audio_output_device = parsed;
+            Ok(normalized)
+        }
+        SETTING_MAX_BITRATE_KBPS => {
+            let parsed: u32 = parse_setting_json(key, value_json)?;
+            if !(crate::protocol::continuity::ABR_MIN_BITRATE_KBPS
+                ..=crate::protocol::continuity::ABR_MAX_BITRATE_KBPS)
+                .contains(&parsed)
+            {
+                return Err(StorageError::InvalidData(format!(
+                    "unsupported {key}: {parsed}"
+                )));
+            }
+            let normalized = encode_setting_json(key, &parsed)?;
+            values.max_bitrate_kbps = parsed;
+            Ok(normalized)
+        }
+        _ => Err(StorageError::InvalidData(format!(
+            "unknown setting key: {key}"
+        ))),
+    }
+}
+
+pub fn validate_setting_value(key: &str, value_json: &str) -> Result<String, StorageError> {
+    apply_setting_value(&mut AppSettingsValues::default(), key, value_json)
+}
+
+impl Database {
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, StorageError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare("SELECT value FROM app_settings WHERE key = ?1")?;
+        let value = stmt.query_row(params![key], |row| row.get(0)).ok();
+        Ok(value)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), StorageError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+
+        conn.execute(
+            "INSERT INTO app_settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![key, value, now]
+        )?;
+        Ok(())
+    }
+
+    pub fn get_app_settings(&self) -> Result<AppSettingsValues, StorageError> {
+        let mut out = AppSettingsValues::default();
+        for &key in ALLOWED_SETTING_KEYS {
+            let Some(raw) = self.get_setting(key)? else {
+                continue;
+            };
+            if let Err(error) = apply_setting_value(&mut out, key, &raw) {
+                tracing::warn!(
+                    key,
+                    %error,
+                    "corrupt app_settings value; falling back to default"
+                );
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db() -> (tempfile::TempDir, Database) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(dir.path().join("settings.db")).unwrap();
+        (dir, db)
+    }
+
+    #[test]
+    fn audio_setting_values_are_strictly_validated() {
+        for raw in ["true", "false"] {
+            assert!(validate_setting_value(SETTING_AUDIO_FORWARDING, raw).is_ok());
+            assert!(validate_setting_value(SETTING_AUDIO_MUTED, raw).is_ok());
+        }
+        assert!(validate_setting_value(SETTING_AUDIO_MUTED, "1").is_err());
+        assert!(validate_setting_value(SETTING_AUDIO_MUTED, r#""true""#).is_err());
+
+        assert!(validate_setting_value(SETTING_AUDIO_VOLUME, "0").is_ok());
+        assert!(validate_setting_value(SETTING_AUDIO_VOLUME, "100").is_ok());
+        assert!(validate_setting_value(SETTING_AUDIO_VOLUME, "101").is_err());
+        assert!(validate_setting_value(SETTING_AUDIO_VOLUME, "-1").is_err());
+        assert!(validate_setting_value(SETTING_AUDIO_VOLUME, "50.5").is_err());
+        assert!(validate_setting_value(SETTING_AUDIO_VOLUME, r#""50""#).is_err());
+
+        assert!(validate_setting_value(SETTING_AUDIO_OUTPUT_DEVICE, r#""""#).is_ok());
+        assert!(validate_setting_value(SETTING_AUDIO_OUTPUT_DEVICE, r#""HDMI 0""#).is_ok());
+        assert!(validate_setting_value(SETTING_AUDIO_OUTPUT_DEVICE, "123").is_err());
+        assert!(validate_setting_value(SETTING_AUDIO_OUTPUT_DEVICE, r#""bad\nname""#).is_err());
+        let too_long = format!("\"{}\"", "a".repeat(AUDIO_OUTPUT_DEVICE_MAX_BYTES + 1));
+        assert!(validate_setting_value(SETTING_AUDIO_OUTPUT_DEVICE, &too_long).is_err());
+
+        assert!(validate_setting_value(SETTING_MAX_BITRATE_KBPS, "1000").is_ok());
+        assert!(validate_setting_value(SETTING_MAX_BITRATE_KBPS, "25000").is_ok());
+        assert!(validate_setting_value(SETTING_MAX_BITRATE_KBPS, "999").is_err());
+        assert!(validate_setting_value(SETTING_MAX_BITRATE_KBPS, "25001").is_err());
+        assert!(validate_setting_value(SETTING_MAX_BITRATE_KBPS, r#""16000""#).is_err());
+        assert!(validate_setting_value("not_a_setting", "true").is_err());
+    }
+
+    #[test]
+    fn audio_settings_round_trip_through_sqlite() {
+        let (_dir, db) = db();
+        assert_eq!(db.get_app_settings().unwrap(), AppSettingsValues::default());
+
+        let updates = [
+            (SETTING_AUDIO_FORWARDING, "true"),
+            (SETTING_AUDIO_MUTED, "true"),
+            (SETTING_AUDIO_VOLUME, "35"),
+            (SETTING_AUDIO_OUTPUT_DEVICE, r#""HDMI Monitor""#),
+            (SETTING_MAX_BITRATE_KBPS, "25000"),
+        ];
+        for (key, value) in updates {
+            let normalized = validate_setting_value(key, value).unwrap();
+            db.set_setting(key, &normalized).unwrap();
+        }
+        let got = db.get_app_settings().unwrap();
+        assert!(got.audio_forwarding);
+        assert!(got.audio_muted);
+        assert_eq!(got.audio_volume, 35);
+        assert_eq!(got.audio_output_device, "HDMI Monitor");
+        assert_eq!(got.max_bitrate_kbps, 25_000);
+        // Existing settings stay intact.
+        assert_eq!(got.theme_preference, "system");
+        assert!(got.auto_connect_usb);
+    }
+
+    #[test]
+    fn corrupt_audio_settings_fail_safe_to_defaults() {
+        let (_dir, db) = db();
+        // Bypass validation like a hand-edited/corrupt database.
+        db.set_setting(SETTING_AUDIO_FORWARDING, "1").unwrap();
+        db.set_setting(SETTING_AUDIO_MUTED, r#""yes""#).unwrap();
+        db.set_setting(SETTING_AUDIO_VOLUME, "900").unwrap();
+        db.set_setting(SETTING_AUDIO_OUTPUT_DEVICE, r#""bad\u0000device""#)
+            .unwrap();
+        db.set_setting(SETTING_MAX_BITRATE_KBPS, "999999").unwrap();
+        let got = db.get_app_settings().unwrap();
+        let defaults = AppSettingsValues::default();
+        assert_eq!(got.audio_forwarding, defaults.audio_forwarding);
+        assert_eq!(got.audio_muted, defaults.audio_muted);
+        assert_eq!(got.audio_volume, defaults.audio_volume);
+        assert_eq!(got.audio_output_device, defaults.audio_output_device);
+        assert_eq!(got.max_bitrate_kbps, defaults.max_bitrate_kbps);
+    }
+}

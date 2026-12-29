@@ -1,0 +1,11 @@
+language: en-US
+reviews:
+  path_filters:
+    - "!Cargo.lock"
+    - "!**/*.lock"
+    - "!**/package-lock.json"
+    - "!**/dist/**"
+    - "!**/node_modules/**"
+    - "!**/target/**"
+    - "!**/build/**"
+    - "!docs/screenshots/**"
