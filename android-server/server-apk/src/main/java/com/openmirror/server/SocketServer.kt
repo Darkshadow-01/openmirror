@@ -158,6 +158,7 @@ internal class SocketServer(
     audioAvailable: Boolean = false,
     private val videoCapabilities: VideoCapabilities = VideoCapabilities(emptyList()),
     private val deviceFingerprint: String? = null,
+    private val controlSupported: Boolean = true,
 ) {
 
     private var serverSocket: ServerSocket? = null
@@ -213,6 +214,7 @@ internal class SocketServer(
 
         Thread {
             while (running.get()) {
+                var sessionConnected = false
                 try {
                     Log.i(TAG, "Waiting for accept...")
                     val socket = serverSocket!!.accept()
@@ -261,7 +263,9 @@ internal class SocketServer(
                     sendVideoCapabilities()
                     sendDeviceIdentity()
                     onConnected?.invoke(sas, authorized)
+                    sessionConnected = true
                     handleClientInput(socket)
+                    sessionConnected = false
                     // Trusted session ended: destroy any UHID device/restore injection.
                     InjectorBridge.resetInputMode()
                     Log.i(TAG, "Client handler exiting")
@@ -269,6 +273,10 @@ internal class SocketServer(
                     Log.e(TAG, "Socket error: ${e.message}")
                     // Trusted session ended abruptly: restore injected input.
                     InjectorBridge.resetInputMode()
+                    if (sessionConnected && running.get()) {
+                        sessionConnected = false
+                        onDisconnected?.invoke()
+                    }
                     if (running.get()) {
                         onError?.invoke(e)
                     }
@@ -559,7 +567,9 @@ internal class SocketServer(
      */
     /** True only for a trusted desktop whose persisted switch allows [capability]. */
     internal fun inboundAllows(capability: Int): Boolean =
-        controlAuthorized && trust?.allows(currentPeerPubKey, capability) == true
+        controlAuthorized &&
+            (capability != CAPABILITY_CONTROL || controlSupported) &&
+            trust?.allows(currentPeerPubKey, capability) == true
 
     private fun dispatchControlEvent(data: ByteArray) {
         // P1 gate: refuse ALL control events (incl. rekey) from an unauthorized
@@ -585,7 +595,9 @@ internal class SocketServer(
                     Log.w(TAG, "Malformed control event dropped: variant=$variant size=${data.size}")
                     return
                 }
-                InjectorBridge.send(command)
+                if (!InjectorBridge.send(command)) {
+                    Log.w(TAG, "Control event not delivered: injector unavailable or send failed (variant=$variant)")
+                }
             }
             4 -> { // Rekey
                 if (!inboundAllows(CAPABILITY_CONTROL)) {
@@ -723,6 +735,7 @@ internal class SocketServer(
     }
 
     private fun localAllows(capability: Int): Boolean {
+        if (capability == CAPABILITY_CONTROL && !controlSupported) return false
         // Untrusted USB peers get the safe defaults (screen + control) until
         // the desktop pin is confirmed; tests without a trust store allow all.
         val mask = when {
@@ -788,7 +801,10 @@ internal class SocketServer(
             controlAuthorized -> trust.permissions()
             else -> DesktopTrust.DEFAULT_PERMISSIONS
         }
-        val mask = (androidCapabilities(Build.VERSION.SDK_INT) and permissions).let {
+        val mask = (androidCapabilities(
+            Build.VERSION.SDK_INT,
+            controlSupported = controlSupported,
+        ) and permissions).let {
             if (audioAvailable) it else it and CAPABILITY_AUDIO.inv()
         }
         val caps = CapabilityNegotiation(PROTOCOL_VERSION, mask, "Android")

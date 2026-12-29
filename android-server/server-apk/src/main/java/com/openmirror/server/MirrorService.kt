@@ -16,7 +16,9 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import java.io.File
 
@@ -30,7 +32,8 @@ class MirrorService : Service() {
     private var lanEncoder: H264Encoder? = null
     private var capture: ScreenCapture? = null
     private var socket: SocketServer? = null
-    // Phase 2e LAN runtime (API 26+): QUIC server + mDNS + audio capture.
+    // Phase 2e LAN runtime (API 28+): QUIC server + mDNS + audio capture.
+    // X25519 (app-layer handshake) and kwik's ChaCha20 fallback both need API 28.
     @Volatile private var lan: QuicLanServer? = null
     private var advertiser: MdnsAdvertiser? = null
     private var audio: AudioStreamer? = null
@@ -41,10 +44,26 @@ class MirrorService : Service() {
     // the peer is trusted (SocketServer fires onSessionInfo post-TOFU only).
     @Volatile private var desktopTrusted: Boolean = false
     @Volatile private var peerName: String? = null
+    @Volatile private var usbConnected = false
+    @Volatile private var lanConnected = false
+    @Volatile private var destroying = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val idleStopRunnable = Runnable {
+        if (!destroying) {
+            Log.i(TAG, "no active mirror session; stopping service")
+            stopSelf()
+        }
+    }
 
     // Notification action receiver: pins the current desktop after user confirmation.
     private val trustReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == ACTION_STOP_MIRRORING) {
+                Log.i(TAG, "stop action requested")
+                mainHandler.removeCallbacks(idleStopRunnable)
+                stopSelf()
+                return
+            }
             val sock = socket ?: return
             val usbTrusted = sock.trustCurrentDesktop()
             val lanTrusted = lan?.trustCurrentDesktop() ?: false
@@ -70,7 +89,9 @@ class MirrorService : Service() {
         // signature permission: any other app's TRUST_DESKTOP broadcast is
         // dropped at delivery. (Intent.setPackage on the PendingIntent sender
         // protects nothing on the RECEIVING side — it never did.)
-        val filter = IntentFilter(ACTION_TRUST_DESKTOP)
+        val filter = IntentFilter(ACTION_TRUST_DESKTOP).apply {
+            addAction(ACTION_STOP_MIRRORING)
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(trustReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
@@ -145,12 +166,19 @@ class MirrorService : Service() {
             checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         val deviceIdentity = DeviceIdentity(this)
+        InjectorBridge.configure(
+            intent.getIntExtra(EXTRA_INJECTOR_PORT, -1),
+            intent.getStringExtra(EXTRA_INJECTOR_TOKEN),
+        )
+        val controlSupported = InjectorBridge.isConfigured()
+        Log.i(TAG, "control capability available=$controlSupported")
         val sock = SocketServer(
             port = 7100,
             trust = trustStore,
             audioAvailable = audioAvailable,
             videoCapabilities = videoCapabilities,
             deviceFingerprint = deviceIdentity.fingerprintHex(),
+            controlSupported = controlSupported,
         )
         val cap = ScreenCapture(
             application as Application,
@@ -194,6 +222,8 @@ class MirrorService : Service() {
         }
         sock.onConnected = { fingerprint, trusted ->
             Log.i(TAG, "desktop connected (trusted=$trusted), requesting keyframe")
+            usbConnected = true
+            mainHandler.removeCallbacks(idleStopRunnable)
             sasFingerprint = fingerprint
             desktopTrusted = trusted
             updateNotificationWithSAS(fingerprint, trusted)
@@ -210,35 +240,31 @@ class MirrorService : Service() {
             updateNotificationWithSAS(sasFingerprint, desktopTrusted)
         }
         sock.onDisconnected = {
-            Log.i(TAG, "desktop disconnected, waiting for reconnection")
-            // G1: no longer "in use" — drop the name so the notification
-            // doesn't keep naming a desktop that is gone.
-            peerName = null
-            desktopTrusted = false
-            getSystemService(NotificationManager::class.java)
-                .notify(NOTIFICATION_ID, buildNotification())
+            Log.i(TAG, "USB desktop disconnected, waiting for reconnection")
+            usbConnected = false
+            if (!lanConnected) clearActiveDesktop()
             usbEnc.requestKeyFrame()
+            scheduleIdleStop()
         }
 
         Log.i(TAG, "onStartCommand: starting SocketServer")
-        InjectorBridge.configure(
-            intent.getIntExtra(EXTRA_INJECTOR_PORT, -1),
-            intent.getStringExtra(EXTRA_INJECTOR_TOKEN),
-        )
         sock.start()
 
         // Phase 2e LAN runtime: QUIC server + mDNS advertisement + audio.
         // LAN is additive to USB; both share the same TOFU pin (SAS flow).
-        if (Build.VERSION.SDK_INT >= 26) {
+        if (Build.VERSION.SDK_INT >= 28) {
             val lanServer = QuicLanServer(
                 port = LAN_PORT,
                 trust = trustStore,
                 displayName = "Android",
                 fileStore = { header -> openIncomingFile(header) },
                 videoCapabilities = videoCapabilities,
+                controlSupported = controlSupported,
             )
             lanServer.onConnected = { fingerprint, trusted ->
                 Log.i(TAG, "LAN desktop connected (trusted=$trusted)")
+                lanConnected = true
+                mainHandler.removeCallbacks(idleStopRunnable)
                 if (trusted) {
                     sasFingerprint = fingerprint
                     desktopTrusted = true
@@ -246,6 +272,15 @@ class MirrorService : Service() {
                 } else if (!desktopTrusted) {
                     sasFingerprint = fingerprint
                     updateNotificationWithSAS(fingerprint, false)
+                }
+            }
+            lanServer.onDisconnected = {
+                if (lanConnected) {
+                    Log.i(TAG, "LAN desktop disconnected, waiting for reconnection")
+                    lanConnected = false
+                    if (!usbConnected) clearActiveDesktop()
+                    lanEnc.requestKeyFrame()
+                    scheduleIdleStop()
                 }
             }
             intent.getStringExtra(EXTRA_PAIRING_URI)?.let { uri ->
@@ -274,6 +309,7 @@ class MirrorService : Service() {
                         capabilities = androidCapabilities(
                             Build.VERSION.SDK_INT,
                             videoSupported = videoProfiles.isNotEmpty(),
+                            controlSupported = controlSupported,
                         ) and trustStore.permissions(),
                     ),
                 )
@@ -328,6 +364,8 @@ class MirrorService : Service() {
     }
 
     override fun onDestroy() {
+        destroying = true
+        mainHandler.removeCallbacks(idleStopRunnable)
         InjectorBridge.close()
         try { unregisterReceiver(trustReceiver) } catch (_: IllegalArgumentException) {}
         NotificationRelay.onNotification = null
@@ -342,6 +380,27 @@ class MirrorService : Service() {
         lanEncoder?.stop()
         socket?.stop()
         super.onDestroy()
+    }
+
+    private fun clearActiveDesktop() {
+        peerName = null
+        desktopTrusted = false
+        sasFingerprint = null
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    private fun scheduleIdleStop() {
+        if (destroying) return
+        mainHandler.removeCallbacks(idleStopRunnable)
+        if (usbConnected || lanConnected) return
+        // Session-scoped injector state: closing the loopback link makes the
+        // helper drop UHID and restore stay-awake immediately; reconnect on the
+        // next control command if a desktop comes back inside the grace window.
+        InjectorBridge.resetInputMode()
+        InjectorBridge.close()
+        Log.i(TAG, "all mirror sessions disconnected; stopping in ${STOP_GRACE_MS}ms")
+        mainHandler.postDelayed(idleStopRunnable, STOP_GRACE_MS)
     }
 
     /** Incoming LAN file sink: app-private `files/incoming/<validated name>`. */
@@ -374,12 +433,20 @@ class MirrorService : Service() {
         nm.createNotificationChannel(channel)
     }
 
+    private fun stopPendingIntent(): PendingIntent = PendingIntent.getBroadcast(
+        this,
+        1,
+        Intent(ACTION_STOP_MIRRORING).setPackage(packageName),
+        PendingIntent.FLAG_IMMUTABLE,
+    )
+
     private fun buildNotification(): Notification {
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("OpenMirror")
             .setContentText("Screen mirroring active")
             .setSmallIcon(android.R.drawable.ic_menu_share)
             .setOngoing(true)
+            .addAction(Notification.Action.Builder(null, "Stop", stopPendingIntent()).build())
             .build()
     }
     
@@ -399,7 +466,9 @@ class MirrorService : Service() {
                 if (peerName != null) "OpenMirror — In use by $peerName"
                 else "OpenMirror — Trusted desktop"
             )
-            builder.setContentText("SAS: ${fingerprint ?: "..."} · control enabled")
+            val controlStatus =
+                if (InjectorBridge.isConfigured()) "control enabled" else "control unavailable"
+            builder.setContentText("SAS: ${fingerprint ?: "..."} · $controlStatus")
         } else {
             val confirmIntent = PendingIntent.getBroadcast(
                 this,
@@ -412,6 +481,7 @@ class MirrorService : Service() {
                 .setContentText("SAS: ${fingerprint ?: "..."} — compare with desktop, then trust")
                 .addAction(Notification.Action.Builder(null, "Trust", confirmIntent).build())
         }
+        builder.addAction(Notification.Action.Builder(null, "Stop", stopPendingIntent()).build())
         nm.notify(NOTIFICATION_ID, builder.build())
     }
 
@@ -421,6 +491,8 @@ class MirrorService : Service() {
         private const val NOTIFICATION_ID = 1
         // P1: explicit confirmation action — pins the current handshake peer.
         private const val ACTION_TRUST_DESKTOP = "com.openmirror.server.TRUST_DESKTOP"
+        private const val ACTION_STOP_MIRRORING = "com.openmirror.server.STOP_MIRRORING"
+        private const val STOP_GRACE_MS = 10_000L
         // F1: signature permission guarding TRUST_DESKTOP delivery on pre-API 33
         // (declared in AndroidManifest.xml). Only this app's signing key can
         // hold it, so only this app can send the trust-confirmation broadcast.

@@ -200,6 +200,42 @@ test.describe("U2 — trusted device controls", () => {
     expect(pageErrors).toEqual([]);
   });
 
+  test("session end clears optimistic stay-awake state", async ({ page }) => {
+    const pageErrors = await openMirrorSession(page, "fit");
+    await feedFrame(page, FRAME_W, FRAME_H);
+    await waitForFrameSettle(page);
+    await openSessionMenu(page);
+
+    const stayAwake = page.locator('[data-key="device-stay-awake"]');
+    await stayAwake.click();
+    await expect(stayAwake).toHaveAccessibleName("Allow device to sleep On");
+
+    await page.evaluate(() =>
+      (window as unknown as { __TAURI_MOCK__: { emit(e: string, p: unknown): void } }).__TAURI_MOCK__.emit(
+        "session:ended",
+        "MOCKUSB1",
+      ),
+    );
+    await expect(stayAwake).toHaveAccessibleName("Keep device awake");
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("failed control commands surface visible error toasts", async ({ page }) => {
+    const pageErrors = await openMirrorSession(page, "fit", { failControls: true });
+    await feedFrame(page, FRAME_W, FRAME_H);
+    await waitForFrameSettle(page);
+    await openSessionMenu(page);
+
+    await page.locator('[data-key="device-power"]').click();
+    await expect(page.getByText("Couldn't send device control")).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await page.locator("#mirror-canvas").focus();
+    await page.keyboard.press("KeyA");
+    await expect(page.getByText("Couldn't send key")).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
   test("control capability off honestly disables device control rows and drops clicks", async ({
     page,
   }) => {

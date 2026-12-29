@@ -7,9 +7,13 @@ package com.openmirror.server
  */
 
 /** Capabilities the Android agent can offer on a given SDK level. */
-internal fun androidCapabilities(sdkInt: Int, videoSupported: Boolean = true): Int =
+internal fun androidCapabilities(
+    sdkInt: Int,
+    videoSupported: Boolean = true,
+    controlSupported: Boolean = true,
+): Int =
     (if (videoSupported) CAPABILITY_VIDEO else 0) or
-        CAPABILITY_CONTROL or
+        (if (controlSupported) CAPABILITY_CONTROL else 0) or
         CAPABILITY_CLIPBOARD or
         CAPABILITY_NOTIFICATIONS or
         CAPABILITY_FILE_TRANSFER or
@@ -21,10 +25,12 @@ internal fun androidCapabilityNegotiation(
     sdkInt: Int,
     permissions: Int = KNOWN_CAPABILITIES,
     videoSupported: Boolean = true,
+    controlSupported: Boolean = true,
 ): CapabilityNegotiation? =
     CapabilityNegotiation(
         PROTOCOL_VERSION,
-        androidCapabilities(sdkInt, videoSupported) and permissions and KNOWN_CAPABILITIES,
+        androidCapabilities(sdkInt, videoSupported, controlSupported) and
+            permissions and KNOWN_CAPABILITIES,
         displayName,
     ).takeIf { validCapabilityNegotiation(it) }
 

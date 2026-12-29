@@ -39,6 +39,8 @@ export interface MockSeed {
   failPortForward?: boolean;
   /** Make pair_wireless_device reject with an actionable pairing error. */
   failWirelessPair?: boolean;
+  /** Reject every control-command IPC so failure UI can be asserted. */
+  failControls?: boolean;
   /** Seed settings.autoConnectUsb (default: true). false = no first-sighting
    *  auto-connect — the device card waits for a manual click (HF 2). */
   autoConnectUsb?: boolean;
@@ -408,6 +410,23 @@ export async function installTauriMock(
       metadata: { currentWindow: { label: "main" } },
       invoke(cmd: string, args: any = {}) {
         mock.calls.push({ cmd, args });
+        if (
+          s.failControls &&
+          [
+            "send_touch",
+            "send_multi_touch",
+            "send_key",
+            "send_keycode",
+            "send_text",
+            "send_scroll",
+            "send_relative_mouse",
+            "send_device_control",
+            "send_input_mode",
+            "send_rotate",
+          ].includes(cmd)
+        ) {
+          return Promise.reject(new Error(`mock: ${cmd} failed`));
+        }
         switch (cmd) {
           case "pair_wireless_device":
             return (s.failWirelessPair ?? failPortForward)

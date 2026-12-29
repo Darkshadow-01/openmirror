@@ -29,6 +29,21 @@ interface RenderFramePayload {
 }
 
 let touchPointerId = 0;
+const controlFailureToasts = new Map<string, number>();
+
+/** Log every control failure and surface a throttled visible error toast. */
+function reportControlFailure(
+  message: string,
+  err: unknown,
+  logLabel: string = message,
+): void {
+  console.error(`${logLabel}:`, err);
+  const now = Date.now();
+  const last = controlFailureToasts.get(message) ?? 0;
+  if (now - last < 1000) return;
+  controlFailureToasts.set(message, now);
+  toast.error(message);
+}
 
 // U2 (plan row: "fix DOM Home=122 vs Android 3"): a BARE Home key is
 // system navigation — Android KEYCODE_HOME (3) over the raw `send_keycode`
@@ -118,7 +133,7 @@ const forwardKey = (
           modifiers: entry.modifiers,
           character: entry.character,
         });
-  sent.catch((err) => console.error("key:", err));
+  sent.catch((err) => reportControlFailure("Couldn't send key", err, "key"));
 };
 
 /** U2 preset sizes: keep the logical window inside sane bounds — the
@@ -291,6 +306,7 @@ export default function SessionView() {
     if (!serial) return;
     const unlisten = listen<string>("session:ended", (e) => {
       if (e.payload !== serial) return; // another device's death is not ours
+      useControlsStore.setState({ stayAwake: false });
       stalledRef.current = true;
       setStalled(true);
       setStallSeconds(0);
@@ -580,6 +596,7 @@ export default function SessionView() {
       }
       updateSession({ state: "disconnected" });
       addRecentSession({ ...session, state: "disconnected" });
+      useControlsStore.setState({ stayAwake: false });
     }
   };
 
@@ -609,10 +626,7 @@ export default function SessionView() {
     const next = (rotation + 1) % 4;
     invoke("send_rotate", { serial: session.deviceSerial, rotation: next })
       .then(() => setRotation(next))
-      .catch((e) => {
-        console.error("rotate:", e);
-        toast.error("Couldn't rotate device");
-      })
+      .catch((e) => reportControlFailure("Couldn't rotate device", e, "rotate"))
       .finally(() => {
         rotatingRef.current = false;
       });
@@ -645,8 +659,11 @@ export default function SessionView() {
         } catch (err) {
           // CR 💭6: keycode + action are the whole point when an `up` fails
           // after a delivered `down` — log both.
-          console.error(`nav keycode ${keycode} ${action}:`, err);
-          toast.error("Couldn't send navigation key");
+          reportControlFailure(
+            "Couldn't send navigation key",
+            err,
+            `nav keycode ${keycode} ${action}`,
+          );
         }
       })();
     },
@@ -764,8 +781,7 @@ export default function SessionView() {
           });
           useControlsStore.setState({ inputMode: mode });
         } catch (err) {
-          console.error("input mode:", err);
-          toast.error("Couldn't switch input mode");
+          reportControlFailure("Couldn't switch input mode", err, "input mode");
         }
       })();
     },
@@ -784,7 +800,9 @@ export default function SessionView() {
         dx: clamp(dx),
         dy: clamp(dy),
         buttons: buttons & 0xff,
-      }).catch((e) => console.error("relative mouse:", e));
+      }).catch((e) =>
+        reportControlFailure("Couldn't move pointer", e, "relative mouse"),
+      );
     },
     [session, controlEnabled],
   );
@@ -808,8 +826,11 @@ export default function SessionView() {
             useControlsStore.setState({ stayAwake: false });
           }
         } catch (err) {
-          console.error(`device control ${action}:`, err);
-          toast.error("Couldn't send device control");
+          reportControlFailure(
+            "Couldn't send device control",
+            err,
+            `device control ${action}`,
+          );
         }
       })();
     },
@@ -993,7 +1014,7 @@ export default function SessionView() {
       const text = e.data;
       if (!text) return;
       invoke("send_text", { serial, text }).catch((err) =>
-        console.error("text:", err),
+        reportControlFailure("Couldn't send text", err, "text"),
       );
     };
     document.addEventListener("compositionstart", onStart);
@@ -1040,7 +1061,7 @@ export default function SessionView() {
         frame_h: frameSize.h,
       };
       invoke("send_touch", { serial: session.deviceSerial, input }).catch(
-        (e) => console.error("touch:", e),
+        (e) => reportControlFailure("Couldn't send touch input", e, "touch"),
       );
     },
     [session, frameSize, controlEnabled],
@@ -1064,7 +1085,7 @@ export default function SessionView() {
         frame_h: frameSize.h,
       };
       invoke("send_multi_touch", { serial: session.deviceSerial, input }).catch(
-        (e) => console.error("multi-touch:", e),
+        (e) => reportControlFailure("Couldn't send multi-touch input", e, "multi-touch"),
       );
     },
     [session, frameSize, multiTouchEnabled],
@@ -1482,7 +1503,7 @@ export default function SessionView() {
         serial: session!.deviceSerial,
         hscroll: e.deltaX,
         vscroll: -e.deltaY,
-      }).catch((err) => console.error("scroll:", err));
+      }).catch((err) => reportControlFailure("Couldn't send scroll input", err, "scroll"));
     },
     [
       session,

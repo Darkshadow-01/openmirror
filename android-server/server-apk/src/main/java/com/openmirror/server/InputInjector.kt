@@ -10,6 +10,15 @@ import android.view.InputEvent
 import android.view.MotionEvent
 
 /**
+ * Parses `settings get global stay_on_while_plugged_in` so the exact original
+ * bitmask can be restored; unknown values fail closed (null) instead of guessing.
+ */
+internal fun stayOnRestoreValue(raw: String?): Int? {
+    val value = raw?.trim()?.toIntOrNull() ?: return null
+    return if (value >= 0) value else null
+}
+
+/**
  * Injects input events using InputManager.injectInputEvent() via reflection.
  * Runs in the shell-UID helper (InjectorMain), whose uid holds INJECT_EVENTS.
  * The app itself cannot inject on stock devices; see InjectorBridge.
@@ -24,6 +33,8 @@ object InputInjector {
     private val keyRepeatTracker = KeyRepeatTracker()
     private val multiTouchPlanner = MultiTouchPlanner()
     private var multiTouchDownTime = 0L
+    private var stayAwakeSessionActive = false
+    private var stayAwakeOriginal: String? = null
 
     init {
         try {
@@ -233,8 +244,8 @@ object InputInjector {
     fun applyDeviceControl(action: Int) {
         when (action) {
             DEVICE_CONTROL_SCREEN_OFF -> setDisplayPowerMode(off = true)
-            DEVICE_CONTROL_STAY_AWAKE_ON -> runShell("svc power stayon true", action)
-            DEVICE_CONTROL_STAY_AWAKE_OFF -> runShell("svc power stayon false", action)
+            DEVICE_CONTROL_STAY_AWAKE_ON -> setSessionStayAwake(enabled = true, action)
+            DEVICE_CONTROL_STAY_AWAKE_OFF -> setSessionStayAwake(enabled = false, action)
             else -> {
                 val keycode = deviceControlKeycode(action)
                 if (keycode == null) {
@@ -278,7 +289,51 @@ object InputInjector {
         }
     }
 
-    private fun runShell(command: String, action: Int) {
+    @Synchronized
+    private fun setSessionStayAwake(enabled: Boolean, action: Int) {
+        if (!stayAwakeSessionActive) {
+            stayAwakeOriginal = readStayOnSetting()
+            stayAwakeSessionActive = true
+            Log.d(TAG, "stay-awake session started original=${stayAwakeOriginal ?: "unknown"}")
+        }
+        val command = if (enabled) "svc power stayon true" else "svc power stayon false"
+        runShell(command, action)
+    }
+
+    /** Restore the pre-session stay-awake setting when the app session ends. */
+    @Synchronized
+    fun restoreStayAwakeAfterSession() {
+        if (!stayAwakeSessionActive) return
+        stayAwakeSessionActive = false
+        val original = stayAwakeOriginal
+        stayAwakeOriginal = null
+        val value = stayOnRestoreValue(original)
+        if (value == null) {
+            Log.w(TAG, "stay-awake restore skipped: original state unknown (${original ?: "null"})")
+            return
+        }
+        // `svc power stayon` only accepts one flag at a time; write the exact
+        // saved bitmask instead of approximating with `true` (which adds DOCK).
+        runShell(
+            "settings put global stay_on_while_plugged_in $value",
+            -1,
+            "stay-awake restore",
+        )
+    }
+
+    private fun readStayOnSetting(): String? = try {
+        val process = ProcessBuilder("sh", "-c", "settings get global stay_on_while_plugged_in")
+            .redirectErrorStream(true)
+            .start()
+        val out = process.inputStream.use { it.readBytes().toString(Charsets.UTF_8).trim() }
+        val exit = process.waitFor()
+        if (exit == 0 && out.isNotEmpty() && out.all { it.isDigit() }) out else null
+    } catch (e: Exception) {
+        Log.w(TAG, "stay-awake state read failed: ${failure(e)}")
+        null
+    }
+
+    private fun runShell(command: String, action: Int, label: String = "device control stay-awake") {
         try {
             val process = ProcessBuilder("sh", "-c", command)
                 .redirectErrorStream(true)
@@ -286,12 +341,12 @@ object InputInjector {
             process.inputStream.use { it.readBytes() }
             val exit = process.waitFor()
             if (exit == 0) {
-                Log.d(TAG, "device control stay-awake action=$action applied")
+                Log.d(TAG, "$label action=$action applied")
             } else {
-                Log.w(TAG, "device control stay-awake unsupported: exit=$exit")
+                Log.w(TAG, "$label unsupported: exit=$exit")
             }
         } catch (e: Exception) {
-            Log.w(TAG, "device control stay-awake unsupported: ${failure(e)}")
+            Log.w(TAG, "$label unsupported: ${failure(e)}")
         }
     }
 

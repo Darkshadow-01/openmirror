@@ -10,6 +10,8 @@ import org.bouncycastle.crypto.generators.X25519KeyPairGenerator
 import org.bouncycastle.crypto.params.X25519KeyGenerationParameters
 import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import tech.kwik.core.ConnectionListener
+import tech.kwik.core.ConnectionTerminatedEvent
 import tech.kwik.core.QuicConnection
 import tech.kwik.core.QuicStream
 import tech.kwik.core.log.NullLogger
@@ -57,6 +59,7 @@ internal class QuicLanServer(
     private val displayName: String = "Android",
     private val fileStore: ((FileTransferHeader) -> FileSink?)? = null,
     private val videoCapabilities: VideoCapabilities = VideoCapabilities(emptyList()),
+    private val controlSupported: Boolean = true,
 ) {
     private val running = AtomicBoolean(false)
     @Volatile private var connector: ServerConnector? = null
@@ -68,6 +71,7 @@ internal class QuicLanServer(
     private val videoPump = LanVideoPump { frame -> activeSession?.sendVideo(frame) == true }
 
     var onConnected: ((String, Boolean) -> Unit)? = null
+    var onDisconnected: (() -> Unit)? = null
     var onSessionInfo: ((String) -> Unit)? = null
     var onCapabilities: ((Int) -> Unit)? = null
     var onClipboard: ((String) -> Unit)? = null
@@ -81,8 +85,8 @@ internal class QuicLanServer(
     internal val abr = AbrRateController { kbps -> onBitrateTarget?.invoke(kbps) }
 
     fun start(): Boolean {
-        if (Build.VERSION.SDK_INT < 26) {
-            Log.w(TAG, "LAN QUIC requires API 26+ (java.time in kwik)")
+        if (Build.VERSION.SDK_INT < 28) {
+            Log.w(TAG, "LAN QUIC requires API 28+ (X25519 and kwik ChaCha20)")
             return false
         }
         if (!running.compareAndSet(false, true)) return true
@@ -219,9 +223,15 @@ internal class QuicLanServer(
             protocol: String,
             connection: QuicConnection,
         ): ApplicationProtocolConnection {
-            activeSession?.close()
+            val previous = activeSession
             val session = Session(connection)
             activeSession = session
+            previous?.close()
+            connection.setConnectionListener(object : ConnectionListener {
+                override fun disconnected(event: ConnectionTerminatedEvent) {
+                    session.onTransportClosed()
+                }
+            })
             return object : ApplicationProtocolConnection {
                 override fun acceptPeerInitiatedStream(stream: QuicStream) {
                     val pool = workers
@@ -248,7 +258,13 @@ internal class QuicLanServer(
                 return
             }
             if (channel == LanChannel.HANDSHAKE) {
-                handleHandshake(session, stream)
+                try {
+                    handleHandshake(session, stream)
+                } finally {
+                    // A closed/failed handshake stream owns the session lifetime;
+                    // never leave a stale active session or lanConnected state.
+                    session.close()
+                }
                 return
             }
             if (!session.isAuthorized()) {
@@ -315,6 +331,7 @@ internal class QuicLanServer(
             Build.VERSION.SDK_INT,
             permissions,
             videoSupported = videoCapabilities.codecs.isNotEmpty(),
+            controlSupported = controlSupported,
         ) ?: return
         val negotiated = negotiateCapabilities(local, remote) ?: return
         session.setCapabilities(negotiated)
@@ -462,7 +479,9 @@ internal class QuicLanServer(
                     frameType = frameType,
                     plaintext = plaintext,
                 ) ?: return
-                InjectorBridge.send(command)
+                if (!InjectorBridge.send(command)) {
+                    Log.w(TAG, "LAN control event not delivered: injector unavailable or send failed")
+                }
             }
             LanChannel.CLIPBOARD -> {
                 if (frameType != FRAME_TYPE_CONTROL_EVENT) return
@@ -531,6 +550,7 @@ internal class QuicLanServer(
         private val sendSeq = ConcurrentHashMap<Int, AtomicLong>()
         private val replayWindow = LanReplayWindow()
         private val echoGuard = ClipboardEchoGuard()
+        private val closed = AtomicBoolean(false)
 
         fun installKeys(peer: ByteArray, secret: ByteArray) {
             peerPubKey = peer
@@ -598,6 +618,7 @@ internal class QuicLanServer(
         private fun localAllows(channel: Int): Boolean {
             val capability = channelCapability(channel)
             if (capability == 0) return false
+            if (capability == CAPABILITY_CONTROL && !controlSupported) return false
             // Tests without a trust store exercise negotiation/transport only.
             return trust == null || trust.allows(peerPubKey, capability)
         }
@@ -613,6 +634,7 @@ internal class QuicLanServer(
         fun inboundAllowed(channel: Int): Boolean {
             val capability = channelCapability(channel)
             if (capability == 0) return false
+            if (capability == CAPABILITY_CONTROL && !controlSupported) return false
             return authorized && trust?.allows(peerPubKey, capability) == true
         }
 
@@ -657,15 +679,33 @@ internal class QuicLanServer(
         }
 
         fun close() {
-            streams.clear()
-            writers.clear()
-            handshakeStream = null
-            InjectorBridge.resetInputMode()
+            if (!closed.compareAndSet(false, true)) return
+            cleanup()
             try {
                 connection.close()
             } catch (_: Exception) {
             }
+            onSessionEnded(this)
         }
+
+        fun onTransportClosed() {
+            if (!closed.compareAndSet(false, true)) return
+            cleanup()
+            onSessionEnded(this)
+        }
+
+        private fun cleanup() {
+            streams.clear()
+            writers.clear()
+            handshakeStream = null
+            InjectorBridge.resetInputMode()
+        }
+    }
+
+    private fun onSessionEnded(session: Session) {
+        val wasActive = activeSession === session
+        if (wasActive) activeSession = null
+        if (wasActive && running.get()) onDisconnected?.invoke()
     }
 
     private fun writeFrame(stream: QuicStream, frame: ByteArray): Boolean =

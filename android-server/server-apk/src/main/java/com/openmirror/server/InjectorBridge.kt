@@ -49,7 +49,10 @@ internal object InjectorBridge {
         }
     }
 
-    fun send(command: InjectionCommand) {
+    /** True only when launch extras configured a usable loopback injector. */
+    fun isConfigured(): Boolean = synchronized(lock) { port != null && token != null }
+
+    fun send(command: InjectionCommand): Boolean {
         synchronized(lock) {
             val p = port
             val t = token
@@ -58,7 +61,7 @@ internal object InjectorBridge {
                     Log.w(TAG, "injector not configured; dropping control event")
                     warnedUnconfigured = true
                 }
-                return
+                return false
             }
             try {
                 if (command is InjectionCommand.InputMode) desiredInputMode = command.mode
@@ -73,9 +76,11 @@ internal object InjectorBridge {
                 command.writeTo(out)
                 if (command is InjectionCommand.InputMode) syncedInputMode = command.mode
                 out.flush()
+                return true
             } catch (e: Exception) {
                 Log.e(TAG, "injector send failed: ${e.javaClass.simpleName}: ${e.message}")
                 closeLocked()
+                return false
             }
         }
     }

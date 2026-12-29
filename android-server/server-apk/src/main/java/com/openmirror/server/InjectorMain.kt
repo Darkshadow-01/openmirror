@@ -109,8 +109,9 @@ object InjectorMain {
                 } catch (e: IOException) {
                     Log.w(TAG, "session read failed: ${e.javaClass.simpleName}")
                 } finally {
-                    // No HID device survives a lost app/trusted session.
+                    // No HID device or stay-awake override survives a lost app session.
                     UhidInput.disable()
+                    InputInjector.restoreStayAwakeAfterSession()
                 }
                 try {
                     socket.close()
