@@ -450,5 +450,45 @@
     "response_json": "{\"type\":\"response\",\"version\":1,\"role\":\"host\",\"identity_public_key\":\"pOCSkrZRwni5dyxWn1-puxPZBrRqtoyd-dwrRAn4ogk\",\"ephemeral_public_key\":\"UKYUCbHd0DJemxa3AOcZ6XcsBwALG9d4bpB8ZT0gSV0\"}",
     "s2d_key_hex": "7655c64991737fbfb23d18bb57ed72282984a69913c9e9ba690730e8ec6ea2bf",
     "transcript_hex": "24491bef9897cc23a98600ecfe94ec3ab723bc463993c4815d4eb94a24887396"
+  },
+  "video": {
+    "capability_version": 1,
+    "capability_json": "{\"type\":\"video_capability\",\"version\":1,\"codecs\":[\"h264\"],\"profiles\":[\"baseline\",\"main\"]}",
+    "config_packet": {
+      "version": 1,
+      "type": 1,
+      "keyframe": false,
+      "rotation": 0,
+      "width": 720,
+      "height": 1280,
+      "sequence": 0,
+      "timestamp_us": 0,
+      "data_hex": "000000016742001e0000000168ce3c80",
+      "packet_hex": "01010000d002000500000000000000000000000010000000000000016742001e0000000168ce3c80"
+    },
+    "keyframe_packet": {
+      "version": 1,
+      "type": 2,
+      "keyframe": true,
+      "rotation": 0,
+      "width": 720,
+      "height": 1280,
+      "sequence": 1,
+      "timestamp_us": 16666666,
+      "data_hex": "0000000165b84d00",
+      "packet_hex": "01020100d0020005010000002a50fe0000000000080000000000000165b84d00"
+    },
+    "delta_packet": {
+      "version": 1,
+      "type": 2,
+      "keyframe": false,
+      "rotation": 1,
+      "width": 720,
+      "height": 1280,
+      "sequence": 2,
+      "timestamp_us": 33333333,
+      "data_hex": "0000000141e1a280",
+      "packet_hex": "01020001d00200050200000055a0fc0100000000080000000000000141e1a280"
+    }
   }
 }

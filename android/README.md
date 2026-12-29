@@ -57,7 +57,37 @@ the Rust and Kotlin suites pass.
 - `NsdDiscovery.kt`: Android `NsdManager` discovery for `_openmirror._tcp.local.`.
 - `QrAnalyzer.kt` / `LuminanceRotation.kt`: CameraX analysis + ZXing core QR decoding.
 - `MainActivity.kt`: card-based Pairing UI, SAS confirmation, Connected session shell,
-  runtime CAMERA permission, camera error/retry, and trusted desktop Reconnect/Forget.
+  runtime CAMERA permission, camera error/retry, trusted desktop Reconnect/Forget, and the
+  MediaProjection consent launcher (including notifications permission and denial/retry UI).
+- `MirrorForegroundService.kt` / `VideoEncoding.kt`: foreground notification, virtual display,
+  MediaCodec H.264 encoder (Baseline, no B-frames, ~720p short side, 30 fps, ~2 Mbps, 1 s
+  I-frame interval), and Annex-B config/frame packet emission over the encrypted session.
+- `CompanionController.kt`: waits for the Host video capability, starts capture on Connected,
+  sends encrypted `Video` packets, and stops capture/encoder/service on End session, failure, or
+  link drop.
+
+## Manual physical-device smoke test (LAN live video)
+
+Requires a desktop Host and an Android phone on the same LAN with a built APK.
+
+1. Build the Host and APK:
+   ```bash
+   CARGO_TARGET_DIR=/var/tmp/openmirror-target/t127 cargo build -p openmirror-desktop
+   ANDROID_HOME=/var/home/darkshadow/Android/Sdk gradle -p android :app:assembleDebug
+   ```
+2. Start the Host (`cargo run -p openmirror-desktop`) and install the debug APK on the phone:
+   `adb install -r android/app/build/outputs/apk/debug/app-debug.apk`.
+3. In the Companion, scan the Host QR code and confirm the matching SAS on both devices.
+   Allow notifications if prompted.
+4. When the Android MediaProjection consent dialog appears, approve "Start now". The foreground
+   notification "Mirroring screen" stays visible; the Host Mirror View should show the live phone
+   screen with correct aspect (letterboxed/pillarboxed, never stretched).
+5. Tap **End session** in the Companion: the Host clears the mirrored frame immediately and shows
+   Reconnecting; the "Mirroring screen" notification disappears and capture stops.
+6. Optional failure checks: deny/cancel the MediaProjection consent prompt (the Companion shows
+   "Screen capture permission was denied." with Try again), and stop screen sharing from the
+   Android status bar during a session (the Companion reports the error and releases capture
+   while the Host clears the stale frame).
 
 ## Manifest
 

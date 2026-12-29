@@ -18,3 +18,4 @@ if-addrs = "0.13"
 mdns-sd = "0.11"
 openmirror-core = { path = "../core" }
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
+rusty_h264 = "1.0"

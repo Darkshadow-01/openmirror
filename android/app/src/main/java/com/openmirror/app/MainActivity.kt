@@ -1,8 +1,10 @@
 package com.openmirror.app
 
 import android.Manifest
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Canvas
@@ -12,6 +14,7 @@ import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.media.projection.MediaProjectionManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
@@ -36,10 +39,13 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import com.openmirror.protocol.TrustedPeer
+import com.openmirror.protocol.VideoPacket
 import java.io.File
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 private val INK = Color.parseColor("#0F172A")
 private val MUTED = Color.parseColor("#64748B")
@@ -68,6 +74,38 @@ class MainActivity : ComponentActivity() {
     private var cameraExecutor: ExecutorService? = null
     private var scannerTexture: TextureView? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var captureRequestPending = false
+    @Volatile
+    private var captureActive = false
+    private val pendingVideo = AtomicReference<VideoPacket?>(null)
+    private val videoSendScheduled = AtomicBoolean(false)
+
+    private val videoCapture = object : VideoCaptureControl {
+        override fun start() {
+            mainHandler.post { requestCapture() }
+        }
+
+        override fun stop() {
+            mainHandler.post { stopCapture() }
+        }
+    }
+
+    private val projectionConsentLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (!captureRequestPending) return@registerForActivityResult
+            captureRequestPending = false
+            val data = result.data
+            if (result.resultCode == Activity.RESULT_OK && data != null) {
+                startMirrorService(result.resultCode, data)
+            } else {
+                onCaptureFailure("Screen capture permission was denied.")
+            }
+        }
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+            launchProjectionConsent()
+        }
 
     private val cameraPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -91,7 +129,13 @@ class MainActivity : ComponentActivity() {
                     if (!isDestroyed && !scannerVisible) render(state)
                 }
             },
+            deviceName = Build.MODEL,
+            videoCapture = videoCapture,
         )
+        VideoCaptureBridge.onPacket = { packet -> offerVideoPacket(packet) }
+        VideoCaptureBridge.onError = { message ->
+            runOnController { controller.captureFailed(message) }
+        }
         discovery = NsdDiscovery(this)
         connectivity = getSystemService(ConnectivityManager::class.java)
         render(controller.state)
@@ -118,8 +162,109 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         closeScanner()
         controller.shutdown()
+        stopCaptureServiceNow()
+        VideoCaptureBridge.onPacket = null
+        VideoCaptureBridge.onError = null
         executor.shutdownNow()
         discovery.stop()
+    }
+
+    // ---- Screen capture (MediaProjection + foreground service) ----
+
+    private fun requestCapture() {
+        if (isDestroyed || isFinishing) return
+        if (captureActive || captureRequestPending) return
+        captureRequestPending = true
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            launchProjectionConsent()
+        }
+    }
+
+    private fun launchProjectionConsent() {
+        if (!captureRequestPending) return
+        try {
+            val manager = getSystemService(MediaProjectionManager::class.java)
+            if (manager == null) {
+                captureRequestPending = false
+                onCaptureFailure("Screen capture is unavailable on this device.")
+                return
+            }
+            projectionConsentLauncher.launch(manager.createScreenCaptureIntent())
+        } catch (e: Exception) {
+            captureRequestPending = false
+            onCaptureFailure("Screen capture failed: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    private fun startMirrorService(resultCode: Int, data: Intent) {
+        if (isDestroyed) return
+        captureRequestPending = false
+        captureActive = true
+        val intent = Intent(this, MirrorForegroundService::class.java).apply {
+            putExtra(MirrorForegroundService.EXTRA_RESULT_CODE, resultCode)
+            putExtra(MirrorForegroundService.EXTRA_RESULT_DATA, data)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        } catch (e: Exception) {
+            captureActive = false
+            onCaptureFailure("Could not start screen capture: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    private fun onCaptureFailure(message: String) {
+        captureRequestPending = false
+        pendingVideo.set(null)
+        runOnController { controller.captureFailed(message) }
+    }
+
+    private fun stopCapture() {
+        captureRequestPending = false
+        pendingVideo.set(null)
+        if (captureActive) {
+            captureActive = false
+            stopService(Intent(this, MirrorForegroundService::class.java))
+        }
+    }
+
+    private fun stopCaptureServiceNow() {
+        captureRequestPending = false
+        pendingVideo.set(null)
+        captureActive = false
+        stopService(Intent(this, MirrorForegroundService::class.java))
+    }
+
+    private fun offerVideoPacket(packet: VideoPacket) {
+        if (!captureActive) return
+        pendingVideo.set(packet)
+        scheduleVideoSend()
+    }
+
+    private fun scheduleVideoSend() {
+        if (!videoSendScheduled.compareAndSet(false, true)) return
+        // One packet per turn so controller commands never queue behind continuous frames.
+        val task = Runnable {
+            try {
+                pendingVideo.getAndSet(null)?.let { controller.sendVideoPacket(it) }
+            } finally {
+                videoSendScheduled.set(false)
+            }
+            if (pendingVideo.get() != null) scheduleVideoSend()
+        }
+        if (executor.isShutdown) {
+            videoSendScheduled.set(false)
+        } else {
+            runCatching { executor.execute(task) }.onFailure { videoSendScheduled.set(false) }
+        }
     }
 
     private fun runOnController(action: () -> Unit) {
@@ -362,7 +507,7 @@ class MainActivity : ComponentActivity() {
             },
         )
         column.addView(
-            description("Session is open. Screen sharing and control are not enabled yet.").apply {
+            description("Your phone screen is being mirrored to ${state.host.name}.").apply {
                 gravity = Gravity.CENTER
                 layoutParams = matchTop(8)
             },
@@ -381,7 +526,14 @@ class MainActivity : ComponentActivity() {
     private fun buildFailedView(message: String): View {
         val (root, content) = pageWithContent(paddingTop = 56)
         content.addView(brandRow())
-        content.addView(title("Couldn't connect"), matchTop(34))
+        val heading = if (message.contains("capture", ignoreCase = true) ||
+            message.contains("screen", ignoreCase = true)
+        ) {
+            "Screen sharing failed"
+        } else {
+            "Couldn't connect"
+        }
+        content.addView(title(heading), matchTop(34))
         content.addView(description(message), matchTop(10))
         content.addView(
             actionButton("Try again", null, primary = true) {

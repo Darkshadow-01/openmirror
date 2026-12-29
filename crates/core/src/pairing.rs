@@ -179,6 +179,8 @@ pub struct PairingHello {
     pub ephemeral_public_key: PublicKey,
     #[serde(with = "b64_32")]
     pub token_proof: [u8; AUTH_LEN],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -572,6 +574,7 @@ impl PairingCompanion {
                 &identity_public_key,
                 &ephemeral_public_key,
             ),
+            device_name: None,
         }
     }
 
@@ -745,6 +748,7 @@ mod tests {
             identity_public_key: key,
             ephemeral_public_key: key,
             token_proof: [0u8; AUTH_LEN],
+            device_name: None,
         });
         let bytes = encode_pairing_message(&message).unwrap();
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();

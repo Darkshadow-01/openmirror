@@ -1,5 +1,6 @@
 //! Host Pairing, Trust, reconnect, and session state over an injected Link seam.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use openmirror_core::crypto::keypair::{KeyPair, PublicKey};
@@ -13,9 +14,11 @@ use openmirror_core::session::{
     SessionHello, SessionResponder, SessionState, SessionStateMachine,
 };
 use openmirror_core::trust::{Endpoint, TrustStore, TrustedPeer};
+use openmirror_core::video::{encode_video_capability, VideoCapability};
 use openmirror_core::wire::{encode_control, ControlEvent, Frame, FrameKind};
 
 pub use crate::link::Link;
+use crate::video::{DecodedFrame, SoftwareH264Decoder, VideoPipeline};
 
 const DEFAULT_PEER_NAME: &str = "Android phone";
 
@@ -65,7 +68,8 @@ pub struct HostSession {
     encrypted: Option<EncryptedSession>,
     link: Option<Box<dyn Link>>,
     peer: Option<TrustedPeer>,
-    last_frame: Option<Vec<u8>>,
+    peer_device_name: Option<String>,
+    video: VideoPipeline,
     error: Option<String>,
 }
 
@@ -93,7 +97,8 @@ impl HostSession {
             encrypted: None,
             link: None,
             peer: None,
-            last_frame: None,
+            peer_device_name: None,
+            video: VideoPipeline::new(Box::new(SoftwareH264Decoder::new())),
             error: None,
         })
     }
@@ -118,8 +123,12 @@ impl HostSession {
         self.state.can_send_control()
     }
 
-    pub fn last_frame(&self) -> Option<&[u8]> {
-        self.last_frame.as_deref()
+    pub fn video_frame(&self) -> Option<Arc<DecodedFrame>> {
+        self.video.current()
+    }
+
+    pub fn video_decode_errors(&self) -> u64 {
+        self.video.decode_errors()
     }
 
     pub fn trusted_peers(&self) -> Vec<TrustedPeer> {
@@ -213,6 +222,8 @@ impl HostSession {
             }
         }
         if keep_link {
+            // Decode only the newest frame queued during this poll; stale ones were dropped.
+            self.video.decode_pending();
             self.link = Some(link);
         }
     }
@@ -258,6 +269,11 @@ impl HostSession {
         }
         if complete {
             if let Err(err) = self.finish_pairing() {
+                self.link = None;
+                self.handle_failure(err.to_string(), now_unix);
+                return Err(err);
+            }
+            if let Err(err) = self.send_capability_via_link() {
                 self.link = None;
                 self.handle_failure(err.to_string(), now_unix);
                 return Err(err);
@@ -335,8 +351,9 @@ impl HostSession {
             self.pairing = None;
             self.session_handshake = None;
             self.encrypted = None;
-            self.last_frame = None;
+            self.video.clear();
             self.peer = None;
+            self.peer_device_name = None;
             let _ = self.state.pairing_failed();
             if let Ok(payload) = self.new_qr(now_unix) {
                 self.qr_payload = payload;
@@ -348,21 +365,21 @@ impl HostSession {
             SessionState::Connected => {
                 self.encrypted = None;
                 self.session_handshake = None;
-                self.last_frame = None;
+                self.video.clear();
                 self.state.connection_lost();
                 self.error = Some(message);
             }
             SessionState::Connecting => {
                 self.encrypted = None;
                 self.session_handshake = None;
-                self.last_frame = None;
+                self.video.clear();
                 let _ = self.state.connect_failed();
                 self.error = Some(message);
             }
             SessionState::Reconnecting => {
                 self.encrypted = None;
                 self.session_handshake = None;
-                self.last_frame = None;
+                self.video.clear();
                 let _ = self.state.connect_failed();
                 self.error = Some(message);
             }
@@ -370,7 +387,7 @@ impl HostSession {
                 self.pairing = None;
                 self.session_handshake = None;
                 self.encrypted = None;
-                self.last_frame = None;
+                self.video.clear();
                 self.error = Some(message);
             }
             SessionState::Pairing => unreachable!(),
@@ -385,7 +402,9 @@ impl HostSession {
     ) -> Result<(), ProtocolError> {
         match decode_pairing_message(&payload)? {
             PairingMessage::Hello(hello) => self.handle_pairing_hello(link, hello, now_unix),
-            PairingMessage::Confirm(confirm) => self.handle_pairing_confirm(confirm, now_unix),
+            PairingMessage::Confirm(confirm) => {
+                self.handle_pairing_confirm(link, confirm, now_unix)
+            }
             PairingMessage::Response(_) => Err(ProtocolError::UnexpectedMessage),
         }
     }
@@ -399,6 +418,7 @@ impl HostSession {
         if self.pairing.is_some() || self.state.state() != SessionState::Disconnected {
             return Err(ProtocolError::UnexpectedMessage);
         }
+        self.peer_device_name = hello.device_name.clone();
         let mut host = PairingHost::new(self.identity.clone(), self.qr_payload.clone())?;
         let response = host.handle_hello(&hello, now_unix)?;
         let sas_digits = host.sas_digits()?;
@@ -423,6 +443,7 @@ impl HostSession {
 
     fn handle_pairing_confirm(
         &mut self,
+        link: &mut dyn Link,
         confirm: PairingConfirm,
         now_unix: u64,
     ) -> Result<(), ProtocolError> {
@@ -439,6 +460,8 @@ impl HostSession {
         };
         if complete {
             self.finish_pairing()?;
+            let sealed = self.seal_capability()?;
+            link.send_frame(&sealed)?;
         }
         Ok(())
     }
@@ -456,6 +479,14 @@ impl HostSession {
             .trusted_peer()
             .ok_or(ProtocolError::HandshakeIncomplete)?;
         let keys = pairing.host.session_keys()?;
+        if let Some(name) = self
+            .peer_device_name
+            .take()
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+        {
+            peer.name = name;
+        }
         if peer.name.is_empty() {
             peer.name = DEFAULT_PEER_NAME.into();
         }
@@ -464,7 +495,7 @@ impl HostSession {
         self.state.pairing_succeeded(peer.public_key)?;
         self.peer = Some(peer);
         self.encrypted = Some(EncryptedSession::new(keys, Role::Host));
-        self.last_frame = None;
+        self.video.clear();
         self.error = None;
         Ok(())
     }
@@ -476,7 +507,7 @@ impl HostSession {
     ) -> Result<(), ProtocolError> {
         match decode_session_handshake(&payload)? {
             SessionHandshakeMessage::Hello(hello) => self.handle_session_hello(link, hello),
-            SessionHandshakeMessage::Confirm(confirm) => self.handle_session_confirm(confirm),
+            SessionHandshakeMessage::Confirm(confirm) => self.handle_session_confirm(link, confirm),
             SessionHandshakeMessage::Response(_) => Err(ProtocolError::UnexpectedMessage),
         }
     }
@@ -497,10 +528,20 @@ impl HostSession {
         }
         let mut responder = SessionResponder::new(self.identity.clone(), Role::Host);
         let response = responder.handle_hello(&hello, self.trust.as_ref())?;
-        let peer = responder
+        let mut peer = responder
             .peer()
             .cloned()
             .ok_or(ProtocolError::HandshakeIncomplete)?;
+        if let Some(name) = hello
+            .device_name
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+        {
+            if peer.name != name {
+                peer.name = name;
+                let _ = self.trust.add(peer.clone());
+            }
+        }
         self.state
             .begin_connect(peer.public_key, self.trust.as_ref())?;
         self.peer = Some(peer);
@@ -522,6 +563,7 @@ impl HostSession {
 
     fn handle_session_confirm(
         &mut self,
+        link: &mut dyn Link,
         confirm: openmirror_core::session::SessionConfirm,
     ) -> Result<(), ProtocolError> {
         let complete = {
@@ -540,10 +582,33 @@ impl HostSession {
             let keys = pending.responder.session_keys()?;
             self.state.connected()?;
             self.encrypted = Some(EncryptedSession::new(keys, Role::Host));
-            self.last_frame = None;
+            self.video.clear();
             self.error = None;
+            let sealed = self.seal_capability()?;
+            link.send_frame(&sealed)?;
         }
         Ok(())
+    }
+
+    fn seal_capability(&mut self) -> Result<Frame, ProtocolError> {
+        let frame = Frame {
+            kind: FrameKind::Capability,
+            payload: encode_video_capability(&VideoCapability::host_h264_v1())?,
+        };
+        let session = self
+            .encrypted
+            .as_mut()
+            .ok_or(ProtocolError::InvalidStateTransition)?;
+        session.seal(&frame)
+    }
+
+    fn send_capability_via_link(&mut self) -> Result<(), ProtocolError> {
+        let sealed = self.seal_capability()?;
+        let link = self
+            .link
+            .as_mut()
+            .ok_or(ProtocolError::Io("no active link".into()))?;
+        link.send_frame(&sealed)
     }
 
     fn handle_encrypted_frame(&mut self, frame: Frame) -> Result<(), ProtocolError> {
@@ -556,9 +621,11 @@ impl HostSession {
             .ok_or(ProtocolError::HandshakeIncomplete)?;
         let opened = session.open(&frame)?;
         match opened.kind {
-            FrameKind::Video => self.last_frame = Some(opened.payload),
+            FrameKind::Video => {
+                let _ = self.video.offer_bytes(&opened.payload);
+            }
             FrameKind::Heartbeat | FrameKind::Control | FrameKind::ControlAck => {}
-            FrameKind::Pairing | FrameKind::Handshake => {
+            FrameKind::Pairing | FrameKind::Handshake | FrameKind::Capability => {
                 return Err(ProtocolError::UnexpectedMessage);
             }
         }

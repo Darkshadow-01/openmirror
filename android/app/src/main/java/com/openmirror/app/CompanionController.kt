@@ -14,10 +14,13 @@ import com.openmirror.protocol.SessionHandshakeMessage
 import com.openmirror.protocol.SessionInitiator
 import com.openmirror.protocol.TrustStore
 import com.openmirror.protocol.TrustedPeer
+import com.openmirror.protocol.VideoPacket
 import com.openmirror.protocol.decodePairingMessage
 import com.openmirror.protocol.decodeSessionHandshake
+import com.openmirror.protocol.decodeVideoCapability
 import com.openmirror.protocol.encodePairingMessage
 import com.openmirror.protocol.encodeSessionHandshake
+import com.openmirror.protocol.encodeVideoPacket
 
 sealed class CompanionState {
     data object Pairing : CompanionState()
@@ -40,6 +43,17 @@ private class PendingPairing(
     val pairedAt: Long,
 )
 
+/** Starts and stops screen capture; MainActivity wraps MediaProjection consent and the service. */
+interface VideoCaptureControl {
+    fun start()
+    fun stop()
+}
+
+object NoVideoCapture : VideoCaptureControl {
+    override fun start() = Unit
+    override fun stop() = Unit
+}
+
 // JVM-testable Companion session controller over injected Link and Trust seams.
 class CompanionController(
     private val identityManager: IdentityManager,
@@ -49,6 +63,8 @@ class CompanionController(
     private val receiveTimeoutMs: Long = 30_000,
     private val connectTimeoutMs: Long = 8_000,
     private val listener: (CompanionState) -> Unit = {},
+    private val deviceName: String? = null,
+    private val videoCapture: VideoCaptureControl = NoVideoCapture,
 ) {
     var state: CompanionState = CompanionState.Pairing
         private set
@@ -56,6 +72,7 @@ class CompanionController(
     private var link: Link? = null
     private var pending: PendingPairing? = null
     private var encrypted: EncryptedSession? = null
+    private var videoReady: Boolean = false
 
     fun trustedHosts(): List<TrustedPeer> = trustStore.list()
 
@@ -80,7 +97,7 @@ class CompanionController(
             return
         }
         val companion = try {
-            PairingCompanion(identityManager.loadOrCreate(), payload, now)
+            PairingCompanion(identityManager.loadOrCreate(), payload, now, deviceName = deviceName)
         } catch (e: Exception) {
             fail(pairingError(e))
             return
@@ -132,10 +149,14 @@ class CompanionController(
                 endpoint = pendingPairing.payload.endpoint(),
                 pairedAt = pendingPairing.pairedAt,
             )
+            val session = EncryptedSession(pendingPairing.companion.sessionKeys(), Role.COMPANION)
+            encrypted = session
+            receiveVideoCapability(connection, session)
             trustStore.add(peer)
-            encrypted = EncryptedSession(pendingPairing.companion.sessionKeys(), Role.COMPANION)
             pending = null
+            videoReady = true
             setState(CompanionState.Connected(peer))
+            videoCapture.start()
         } catch (e: Exception) {
             fail(pairingError(e))
         }
@@ -201,6 +222,7 @@ class CompanionController(
                 identityManager.loadOrCreate(),
                 Role.COMPANION,
                 host.publicKey,
+                deviceName = deviceName,
             )
             val connection = connector.connect(endpoint.address, endpoint.port, connectTimeoutMs)
             link = connection
@@ -218,9 +240,13 @@ class CompanionController(
                 throw ProtocolException("session handshake did not complete")
             }
             val updated = if (host.endpoint == endpoint) host else host.copy(endpoint = endpoint)
+            val session = EncryptedSession(initiator.sessionKeys(), Role.COMPANION)
+            encrypted = session
+            receiveVideoCapability(connection, session)
             if (updated != host) trustStore.add(updated)
-            encrypted = EncryptedSession(initiator.sessionKeys(), Role.COMPANION)
+            videoReady = true
             setState(CompanionState.Connected(updated))
+            videoCapture.start()
         } catch (e: Exception) {
             if (manual) {
                 fail("Could not reconnect: ${reason(e)}")
@@ -228,6 +254,35 @@ class CompanionController(
                 resetConnection()
                 setState(CompanionState.Pairing)
             }
+        }
+    }
+
+    fun sendVideoPacket(packet: VideoPacket) {
+        if (state !is CompanionState.Connected || !videoReady) return
+        val connection = link ?: return
+        val session = encrypted ?: return
+        try {
+            val encoded = encodeVideoPacket(packet)
+            connection.send(session.seal(Frame(FrameKind.VIDEO, encoded)))
+        } catch (e: Exception) {
+            fail("Connection lost: ${reason(e)}")
+        }
+    }
+
+    fun captureFailed(message: String) {
+        fail(message)
+    }
+
+    private fun receiveVideoCapability(connection: Link, session: EncryptedSession) {
+        val frame = connection.receive(receiveTimeoutMs)
+            ?: throw LinkException("Timed out waiting for desktop video capability")
+        if (frame.kind != FrameKind.CAPABILITY) {
+            throw ProtocolException("unexpected frame while waiting for desktop video capability")
+        }
+        val opened = session.open(frame)
+        val capability = decodeVideoCapability(opened.payload)
+        if (!capability.supportsH264()) {
+            throw ProtocolException("Desktop does not support H.264 video")
         }
     }
 
@@ -258,6 +313,8 @@ class CompanionController(
     }
 
     private fun resetConnection() {
+        videoReady = false
+        videoCapture.stop()
         pending = null
         encrypted = null
         link?.let { connection -> runCatching { connection.close() } }

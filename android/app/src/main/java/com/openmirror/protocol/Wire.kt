@@ -10,7 +10,8 @@ enum class FrameKind(val code: Int) {
     CONTROL(0x03),
     CONTROL_ACK(0x04),
     HEARTBEAT(0x05),
-    HANDSHAKE(0x06);
+    HANDSHAKE(0x06),
+    CAPABILITY(0x07);
 
     companion object {
         fun fromCode(code: Int): FrameKind =
@@ -104,7 +105,7 @@ sealed class ControlEvent {
     data class Rotate(val degrees: Int) : ControlEvent()
 }
 
-private class ByteWriter {
+internal class ByteWriter {
     private val out = ArrayList<Byte>()
 
     fun u8(value: Int) { out.add(value.toByte()) }
@@ -116,13 +117,19 @@ private class ByteWriter {
         for (i in 0 until 4) out.add(((value ushr (i * 8)) and 0xFF).toByte())
     }
     fun u32le(value: Int) = i32le(value)
+    fun i64le(value: Long) {
+        for (i in 0 until 8) out.add(((value ushr (i * 8)) and 0xFF).toByte())
+    }
+    fun u64le(value: Long) = i64le(value)
     fun f32le(value: Float) = i32le(java.lang.Float.floatToRawIntBits(value))
     fun bytes(value: ByteArray) { value.forEach { out.add(it) } }
     fun toByteArray(): ByteArray = out.toByteArray()
 }
 
-private class ByteReader(private val data: ByteArray) {
+internal class ByteReader(private val data: ByteArray) {
     private var pos = 0
+
+    val remaining: Int get() = data.size - pos
 
     private fun require(n: Int) {
         if (pos + n > data.size) throw ProtocolException("serialization failed: unexpected end of input")
@@ -145,7 +152,21 @@ private class ByteReader(private val data: ByteArray) {
         return value
     }
     fun u32le(): Int = i32le()
+    fun i64le(): Long {
+        require(8)
+        var value = 0L
+        for (i in 0 until 8) value = value or ((data[pos + i].toLong() and 0xFFL) shl (i * 8))
+        pos += 8
+        return value
+    }
+    fun u64le(): Long = i64le()
     fun f32le(): Float = java.lang.Float.intBitsToFloat(i32le())
+    fun bytes(n: Int): ByteArray {
+        require(n)
+        val out = data.copyOfRange(pos, pos + n)
+        pos += n
+        return out
+    }
 
     fun utf8Char(): String {
         require(1)

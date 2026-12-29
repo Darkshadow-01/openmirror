@@ -11,6 +11,10 @@ use openmirror_core::session::{
     SessionInitiator, SessionResponder,
 };
 use openmirror_core::trust::{Endpoint, InMemoryTrustStore, TrustStore, TrustedPeer};
+use openmirror_core::video::{
+    decode_video_capability, decode_video_packet, encode_video_capability, encode_video_packet,
+    VideoCapability, VideoCapabilityType, VideoPacket, VideoPacketType, VIDEO_CAPABILITY_VERSION,
+};
 use openmirror_core::wire::{
     decode_control, encode_control, encode_frame, ControlEvent, Frame, FrameDecoder, FrameKind,
     KeyAction, KeyEvent, NavAction, ScrollEvent, TouchAction, TouchEvent, MAX_FRAME_SIZE,
@@ -421,6 +425,59 @@ fn fixture_deterministic_session_reconnect_and_encrypted_envelopes() {
         companion_session.open(&sealed_control).unwrap().payload,
         encode_control(&expected_control).unwrap()
     );
+}
+
+#[test]
+fn fixture_video_packets_and_capability_match_kotlin() {
+    let v = fixture();
+    let video = &v["video"];
+    assert_eq!(video["capability_version"], VIDEO_CAPABILITY_VERSION as u64);
+    let capability_bytes = video["capability_json"].as_str().unwrap().as_bytes();
+    assert_eq!(
+        String::from_utf8(encode_video_capability(&VideoCapability::host_h264_v1()).unwrap())
+            .unwrap(),
+        video["capability_json"].as_str().unwrap()
+    );
+    let decoded_capability = decode_video_capability(capability_bytes).unwrap();
+    assert_eq!(
+        decoded_capability,
+        VideoCapability {
+            message_type: VideoCapabilityType::VideoCapability,
+            version: VIDEO_CAPABILITY_VERSION,
+            codecs: vec!["h264".into()],
+            profiles: vec!["baseline".into(), "main".into()],
+        }
+    );
+    assert!(decoded_capability.supports_h264());
+    assert_eq!(FrameKind::try_from(0x07).unwrap(), FrameKind::Capability);
+
+    for entry in [
+        &video["config_packet"],
+        &video["keyframe_packet"],
+        &video["delta_packet"],
+    ] {
+        let packet_type = match entry["type"].as_u64().unwrap() as u8 {
+            1 => VideoPacketType::Config,
+            2 => VideoPacketType::Frame,
+            other => panic!("unexpected packet type {other}"),
+        };
+        let packet = VideoPacket {
+            packet_type,
+            keyframe: entry["keyframe"].as_bool().unwrap(),
+            rotation_quarter_turns: entry["rotation"].as_u64().unwrap() as u8,
+            width: entry["width"].as_u64().unwrap() as u16,
+            height: entry["height"].as_u64().unwrap() as u16,
+            sequence: entry["sequence"].as_u64().unwrap() as u32,
+            timestamp_us: entry["timestamp_us"].as_u64().unwrap(),
+            data: hex_decode(entry["data_hex"].as_str().unwrap()),
+        };
+        let encoded = encode_video_packet(&packet).unwrap();
+        assert_eq!(hex_encode(&encoded), entry["packet_hex"].as_str().unwrap());
+        assert_eq!(
+            decode_video_packet(&hex_decode(entry["packet_hex"].as_str().unwrap())).unwrap(),
+            packet
+        );
+    }
 }
 
 #[test]

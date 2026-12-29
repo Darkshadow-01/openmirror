@@ -19,6 +19,7 @@ import org.junit.Test
 private fun JsonObject.str(key: String): String = this[key]!!.jsonPrimitive.content
 private fun JsonObject.long(key: String): Long = this[key]!!.jsonPrimitive.longOrNull!!
 private fun JsonObject.int(key: String): Int = long(key).toInt()
+private fun JsonObject.bool(key: String): Boolean = this[key]!!.jsonPrimitive.booleanOrNull!!
 private fun JsonObject.obj(key: String): JsonObject = this[key]!!.jsonObject
 private fun JsonObject.arr(key: String): JsonArray = this[key]!!.jsonArray
 
@@ -320,6 +321,51 @@ class ProtocolFixturesTest {
             assertEquals(name, entry.str("payload_hex"), Fixtures.bytesToHex(encodeControl(expected)))
             assertEquals(name, expected, decodeControl(payload))
         }
+    }
+
+    @Test
+    fun videoPacketsAndCapabilityMatchRustFixture() {
+        val video = fixture.obj("video")
+        assertEquals(
+            video.str("capability_json"),
+            String(encodeVideoCapability(VideoCapability.HOST_H264_V1), Charsets.UTF_8),
+        )
+        val decoded = decodeVideoCapability(video.str("capability_json").toByteArray())
+        assertEquals(video.int("capability_version"), decoded.version)
+        assertEquals(listOf("h264"), decoded.codecs)
+        assertEquals(listOf("baseline", "main"), decoded.profiles)
+        assertTrue(decoded.supportsH264())
+        assertEquals(FrameKind.CAPABILITY, FrameKind.fromCode(0x07))
+
+        for (field in listOf("config_packet", "keyframe_packet", "delta_packet")) {
+            val entry = video.obj(field)
+            val packet = decodeVideoPacket(Fixtures.hexToBytes(entry.str("packet_hex")))
+            assertEquals(entry.int("version"), VIDEO_PACKET_VERSION)
+            assertEquals(
+                VideoPacketType.fromCode(entry.int("type")),
+                packet.type,
+            )
+            assertEquals(entry.bool("keyframe"), packet.keyframe)
+            assertEquals(entry.int("rotation"), packet.rotationQuarterTurns)
+            assertEquals(entry.int("width"), packet.width)
+            assertEquals(entry.int("height"), packet.height)
+            assertEquals(entry.long("sequence"), packet.sequence)
+            assertEquals(entry.long("timestamp_us"), packet.timestampUs)
+            assertArrayEquals(Fixtures.hexToBytes(entry.str("data_hex")), packet.data)
+            assertEquals(entry.str("packet_hex"), Fixtures.bytesToHex(encodeVideoPacket(packet)))
+        }
+    }
+
+    @Test
+    fun videoPacketRejectsInvalidEnvelope() {
+        val video = fixture.obj("video")
+        val valid = Fixtures.hexToBytes(video.obj("keyframe_packet").str("packet_hex"))
+        expectFailure { decodeVideoPacket(valid.copyOf(10)) }
+        expectFailure { decodeVideoPacket(valid.copyOf().also { it[0] = 2 }) }
+        expectFailure { decodeVideoPacket(valid.copyOf().also { it[1] = 9 }) }
+        expectFailure { decodeVideoPacket(valid.copyOf().also { it[2] = 2 }) }
+        expectFailure { decodeVideoPacket(valid.copyOf().also { it[3] = 4 }) }
+        expectFailure { decodeVideoPacket(valid.copyOf(valid.size - 1)) }
     }
 
     @Test
