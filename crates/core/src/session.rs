@@ -265,9 +265,18 @@ pub struct SessionInitiator {
 
 impl SessionInitiator {
     pub fn new(identity: KeyPair, local_role: Role, peer_identity: PublicKey) -> Self {
+        Self::new_with_ephemeral(identity, local_role, peer_identity, KeyPair::generate())
+    }
+
+    pub fn new_with_ephemeral(
+        identity: KeyPair,
+        local_role: Role,
+        peer_identity: PublicKey,
+        ephemeral: KeyPair,
+    ) -> Self {
         Self {
             identity,
-            ephemeral: KeyPair::generate(),
+            ephemeral,
             local_role,
             peer_identity,
             peer_ephemeral: None,
@@ -400,9 +409,13 @@ pub struct SessionResponder {
 
 impl SessionResponder {
     pub fn new(identity: KeyPair, local_role: Role) -> Self {
+        Self::new_with_ephemeral(identity, local_role, KeyPair::generate())
+    }
+
+    pub fn new_with_ephemeral(identity: KeyPair, local_role: Role, ephemeral: KeyPair) -> Self {
         Self {
             identity,
-            ephemeral: KeyPair::generate(),
+            ephemeral,
             local_role,
             peer: None,
             static_shared: None,

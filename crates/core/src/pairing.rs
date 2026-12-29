@@ -327,13 +327,21 @@ pub struct PairingHost {
 
 impl PairingHost {
     pub fn new(identity: KeyPair, payload: PairingPayload) -> Result<Self, ProtocolError> {
+        Self::new_with_ephemeral(identity, payload, KeyPair::generate())
+    }
+
+    pub fn new_with_ephemeral(
+        identity: KeyPair,
+        payload: PairingPayload,
+        ephemeral: KeyPair,
+    ) -> Result<Self, ProtocolError> {
         payload.validate_structure()?;
         if payload.host_public_key != identity.public() {
             return Err(ProtocolError::HostKeyMismatch);
         }
         Ok(Self {
             identity,
-            ephemeral: KeyPair::generate(),
+            ephemeral,
             payload,
             peer_identity: None,
             static_shared: None,
@@ -521,10 +529,19 @@ impl PairingCompanion {
         payload: PairingPayload,
         now_unix: u64,
     ) -> Result<Self, ProtocolError> {
+        Self::new_with_ephemeral(identity, payload, now_unix, KeyPair::generate())
+    }
+
+    pub fn new_with_ephemeral(
+        identity: KeyPair,
+        payload: PairingPayload,
+        now_unix: u64,
+        ephemeral: KeyPair,
+    ) -> Result<Self, ProtocolError> {
         payload.validate(now_unix)?;
         Ok(Self {
             identity,
-            ephemeral: KeyPair::generate(),
+            ephemeral,
             payload,
             host_ephemeral: None,
             static_shared: None,

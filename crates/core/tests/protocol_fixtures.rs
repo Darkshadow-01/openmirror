@@ -1,0 +1,555 @@
+use std::collections::BTreeMap;
+
+use openmirror_core::crypto::keypair::KeyPair;
+use openmirror_core::crypto::sas::WORDLIST;
+use openmirror_core::pairing::{
+    decode_pairing_message, encode_pairing_message, PairingCompanion, PairingHost, PairingMessage,
+    PairingPayload, Role, DEFAULT_PAIRING_TTL_SECS, MAX_PAIRING_TTL_SECS,
+};
+use openmirror_core::session::{
+    decode_session_handshake, encode_session_handshake, EncryptedSession, SessionHandshakeMessage,
+    SessionInitiator, SessionResponder,
+};
+use openmirror_core::trust::{Endpoint, InMemoryTrustStore, TrustStore, TrustedPeer};
+use openmirror_core::wire::{
+    decode_control, encode_control, encode_frame, ControlEvent, Frame, FrameDecoder, FrameKind,
+    KeyAction, KeyEvent, NavAction, ScrollEvent, TouchAction, TouchEvent, MAX_FRAME_SIZE,
+};
+use ring::digest;
+use serde_json::Value;
+
+fn fixture() -> Value {
+    serde_json::from_str(include_str!("protocol-fixtures.json")).unwrap()
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    hex::encode(bytes)
+}
+
+fn hex_decode(value: &str) -> Vec<u8> {
+    hex::decode(value).unwrap()
+}
+
+fn keypair(value: &Value) -> KeyPair {
+    let bytes: [u8; 32] = hex_decode(value.as_str().unwrap()).try_into().unwrap();
+    KeyPair::from_private_bytes(bytes)
+}
+
+fn transcript(domain: &[u8], parts: [&[u8]; 4]) -> String {
+    let mut data = Vec::new();
+    data.extend_from_slice(domain);
+    for part in parts {
+        data.extend_from_slice(part);
+    }
+    hex_encode(digest::digest(&digest::SHA256, &data).as_ref())
+}
+
+#[test]
+fn fixture_constants_roles_directions_and_wordlist() {
+    let v = fixture();
+    assert_eq!(v["protocol_version"], 1);
+    assert_eq!(v["max_frame_size"], MAX_FRAME_SIZE as u64);
+    assert_eq!(v["default_pairing_ttl_secs"], DEFAULT_PAIRING_TTL_SECS);
+    assert_eq!(v["max_pairing_ttl_secs"], MAX_PAIRING_TTL_SECS);
+    assert_eq!(v["roles"]["host"], 0);
+    assert_eq!(v["roles"]["companion"], 1);
+
+    let words: Vec<&str> = v["sas_wordlist"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w.as_str().unwrap())
+        .collect();
+    assert_eq!(words, WORDLIST.to_vec());
+}
+
+#[test]
+fn fixture_pairing_payload_and_deterministic_pairing_handshake() {
+    let v = fixture();
+    let pp = &v["pairing_payload"];
+    let host_id = keypair(&pp["host_identity_private_hex"]);
+    assert_eq!(
+        hex_encode(host_id.public().as_bytes()),
+        pp["host_public_key_hex"].as_str().unwrap()
+    );
+    let token: [u8; 16] = hex_decode(pp["token_hex"].as_str().unwrap())
+        .try_into()
+        .unwrap();
+    let payload = PairingPayload::with_token(
+        pp["address"].as_str().unwrap(),
+        pp["port"].as_u64().unwrap() as u16,
+        host_id.public(),
+        token,
+        pp["issued_at"].as_u64().unwrap(),
+        pp["expires_at"].as_u64().unwrap() - pp["issued_at"].as_u64().unwrap(),
+    )
+    .unwrap();
+    let json = payload.encode().unwrap();
+    assert_eq!(json, pp["json"].as_str().unwrap());
+    assert_eq!(PairingPayload::decode(&json).unwrap(), payload);
+
+    let p = &v["pairing"];
+    let companion_id = keypair(&p["companion_identity_private_hex"]);
+    let host_eph = keypair(&p["host_ephemeral_private_hex"]);
+    let companion_eph = keypair(&p["companion_ephemeral_private_hex"]);
+    let host_eph_pub = host_eph.public();
+    let companion_eph_pub = companion_eph.public();
+    assert_eq!(
+        hex_encode(host_eph.public().as_bytes()),
+        p["host_ephemeral_public_key_hex"].as_str().unwrap()
+    );
+    assert_eq!(
+        hex_encode(companion_eph.public().as_bytes()),
+        p["companion_ephemeral_public_key_hex"].as_str().unwrap()
+    );
+    let now = p["now_unix"].as_u64().unwrap();
+
+    let mut host =
+        PairingHost::new_with_ephemeral(host_id.clone(), payload.clone(), host_eph).unwrap();
+    let mut companion = PairingCompanion::new_with_ephemeral(
+        companion_id.clone(),
+        payload.clone(),
+        now,
+        companion_eph,
+    )
+    .unwrap();
+
+    let hello = companion.hello();
+    let hello_json =
+        String::from_utf8(encode_pairing_message(&PairingMessage::Hello(hello.clone())).unwrap())
+            .unwrap();
+    assert_eq!(hello_json, p["hello_json"].as_str().unwrap());
+    assert_eq!(
+        hex_encode(&hello.token_proof),
+        p["token_proof_companion_hex"].as_str().unwrap()
+    );
+
+    let decoded_hello =
+        decode_pairing_message(p["hello_json"].as_str().unwrap().as_bytes()).unwrap();
+    let PairingMessage::Hello(decoded_hello) = decoded_hello else {
+        panic!("expected hello");
+    };
+    let response = host.handle_hello(&decoded_hello, now).unwrap();
+    let response_json = String::from_utf8(
+        encode_pairing_message(&PairingMessage::Response(response.clone())).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(response_json, p["response_json"].as_str().unwrap());
+    assert_eq!(
+        hex_encode(&response.token_proof),
+        p["token_proof_host_hex"].as_str().unwrap()
+    );
+    companion.handle_response(&response).unwrap();
+
+    assert_eq!(
+        transcript(
+            b"openmirror-v1-pairing-transcript",
+            [
+                host_id.public().as_bytes(),
+                host_eph_pub.as_bytes(),
+                companion_id.public().as_bytes(),
+                companion_eph_pub.as_bytes(),
+            ]
+        ),
+        p["transcript_hex"].as_str().unwrap()
+    );
+    assert_eq!(
+        hex_encode(host.fingerprint().unwrap().as_bytes()),
+        p["fingerprint_hex"].as_str().unwrap()
+    );
+    assert_eq!(host.sas().unwrap(), p["sas_words"].as_str().unwrap());
+    assert_eq!(
+        host.sas_digits().unwrap(),
+        p["sas_digits"].as_str().unwrap()
+    );
+    assert_eq!(host.sas().unwrap(), companion.sas().unwrap());
+    assert_eq!(host.sas_digits().unwrap(), companion.sas_digits().unwrap());
+    assert!(host.trusted_peer().is_none());
+
+    let companion_confirm = companion.confirm_sas().unwrap();
+    assert_eq!(
+        hex_encode(&companion_confirm.confirm_mac),
+        p["confirm_mac_companion_hex"].as_str().unwrap()
+    );
+    let companion_confirm_json = String::from_utf8(
+        encode_pairing_message(&PairingMessage::Confirm(companion_confirm.clone())).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        companion_confirm_json,
+        p["confirm_companion_json"].as_str().unwrap()
+    );
+    host.handle_confirm(&companion_confirm).unwrap();
+    assert!(host.trusted_peer().is_none());
+    let host_confirm = host.confirm_sas().unwrap();
+    assert_eq!(
+        hex_encode(&host_confirm.confirm_mac),
+        p["confirm_mac_host_hex"].as_str().unwrap()
+    );
+    let host_confirm_json = String::from_utf8(
+        encode_pairing_message(&PairingMessage::Confirm(host_confirm.clone())).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(host_confirm_json, p["confirm_host_json"].as_str().unwrap());
+    companion.handle_confirm(&host_confirm).unwrap();
+    assert!(host.is_complete());
+    assert!(companion.is_complete());
+
+    let host_peer = host.trusted_peer().unwrap();
+    let host_peer_fixture = &p["host_trusted_peer"];
+    assert_eq!(
+        hex_encode(host_peer.public_key.as_bytes()),
+        host_peer_fixture["public_key_hex"].as_str().unwrap()
+    );
+    assert_eq!(host_peer.name, host_peer_fixture["name"].as_str().unwrap());
+    assert_eq!(host_peer.endpoint, None);
+    assert_eq!(
+        host_peer.paired_at,
+        host_peer_fixture["paired_at"].as_u64().unwrap()
+    );
+
+    let companion_peer = companion.trusted_peer().unwrap();
+    let companion_peer_fixture = &p["companion_trusted_peer"];
+    assert_eq!(
+        hex_encode(companion_peer.public_key.as_bytes()),
+        companion_peer_fixture["public_key_hex"].as_str().unwrap()
+    );
+    assert_eq!(
+        companion_peer.endpoint,
+        Some(Endpoint {
+            address: companion_peer_fixture["endpoint"]["address"]
+                .as_str()
+                .unwrap()
+                .into(),
+            port: companion_peer_fixture["endpoint"]["port"].as_u64().unwrap() as u16,
+        })
+    );
+    assert_eq!(
+        companion_peer.paired_at,
+        companion_peer_fixture["paired_at"].as_u64().unwrap()
+    );
+
+    let host_keys = host.session_keys().unwrap();
+    let companion_keys = companion.session_keys().unwrap();
+    assert_eq!(
+        hex_encode(host_keys.companion_to_host.as_bytes()),
+        p["d2s_key_hex"].as_str().unwrap()
+    );
+    assert_eq!(
+        hex_encode(host_keys.host_to_companion.as_bytes()),
+        p["s2d_key_hex"].as_str().unwrap()
+    );
+    assert_eq!(
+        hex_encode(companion_keys.companion_to_host.as_bytes()),
+        p["companion_d2s_key_hex"].as_str().unwrap()
+    );
+    assert_eq!(
+        hex_encode(companion_keys.host_to_companion.as_bytes()),
+        p["companion_s2d_key_hex"].as_str().unwrap()
+    );
+}
+
+#[test]
+fn fixture_deterministic_session_reconnect_and_encrypted_envelopes() {
+    let v = fixture();
+    let p = &v["pairing"];
+    let s = &v["session"];
+    let host_id = keypair(&p["host_identity_private_hex"]);
+    let companion_id = keypair(&p["companion_identity_private_hex"]);
+    let host_sess_eph = keypair(&s["host_ephemeral_private_hex"]);
+    let companion_sess_eph = keypair(&s["companion_ephemeral_private_hex"]);
+    let host_sess_pub = host_sess_eph.public();
+    let companion_sess_pub = companion_sess_eph.public();
+    assert_eq!(
+        hex_encode(host_sess_pub.as_bytes()),
+        s["host_ephemeral_public_key_hex"].as_str().unwrap()
+    );
+    assert_eq!(
+        hex_encode(companion_sess_pub.as_bytes()),
+        s["companion_ephemeral_public_key_hex"].as_str().unwrap()
+    );
+
+    let mut host_store = InMemoryTrustStore::new();
+    host_store
+        .add(TrustedPeer {
+            public_key: companion_id.public(),
+            name: String::new(),
+            endpoint: None,
+            paired_at: p["now_unix"].as_u64().unwrap(),
+        })
+        .unwrap();
+
+    let mut initiator = SessionInitiator::new_with_ephemeral(
+        companion_id.clone(),
+        Role::Companion,
+        host_id.public(),
+        companion_sess_eph,
+    );
+    let mut responder =
+        SessionResponder::new_with_ephemeral(host_id.clone(), Role::Host, host_sess_eph);
+    let hello = initiator.hello();
+    let hello_json = String::from_utf8(
+        encode_session_handshake(&SessionHandshakeMessage::Hello(hello.clone())).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(hello_json, s["hello_json"].as_str().unwrap());
+    let decoded = decode_session_handshake(hello_json.as_bytes()).unwrap();
+    let SessionHandshakeMessage::Hello(decoded_hello) = decoded else {
+        panic!("expected hello");
+    };
+    let response = responder.handle_hello(&decoded_hello, &host_store).unwrap();
+    let response_json = String::from_utf8(
+        encode_session_handshake(&SessionHandshakeMessage::Response(response.clone())).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(response_json, s["response_json"].as_str().unwrap());
+    initiator.handle_response(&response).unwrap();
+
+    assert_eq!(
+        transcript(
+            b"openmirror-v1-session-transcript",
+            [
+                host_id.public().as_bytes(),
+                host_sess_pub.as_bytes(),
+                companion_id.public().as_bytes(),
+                companion_sess_pub.as_bytes(),
+            ]
+        ),
+        s["transcript_hex"].as_str().unwrap()
+    );
+
+    let initiator_confirm = initiator.confirm().unwrap();
+    let responder_confirm = responder.confirm().unwrap();
+    assert_eq!(
+        hex_encode(&initiator_confirm.key_confirmation),
+        s["confirm_mac_companion_hex"].as_str().unwrap()
+    );
+    assert_eq!(
+        hex_encode(&responder_confirm.key_confirmation),
+        s["confirm_mac_host_hex"].as_str().unwrap()
+    );
+    let initiator_confirm_json = String::from_utf8(
+        encode_session_handshake(&SessionHandshakeMessage::Confirm(initiator_confirm.clone()))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        initiator_confirm_json,
+        s["confirm_companion_json"].as_str().unwrap()
+    );
+    let responder_confirm_json = String::from_utf8(
+        encode_session_handshake(&SessionHandshakeMessage::Confirm(responder_confirm.clone()))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        responder_confirm_json,
+        s["confirm_host_json"].as_str().unwrap()
+    );
+    responder.handle_confirm(&initiator_confirm).unwrap();
+    initiator.handle_confirm(&responder_confirm).unwrap();
+    assert!(initiator.is_complete());
+    assert!(responder.is_complete());
+
+    let host_keys = responder.session_keys().unwrap();
+    let companion_keys = initiator.session_keys().unwrap();
+    assert_eq!(
+        hex_encode(host_keys.companion_to_host.as_bytes()),
+        s["d2s_key_hex"].as_str().unwrap()
+    );
+    assert_eq!(
+        hex_encode(host_keys.host_to_companion.as_bytes()),
+        s["s2d_key_hex"].as_str().unwrap()
+    );
+    assert_eq!(
+        hex_encode(companion_keys.companion_to_host.as_bytes()),
+        s["companion_d2s_key_hex"].as_str().unwrap()
+    );
+    assert_eq!(
+        hex_encode(companion_keys.host_to_companion.as_bytes()),
+        s["companion_s2d_key_hex"].as_str().unwrap()
+    );
+
+    // Re-encrypt the exact envelope fixture entries from the deterministic session keys.
+    let mut host_session = EncryptedSession::new(host_keys.clone(), Role::Host);
+    let mut companion_session = EncryptedSession::new(companion_keys.clone(), Role::Companion);
+    let envelopes: Vec<&Value> = v["encrypted_frames"].as_array().unwrap().iter().collect();
+    let expected_control = ControlEvent::Touch(TouchEvent {
+        pointer_id: 0,
+        action: TouchAction::Down,
+        x: 0.5,
+        y: 0.25,
+    });
+    let control_payload = encode_control(&expected_control).unwrap();
+    let sealed_control = host_session
+        .seal(&Frame {
+            kind: FrameKind::Control,
+            payload: control_payload,
+        })
+        .unwrap();
+    assert_eq!(
+        hex_encode(&sealed_control.payload),
+        envelopes[0]["envelope_hex"].as_str().unwrap()
+    );
+    assert_eq!(envelopes[0]["seq"], 1);
+
+    let sealed_heartbeat = companion_session
+        .seal(&Frame {
+            kind: FrameKind::Heartbeat,
+            payload: hex_decode(envelopes[1]["plaintext_hex"].as_str().unwrap()),
+        })
+        .unwrap();
+    assert_eq!(
+        hex_encode(&sealed_heartbeat.payload),
+        envelopes[1]["envelope_hex"].as_str().unwrap()
+    );
+    let sealed_second = host_session
+        .seal(&Frame {
+            kind: FrameKind::Heartbeat,
+            payload: hex_decode(envelopes[2]["plaintext_hex"].as_str().unwrap()),
+        })
+        .unwrap();
+    assert_eq!(
+        hex_encode(&sealed_second.payload),
+        envelopes[2]["envelope_hex"].as_str().unwrap()
+    );
+    assert_eq!(
+        host_session.open(&sealed_heartbeat).unwrap().payload,
+        hex_decode(envelopes[1]["plaintext_hex"].as_str().unwrap())
+    );
+    assert_eq!(
+        companion_session.open(&sealed_control).unwrap().payload,
+        encode_control(&expected_control).unwrap()
+    );
+}
+
+#[test]
+fn fixture_frames_and_control_payloads_match_bincode() {
+    let v = fixture();
+    for entry in v["frames"].as_array().unwrap() {
+        let kind_code = entry["kind"].as_u64().unwrap() as u8;
+        let kind = FrameKind::try_from(kind_code).unwrap();
+        let payload = hex_decode(entry["payload_hex"].as_str().unwrap());
+        let frame = Frame { kind, payload };
+        assert_eq!(
+            hex_encode(&encode_frame(&frame).unwrap()),
+            entry["frame_hex"].as_str().unwrap()
+        );
+        let bytes = hex_decode(entry["frame_hex"].as_str().unwrap());
+        let mut decoder = FrameDecoder::new();
+        decoder.feed(&bytes);
+        assert_eq!(decoder.try_decode().unwrap(), Some(frame));
+        assert_eq!(decoder.try_decode().unwrap(), None);
+    }
+
+    let controls: BTreeMap<&str, ControlEvent> = BTreeMap::from([
+        (
+            "touch_down",
+            ControlEvent::Touch(TouchEvent {
+                pointer_id: 0,
+                action: TouchAction::Down,
+                x: 0.5,
+                y: 0.25,
+            }),
+        ),
+        (
+            "touch_up",
+            ControlEvent::Touch(TouchEvent {
+                pointer_id: 7,
+                action: TouchAction::Up,
+                x: 0.0,
+                y: 1.0,
+            }),
+        ),
+        (
+            "touch_move",
+            ControlEvent::Touch(TouchEvent {
+                pointer_id: 2,
+                action: TouchAction::Move,
+                x: 0.125,
+                y: 0.75,
+            }),
+        ),
+        (
+            "touch_cancel",
+            ControlEvent::Touch(TouchEvent {
+                pointer_id: -1,
+                action: TouchAction::Cancel,
+                x: 0.25,
+                y: 0.5,
+            }),
+        ),
+        (
+            "key_down_none",
+            ControlEvent::Key(KeyEvent {
+                keycode: 66,
+                action: KeyAction::Down,
+                character: None,
+                modifiers: 0,
+            }),
+        ),
+        (
+            "key_up_char_ascii",
+            ControlEvent::Key(KeyEvent {
+                keycode: 29,
+                action: KeyAction::Up,
+                character: Some('A'),
+                modifiers: 1,
+            }),
+        ),
+        (
+            "key_down_char_eacute",
+            ControlEvent::Key(KeyEvent {
+                keycode: 31,
+                action: KeyAction::Down,
+                character: Some('é'),
+                modifiers: 0,
+            }),
+        ),
+        (
+            "key_down_char_emoji",
+            ControlEvent::Key(KeyEvent {
+                keycode: 32,
+                action: KeyAction::Down,
+                character: Some('😀'),
+                modifiers: 2,
+            }),
+        ),
+        (
+            "scroll",
+            ControlEvent::Scroll(ScrollEvent {
+                x: 0.25,
+                y: 0.5,
+                dx: -0.75,
+                dy: 1.0,
+            }),
+        ),
+        ("nav_home", ControlEvent::Nav(NavAction::Home)),
+        ("nav_back", ControlEvent::Nav(NavAction::Back)),
+        ("nav_recents", ControlEvent::Nav(NavAction::Recents)),
+        (
+            "nav_notifications",
+            ControlEvent::Nav(NavAction::Notifications),
+        ),
+        (
+            "nav_quick_settings",
+            ControlEvent::Nav(NavAction::QuickSettings),
+        ),
+        ("nav_lock", ControlEvent::Nav(NavAction::Lock)),
+        ("rotate_270", ControlEvent::Rotate(270)),
+    ]);
+    let fixture_controls = v["control_events"].as_array().unwrap();
+    assert_eq!(fixture_controls.len(), controls.len());
+    for entry in fixture_controls {
+        let name = entry["name"].as_str().unwrap();
+        let expected = controls.get(name).unwrap();
+        let payload_hex = entry["payload_hex"].as_str().unwrap();
+        let encoded = encode_control(expected).unwrap();
+        assert_eq!(hex_encode(&encoded), payload_hex, "control {name}");
+        assert_eq!(
+            decode_control(&encoded).unwrap(),
+            *expected,
+            "control {name}"
+        );
+    }
+}
