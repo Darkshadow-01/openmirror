@@ -11,11 +11,7 @@ fn main() -> eframe::Result<()> {
             .with_title("OpenMirror"),
         ..Default::default()
     };
-    eframe::run_native(
-        "OpenMirror",
-        options,
-        Box::new(|_cc| Ok(Box::new(App::default()))),
-    )
+    eframe::run_native("OpenMirror", options, Box::new(|_cc| Ok(Box::new(App))))
 }
 
 #[derive(Default)]
