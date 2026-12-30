@@ -5,12 +5,42 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import com.openmirror.protocol.Endpoint
+import com.openmirror.protocol.PublicKey
+import java.util.Base64
 
 const val OPENMIRROR_SERVICE_TYPE: String = "_openmirror._tcp.local."
 
 interface HostDiscovery {
-    fun start(onEndpoint: (Endpoint) -> Unit)
+    fun start(onEndpoint: (Endpoint, PublicKey?) -> Unit)
     fun stop()
+}
+
+internal fun parseDiscoveryIdentity(value: String?): PublicKey? {
+    if (value.isNullOrBlank()) return null
+    return runCatching {
+        PublicKey(Base64.getUrlDecoder().decode(value.trim()))
+    }.getOrNull()
+}
+
+/** Tracks resolved advertisements so a lost service can be rediscovered and re-emitted. */
+internal class DiscoverySeen {
+    private val endpoints = HashSet<Endpoint>()
+    private val byService = HashMap<String, Endpoint>()
+
+    fun resolved(serviceName: String, endpoint: Endpoint): Boolean {
+        byService[serviceName] = endpoint
+        return endpoints.add(endpoint)
+    }
+
+    fun lost(serviceName: String) {
+        val endpoint = byService.remove(serviceName) ?: return
+        if (endpoint !in byService.values) endpoints.remove(endpoint)
+    }
+
+    fun clear() {
+        endpoints.clear()
+        byService.clear()
+    }
 }
 
 class NsdDiscovery(context: Context) : HostDiscovery {
@@ -18,10 +48,10 @@ class NsdDiscovery(context: Context) : HostDiscovery {
     private val nsd = appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
     private val lock = Any()
     private val pending = ArrayDeque<NsdServiceInfo>()
-    private val seen = HashSet<Endpoint>()
+    private val seen = DiscoverySeen()
     private var resolving = false
     private var started = false
-    private var callback: ((Endpoint) -> Unit)? = null
+    private var callback: ((Endpoint, PublicKey?) -> Unit)? = null
     private var multicastLock: WifiManager.MulticastLock? = null
 
     private val discoveryListener = object : NsdManager.DiscoveryListener {
@@ -34,7 +64,9 @@ class NsdDiscovery(context: Context) : HostDiscovery {
             resolveNext()
         }
 
-        override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
+        override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+            synchronized(lock) { seen.lost(serviceInfo.serviceName) }
+        }
 
         override fun onDiscoveryStopped(serviceType: String) = Unit
 
@@ -59,14 +91,19 @@ class NsdDiscovery(context: Context) : HostDiscovery {
             val port = serviceInfo.port
             if (!address.isNullOrBlank() && port in 1..0xFFFF) {
                 val endpoint = Endpoint(address, port)
-                val fresh = synchronized(lock) { seen.add(endpoint) }
-                if (fresh) callback?.invoke(endpoint)
+                val identity = parseDiscoveryIdentity(
+                    serviceInfo.attributes["identity"]?.toString(Charsets.UTF_8),
+                )
+                val (fresh, listener) = synchronized(lock) {
+                    seen.resolved(serviceInfo.serviceName, endpoint) to callback
+                }
+                if (fresh) listener?.invoke(endpoint, identity)
             }
             resolveNext()
         }
     }
 
-    override fun start(onEndpoint: (Endpoint) -> Unit) {
+    override fun start(onEndpoint: (Endpoint, PublicKey?) -> Unit) {
         synchronized(lock) {
             if (started) return
             started = true

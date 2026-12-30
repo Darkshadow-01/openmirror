@@ -25,7 +25,11 @@ a fallback line and switches permanently to `rusty_h264` for the session.
 - A Config packet (SPS/PPS) that the hardware decoder rejects falls back to
   software, which configures from the same packet.
 - A hardware decode error or timeout (500 ms) falls back to software, replays
-  the cached SPS/PPS into it, and retries the pending access unit.
+  the cached SPS/PPS into it, and retries the pending access unit. Linux VA-API runs
+  `submit`/`receive` on a dedicated worker thread and the Host waits at most 500 ms per
+  operation; on deadline expiry it returns an error so the fallback runs. Because synchronous
+  libva calls cannot be cancelled, a hung driver call is abandoned on that worker (at most one
+  leaked worker per timed-out hardware decoder, after which the session stays on software).
 - Hardware decoders receive the cached SPS/PPS prepended to keyframes where
   their OS API expects in-band parameter sets.
 - Newest-frame backpressure (one pending packet, one current frame) and
@@ -34,11 +38,11 @@ a fallback line and switches permanently to `rusty_h264` for the session.
 
 ## Status and limitations
 
-- Linux: compile- and unit-tested here, including real VA-API probing. The
-  development host's radeonsi driver exposes no H.264 decode profile, so the
-  runtime path exercised here logs a fallback to `rusty_h264`; actual VA-API
-  H.264 pixel decode was not run on this host. VA-API output requires even
-  NV12 dimensions; odd sizes fall back to software.
+- Linux: compile- and unit-tested here, including real VA-API probing and a
+  controllable worker-deadline timeout test. The development host's radeonsi driver exposes no
+  H.264 decode profile, so the runtime path exercised here logs a fallback to `rusty_h264`;
+  actual VA-API H.264 pixel decode and a real driver hang were not run on this host. VA-API
+  output requires even NV12 dimensions; odd sizes fall back to software.
 - Windows: Media Foundation path uses `kessel-video`'s hardware-only H.264
   decoder. The platform wrapper was cross-target type-checked in isolation
   against `x86_64-pc-windows-msvc`, not run on Windows hardware here (a full

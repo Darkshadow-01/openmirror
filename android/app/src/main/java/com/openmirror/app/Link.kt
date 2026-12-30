@@ -64,7 +64,7 @@ class TcpLink(private val socket: Socket) : Link {
                 } catch (e: SocketTimeoutException) {
                     return null
                 }
-                if (read < 0) throw LinkException("Desktop closed the connection")
+                if (read < 0) throw LinkException("Desktop closed the Link")
                 if (read == 0) continue
                 decoder.feed(buffer.copyOf(read))
                 decoder.tryDecode()?.let { return it }

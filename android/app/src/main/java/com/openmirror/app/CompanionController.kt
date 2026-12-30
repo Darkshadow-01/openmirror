@@ -52,6 +52,7 @@ sealed class CompanionState {
     data class Connecting(
         val hostName: String,
         val reconnecting: Boolean = false,
+        val viaUsb: Boolean = false,
     ) : CompanionState()
     data class Connected(val host: TrustedPeer) : CompanionState()
     data class Failed(val message: String) : CompanionState()
@@ -150,7 +151,12 @@ class CompanionController(
         pairFromPayload(payloadJson, connectAddress = null, connectPort = null)
     }
 
-    private fun pairFromPayload(payloadJson: String, connectAddress: String?, connectPort: Int?) {
+    private fun pairFromPayload(
+        payloadJson: String,
+        connectAddress: String?,
+        connectPort: Int?,
+        viaUsb: Boolean = false,
+    ) {
         if (state is CompanionState.Connected ||
             state is CompanionState.AwaitingSas ||
             state is CompanionState.Connecting
@@ -177,14 +183,14 @@ class CompanionController(
             fail(pairingError(e))
             return
         }
-        setState(CompanionState.Connecting(payload.address))
+        setState(CompanionState.Connecting(payload.address, viaUsb = viaUsb))
         try {
             val connection = connector.connect(
                 connectAddress ?: payload.address,
                 connectPort ?: payload.port,
                 connectTimeoutMs,
             )
-            beginPairing(connection, companion, payload, payload.address, now, usb = false)
+            beginPairing(connection, companion, payload, payload.address, now, usb = viaUsb)
         } catch (e: Exception) {
             fail(pairingError(e))
         }
@@ -216,6 +222,7 @@ class CompanionController(
                 trusted,
                 Endpoint(AdbLaunch.LOOPBACK, port),
                 manual = false,
+                usb = true,
                 persistEndpoint = false,
             )
             return
@@ -224,7 +231,7 @@ class CompanionController(
             fail("Could not reconnect: no trusted desktop for USB (ADB).")
             return
         }
-        pairFromPayload(pairingPayload, AdbLaunch.LOOPBACK, port)
+        pairFromPayload(pairingPayload, AdbLaunch.LOOPBACK, port, viaUsb = true)
     }
 
     /** Pair over an already-open AOA USB bulk link; both users confirm the SAS. */
@@ -238,7 +245,7 @@ class CompanionController(
         }
         cancelScheduledReconnect(resetBackoff = true)
         val now = nowUnix()
-        setState(CompanionState.Connecting(USB_HOST_NAME))
+        setState(CompanionState.Connecting(USB_HOST_NAME, viaUsb = true))
         try {
             val companion = PairingCompanion.forUsb(
                 identityManager.loadOrCreate(),
@@ -328,7 +335,7 @@ class CompanionController(
     fun confirmSas() {
         val pendingPairing = pending ?: return
         val connection = link ?: run {
-            fail("Pairing failed: connection is closed")
+            fail("Pairing failed: Link is closed")
             return
         }
         try {
@@ -378,7 +385,7 @@ class CompanionController(
     }
 
     fun reconnect(host: TrustedPeer) {
-        if (state !is CompanionState.Pairing) return
+        if (state !is CompanionState.Pairing && state !is CompanionState.Failed) return
         cancelScheduledReconnect(resetBackoff = true)
         reconnectInternal(host, host.endpoint, manual = true)
     }
@@ -402,12 +409,20 @@ class CompanionController(
         reconnectInternal(host, host.endpoint, manual = false)
     }
 
-    fun onDiscoveredEndpoint(endpoint: Endpoint) {
+    fun onDiscoveredEndpoint(endpoint: Endpoint, hostIdentity: PublicKey? = null) {
         val current = state
-        if (current is CompanionState.Connected && linkIsUsb) {
-            val lanHost = trustedHosts()
-                .firstOrNull { it.publicKey == current.host.publicKey }
-                ?: return
+        val usbSessionKey = when {
+            current is CompanionState.Connected && linkIsUsb -> current.host.publicKey
+            current is CompanionState.Connecting && (linkIsUsb || current.viaUsb) ->
+                reconnectHostKey
+            else -> null
+        }
+        if (usbSessionKey != null) {
+            // Only the Host we are already linked to may preempt USB; a generic TXT-less ad is
+            // ambiguous when another trusted Host exists.
+            if (hostIdentity != null && hostIdentity != usbSessionKey) return
+            if (hostIdentity == null && trustedHosts().size != 1) return
+            val lanHost = trustStore.get(usbSessionKey) ?: return
             // LAN is preferred over USB; tear down the USB session before the fresh LAN handshake.
             resetConnection()
             cancelScheduledReconnect(resetBackoff = true)
@@ -415,11 +430,20 @@ class CompanionController(
             reconnectInternal(lanHost, endpoint, manual = false)
             return
         }
-        if (current !is CompanionState.Pairing) return
-        val host = trustedHosts().filter { it.endpoint != null }.maxByOrNull { it.pairedAt }
-            ?: return
+        if (current !is CompanionState.Pairing && current !is CompanionState.Failed) return
         val next = nextReconnectAtMs
         if (next != null && nowMillis() < next) return
+        val host = when {
+            hostIdentity != null -> trustStore.get(hostIdentity) ?: return
+            // Legacy TXT-less advertisements are only safe with exactly one LAN-paired Host.
+            trustedHosts().size == 1 -> trustedHosts().single().takeIf { it.endpoint != null }
+                ?: return
+            else -> return
+        }
+        if (current is CompanionState.Failed) {
+            val expected = reconnectHostKey ?: return
+            if (host.publicKey != expected) return
+        }
         reconnectInternal(host, endpoint, manual = false)
     }
 
@@ -464,8 +488,9 @@ class CompanionController(
             return
         }
         val recoverable = state is CompanionState.Failed && reconnectHostKey == host.publicKey
-        prepareForReconnect(readyLink)
-        setState(CompanionState.Connecting(host.name, reconnecting = true))
+        synchronized(sessionLock) { reconnectHostKey = host.publicKey }
+        prepareForReconnect(readyLink, usb)
+        setState(CompanionState.Connecting(host.name, reconnecting = true, viaUsb = usb))
         var connection: Link? = readyLink
         try {
             val initiator = SessionInitiator(
@@ -524,12 +549,12 @@ class CompanionController(
         }
     }
 
-    private fun prepareForReconnect(readyLink: Link?) {
+    private fun prepareForReconnect(readyLink: Link?, usb: Boolean) {
         videoReady = false
         val old = synchronized(sessionLock) {
             pending = null
             encrypted = null
-            linkIsUsb = false
+            linkIsUsb = usb
             val current = link
             link = readyLink
             controlInjector.cancel()
@@ -598,7 +623,7 @@ class CompanionController(
             val encoded = encodeVideoPacket(packet)
             connection.send(session.seal(Frame(FrameKind.VIDEO, encoded)))
         } catch (e: Exception) {
-            sessionLost("Connection lost: ${reason(e)}")
+            sessionLost("Mirror Session lost: ${reason(e)}")
         }
     }
 
@@ -618,7 +643,7 @@ class CompanionController(
                 val frame = try {
                     connection.receive(controlReceiveTimeoutMs)
                 } catch (e: Exception) {
-                    failControlSession(connection, session, "Connection lost: ${reason(e)}")
+                    failControlSession(connection, session, "Mirror Session lost: ${reason(e)}")
                     break
                 }
                 if (frame == null) {
@@ -649,7 +674,7 @@ class CompanionController(
                         }
                     }
                 } catch (e: Exception) {
-                    failControlSession(connection, session, "Connection lost: ${reason(e)}")
+                    failControlSession(connection, session, "Mirror Session lost: ${reason(e)}")
                     break
                 }
             }

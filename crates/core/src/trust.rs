@@ -128,6 +128,12 @@ impl FileTrustStore {
             options.mode(0o600);
         }
         let mut file = options.open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // A stale temp file may have broad permissions; restrict before writing any data.
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
         file.write_all(&data)?;
         file.sync_all()?;
         std::fs::rename(&tmp, &self.path)?;
@@ -190,6 +196,39 @@ mod tests {
             endpoint: None,
             paired_at: 100,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_store_restricts_temp_and_final_permissions() {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!(
+            "openmirror-trust-perms-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("trust.json");
+        // Stale temp file with broad permissions from an older version/crash.
+        let tmp = path.with_extension("tmp");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o644)
+            .open(&tmp)
+            .unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let mut store = FileTrustStore::open(&path).unwrap();
+        let peer = peer("phone");
+        store.add(peer).unwrap();
+        assert!(!tmp.exists());
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "final trust file must be owner-only");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

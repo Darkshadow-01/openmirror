@@ -807,7 +807,7 @@ class CompanionControllerTest {
         controller.confirmSas()
         controller.sendVideoPacket(sampleVideoPacket(1))
         val failed = controller.state as CompanionState.Failed
-        assertTrue(failed.message.contains("Connection lost"))
+        assertTrue(failed.message.contains("Mirror Session lost"))
         assertEquals(1, capture.stops)
         assertEquals(1, trust.list().size)
     }
@@ -1215,7 +1215,7 @@ class CompanionControllerTest {
         first.disconnect()
         awaitUntil { controller.state is CompanionState.Failed }
         val lost = controller.state as CompanionState.Failed
-        assertTrue(lost.message.contains("Connection lost"))
+        assertTrue(lost.message.contains("Mirror Session lost"))
         assertTrue(first.closed)
         assertEquals(1, capture.stops)
         assertTrue(injector.cancels > cancelsBeforeLoss)
@@ -1440,6 +1440,153 @@ class CompanionControllerTest {
         backoff.reset()
         assertEquals(0, backoff.attempts)
         assertEquals(120L, backoff.nextDelayMs())
+    }
+
+    @Test
+    fun manualReconnectFromFailedScreenUsesSamePinnedHost() {
+        val trust = InMemoryTrustStore().apply {
+            add(TrustedPeer(hostId.public, "Office Desktop", Endpoint("127.0.0.1", 5000), now))
+        }
+        var refuse = true
+        // Use a real host trust containing the Companion identity for the successful retry.
+        val identityStore = MemoryIdentityStore()
+        val companionId = IdentityManager(identityStore).loadOrCreate()
+        val hostTrust = InMemoryTrustStore().apply {
+            add(TrustedPeer(companionId.public, "Phone", null, now))
+        }
+        val links = mutableListOf<FakeSessionHostLink>()
+        val retryConnector = FakeConnector { _, _ ->
+            if (refuse) throw IOException("connection refused")
+            FakeSessionHostLink(hostId, hostTrust).also { links.add(it) }
+        }
+        val controller = controller(
+            trust = trust,
+            identityStore = identityStore,
+            connector = retryConnector,
+        )
+
+        controller.reconnect(trust.list().single())
+        assertTrue(controller.state is CompanionState.Failed)
+        assertEquals(1, retryConnector.connectCount)
+        assertEquals(1, trust.list().size)
+
+        refuse = false
+        controller.reconnect(controller.trustedHosts().single())
+        assertTrue(controller.state is CompanionState.Connected)
+        assertEquals(2, retryConnector.connectCount)
+        assertEquals(1, links.size)
+    }
+
+    @Test
+    fun adbLaunchMarksLinkUsbAndLanDiscoveryPreemptsItOnlyForMatchingIdentity() {
+        val identityStore = MemoryIdentityStore()
+        val companionId = IdentityManager(identityStore).loadOrCreate()
+        val hostTrust = InMemoryTrustStore().apply {
+            add(TrustedPeer(companionId.public, "Phone", null, now))
+        }
+        val trust = InMemoryTrustStore().apply {
+            add(TrustedPeer(hostId.public, "Office Desktop", Endpoint("192.168.1.5", 5000), now))
+        }
+        val otherHost = KeyPair.generate()
+        val links = mutableListOf<FakeSessionHostLink>()
+        val connector = FakeConnector { _, _ ->
+            FakeSessionHostLink(hostId, hostTrust).also { links.add(it) }
+        }
+        val capture = RecordingCapture()
+        lateinit var controller: CompanionController
+        controller = controller(
+            trust = trust,
+            identityStore = identityStore,
+            connector = connector,
+            videoCapture = capture,
+        )
+
+        controller.onAdbLaunch(47654, null)
+        assertTrue(controller.state is CompanionState.Connected)
+        assertEquals(1, connector.connectCount)
+        val adbLink = links.single()
+        assertEquals(1, capture.starts)
+
+        // A different advertised Host identity must not tear down the active ADB Link.
+        controller.onDiscoveredEndpoint(Endpoint("192.168.1.9", 6000), otherHost.public)
+        assertTrue(controller.state is CompanionState.Connected)
+        assertFalse(adbLink.closed)
+        assertEquals(1, connector.connectCount)
+
+        // The matching Host identity switches ADB -> LAN through a fresh handshake.
+        controller.onDiscoveredEndpoint(Endpoint("192.168.1.9", 6000), hostId.public)
+        assertTrue(controller.state is CompanionState.Connected)
+        assertTrue(adbLink.closed)
+        assertEquals(2, connector.connectCount)
+        assertEquals("192.168.1.9", connector.lastAddress)
+        assertEquals(6000, connector.lastPort)
+        assertEquals(2, capture.starts)
+        assertEquals(Endpoint("192.168.1.9", 6000), trust.list().single().endpoint)
+    }
+
+    @Test
+    fun discoveryMatchesPinnedIdentityAndSkipsAmbiguousLegacyAds() {
+        val identityStore = MemoryIdentityStore()
+        val companionId = IdentityManager(identityStore).loadOrCreate()
+        val hostTrust = InMemoryTrustStore().apply {
+            add(TrustedPeer(companionId.public, "Phone", null, now))
+        }
+        val secondHost = KeyPair.generate()
+        val trust = InMemoryTrustStore().apply {
+            add(TrustedPeer(hostId.public, "First Desktop", Endpoint("192.168.1.5", 5000), now))
+            add(TrustedPeer(secondHost.public, "Second Desktop", Endpoint("192.168.1.6", 5000), now + 10))
+        }
+        val links = mutableListOf<Pair<String, FakeSessionHostLink>>()
+        val connector = FakeConnector { address, _ ->
+            val key = if (address == "192.168.1.6") secondHost else hostId
+            FakeSessionHostLink(key, hostTrust).also { links.add(address to it) }
+        }
+        val controller = controller(
+            trust = trust,
+            identityStore = identityStore,
+            connector = connector,
+        )
+
+        // A generic TXT-less advertisement is ambiguous with two trusted Hosts.
+        controller.onDiscoveredEndpoint(Endpoint("192.168.1.9", 6000), null)
+        assertTrue(controller.state is CompanionState.Pairing)
+        assertEquals(0, connector.connectCount)
+
+        // An untrusted identity is ignored.
+        controller.onDiscoveredEndpoint(Endpoint("192.168.1.9", 6000), KeyPair.generate().public)
+        assertEquals(0, connector.connectCount)
+
+        // The advertised identity chooses its pinned Host, not the most-recently paired one.
+        controller.onDiscoveredEndpoint(Endpoint("192.168.1.6", 6000), secondHost.public)
+        val connected = controller.state as CompanionState.Connected
+        assertEquals(secondHost.public, connected.host.publicKey)
+        assertEquals(1, connector.connectCount)
+        assertEquals("192.168.1.6", links.single().first)
+        assertEquals(
+            Endpoint("192.168.1.6", 6000),
+            trust.get(secondHost.public)?.endpoint,
+        )
+        assertEquals(
+            Endpoint("192.168.1.5", 5000),
+            trust.get(hostId.public)?.endpoint,
+        )
+    }
+
+    @Test
+    fun adbLaunchConnectingStateIdentifiesUsbBeforeConnecting() {
+        val lanPayload = PairingPayload.generate("192.168.1.20", 47654, hostId.public, now)
+        lateinit var controller: CompanionController
+        var observed: CompanionState? = null
+        val connector = FakeConnector { _, _ ->
+            observed = controller.state
+            FakePairingHostLink(hostId, lanPayload, now)
+        }
+        controller = controller(connector = connector)
+        controller.onAdbLaunch(47654, lanPayload.encode())
+        val connecting = observed as CompanionState.Connecting
+        assertTrue(connecting.viaUsb)
+        assertEquals("192.168.1.20", connecting.hostName)
+        assertTrue(controller.state is CompanionState.AwaitingSas)
     }
 
 }

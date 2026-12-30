@@ -15,6 +15,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.Base64
 
 // Private local Trust store; only Host public keys, names, endpoints and timestamps are persisted.
@@ -107,11 +108,25 @@ class FileTrustStore(private val file: File) : TrustStore {
         }
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(root.toString())
-        runCatching {
-            tmp.setReadable(true, true)
-            tmp.setWritable(true, true)
+        if (tmp.exists()) tmp.delete()
+        val createdPrivate = try {
+            Files.createFile(
+                tmp.toPath(),
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")),
+            )
+            true
+        } catch (_: Exception) {
+            false
         }
+        if (!createdPrivate) {
+            tmp.createNewFile()
+            runCatching {
+                tmp.setReadable(true, true)
+                tmp.setWritable(true, true)
+                tmp.setExecutable(false, false)
+            }
+        }
+        tmp.writeText(root.toString())
         try {
             Files.move(
                 tmp.toPath(),

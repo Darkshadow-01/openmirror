@@ -21,10 +21,14 @@ link is attached, outgoing reconnect is not paused by End/Forget, and retry back
    Host via the normal encrypted `Handshake` exchange (no pairing secret needed after Trust).
    Video, control, and heartbeats use the same encrypted frames as LAN/AOA.
 
-If the phone unplugs, the link drops, the Host clears the stale frame, schedules bounded
-backoff, and shows the ADB status; replugging or re-launching re-runs reverse and `am start`
-after the backoff/pause gate allows. AOA is preferred over ADB: after an AOA probe attempt the
-Host briefly holds ADB so AOA can attach first; LAN always preempts both. If `adb` is missing
+The Companion marks ADB launches as USB Links even though they use a loopback TCP transport, so
+LAN discovery can preempt an active ADB session (matching the pinned Host's mDNS `identity`) with
+a fresh LAN handshake exactly like AOA. If the phone unplugs, the link drops, the Host clears the
+stale frame, schedules bounded backoff, and shows the ADB status; replugging or re-launching
+re-runs reverse and `am start` after the backoff/pause gate allows. AOA is preferred over ADB:
+after an AOA probe attempt the Host briefly holds ADB so AOA can attach first; LAN always preempts
+both. The Host's trusted-phone Reconnect action resets backoff and re-attempts ADB/AOA/USB
+reconnect so the Companion can dial in again. If `adb` is missing
 from `PATH`, the Host shows `USB Link (ADB) unavailable: adb not found on PATH` and LAN QR/AOA
 continue to work. `adb` must be on `PATH` (for example `~/.local/bin/adb` or Android
 platform-tools).

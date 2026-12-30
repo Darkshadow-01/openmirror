@@ -1127,19 +1127,25 @@ fn host_reconnect_backoff_is_bounded_and_resets_after_success_and_end_session() 
     session.attach_link(Box::new(link));
     let _ = pair_host(&mut session, &peer, &companion_id, NOW + 1);
     assert_eq!(session.reconnect_attempts(), 0);
-    assert_eq!(session.snapshot().retry_in_secs, None);
+    assert_eq!(session.snapshot().retry_in_ms, None);
 
-    // A dropped session starts Reconnecting with the initial delay and gates outgoing attempts.
+    // A dropped session starts Reconnecting with the initial 500 ms delay (not rounded to 1 s).
+    let dropped_ms = (NOW + 2) * 1000;
     peer.disconnect();
-    session.poll(NOW + 2, Duration::ZERO);
+    session.poll_ms(dropped_ms, Duration::ZERO);
     assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
     assert_eq!(session.reconnect_attempts(), 1);
-    assert_eq!(session.snapshot().retry_in_secs, Some(1));
-    assert!(!session.reconnect_due(NOW + 2));
-    assert!(session.reconnect_due(NOW + 3));
+    let initial_retry = session.snapshot().retry_in_ms.expect("retry delay");
+    assert!(
+        (500..=600).contains(&initial_retry),
+        "initial retry {initial_retry} ms must honor 500 ms plus <=20% jitter"
+    );
+    let retry_deadline = dropped_ms + initial_retry;
+    assert!(!session.reconnect_due_ms(retry_deadline - 1));
+    assert!(session.reconnect_due_ms(retry_deadline));
 
     // Repeated failed reconnects grow exponentially, stay bounded, and never exceed the cap.
-    let mut delays = vec![1u64];
+    let mut delays = vec![initial_retry];
     let mut clock = NOW + 10;
     for _ in 0..8 {
         let (failed_peer, failed_link) = FakePeer::pair();
@@ -1147,10 +1153,10 @@ fn host_reconnect_backoff_is_bounded_and_resets_after_success_and_end_session() 
         failed_peer.disconnect();
         session.poll(clock, Duration::ZERO);
         assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
-        let retry = session.snapshot().retry_in_secs.expect("retry delay");
+        let retry = session.snapshot().retry_in_ms.expect("retry delay");
         assert!(
-            (1..=30).contains(&retry),
-            "retry delay {retry} out of bounds"
+            (500..=30_000).contains(&retry),
+            "retry delay {retry} ms out of bounds"
         );
         assert!(
             retry >= *delays.last().unwrap(),
@@ -1159,7 +1165,7 @@ fn host_reconnect_backoff_is_bounded_and_resets_after_success_and_end_session() 
         delays.push(retry);
         clock += 100;
     }
-    assert_eq!(*delays.last().unwrap(), 30);
+    assert_eq!(*delays.last().unwrap(), 30_000);
     assert_eq!(session.reconnect_attempts(), 9);
 
     // A successful trusted reconnect resets the backoff.
@@ -1175,13 +1181,13 @@ fn host_reconnect_backoff_is_bounded_and_resets_after_success_and_end_session() 
     );
     assert_eq!(session.snapshot().status, HostStatus::Connected);
     assert_eq!(session.reconnect_attempts(), 0);
-    assert_eq!(session.snapshot().retry_in_secs, None);
+    assert_eq!(session.snapshot().retry_in_ms, None);
 
     // End session clears the link/session and stops any backoff while keeping Trust.
     session.end_session(clock + 2);
     let snapshot = session.snapshot();
     assert_eq!(snapshot.status, HostStatus::Disconnected);
-    assert_eq!(snapshot.retry_in_secs, None);
+    assert_eq!(snapshot.retry_in_ms, None);
     assert_eq!(snapshot.link_kind, None);
     assert_eq!(session.reconnect_attempts(), 0);
     assert!(!session.has_link());
@@ -1208,7 +1214,58 @@ fn host_reconnect_backoff_is_bounded_and_resets_after_success_and_end_session() 
     peer_after.disconnect();
     session.poll(clock + 4, Duration::ZERO);
     assert_eq!(session.reconnect_attempts(), 1);
-    assert_eq!(session.snapshot().retry_in_secs, Some(1));
+    let retry = session.snapshot().retry_in_ms.expect("retry delay");
+    assert!((500..=600).contains(&retry));
+}
+
+#[test]
+fn host_manual_reconnect_resets_backoff_and_waits_for_pinned_phone() {
+    let (mut session, identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let host_pub = identity.public();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let _ = pair_host(&mut session, &peer, &companion_id, NOW + 1);
+    peer.disconnect();
+    session.poll(NOW + 2, Duration::ZERO);
+    assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+    assert_eq!(session.reconnect_attempts(), 1);
+    let retry_at = session.snapshot().retry_in_ms.expect("retry delay");
+    assert!(!session.reconnect_due_ms((NOW + 2) * 1000 + retry_at - 1));
+
+    // Manual reconnect for an untrusted key is rejected.
+    let stranger = KeyPair::generate();
+    assert!(!session.reconnect_trusted(&stranger.public()));
+
+    // Manual reconnect resets backoff and becomes an immediate wait for the pinned phone.
+    let now_ms = (NOW + 3) * 1000;
+    assert!(session.reconnect_trusted(&companion_id.public()));
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.status, HostStatus::Reconnecting);
+    assert_eq!(snapshot.retry_in_ms, None);
+    assert!(snapshot.error.is_none());
+    assert_eq!(session.reconnect_attempts(), 0);
+    assert!(!session.reconnect_paused());
+    assert!(session.reconnect_due_ms(now_ms));
+
+    // The Host waits for the pinned Companion to dial in; polling alone does not connect.
+    session.tick_ms(now_ms);
+    assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+    assert!(!session.has_link());
+
+    // The pinned Companion's fresh handshake completes the reconnect.
+    let (peer_again, link_again) = FakePeer::pair();
+    session.attach_link(Box::new(link_again));
+    let _ = run_session_handshake(
+        &mut session,
+        &peer_again,
+        &companion_id,
+        host_pub,
+        NOW + 4,
+        true,
+    );
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    assert_eq!(session.reconnect_attempts(), 0);
 }
 
 #[test]
@@ -1383,7 +1440,7 @@ fn forget_trust_removes_persisted_pin_endpoint_and_stops_reconnect_attempts() {
     let snapshot = session.snapshot();
     assert_eq!(snapshot.status, HostStatus::Disconnected);
     assert!(snapshot.trusted_peers.is_empty());
-    assert_eq!(snapshot.retry_in_secs, None);
+    assert_eq!(snapshot.retry_in_ms, None);
     assert_eq!(session.reconnect_attempts(), 0);
     assert!(!session.has_link());
     assert!(snapshot.error.is_none());

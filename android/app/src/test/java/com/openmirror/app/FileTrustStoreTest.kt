@@ -9,6 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 
 class FileTrustStoreTest {
     @Test
@@ -41,5 +42,27 @@ class FileTrustStoreTest {
 
         val emptyFile = java.io.File(dir, "empty-trust.json")
         assertEquals(emptyList<TrustedPeer>(), FileTrustStore(emptyFile).list())
+    }
+
+    @Test
+    fun createsPrivateTempBeforeAtomicRenameAndRestrictsStaleTemp() {
+        val dir = Files.createTempDirectory("openmirror-trust-perms").toFile()
+        val file = java.io.File(dir, "trust.json")
+        val stale = java.io.File(dir, "trust.json.tmp")
+        stale.writeText("stale")
+        // Simulate broad permissions left by an older version/crash.
+        runCatching {
+            Files.setPosixFilePermissions(
+                stale.toPath(),
+                PosixFilePermissions.fromString("rw-r--r--"),
+            )
+        }
+
+        val store = FileTrustStore(file)
+        store.add(TrustedPeer(KeyPair.generate().public, "Office Desktop", null, 1))
+
+        assertFalse(stale.exists())
+        val perms = Files.getPosixFilePermissions(file.toPath())
+        assertEquals(PosixFilePermissions.fromString("rw-------"), perms)
     }
 }

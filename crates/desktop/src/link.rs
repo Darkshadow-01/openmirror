@@ -75,7 +75,7 @@ impl Link for TcpLink {
         loop {
             match self.stream.read(&mut buf) {
                 Ok(0) => {
-                    return Err(ProtocolError::Io("peer closed LAN link".into()));
+                    return Err(ProtocolError::Io("peer closed the LAN Link".into()));
                 }
                 Ok(n) => {
                     self.decoder.feed(&buf[..n]);

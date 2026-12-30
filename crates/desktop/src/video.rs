@@ -257,6 +257,38 @@ pub fn aspect_fit_size(frame: (u32, u32), area: (f32, f32)) -> (f32, f32) {
     }
 }
 
+/// Centered aspect-fit rectangle `(left, top, width, height)` inside `area`.
+pub fn aspect_fit_rect(frame: (u32, u32), area: (f32, f32)) -> (f32, f32, f32, f32) {
+    let (w, h) = aspect_fit_size(frame, area);
+    let aw = area.0.max(1.0);
+    let ah = area.1.max(1.0);
+    ((aw - w) / 2.0, (ah - h) / 2.0, w, h)
+}
+
+pub const DEFAULT_WINDOW_SIZE: (f32, f32) = (400.0, 720.0);
+pub const MIN_WINDOW_SIZE: (f32, f32) = (320.0, 560.0);
+/// Sensible viewport bounds for fitting a phone aspect on a desktop screen.
+pub const MAX_WINDOW_SIZE: (f32, f32) = (1000.0, 720.0);
+/// Central panel margins (20px each side) and Host shell header height.
+pub const LAYOUT_CHROME_X: f32 = 40.0;
+pub const LAYOUT_CHROME_Y: f32 = 74.0;
+
+/// Desired window inner size for the current upright frame geometry.
+/// Matches the phone aspect inside window bounds; when an extreme aspect cannot
+/// fit both bounds, the Host keeps the clamped window and aspect-fits inside it.
+pub fn desired_window_size(frame: (u32, u32)) -> (f32, f32) {
+    let (fw, fh) = (frame.0.max(1) as f32, frame.1.max(1) as f32);
+    let max_screen_w = MAX_WINDOW_SIZE.0 - LAYOUT_CHROME_X;
+    let max_screen_h = MAX_WINDOW_SIZE.1 - LAYOUT_CHROME_Y;
+    let scale = (max_screen_w / fw).min(max_screen_h / fh);
+    let screen_w = (fw * scale).max(1.0);
+    let screen_h = (fh * scale).max(1.0);
+    (
+        (screen_w + LAYOUT_CHROME_X).clamp(MIN_WINDOW_SIZE.0, MAX_WINDOW_SIZE.0),
+        (screen_h + LAYOUT_CHROME_Y).clamp(MIN_WINDOW_SIZE.1, MAX_WINDOW_SIZE.1),
+    )
+}
+
 /// Bounded video path: only one undecoded packet and one decoded frame are kept.
 /// Offering frames overwrites stale pending ones; `decode_pending` decodes the newest.
 pub struct VideoPipeline {
@@ -542,6 +574,44 @@ mod tests {
             (393.75, 700.0)
         );
         assert_eq!(aspect_fit_size((100, 100), (400.0, 700.0)), (400.0, 400.0));
+    }
+
+    #[test]
+    fn desired_window_matches_phone_aspect_within_bounds() {
+        // Portrait phone fills the 403x720 window exactly (no letterbox bars).
+        let (pw, ph) = desired_window_size((720, 1280));
+        assert!(pw >= MIN_WINDOW_SIZE.0 && pw <= MAX_WINDOW_SIZE.0);
+        assert!(ph >= MIN_WINDOW_SIZE.1 && ph <= MAX_WINDOW_SIZE.1);
+        let screen = (pw - LAYOUT_CHROME_X, ph - LAYOUT_CHROME_Y);
+        let (fit_w, fit_h) = aspect_fit_size((720, 1280), screen);
+        assert!((fit_w - screen.0).abs() < 0.01);
+        assert!((fit_h - screen.1).abs() < 0.01);
+
+        // Landscape phone widens the viewport up to the max width while keeping aspect.
+        let (lw, lh) = desired_window_size((1280, 720));
+        assert!(lw >= MIN_WINDOW_SIZE.0 && lw <= MAX_WINDOW_SIZE.0);
+        assert!(lh >= MIN_WINDOW_SIZE.1 && lh <= MAX_WINDOW_SIZE.1);
+        let screen = (lw - LAYOUT_CHROME_X, lh - LAYOUT_CHROME_Y);
+        let (fit_w, fit_h) = aspect_fit_size((1280, 720), screen);
+        assert!((fit_w - screen.0).abs() < 0.01);
+        assert!((fit_h - screen.1).abs() < 0.01);
+
+        // An extreme aspect is clamped to window bounds and falls back to aspect-fit.
+        let (ew, eh) = desired_window_size((100, 3000));
+        assert_eq!((ew, eh), (MIN_WINDOW_SIZE.0, MAX_WINDOW_SIZE.1));
+        let screen = (ew - LAYOUT_CHROME_X, eh - LAYOUT_CHROME_Y);
+        let (fit_w, fit_h) = aspect_fit_size((100, 3000), screen);
+        assert!(fit_w <= screen.0 + 0.01 && fit_h <= screen.1 + 0.01);
+        assert!((fit_w / fit_h - 100.0 / 3000.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn aspect_fit_rect_centers_the_never_stretched_frame() {
+        let (left, top, w, h) = aspect_fit_rect((1280, 720), (400.0, 700.0));
+        assert_eq!((left, top, w, h), (0.0, 237.5, 400.0, 225.0));
+        let (left, top, w, h) = aspect_fit_rect((720, 1280), (400.0, 700.0));
+        assert!((left - 3.125).abs() < 0.001);
+        assert_eq!((top, w, h), (0.0, 393.75, 700.0));
     }
 
     #[test]

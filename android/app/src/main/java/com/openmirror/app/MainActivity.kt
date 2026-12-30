@@ -268,7 +268,7 @@ class MainActivity : ComponentActivity() {
         if (descriptor == null) {
             AlertDialog.Builder(this)
                 .setTitle("USB unavailable")
-                .setMessage("Could not open the USB accessory connection. Replug the cable and try again.")
+                .setMessage("Could not open the USB Link. Replug the cable and try again.")
                 .setPositiveButton("OK", null)
                 .show()
             return
@@ -285,7 +285,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        discovery.start { endpoint -> runOnController { controller.onDiscoveredEndpoint(endpoint) } }
+        discovery.start { endpoint, identity ->
+            runOnController { controller.onDiscoveredEndpoint(endpoint, identity) }
+        }
         registerNetworkCallback()
         if (usbLink == null) {
             attachedOpenMirrorAccessory()?.let { requestOrOpenUsbAccessory(it) }
@@ -658,7 +660,13 @@ class MainActivity : ComponentActivity() {
             },
         )
         column.addView(
-            description("Looking for your trusted desktop on this network.").apply {
+            description(
+                if (state.viaUsb) {
+                    "Looking for your trusted desktop over USB."
+                } else {
+                    "Looking for your trusted desktop on this network."
+                },
+            ).apply {
                 gravity = Gravity.CENTER
                 layoutParams = matchTop(8)
             },
@@ -837,6 +845,16 @@ class MainActivity : ComponentActivity() {
             },
             matchTop(26),
         )
+        val trustedHosts = controller.trustedHosts().sortedByDescending { it.pairedAt }
+        trustedHosts.forEach { host ->
+            val label = host.name.ifBlank { "desktop" }
+            content.addView(
+                actionButton("Reconnect to $label", null, primary = false) {
+                    runOnController { controller.reconnect(host) }
+                },
+                matchTop(10),
+            )
+        }
         val forgetHost = controller.reconnectTarget()
         if (forgetHost != null) {
             content.addView(

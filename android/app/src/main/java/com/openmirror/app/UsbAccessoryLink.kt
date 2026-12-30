@@ -34,7 +34,7 @@ class UsbAccessoryLink(
             while (!closed) {
                 val read = input.read(buffer)
                 if (read < 0) {
-                    incoming.offer(Incoming.Closed("Desktop closed the USB link"))
+                    incoming.offer(Incoming.Closed("Desktop closed the USB Link"))
                     break
                 }
                 if (read == 0) continue
@@ -59,7 +59,7 @@ class UsbAccessoryLink(
     }
 
     override fun send(frame: Frame) {
-        if (closed) throw LinkException("USB link is closed")
+        if (closed) throw LinkException("USB Link is closed")
         try {
             synchronized(output) {
                 output.write(encodeFrame(frame))

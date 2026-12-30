@@ -40,9 +40,11 @@ pub fn service_info(
     let instance = format!("OpenMirror-{short}");
     let host_name = format!("openmirror-{short}.local.");
     let port = endpoint.port.to_string();
+    let identity = host_public_key.to_base64url();
     let properties = [
         ("version", "1"),
         ("protocol", "v1"),
+        ("identity", identity.as_str()),
         ("address", endpoint.address.as_str()),
         ("port", port.as_str()),
     ];
@@ -98,6 +100,14 @@ mod tests {
         assert_eq!(info.get_property_val_str("protocol"), Some("v1"));
         assert_eq!(info.get_property_val_str("address"), Some("192.168.1.20"));
         assert_eq!(info.get_property_val_str("port"), Some("47654"));
+        assert_eq!(
+            info.get_property_val_str("identity"),
+            Some(key.to_base64url().as_str())
+        );
+        assert_eq!(
+            PublicKey::from_base64url(info.get_property_val_str("identity").unwrap()).unwrap(),
+            key
+        );
         assert!(info.get_fullname().starts_with("OpenMirror-"));
     }
 }
