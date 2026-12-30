@@ -1,3 +1,4 @@
+pub mod adb;
 pub mod aoa;
 pub mod discovery;
 pub mod host;

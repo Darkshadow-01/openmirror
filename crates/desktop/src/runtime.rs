@@ -12,6 +12,7 @@ use openmirror_core::crypto::keypair::{KeyPair, PublicKey};
 use openmirror_core::trust::{Endpoint, FileTrustStore};
 use openmirror_core::wire::ControlEvent;
 
+use crate::adb;
 use crate::aoa;
 use crate::discovery::{local_ipv4, Advertisement};
 use crate::host::{HostSession, HostSnapshot};
@@ -177,6 +178,7 @@ fn run_worker(
     let mut last_usb_scan = Instant::now() - Duration::from_secs(2);
     let mut last_usb_probe = None;
     let mut last_usb_error: Option<String> = None;
+    let mut adb = adb::AdbManager::new(endpoint.port);
     let _ = update_tx.send(last.clone());
 
     loop {
@@ -230,6 +232,14 @@ fn run_worker(
             session.tick(now);
             thread::sleep(Duration::from_millis(15));
         }
+
+        let pairing_payload = session.qr_payload().encode().ok();
+        adb.poll(
+            Instant::now(),
+            session.has_link(),
+            pairing_payload.as_deref(),
+        );
+        session.set_adb_status(adb.status());
 
         let snapshot = session.snapshot();
         if snapshot != last {

@@ -102,6 +102,10 @@ class CompanionController(
     fun trustedHosts(): List<TrustedPeer> = trustStore.list()
 
     fun pairFromQr(payloadJson: String) {
+        pairFromPayload(payloadJson, connectAddress = null, connectPort = null)
+    }
+
+    private fun pairFromPayload(payloadJson: String, connectAddress: String?, connectPort: Int?) {
         if (state is CompanionState.Connected ||
             state is CompanionState.AwaitingSas ||
             state is CompanionState.Connecting
@@ -129,11 +133,51 @@ class CompanionController(
         }
         setState(CompanionState.Connecting(payload.address))
         try {
-            val connection = connector.connect(payload.address, payload.port, connectTimeoutMs)
+            val connection = connector.connect(
+                connectAddress ?: payload.address,
+                connectPort ?: payload.port,
+                connectTimeoutMs,
+            )
             beginPairing(connection, companion, payload, payload.address, now, usb = false)
         } catch (e: Exception) {
             fail(pairingError(e))
         }
+    }
+
+    /** Host launched us over ADB: pair with its one-time payload or reconnect a trusted Host. */
+    fun onAdbLaunch(port: Int, pairingPayload: String?) {
+        if (state is CompanionState.Connected ||
+            state is CompanionState.AwaitingSas ||
+            state is CompanionState.Connecting
+        ) {
+            return
+        }
+        if (state is CompanionState.Failed) {
+            resetConnection()
+            setState(CompanionState.Pairing)
+        }
+        val payload = pairingPayload?.let {
+            runCatching { PairingPayload.decode(it) }.getOrNull()
+        }
+        val trusted = if (payload != null) {
+            trustedHosts().firstOrNull { it.publicKey == payload.hostPublicKey }
+        } else {
+            trustedHosts().maxByOrNull { it.pairedAt }
+        }
+        if (trusted != null) {
+            reconnectInternal(
+                trusted,
+                Endpoint(AdbLaunch.LOOPBACK, port),
+                manual = false,
+                persistEndpoint = false,
+            )
+            return
+        }
+        if (pairingPayload == null) {
+            fail("Could not reconnect: no trusted desktop for USB (ADB).")
+            return
+        }
+        pairFromPayload(pairingPayload, AdbLaunch.LOOPBACK, port)
     }
 
     /** Pair over an already-open AOA USB bulk link; both users confirm the SAS. */
@@ -315,6 +359,7 @@ class CompanionController(
         manual: Boolean,
         readyLink: Link? = null,
         usb: Boolean = false,
+        persistEndpoint: Boolean = true,
     ) {
         if (endpoint == null && readyLink == null) {
             if (manual) fail("Could not reconnect: connect this desktop with a USB cable")
@@ -348,7 +393,11 @@ class CompanionController(
             if (!initiator.isComplete()) {
                 throw ProtocolException("session handshake did not complete")
             }
-            val updated = if (host.endpoint == endpoint) host else host.copy(endpoint = endpoint)
+            val updated = if (persistEndpoint && host.endpoint != endpoint) {
+                host.copy(endpoint = endpoint)
+            } else {
+                host
+            }
             val session = EncryptedSession(initiator.sessionKeys(), Role.COMPANION)
             encrypted = session
             receiveVideoCapability(connection, session)

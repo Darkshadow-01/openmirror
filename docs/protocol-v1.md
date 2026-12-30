@@ -112,7 +112,9 @@ before Trust is pinned. Failed, cancelled, or expired pairing pins no Trust.
 USB Link uses Android Open Accessory (AOA) mode and carries the **same** length-prefixed wire
 frames as LAN TCP: `Pairing`, `Handshake`, `Capability`, encrypted `Video`, `Control`,
 `ControlAck`, and `Heartbeat`. Only the byte transport changes (AOA accessory bulk IN/OUT
-endpoints). There is no ADB fallback and no separate USB session protocol.
+endpoints). When AOA is unavailable, the ADB fallback carries the exact same wire frames over a
+TCP loopback connection reached through `adb reverse` (see ADB Link below). There is no separate
+USB session protocol.
 
 ### Mode switch (Host -> Android phone)
 
@@ -154,6 +156,32 @@ Trust and returns to its pairing screen. Re-attaching the accessory triggers the
 reconnect above; no QR or token is involved, and fresh ephemeral keys reset session keys and
 sequence spaces. See `docs/usb-link.md` for Linux udev, Windows WinUSB/Zadig, LAN fallback, and
 manual hardware verification steps.
+
+## USB Link (ADB fallback)
+
+ADB Link is the optional USB fallback for phones with USB debugging enabled and does not change
+the protocol or crypto. The Host runs the `adb` CLI with argument arrays (no shell strings):
+
+1. `adb devices -l` to find an online (`device`) phone; unauthorized/offline states are reported
+   visibly and never launch the Companion.
+2. `adb -s <serial> reverse tcp:<host_port> tcp:<host_port>` so the Companion can dial the Host's
+   existing TCP listener on `127.0.0.1:<host_port>`. The reverse mapping is removed and re-added
+   before every launch attempt, including retries and reconnects.
+3. `adb -s <serial> shell am start -n com.openmirror.app/.MainActivity --es openmirror.adb.port <port> --es openmirror.pairing_payload <json>`
+   to foreground the Companion and hand it the Host's current one-time QR `PairingPayload`.
+   The JSON is single-quoted for the remote `adb shell`, not concatenated into a local shell.
+
+The Companion reads `openmirror.adb.port` and optional `openmirror.pairing_payload` on launch or
+`onNewIntent`. On first contact it validates the payload expiry, connects to
+`127.0.0.1:<port>`, and runs the normal token-gated `Pairing` handshake (`Hello`/`Response`/
+`Confirm`) with the matching 6-digit SAS; Trust is pinned only after both sides confirm and the
+encrypted `Capability` frame arrives. On later launches a trusted Host matching the payload's
+`host_public_key` (or the most recent trusted Host when no payload is supplied) reconnects with
+the normal `Handshake` exchange without using the one-time token, even if the payload has expired.
+A paired Companion keeps its LAN endpoint if one was in the payload. Failed/expired first
+contact pins no Trust. On link drop the Host returns to reconnecting, re-runs reverse, and
+re-launches the Companion; credentials/keys and sequence spaces reset per fresh session as on
+AOA and LAN. See `docs/adb-link.md` for manual verification and limitations.
 
 ## Trust store
 

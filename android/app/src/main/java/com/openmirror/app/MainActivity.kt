@@ -196,12 +196,23 @@ class MainActivity : ComponentActivity() {
         }
         render(controller.state)
         handleUsbIntent(intent)
+        handleAdbIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleUsbIntent(intent)
+        handleAdbIntent(intent)
+    }
+
+    private fun handleAdbIntent(intent: Intent?) {
+        if (intent == null) return
+        val request = AdbLaunch.parse(
+            intent.getStringExtra(AdbLaunch.EXTRA_PORT),
+            intent.getStringExtra(AdbLaunch.EXTRA_PAIRING_PAYLOAD),
+        ) ?: return
+        runOnController { controller.onAdbLaunch(request.port, request.pairingPayload) }
     }
 
     private fun accessoryExtra(intent: Intent): UsbAccessory? =

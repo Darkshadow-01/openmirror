@@ -858,4 +858,111 @@ class CompanionControllerTest {
         controller.shutdown()
         assertTrue(injector.cancels >= 2)
     }
+
+    @Test
+    fun adbLaunchWithPairingPayloadConnectsLoopbackShowsSasAndPinsTrust() {
+        val lanPayload = PairingPayload.generate("192.168.1.20", 47654, hostId.public, now)
+        val trust = InMemoryTrustStore()
+        lateinit var link: FakePairingHostLink
+        val connector = FakeConnector { address, port ->
+            assertEquals("127.0.0.1", address)
+            assertEquals(47654, port)
+            FakePairingHostLink(hostId, lanPayload, now).also { link = it }
+        }
+        val controller = controller(trust = trust, connector = connector)
+
+        controller.onAdbLaunch(47654, lanPayload.encode())
+
+        assertEquals(1, connector.connectCount)
+        assertEquals("127.0.0.1", connector.lastAddress)
+        assertEquals(47654, connector.lastPort)
+        val awaiting = controller.state as CompanionState.AwaitingSas
+        assertEquals(link.host.sasDigits(), awaiting.sasDigits)
+        assertEquals(link.host.sas(), awaiting.sasWords)
+        assertTrue("trust must stay empty until confirm", trust.list().isEmpty())
+
+        controller.confirmSas()
+
+        val connected = controller.state as CompanionState.Connected
+        assertEquals(hostId.public, connected.host.publicKey)
+        assertEquals(1, trust.list().size)
+        assertEquals("192.168.1.20", trust.list().single().endpoint?.address)
+    }
+
+    @Test
+    fun adbLaunchTrustedReconnectUsesLoopbackWithoutPayloadAndKeepsEndpoint() {
+        val identityStore = MemoryIdentityStore()
+        val companionId = IdentityManager(identityStore).loadOrCreate()
+        val hostTrust = InMemoryTrustStore().apply {
+            add(TrustedPeer(companionId.public, "Phone", null, now))
+        }
+        val trust = InMemoryTrustStore().apply {
+            add(TrustedPeer(hostId.public, "Office Desktop", Endpoint("192.168.1.20", 47654), now))
+        }
+        val connector = FakeConnector { _, _ -> FakeSessionHostLink(hostId, hostTrust) }
+        val controller = controller(trust = trust, identityStore = identityStore, connector = connector)
+
+        controller.onAdbLaunch(47654, null)
+
+        val connected = controller.state as CompanionState.Connected
+        assertEquals(hostId.public, connected.host.publicKey)
+        assertEquals(1, connector.connectCount)
+        assertEquals("127.0.0.1", connector.lastAddress)
+        assertEquals(47654, connector.lastPort)
+        assertEquals(Endpoint("192.168.1.20", 47654), trust.list().single().endpoint)
+    }
+
+    @Test
+    fun adbLaunchTrustedReconnectIgnoresExpiredPairingPayload() {
+        val identityStore = MemoryIdentityStore()
+        val companionId = IdentityManager(identityStore).loadOrCreate()
+        val hostTrust = InMemoryTrustStore().apply {
+            add(TrustedPeer(companionId.public, "Phone", null, now))
+        }
+        val trust = InMemoryTrustStore().apply {
+            add(TrustedPeer(hostId.public, "USB Desktop", null, now))
+        }
+        val expired = PairingPayload.generate("192.168.1.20", 47654, hostId.public, now - 500)
+        val connector = FakeConnector { _, _ -> FakeSessionHostLink(hostId, hostTrust) }
+        val controller = controller(trust = trust, identityStore = identityStore, connector = connector)
+
+        controller.onAdbLaunch(47654, expired.encode())
+
+        assertTrue(controller.state is CompanionState.Connected)
+        assertEquals("127.0.0.1", connector.lastAddress)
+        assertEquals(1, connector.connectCount)
+    }
+
+    @Test
+    fun adbPairingWithExpiredPayloadFailsWithoutConnectingOrTrust() {
+        val expired = PairingPayload.generate("192.168.1.20", 47654, hostId.public, now - 500)
+        val trust = InMemoryTrustStore()
+        val connector = FakeConnector { _, _ ->
+            throw AssertionError("expired ADB payload must not connect")
+        }
+        val controller = controller(trust = trust, connector = connector)
+
+        controller.onAdbLaunch(47654, expired.encode())
+
+        val failed = controller.state as CompanionState.Failed
+        assertTrue(failed.message.contains("expired", ignoreCase = true))
+        assertEquals(0, connector.connectCount)
+        assertTrue(trust.list().isEmpty())
+    }
+
+    @Test
+    fun adbLaunchWithoutTrustOrPayloadFailsWithoutConnectingOrTrust() {
+        val trust = InMemoryTrustStore()
+        val connector = FakeConnector { _, _ ->
+            throw AssertionError("no trusted host to reconnect")
+        }
+        val controller = controller(trust = trust, connector = connector)
+
+        controller.onAdbLaunch(47654, null)
+
+        assertTrue(controller.state is CompanionState.Failed)
+        assertEquals(0, connector.connectCount)
+        assertTrue(trust.list().isEmpty())
+    }
+
 }
