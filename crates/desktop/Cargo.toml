@@ -16,6 +16,7 @@ eframe = { version = "0.31", default-features = false, features = ["wgpu", "x11"
 egui = "0.31"
 if-addrs = "0.13"
 mdns-sd = "0.11"
+nusb = "0.2"
 openmirror-core = { path = "../core" }
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 rusty_h264 = "1.0"

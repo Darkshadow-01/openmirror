@@ -49,7 +49,8 @@ pub struct HostSnapshot {
 
 struct PendingPairing {
     host: PairingHost,
-    expires_at: u64,
+    /// `None` for USB pairing, which is gated by the in-person SAS instead of a QR expiry.
+    expires_at: Option<u64>,
     sas_digits: String,
     sas_words: String,
     host_confirmed: bool,
@@ -69,6 +70,7 @@ pub struct HostSession {
     session_handshake: Option<PendingSession>,
     encrypted: Option<EncryptedSession>,
     link: Option<Box<dyn Link>>,
+    link_is_usb: bool,
     peer: Option<TrustedPeer>,
     peer_device_name: Option<String>,
     video: VideoPipeline,
@@ -99,6 +101,7 @@ impl HostSession {
             session_handshake: None,
             encrypted: None,
             link: None,
+            link_is_usb: false,
             peer: None,
             peer_device_name: None,
             video: VideoPipeline::new(Box::new(select_h264_decoder(|message| {
@@ -119,6 +122,12 @@ impl HostSession {
 
     pub fn attach_link(&mut self, link: Box<dyn Link>) {
         self.link = Some(link);
+        self.link_is_usb = false;
+    }
+
+    pub fn attach_usb_link(&mut self, link: Box<dyn Link>) {
+        self.link = Some(link);
+        self.link_is_usb = true;
     }
 
     pub fn has_link(&self) -> bool {
@@ -154,7 +163,8 @@ impl HostSession {
         let pairing_expired = self
             .pairing
             .as_ref()
-            .is_some_and(|pairing| now_unix >= pairing.expires_at);
+            .and_then(|pairing| pairing.expires_at)
+            .is_some_and(|expires_at| now_unix >= expires_at);
         if pairing_expired {
             self.link = None;
             self.handle_failure(
@@ -239,7 +249,8 @@ impl HostSession {
         let pairing_expired = self
             .pairing
             .as_ref()
-            .is_some_and(|pairing| now_unix >= pairing.expires_at);
+            .and_then(|pairing| pairing.expires_at)
+            .is_some_and(|expires_at| now_unix >= expires_at);
         if pairing_expired {
             self.link = None;
             self.handle_failure(
@@ -476,11 +487,18 @@ impl HostSession {
             return Err(ProtocolError::UnexpectedMessage);
         }
         self.peer_device_name = hello.device_name.clone();
-        let mut host = PairingHost::new(self.identity.clone(), self.qr_payload.clone())?;
+        let (mut host, expires_at) = if self.link_is_usb {
+            // USB pairing is authenticated by the in-person SAS, not a QR token.
+            (PairingHost::new_usb(self.identity.clone())?, None)
+        } else {
+            (
+                PairingHost::new(self.identity.clone(), self.qr_payload.clone())?,
+                Some(self.qr_payload.expires_at),
+            )
+        };
         let response = host.handle_hello(&hello, now_unix)?;
         let sas_digits = host.sas_digits()?;
         let sas_words = host.sas()?;
-        let expires_at = self.qr_payload.expires_at;
         let frame = Frame {
             kind: FrameKind::Pairing,
             payload: encode_pairing_message(&PairingMessage::Response(response))?,
@@ -509,7 +527,10 @@ impl HostSession {
                 .pairing
                 .as_mut()
                 .ok_or(ProtocolError::UnexpectedMessage)?;
-            if now_unix >= pairing.expires_at {
+            if pairing
+                .expires_at
+                .is_some_and(|expires_at| now_unix >= expires_at)
+            {
                 return Err(ProtocolError::PairingExpired);
             }
             pairing.host.handle_confirm(&confirm)?;

@@ -263,6 +263,9 @@ class PairingPayload(
     }
 }
 
+private fun ByteArray?.contentEqualsNullable(other: ByteArray?): Boolean =
+    if (this == null || other == null) this == null && other == null else contentEquals(other)
+
 sealed class PairingMessage {
     abstract val version: Int
     abstract val role: Role
@@ -272,10 +275,10 @@ sealed class PairingMessage {
         override val role: Role,
         val identityPublicKey: PublicKey,
         val ephemeralPublicKey: PublicKey,
-        tokenProof: ByteArray,
+        tokenProof: ByteArray?,
         val deviceName: String? = null,
     ) : PairingMessage() {
-        val tokenProof: ByteArray = tokenProof.copyOf()
+        val tokenProof: ByteArray? = tokenProof?.copyOf()
 
         override fun equals(other: Any?): Boolean =
             other is Hello &&
@@ -283,7 +286,7 @@ sealed class PairingMessage {
                 role == other.role &&
                 identityPublicKey == other.identityPublicKey &&
                 ephemeralPublicKey == other.ephemeralPublicKey &&
-                tokenProof.contentEquals(other.tokenProof) &&
+                tokenProof.contentEqualsNullable(other.tokenProof) &&
                 deviceName == other.deviceName
 
         override fun hashCode(): Int {
@@ -291,7 +294,7 @@ sealed class PairingMessage {
             result = 31 * result + role.hashCode()
             result = 31 * result + identityPublicKey.hashCode()
             result = 31 * result + ephemeralPublicKey.hashCode()
-            result = 31 * result + tokenProof.contentHashCode()
+            result = 31 * result + (tokenProof?.contentHashCode() ?: 0)
             result = 31 * result + (deviceName?.hashCode() ?: 0)
             return result
         }
@@ -302,9 +305,9 @@ sealed class PairingMessage {
         override val role: Role,
         val identityPublicKey: PublicKey,
         val ephemeralPublicKey: PublicKey,
-        tokenProof: ByteArray,
+        tokenProof: ByteArray?,
     ) : PairingMessage() {
-        val tokenProof: ByteArray = tokenProof.copyOf()
+        val tokenProof: ByteArray? = tokenProof?.copyOf()
 
         override fun equals(other: Any?): Boolean =
             other is Response &&
@@ -312,14 +315,14 @@ sealed class PairingMessage {
                 role == other.role &&
                 identityPublicKey == other.identityPublicKey &&
                 ephemeralPublicKey == other.ephemeralPublicKey &&
-                tokenProof.contentEquals(other.tokenProof)
+                tokenProof.contentEqualsNullable(other.tokenProof)
 
         override fun hashCode(): Int {
             var result = version
             result = 31 * result + role.hashCode()
             result = 31 * result + identityPublicKey.hashCode()
             result = 31 * result + ephemeralPublicKey.hashCode()
-            result = 31 * result + tokenProof.contentHashCode()
+            result = 31 * result + (tokenProof?.contentHashCode() ?: 0)
             return result
         }
     }
@@ -357,7 +360,7 @@ fun encodePairingMessage(message: PairingMessage): ByteArray {
             put("role", message.role.jsonName)
             put("identity_public_key", b64UrlEncode(message.identityPublicKey.bytes))
             put("ephemeral_public_key", b64UrlEncode(message.ephemeralPublicKey.bytes))
-            put("token_proof", b64UrlEncode(message.tokenProof))
+            message.tokenProof?.let { put("token_proof", b64UrlEncode(it)) }
             message.deviceName?.let { put("device_name", it) }
         }
         is PairingMessage.Response -> buildJsonObject {
@@ -366,7 +369,7 @@ fun encodePairingMessage(message: PairingMessage): ByteArray {
             put("role", message.role.jsonName)
             put("identity_public_key", b64UrlEncode(message.identityPublicKey.bytes))
             put("ephemeral_public_key", b64UrlEncode(message.ephemeralPublicKey.bytes))
-            put("token_proof", b64UrlEncode(message.tokenProof))
+            message.tokenProof?.let { put("token_proof", b64UrlEncode(it)) }
         }
         is PairingMessage.Confirm -> buildJsonObject {
             put("type", "confirm")
@@ -391,7 +394,7 @@ fun decodePairingMessage(bytes: ByteArray): PairingMessage {
             role,
             obj.requirePublicKey("identity_public_key", context),
             obj.requirePublicKey("ephemeral_public_key", context),
-            obj.requireBytes32("token_proof", context),
+            obj.optionalBytes32("token_proof", context),
             obj.optionalString("device_name", context),
         )
         "response" -> PairingMessage.Response(
@@ -399,7 +402,7 @@ fun decodePairingMessage(bytes: ByteArray): PairingMessage {
             role,
             obj.requirePublicKey("identity_public_key", context),
             obj.requirePublicKey("ephemeral_public_key", context),
-            obj.requireBytes32("token_proof", context),
+            obj.optionalBytes32("token_proof", context),
         )
         "confirm" -> PairingMessage.Confirm(
             version,
@@ -413,9 +416,12 @@ fun decodePairingMessage(bytes: ByteArray): PairingMessage {
 
 class PairingHost(
     private val identity: KeyPair,
-    val payload: PairingPayload,
+    val payload: PairingPayload?,
     private val ephemeral: KeyPair = KeyPair.generate(),
 ) {
+    constructor(identity: KeyPair, ephemeral: KeyPair = KeyPair.generate()) :
+        this(identity, null, ephemeral)
+
     private var peerIdentity: PublicKey? = null
     private var staticShared: ByteArray? = null
     private var sessionKeysValue: SessionKeys? = null
@@ -426,9 +432,11 @@ class PairingHost(
     private var peerConfirmed: Boolean = false
 
     init {
-        payload.validateStructure()
-        if (payload.hostPublicKey != identity.public) {
-            throw ProtocolException("host public key does not match pairing payload")
+        payload?.let {
+            it.validateStructure()
+            if (it.hostPublicKey != identity.public) {
+                throw ProtocolException("host public key does not match pairing payload")
+            }
         }
     }
 
@@ -436,22 +444,29 @@ class PairingHost(
         if (peerIdentity != null) {
             throw ProtocolException("unexpected message for current handshake state")
         }
-        payload.validate(nowUnix)
         if (hello.version != PROTOCOL_VERSION) {
             throw ProtocolException("unsupported protocol version: ${hello.version}")
         }
         if (hello.role != Role.COMPANION) {
             throw ProtocolException("unexpected message for current handshake state")
         }
-        if (!verifyTokenProof(
-                payload.token,
-                Role.COMPANION,
-                hello.identityPublicKey,
-                hello.ephemeralPublicKey,
-                hello.tokenProof,
-            )
-        ) {
-            throw ProtocolException("pairing token proof invalid")
+        val payload = payload
+        if (payload != null) {
+            payload.validate(nowUnix)
+            val proof = hello.tokenProof
+                ?: throw ProtocolException("pairing token proof invalid")
+            if (!verifyTokenProof(
+                    payload.token,
+                    Role.COMPANION,
+                    hello.identityPublicKey,
+                    hello.ephemeralPublicKey,
+                    proof,
+                )
+            ) {
+                throw ProtocolException("pairing token proof invalid")
+            }
+        } else if (hello.tokenProof != null) {
+            throw ProtocolException("unexpected message for current handshake state")
         }
 
         val ephemeralShared = computeSharedSecret(ephemeral.privateBytes(), hello.ephemeralPublicKey)
@@ -466,7 +481,7 @@ class PairingHost(
             hello.identityPublicKey,
             hello.ephemeralPublicKey,
         )
-        val proof = tokenProof(payload.token, Role.HOST, hostPublic, hostEphemeral)
+        val proof = payload?.let { tokenProof(it.token, Role.HOST, hostPublic, hostEphemeral) }
 
         peerIdentity = hello.identityPublicKey
         staticShared = static
@@ -533,11 +548,22 @@ class PairingHost(
 
 class PairingCompanion(
     private val identity: KeyPair,
-    val payload: PairingPayload,
+    val payload: PairingPayload?,
     nowUnix: Long,
     private val ephemeral: KeyPair = KeyPair.generate(),
     private val deviceName: String? = null,
 ) {
+    companion object {
+        fun forUsb(
+            identity: KeyPair,
+            nowUnix: Long,
+            ephemeral: KeyPair = KeyPair.generate(),
+            deviceName: String? = null,
+        ): PairingCompanion =
+            PairingCompanion(identity, null, nowUnix, ephemeral, deviceName)
+    }
+
+    private var hostIdentity: PublicKey? = payload?.hostPublicKey
     private var hostEphemeral: PublicKey? = null
     private var staticShared: ByteArray? = null
     private var sessionKeysValue: SessionKeys? = null
@@ -548,8 +574,10 @@ class PairingCompanion(
     private var peerConfirmed: Boolean = false
 
     init {
-        payload.validate(nowUnix)
+        payload?.validate(nowUnix)
     }
+
+    fun hostIdentityValue(): PublicKey? = hostIdentity
 
     fun hello(): PairingMessage.Hello {
         val identityPublic = identity.public
@@ -559,7 +587,9 @@ class PairingCompanion(
             Role.COMPANION,
             identityPublic,
             ephemeralPublic,
-            tokenProof(payload.token, Role.COMPANION, identityPublic, ephemeralPublic),
+            payload?.let {
+                tokenProof(it.token, Role.COMPANION, identityPublic, ephemeralPublic)
+            },
             deviceName,
         )
     }
@@ -574,18 +604,25 @@ class PairingCompanion(
         if (response.role != Role.HOST) {
             throw ProtocolException("unexpected message for current handshake state")
         }
-        if (response.identityPublicKey != payload.hostPublicKey) {
-            throw ProtocolException("host public key does not match pairing payload")
-        }
-        if (!verifyTokenProof(
-                payload.token,
-                Role.HOST,
-                response.identityPublicKey,
-                response.ephemeralPublicKey,
-                response.tokenProof,
-            )
-        ) {
-            throw ProtocolException("pairing token proof invalid")
+        val payload = payload
+        if (payload != null) {
+            if (response.identityPublicKey != payload.hostPublicKey) {
+                throw ProtocolException("host public key does not match pairing payload")
+            }
+            val proof = response.tokenProof
+                ?: throw ProtocolException("pairing token proof invalid")
+            if (!verifyTokenProof(
+                    payload.token,
+                    Role.HOST,
+                    response.identityPublicKey,
+                    response.ephemeralPublicKey,
+                    proof,
+                )
+            ) {
+                throw ProtocolException("pairing token proof invalid")
+            }
+        } else if (response.tokenProof != null) {
+            throw ProtocolException("unexpected message for current handshake state")
         }
 
         val ephemeralShared = computeSharedSecret(ephemeral.privateBytes(), response.ephemeralPublicKey)
@@ -600,6 +637,7 @@ class PairingCompanion(
             companionPublic,
             companionEphemeral,
         )
+        hostIdentity = response.identityPublicKey
         hostEphemeral = response.ephemeralPublicKey
         staticShared = static
         sessionKeysValue = keys
@@ -644,7 +682,8 @@ class PairingCompanion(
 
     fun trustedPeer(): TrustedPeer? {
         if (!isComplete()) return null
-        return TrustedPeer(payload.hostPublicKey, "", payload.endpoint(), pairedAt)
+        val hostIdentity = hostIdentity ?: return null
+        return TrustedPeer(hostIdentity, "", payload?.endpoint(), pairedAt)
     }
 
     fun sessionKeys(): SessionKeys {

@@ -59,6 +59,9 @@ internal fun JsonObject.requireBool(name: String, context: String): Boolean {
     return element.booleanOrNull ?: throw ProtocolException("$context: invalid $name")
 }
 
+internal fun JsonObject.optionalBytes32(name: String, context: String): ByteArray? =
+    if (this[name] == null) null else requireBytes32(name, context)
+
 internal fun JsonObject.requireBytes32(name: String, context: String): ByteArray {
     val bytes = try {
         b64UrlDecode(requireString(name, context))

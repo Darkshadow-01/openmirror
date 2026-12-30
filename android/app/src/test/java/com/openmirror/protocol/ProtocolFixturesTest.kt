@@ -123,7 +123,7 @@ class ProtocolFixturesTest {
             p.str("hello_json"),
             String(encodePairingMessage(hello), Charsets.UTF_8),
         )
-        assertEquals(p.str("token_proof_companion_hex"), Fixtures.bytesToHex(hello.tokenProof))
+        assertEquals(p.str("token_proof_companion_hex"), Fixtures.bytesToHex(hello.tokenProof!!))
         val decodedHello = decodePairingMessage(p.str("hello_json").toByteArray()) as PairingMessage.Hello
         assertEquals(hello, decodedHello)
 
@@ -132,7 +132,7 @@ class ProtocolFixturesTest {
             p.str("response_json"),
             String(encodePairingMessage(response), Charsets.UTF_8),
         )
-        assertEquals(p.str("token_proof_host_hex"), Fixtures.bytesToHex(response.tokenProof))
+        assertEquals(p.str("token_proof_host_hex"), Fixtures.bytesToHex(response.tokenProof!!))
         companion.handleResponse(response)
 
         assertEquals(p.str("fingerprint_hex"), Fixtures.bytesToHex(host.fingerprint().bytes))

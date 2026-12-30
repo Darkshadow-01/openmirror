@@ -124,7 +124,7 @@ fn fixture_pairing_payload_and_deterministic_pairing_handshake() {
             .unwrap();
     assert_eq!(hello_json, p["hello_json"].as_str().unwrap());
     assert_eq!(
-        hex_encode(&hello.token_proof),
+        hex_encode(hello.token_proof.as_ref().unwrap()),
         p["token_proof_companion_hex"].as_str().unwrap()
     );
 
@@ -140,7 +140,7 @@ fn fixture_pairing_payload_and_deterministic_pairing_handshake() {
     .unwrap();
     assert_eq!(response_json, p["response_json"].as_str().unwrap());
     assert_eq!(
-        hex_encode(&response.token_proof),
+        hex_encode(response.token_proof.as_ref().unwrap()),
         p["token_proof_host_hex"].as_str().unwrap()
     );
     companion.handle_response(&response).unwrap();

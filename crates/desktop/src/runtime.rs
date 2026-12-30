@@ -6,12 +6,13 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use openmirror_core::crypto::keypair::{KeyPair, PublicKey};
 use openmirror_core::trust::{Endpoint, FileTrustStore};
 use openmirror_core::wire::ControlEvent;
 
+use crate::aoa;
 use crate::discovery::{local_ipv4, Advertisement};
 use crate::host::{HostSession, HostSnapshot};
 use crate::identity::HostIdentity;
@@ -173,6 +174,9 @@ fn run_worker(
     let mut last = session.snapshot();
     let mut last_video: Option<(u32, u64)> = None;
     let mut video_generation = 0u64;
+    let mut last_usb_scan = Instant::now() - Duration::from_secs(2);
+    let mut last_usb_probe = None;
+    let mut last_usb_error: Option<String> = None;
     let _ = update_tx.send(last.clone());
 
     loop {
@@ -204,6 +208,19 @@ fn run_worker(
                 },
                 Err(err) if err.kind() == ErrorKind::WouldBlock => {}
                 Err(err) => eprintln!("OpenMirror: LAN accept failed: {err}"),
+            }
+        }
+
+        if !session.has_link() && last_usb_scan.elapsed() >= Duration::from_secs(1) {
+            last_usb_scan = Instant::now();
+            match aoa::scan_usb(&mut session, &mut last_usb_probe) {
+                Ok(()) => last_usb_error = None,
+                Err(err) => {
+                    if last_usb_error.as_deref() != Some(err.as_str()) {
+                        eprintln!("OpenMirror: USB: {err}");
+                        last_usb_error = Some(err);
+                    }
+                }
             }
         }
 

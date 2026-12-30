@@ -405,9 +405,11 @@ impl App {
             if self.usb_notice {
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("USB Link arrives in a later build. Pair over Wi-Fi for now.")
-                        .size(10.0)
-                        .color(MUTED),
+                    RichText::new(
+                        "Plug in your Android phone with a USB cable. If it does not appear, install the one-time WinUSB driver with Zadig on Windows or add the udev rule on Linux (see docs/usb-link.md).",
+                    )
+                    .size(10.0)
+                    .color(MUTED),
                 );
             }
         });

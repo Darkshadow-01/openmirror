@@ -350,3 +350,74 @@ fn trust_store_file_persists_and_forgets() {
     assert!(empty.list().is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn usb_pairing_uses_no_token_and_pins_trust_only_after_both_confirm() {
+    let now = 1_700_000_000;
+    let host_id = KeyPair::generate();
+    let companion_id = KeyPair::generate();
+    let host_pub = host_id.public();
+    let companion_pub = companion_id.public();
+
+    let mut host = PairingHost::new_usb(host_id.clone()).unwrap();
+    let mut companion = PairingCompanion::new_usb(companion_id.clone(), now + 1).unwrap();
+    assert!(host.payload().is_none());
+    assert!(companion.payload().is_none());
+
+    let hello = companion.hello();
+    assert_eq!(hello.token_proof, None);
+    let hello_bytes = encode_pairing_message(&PairingMessage::Hello(hello)).unwrap();
+    let hello_text = String::from_utf8(hello_bytes.clone()).unwrap();
+    assert!(!hello_text.contains("token_proof"));
+    let PairingMessage::Hello(hello) = decode_pairing_message(&hello_bytes).unwrap() else {
+        panic!("expected hello");
+    };
+
+    let response = host.handle_hello(&hello, now + 1).unwrap();
+    assert_eq!(response.token_proof, None);
+    let response_bytes =
+        encode_pairing_message(&PairingMessage::Response(response.clone())).unwrap();
+    assert!(!String::from_utf8(response_bytes)
+        .unwrap()
+        .contains("token_proof"));
+    companion.handle_response(&response).unwrap();
+
+    assert_eq!(host.sas().unwrap(), companion.sas().unwrap());
+    assert_eq!(host.sas_digits().unwrap(), companion.sas_digits().unwrap());
+    assert!(host.trusted_peer().is_none());
+    assert!(companion.trusted_peer().is_none());
+
+    let companion_confirm = companion.confirm_sas().unwrap();
+    host.handle_confirm(&companion_confirm).unwrap();
+    assert!(host.trusted_peer().is_none());
+    let host_confirm = host.confirm_sas().unwrap();
+    companion.handle_confirm(&host_confirm).unwrap();
+
+    let host_trust = host.trusted_peer().unwrap();
+    let companion_trust = companion.trusted_peer().unwrap();
+    assert_eq!(host_trust.public_key, companion_pub);
+    assert_eq!(companion_trust.public_key, host_pub);
+    assert_eq!(companion_trust.endpoint, None);
+}
+
+#[test]
+fn usb_and_qr_pairing_require_their_own_token_mode() {
+    let host_id = KeyPair::generate();
+    let companion_id = KeyPair::generate();
+    let payload = PairingPayload::generate("127.0.0.1", 9000, host_id.public(), 1_000).unwrap();
+    let qr_companion = PairingCompanion::new(companion_id.clone(), payload.clone(), 1_000).unwrap();
+    let mut usb_host = PairingHost::new_usb(host_id.clone()).unwrap();
+    // A QR hello carries a token proof and must not be accepted by USB pairing.
+    assert!(matches!(
+        usb_host.handle_hello(&qr_companion.hello(), 1_000),
+        Err(ProtocolError::UnexpectedMessage)
+    ));
+
+    let usb_companion = PairingCompanion::new_usb(companion_id, 1_000).unwrap();
+    let mut qr_host = PairingHost::new(host_id, payload).unwrap();
+    // A USB hello has no token proof and must not be accepted by QR pairing.
+    assert!(matches!(
+        qr_host.handle_hello(&usb_companion.hello(), 1_000),
+        Err(ProtocolError::InvalidTokenProof)
+    ));
+}

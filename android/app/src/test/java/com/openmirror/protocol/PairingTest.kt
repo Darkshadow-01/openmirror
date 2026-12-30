@@ -160,7 +160,7 @@ class PairingTest {
             response.role,
             response.identityPublicKey,
             response.ephemeralPublicKey,
-            response.tokenProof.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() },
+            response.tokenProof!!.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() },
         )
         expectProtocolFailure { companion.handleResponse(badProof) }
         companion.handleResponse(response)
@@ -218,5 +218,63 @@ class PairingTest {
         assertNull(store.get(a.publicKey))
         assertEquals(listOf(b), store.list())
         assertNotEquals(a.publicKey, b.publicKey)
+    }
+
+    @Test
+    fun usbPairingOmitsTokenProofAndPinsTrustAfterBothConfirm() {
+        val hostId = KeyPair.generate()
+        val companionId = KeyPair.generate()
+        val now = 2000L
+        val host = PairingHost(hostId)
+        val companion = PairingCompanion.forUsb(companionId, now)
+        assertNull(host.payload)
+        assertNull(companion.payload)
+
+        val hello = companion.hello()
+        assertNull(hello.tokenProof)
+        val helloJson = String(encodePairingMessage(hello), Charsets.UTF_8)
+        assertFalse(helloJson.contains("token_proof"))
+        assertEquals(hello, decodePairingMessage(helloJson.toByteArray()))
+
+        val response = host.handleHello(hello, now)
+        assertNull(response.tokenProof)
+        val responseJson = String(encodePairingMessage(response), Charsets.UTF_8)
+        assertFalse(responseJson.contains("token_proof"))
+        companion.handleResponse(response)
+        assertEquals(host.sas(), companion.sas())
+        assertEquals(host.sasDigits(), companion.sasDigits())
+        assertNull(host.trustedPeer())
+        assertNull(companion.trustedPeer())
+        expectProtocolFailure { companion.sessionKeys() }
+
+        val companionConfirm = companion.confirmSas()
+        host.handleConfirm(companionConfirm)
+        assertNull(host.trustedPeer())
+        val hostConfirm = host.confirmSas()
+        companion.handleConfirm(hostConfirm)
+        assertTrue(host.isComplete())
+        assertTrue(companion.isComplete())
+        assertEquals(companionId.public, host.trustedPeer()!!.publicKey)
+        assertEquals(hostId.public, companion.trustedPeer()!!.publicKey)
+        assertNull(companion.trustedPeer()!!.endpoint)
+        assertEquals(
+            host.sessionKeys().companionToHost.bytes.toList(),
+            companion.sessionKeys().companionToHost.bytes.toList(),
+        )
+        expectProtocolFailure {
+            PairingHost(hostId).handleHello(
+                PairingMessage.Hello(
+                    1,
+                    Role.COMPANION,
+                    companionId.public,
+                    companionId.public,
+                    ByteArray(32),
+                ),
+                now,
+            )
+        }
+        // QR Host must reject a USB hello with no token proof.
+        val payload = PairingPayload.generate("127.0.0.1", 9000, hostId.public, now)
+        expectProtocolFailure { PairingHost(hostId, payload).handleHello(hello, now) }
     }
 }

@@ -29,6 +29,7 @@ import com.openmirror.protocol.encodeSessionHandshake
 import com.openmirror.protocol.encodeVideoCapability
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -63,7 +64,7 @@ private class FakeConnector(
 
 private class FakePairingHostLink(
     hostId: KeyPair,
-    payload: PairingPayload,
+    payload: PairingPayload?,
     private val nowUnix: Long,
     private val tamperResponse: Boolean = false,
     private val badConfirm: Boolean = false,
@@ -73,7 +74,7 @@ private class FakePairingHostLink(
     private val failVideoSend: Boolean = false,
     private val preCapabilityControl: ControlEvent? = null,
 ) : Link {
-    val host = PairingHost(hostId, payload)
+    val host = if (payload == null) PairingHost(hostId) else PairingHost(hostId, payload)
     var closed = false
         private set
     var lastHelloDeviceName: String? = null
@@ -103,7 +104,7 @@ private class FakePairingHostLink(
                         response.role,
                         response.identityPublicKey,
                         response.ephemeralPublicKey,
-                        response.tokenProof.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() },
+                        response.tokenProof!!.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() },
                     )
                 } else {
                     response
@@ -480,6 +481,88 @@ class CompanionControllerTest {
         val controller = controller(trust = trust, connector = connector)
 
         controller.pairFromQr(payload.encode())
+
+        assertTrue(controller.state is CompanionState.Failed)
+        assertTrue(trust.list().isEmpty())
+    }
+
+
+    @Test
+    fun usbPairingShowsSasPinsTrustWithoutEndpointAndNeverUsesTcpConnector() {
+        val trust = InMemoryTrustStore()
+        lateinit var link: FakePairingHostLink
+        val connector = FakeConnector { _, _ ->
+            throw AssertionError("USB pairing must not open a TCP connection")
+        }
+        val controller = controller(trust = trust, connector = connector)
+        link = FakePairingHostLink(hostId, null, now)
+
+        controller.onUsbAttached(link)
+
+        val awaiting = controller.state as CompanionState.AwaitingSas
+        assertEquals("Desktop", awaiting.hostName)
+        assertEquals(link.host.sasDigits(), awaiting.sasDigits)
+        assertEquals(link.host.sas(), awaiting.sasWords)
+        assertTrue("trust must stay empty until confirm", trust.list().isEmpty())
+        assertEquals(0, connector.connectCount)
+
+        controller.confirmSas()
+
+        val connected = controller.state as CompanionState.Connected
+        assertEquals("Desktop", connected.host.name)
+        assertEquals(hostId.public, connected.host.publicKey)
+        assertNull(connected.host.endpoint)
+        assertEquals(1, trust.list().size)
+        assertNull(trust.list().single().endpoint)
+        assertEquals(hostId.public, trust.list().single().publicKey)
+    }
+
+    @Test
+    fun trustedUsbHostReconnectsAutomaticallyOnAttachAndAfterReplug() {
+        val identityStore = MemoryIdentityStore()
+        val companionId = IdentityManager(identityStore).loadOrCreate()
+        val hostTrust = InMemoryTrustStore().apply {
+            add(TrustedPeer(companionId.public, "Phone", null, now))
+        }
+        val trust = InMemoryTrustStore().apply {
+            add(TrustedPeer(hostId.public, "Desktop", null, now))
+        }
+        val connector = FakeConnector { _, _ ->
+            throw AssertionError("USB reconnect must not open a TCP connection")
+        }
+        val controller = controller(trust = trust, identityStore = identityStore, connector = connector)
+        val first = FakeSessionHostLink(hostId, hostTrust)
+
+        controller.onUsbAttached(first)
+
+        val connected = controller.state as CompanionState.Connected
+        assertEquals(hostId.public, connected.host.publicKey)
+        assertEquals("Desktop", connected.host.name)
+        assertNull(connected.host.endpoint)
+        assertEquals(1, trust.list().size)
+
+        controller.onUsbDetached()
+        assertTrue(controller.state is CompanionState.Pairing)
+        assertTrue(first.closed)
+        assertEquals(1, trust.list().size)
+
+        val second = FakeSessionHostLink(hostId, hostTrust)
+        controller.onUsbAttached(second)
+        assertTrue(controller.state is CompanionState.Connected)
+        assertEquals(1, trust.list().size)
+        assertEquals(0, connector.connectCount)
+    }
+
+    @Test
+    fun usbDetachDuringPairingFailsCleanlyAndKeepsNoTrust() {
+        val trust = InMemoryTrustStore()
+        val connector = FakeConnector { _, _ -> throw AssertionError("no TCP") }
+        val controller = controller(trust = trust, connector = connector)
+        val link = FakePairingHostLink(hostId, null, now)
+
+        controller.onUsbAttached(link)
+        assertTrue(controller.state is CompanionState.AwaitingSas)
+        controller.onUsbDetached()
 
         assertTrue(controller.state is CompanionState.Failed)
         assertTrue(trust.list().isEmpty())
