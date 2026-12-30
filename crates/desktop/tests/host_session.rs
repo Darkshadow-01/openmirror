@@ -15,7 +15,8 @@ use openmirror_core::session::{
 };
 use openmirror_core::trust::{Endpoint, FileTrustStore, InMemoryTrustStore};
 use openmirror_core::video::{
-    decode_video_capability, encode_video_packet, VideoPacket, VideoPacketType,
+    decode_video_capability, decode_video_feedback, encode_video_packet, VideoPacket,
+    VideoPacketType,
 };
 use openmirror_core::wire::{ControlEvent, Frame, FrameKind, NavAction};
 use openmirror_desktop::host::{HostSession, HostStatus, Link};
@@ -663,6 +664,15 @@ fn drop_clears_frame_shows_reconnecting_and_gates_control_until_trusted_reconnec
     assert_eq!((decoded.width, decoded.height), (64, 64));
     assert_eq!(session.video_decode_errors(), 0);
 
+    // Overwriting the pending frame counts as backpressure and emits VideoFeedback.
+    let feedback_frame = peer.recv().expect("feedback after stale frame drop");
+    assert_eq!(feedback_frame.kind, FrameKind::VideoFeedback);
+    let feedback =
+        decode_video_feedback(&companion_session.open(&feedback_frame).unwrap().payload).unwrap();
+    assert!(feedback.pressure);
+    assert_eq!(feedback.dropped_frames, 1);
+    assert_eq!(feedback.decode_errors, 0);
+
     // A malformed video packet is counted and ignored; the session and last frame stay.
     let malformed = companion_session
         .seal(&Frame {
@@ -675,6 +685,18 @@ fn drop_clears_frame_shows_reconnecting_and_gates_control_until_trusted_reconnec
     assert_eq!(session.snapshot().status, HostStatus::Connected);
     assert_eq!(session.video_decode_errors(), 1);
     assert_eq!(session.video_frame().unwrap().sequence, 2);
+    let error_feedback_frame = peer.recv().expect("feedback after decode error");
+    assert_eq!(error_feedback_frame.kind, FrameKind::VideoFeedback);
+    let error_feedback = decode_video_feedback(
+        &companion_session
+            .open(&error_feedback_frame)
+            .unwrap()
+            .payload,
+    )
+    .unwrap();
+    assert!(error_feedback.pressure);
+    assert_eq!(error_feedback.dropped_frames, 0);
+    assert_eq!(error_feedback.decode_errors, 1);
 
     session
         .send_control(ControlEvent::Nav(NavAction::Back), NOW + 2)
@@ -715,6 +737,63 @@ fn drop_clears_frame_shows_reconnecting_and_gates_control_until_trusted_reconnec
     assert_eq!(session.snapshot().status, HostStatus::Connected);
     assert!(session.video_frame().is_none());
     assert!(session.can_send_control());
+}
+
+#[test]
+fn rotation_change_clears_stale_frame_and_healthy_feedback_recovers_periodically() {
+    let (mut session, _identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let (_companion, mut companion_session) =
+        pair_host(&mut session, &peer, &companion_id, NOW + 1);
+    let (config_bytes, frames) = h264_config_and_frames(2);
+
+    let config = video_config_packet(config_bytes.clone());
+    peer.send(sealed_video(&mut companion_session, &config));
+    peer.send(sealed_video(
+        &mut companion_session,
+        &video_frame_packet(1, frames[0].clone()),
+    ));
+    session.poll(NOW + 2, Duration::ZERO);
+    let portrait = session.video_frame().expect("initial portrait frame");
+    assert_eq!(portrait.rotation_quarter_turns, 0);
+    assert!(
+        peer.recv().is_none(),
+        "no feedback on first healthy video poll"
+    );
+
+    // Portrait -> landscape config: stale frame disappears before the new keyframe decodes.
+    let mut rotated_config = config;
+    rotated_config.rotation_quarter_turns = 1;
+    peer.send(sealed_video(&mut companion_session, &rotated_config));
+    session.poll(NOW + 2, Duration::ZERO);
+    assert!(session.video_frame().is_none());
+
+    let mut rotated_frame = video_frame_packet(2, frames[1].clone());
+    rotated_frame.rotation_quarter_turns = 1;
+    peer.send(sealed_video(&mut companion_session, &rotated_frame));
+    session.poll(NOW + 2, Duration::ZERO);
+    let landscape = session.video_frame().expect("rotated frame decoded");
+    assert_eq!(landscape.sequence, 2);
+    assert_eq!(landscape.rotation_quarter_turns, 1);
+    assert_eq!((landscape.width, landscape.height), (64, 64));
+    assert!(peer.recv().is_none());
+
+    // One second later with no drops, the Host emits a healthy periodic feedback frame.
+    session.poll(NOW + 3, Duration::ZERO);
+    let feedback_frame = peer.recv().expect("periodic healthy feedback");
+    assert_eq!(feedback_frame.kind, FrameKind::VideoFeedback);
+    let feedback =
+        decode_video_feedback(&companion_session.open(&feedback_frame).unwrap().payload).unwrap();
+    assert!(!feedback.pressure);
+    assert_eq!(feedback.dropped_frames, 0);
+    assert_eq!(feedback.decode_errors, 0);
+    session.poll(NOW + 3, Duration::ZERO);
+    assert!(
+        peer.recv().is_none(),
+        "feedback is rate limited to once per second"
+    );
 }
 
 #[test]

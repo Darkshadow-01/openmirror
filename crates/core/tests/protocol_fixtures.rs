@@ -12,8 +12,9 @@ use openmirror_core::session::{
 };
 use openmirror_core::trust::{Endpoint, InMemoryTrustStore, TrustStore, TrustedPeer};
 use openmirror_core::video::{
-    decode_video_capability, decode_video_packet, encode_video_capability, encode_video_packet,
-    VideoCapability, VideoCapabilityType, VideoPacket, VideoPacketType, VIDEO_CAPABILITY_VERSION,
+    decode_video_capability, decode_video_feedback, decode_video_packet, encode_video_capability,
+    encode_video_feedback, encode_video_packet, VideoCapability, VideoCapabilityType,
+    VideoFeedback, VideoPacket, VideoPacketType, VIDEO_CAPABILITY_VERSION,
 };
 use openmirror_core::wire::{
     decode_control, encode_control, encode_frame, ControlEvent, Frame, FrameDecoder, FrameKind,
@@ -450,6 +451,22 @@ fn fixture_video_packets_and_capability_match_kotlin() {
     );
     assert!(decoded_capability.supports_h264());
     assert_eq!(FrameKind::try_from(0x07).unwrap(), FrameKind::Capability);
+    assert_eq!(FrameKind::try_from(0x08).unwrap(), FrameKind::VideoFeedback);
+
+    let feedback_entry = &video["feedback_packet"];
+    let feedback = VideoFeedback {
+        pressure: feedback_entry["pressure"].as_bool().unwrap(),
+        dropped_frames: feedback_entry["dropped_frames"].as_u64().unwrap() as u32,
+        decode_errors: feedback_entry["decode_errors"].as_u64().unwrap() as u32,
+    };
+    let feedback_hex = feedback_entry["packet_hex"].as_str().unwrap();
+    assert_eq!(hex_encode(&encode_video_feedback(&feedback)), feedback_hex);
+    assert_eq!(
+        decode_video_feedback(&hex_decode(feedback_hex)).unwrap(),
+        feedback
+    );
+    assert_eq!(feedback_entry["version"].as_u64().unwrap(), 1);
+    assert_eq!(feedback_entry["reserved"].as_u64().unwrap(), 0);
 
     for entry in [
         &video["config_packet"],

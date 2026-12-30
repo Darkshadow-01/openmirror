@@ -10,6 +10,8 @@ import kotlinx.serialization.json.put
 const val VIDEO_PACKET_VERSION: Int = 1
 const val VIDEO_PACKET_HEADER_SIZE: Int = 24
 const val VIDEO_CAPABILITY_VERSION: Int = 1
+const val VIDEO_FEEDBACK_VERSION: Int = 1
+const val VIDEO_FEEDBACK_PACKET_SIZE: Int = 12
 
 enum class VideoPacketType(val code: Int) {
     CONFIG(0x01),
@@ -133,6 +135,54 @@ fun decodeVideoPacket(payload: ByteArray): VideoPacket {
         timestampUs = timestampUs,
         data = data,
     )
+}
+
+data class VideoFeedback(
+    val pressure: Boolean,
+    val droppedFrames: Long,
+    val decodeErrors: Long,
+) {
+    companion object {
+        val HEALTHY = VideoFeedback(pressure = false, droppedFrames = 0, decodeErrors = 0)
+    }
+}
+
+fun encodeVideoFeedback(feedback: VideoFeedback): ByteArray {
+    if (feedback.droppedFrames !in 0..0xFFFFFFFFL) {
+        throw ProtocolException("invalid dropped frame count: ${feedback.droppedFrames}")
+    }
+    if (feedback.decodeErrors !in 0..0xFFFFFFFFL) {
+        throw ProtocolException("invalid decode error count: ${feedback.decodeErrors}")
+    }
+    val w = ByteWriter()
+    w.u8(VIDEO_FEEDBACK_VERSION)
+    w.u8(if (feedback.pressure) 1 else 0)
+    w.u16le(0)
+    w.u32le(feedback.droppedFrames.toInt())
+    w.u32le(feedback.decodeErrors.toInt())
+    return w.toByteArray()
+}
+
+fun decodeVideoFeedback(payload: ByteArray): VideoFeedback {
+    if (payload.size != VIDEO_FEEDBACK_PACKET_SIZE) {
+        throw ProtocolException("malformed frame: video feedback packet must be 12 bytes")
+    }
+    val r = ByteReader(payload)
+    val version = r.u8()
+    if (version != VIDEO_FEEDBACK_VERSION) {
+        throw ProtocolException("unsupported protocol version: $version")
+    }
+    val pressure = when (val value = r.u8()) {
+        0 -> false
+        1 -> true
+        else -> throw ProtocolException("invalid video feedback pressure: $value")
+    }
+    if (r.u16le() != 0) {
+        throw ProtocolException("video feedback reserved bytes must be zero")
+    }
+    val droppedFrames = r.u32le().toLong() and 0xFFFFFFFFL
+    val decodeErrors = r.u32le().toLong() and 0xFFFFFFFFL
+    return VideoFeedback(pressure, droppedFrames, decodeErrors)
 }
 
 data class VideoCapability(

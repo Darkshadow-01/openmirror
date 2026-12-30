@@ -263,6 +263,8 @@ pub struct VideoPipeline {
     decoder: Box<dyn VideoDecoder>,
     pending: Option<VideoPacket>,
     current: Option<Arc<DecodedFrame>>,
+    geometry: Option<(u16, u16, u8)>,
+    stale_dropped: u64,
     decode_errors: u64,
 }
 
@@ -272,6 +274,8 @@ impl VideoPipeline {
             decoder,
             pending: None,
             current: None,
+            geometry: None,
+            stale_dropped: 0,
             decode_errors: 0,
         }
     }
@@ -290,14 +294,31 @@ impl VideoPipeline {
     }
 
     pub fn offer(&mut self, packet: VideoPacket) {
+        let geometry = (packet.width, packet.height, packet.rotation_quarter_turns);
         match packet.packet_type {
             VideoPacketType::Config => {
+                if self.geometry.is_some_and(|current| current != geometry) {
+                    // Never show the last frame at the old aspect after a rotation/resize.
+                    self.current = None;
+                }
+                self.geometry = Some(geometry);
+                self.pending = None;
                 if self.decoder.configure(&packet).is_err() {
                     self.decode_errors += 1;
                 }
             }
             VideoPacketType::Frame => {
+                if self.geometry != Some(geometry) {
+                    if self.geometry.is_some() {
+                        self.current = None;
+                        self.pending = None;
+                    }
+                    self.geometry = Some(geometry);
+                }
                 // Drop any stale undecoded frame: newest wins, no unbounded queue.
+                if self.pending.is_some() {
+                    self.stale_dropped += 1;
+                }
                 self.pending = Some(packet);
             }
         }
@@ -322,9 +343,16 @@ impl VideoPipeline {
         self.decode_errors
     }
 
+    pub fn stale_dropped(&self) -> u64 {
+        self.stale_dropped
+    }
+
     pub fn clear(&mut self) {
         self.pending = None;
         self.current = None;
+        self.geometry = None;
+        self.stale_dropped = 0;
+        self.decode_errors = 0;
         self.decoder.reset();
     }
 }
@@ -576,6 +604,95 @@ mod tests {
         pipeline.offer(packet(VideoPacketType::Frame, false, 3, vec![0, 0, 0, 1]));
         pipeline.decode_pending();
         assert_eq!(pipeline.current().unwrap().sequence, 3);
+    }
+
+    #[test]
+    fn pipeline_clears_stale_frame_when_geometry_or_rotation_changes() {
+        let mut pipeline = VideoPipeline::new(Box::new(FakeDecoder::new()));
+        pipeline.offer(VideoPacket {
+            packet_type: VideoPacketType::Config,
+            keyframe: false,
+            rotation_quarter_turns: 0,
+            width: 720,
+            height: 1280,
+            sequence: 0,
+            timestamp_us: 0,
+            data: vec![0, 0, 0, 1, 0x67],
+        });
+        pipeline.offer(VideoPacket {
+            packet_type: VideoPacketType::Frame,
+            keyframe: true,
+            rotation_quarter_turns: 0,
+            width: 720,
+            height: 1280,
+            sequence: 1,
+            timestamp_us: 16_666,
+            data: vec![0, 0, 0, 1, 0x65],
+        });
+        pipeline.decode_pending();
+        let portrait = pipeline.current().expect("portrait frame");
+        assert_eq!((portrait.width, portrait.height), (720, 1280));
+        assert_eq!(portrait.rotation_quarter_turns, 0);
+
+        // Rotation reconfigure: old frame at old aspect is gone until the new keyframe decodes.
+        pipeline.offer(VideoPacket {
+            packet_type: VideoPacketType::Config,
+            keyframe: false,
+            rotation_quarter_turns: 1,
+            width: 1280,
+            height: 720,
+            sequence: 0,
+            timestamp_us: 0,
+            data: vec![0, 0, 0, 1, 0x67],
+        });
+        assert!(pipeline.current().is_none());
+        pipeline.offer(VideoPacket {
+            packet_type: VideoPacketType::Frame,
+            keyframe: true,
+            rotation_quarter_turns: 1,
+            width: 1280,
+            height: 720,
+            sequence: 2,
+            timestamp_us: 33_332,
+            data: vec![0, 0, 0, 1, 0x65],
+        });
+        pipeline.decode_pending();
+        let landscape = pipeline.current().expect("landscape frame");
+        assert_eq!((landscape.width, landscape.height), (1280, 720));
+        assert_eq!(landscape.rotation_quarter_turns, 1);
+        assert_eq!(landscape.sequence, 2);
+        assert_eq!(pipeline.decode_errors(), 0);
+        assert_eq!(pipeline.stale_dropped(), 0);
+
+        // A frame whose geometry changes without a new Config also drops the stale frame.
+        pipeline.offer(VideoPacket {
+            packet_type: VideoPacketType::Frame,
+            keyframe: true,
+            rotation_quarter_turns: 0,
+            width: 720,
+            height: 1280,
+            sequence: 3,
+            timestamp_us: 50_000,
+            data: vec![0, 0, 0, 1, 0x65],
+        });
+        assert!(pipeline.current().is_none());
+        pipeline.decode_pending();
+        assert_eq!(pipeline.current().unwrap().sequence, 3);
+    }
+
+    #[test]
+    fn pipeline_counts_stale_dropped_frames_and_clears_on_reset() {
+        let mut pipeline = VideoPipeline::new(Box::new(FakeDecoder::new()));
+        pipeline.offer(packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1]));
+        pipeline.offer(packet(VideoPacketType::Frame, true, 1, vec![0, 0, 0, 1]));
+        pipeline.offer(packet(VideoPacketType::Frame, false, 2, vec![0, 0, 0, 1]));
+        pipeline.offer(packet(VideoPacketType::Frame, false, 3, vec![0, 0, 0, 1]));
+        assert_eq!(pipeline.stale_dropped(), 2);
+        pipeline.decode_pending();
+        assert_eq!(pipeline.current().unwrap().sequence, 3);
+        pipeline.clear();
+        assert_eq!(pipeline.stale_dropped(), 0);
+        assert_eq!(pipeline.decode_errors(), 0);
     }
 
     #[test]

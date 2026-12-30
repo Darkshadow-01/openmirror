@@ -14,7 +14,9 @@ use openmirror_core::session::{
     SessionHello, SessionResponder, SessionState, SessionStateMachine,
 };
 use openmirror_core::trust::{Endpoint, TrustStore, TrustedPeer};
-use openmirror_core::video::{encode_video_capability, VideoCapability};
+use openmirror_core::video::{
+    encode_video_capability, encode_video_feedback, VideoCapability, VideoFeedback,
+};
 use openmirror_core::wire::{
     encode_control, ControlEvent, Frame, FrameKind, TouchAction, TouchEvent,
 };
@@ -75,6 +77,10 @@ pub struct HostSession {
     peer: Option<TrustedPeer>,
     peer_device_name: Option<String>,
     video: VideoPipeline,
+    video_active: bool,
+    video_stale_reported: u64,
+    video_decode_errors_reported: u64,
+    last_video_feedback_at: Option<u64>,
     active_touch: Option<TouchEvent>,
     error: Option<String>,
     adb_status: Option<String>,
@@ -109,6 +115,10 @@ impl HostSession {
             video: VideoPipeline::new(Box::new(select_h264_decoder(|message| {
                 eprintln!("OpenMirror: {message}");
             }))),
+            video_active: false,
+            video_stale_reported: 0,
+            video_decode_errors_reported: 0,
+            last_video_feedback_at: None,
             active_touch: None,
             error: None,
             adb_status: None,
@@ -249,6 +259,7 @@ impl HostSession {
         if keep_link {
             // Decode only the newest frame queued during this poll; stale ones were dropped.
             self.video.decode_pending();
+            self.maybe_send_video_feedback(link.as_mut(), now_unix);
             self.link = Some(link);
         }
     }
@@ -387,6 +398,56 @@ impl HostSession {
         }
     }
 
+    fn clear_video_state(&mut self) {
+        self.video.clear();
+        self.video_active = false;
+        self.video_stale_reported = 0;
+        self.video_decode_errors_reported = 0;
+        self.last_video_feedback_at = None;
+    }
+
+    /// Emits encrypted VideoFeedback on stale-frame drops/decode errors and once per second
+    /// while video is flowing, so the Companion AIMD controller can back off and recover.
+    fn maybe_send_video_feedback(&mut self, link: &mut dyn Link, now_unix: u64) {
+        if self.state.state() != SessionState::Connected || !self.video_active {
+            return;
+        }
+        let stale = self.video.stale_dropped();
+        let errors = self.video.decode_errors();
+        let dropped_delta = stale.saturating_sub(self.video_stale_reported);
+        let error_delta = errors.saturating_sub(self.video_decode_errors_reported);
+        if self.last_video_feedback_at.is_none() {
+            self.last_video_feedback_at = Some(now_unix);
+        }
+        if dropped_delta == 0 && error_delta == 0 {
+            let last = self.last_video_feedback_at.unwrap_or(now_unix);
+            if now_unix < last.saturating_add(1) {
+                return;
+            }
+        }
+        let feedback = VideoFeedback {
+            pressure: dropped_delta > 0 || error_delta > 0,
+            dropped_frames: dropped_delta.min(u64::from(u32::MAX)) as u32,
+            decode_errors: error_delta.min(u64::from(u32::MAX)) as u32,
+        };
+        let frame = Frame {
+            kind: FrameKind::VideoFeedback,
+            payload: encode_video_feedback(&feedback),
+        };
+        let sealed = match self.encrypted.as_mut() {
+            Some(session) => match session.seal(&frame) {
+                Ok(sealed) => sealed,
+                Err(_) => return,
+            },
+            None => return,
+        };
+        if link.send_frame(&sealed).is_ok() {
+            self.video_stale_reported = stale;
+            self.video_decode_errors_reported = errors;
+            self.last_video_feedback_at = Some(now_unix);
+        }
+    }
+
     fn new_qr(&self, now_unix: u64) -> Result<PairingPayload, ProtocolError> {
         PairingPayload::generate(
             self.endpoint.address.clone(),
@@ -427,7 +488,7 @@ impl HostSession {
             self.pairing = None;
             self.session_handshake = None;
             self.encrypted = None;
-            self.video.clear();
+            self.clear_video_state();
             self.peer = None;
             self.peer_device_name = None;
             let _ = self.state.pairing_failed();
@@ -441,21 +502,21 @@ impl HostSession {
             SessionState::Connected => {
                 self.encrypted = None;
                 self.session_handshake = None;
-                self.video.clear();
+                self.clear_video_state();
                 self.state.connection_lost();
                 self.error = Some(message);
             }
             SessionState::Connecting => {
                 self.encrypted = None;
                 self.session_handshake = None;
-                self.video.clear();
+                self.clear_video_state();
                 let _ = self.state.connect_failed();
                 self.error = Some(message);
             }
             SessionState::Reconnecting => {
                 self.encrypted = None;
                 self.session_handshake = None;
-                self.video.clear();
+                self.clear_video_state();
                 let _ = self.state.connect_failed();
                 self.error = Some(message);
             }
@@ -463,7 +524,7 @@ impl HostSession {
                 self.pairing = None;
                 self.session_handshake = None;
                 self.encrypted = None;
-                self.video.clear();
+                self.clear_video_state();
                 self.error = Some(message);
             }
             SessionState::Pairing => unreachable!(),
@@ -581,7 +642,7 @@ impl HostSession {
         self.state.pairing_succeeded(peer.public_key)?;
         self.peer = Some(peer);
         self.encrypted = Some(EncryptedSession::new(keys, Role::Host));
-        self.video.clear();
+        self.clear_video_state();
         self.error = None;
         Ok(())
     }
@@ -668,7 +729,7 @@ impl HostSession {
             let keys = pending.responder.session_keys()?;
             self.state.connected()?;
             self.encrypted = Some(EncryptedSession::new(keys, Role::Host));
-            self.video.clear();
+            self.clear_video_state();
             self.error = None;
             let sealed = self.seal_capability()?;
             link.send_frame(&sealed)?;
@@ -708,10 +769,14 @@ impl HostSession {
         let opened = session.open(&frame)?;
         match opened.kind {
             FrameKind::Video => {
+                self.video_active = true;
                 let _ = self.video.offer_bytes(&opened.payload);
             }
             FrameKind::Heartbeat | FrameKind::Control | FrameKind::ControlAck => {}
-            FrameKind::Pairing | FrameKind::Handshake | FrameKind::Capability => {
+            FrameKind::Pairing
+            | FrameKind::Handshake
+            | FrameKind::Capability
+            | FrameKind::VideoFeedback => {
                 return Err(ProtocolError::UnexpectedMessage);
             }
         }

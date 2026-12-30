@@ -11,7 +11,8 @@ enum class FrameKind(val code: Int) {
     CONTROL_ACK(0x04),
     HEARTBEAT(0x05),
     HANDSHAKE(0x06),
-    CAPABILITY(0x07);
+    CAPABILITY(0x07),
+    VIDEO_FEEDBACK(0x08);
 
     companion object {
         fun fromCode(code: Int): FrameKind =

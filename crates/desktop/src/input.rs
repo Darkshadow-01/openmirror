@@ -250,6 +250,27 @@ mod tests {
     }
 
     #[test]
+    fn touch_and_scroll_mapping_follow_rotated_frame_dimensions() {
+        let portrait = (720u32, 1280u32);
+        let landscape = (1280u32, 720u32);
+        let area = (640.0f32, 360.0f32);
+        // Landscape video fills the wide area; portrait video pillarboxes.
+        approx(
+            map_mirror_point(landscape, area, (320.0, 180.0)).unwrap(),
+            (0.5, 0.5),
+        );
+        approx(
+            map_mirror_point(portrait, area, (320.0, 180.0)).unwrap(),
+            (0.5, 0.5),
+        );
+        let scroll_landscape =
+            scroll_event(landscape, area, (320.0, 180.0), (128.0, -72.0)).unwrap();
+        approx((scroll_landscape.dx, scroll_landscape.dy), (0.2, -0.2));
+        let scroll_portrait = scroll_event(portrait, area, (320.0, 180.0), (40.5, -72.0)).unwrap();
+        approx((scroll_portrait.dx, scroll_portrait.dy), (0.2, -0.2));
+    }
+
+    #[test]
     fn shortcuts_and_special_keys_use_control_modifier_and_android_keycodes() {
         let combo = Modifiers {
             ctrl: true,

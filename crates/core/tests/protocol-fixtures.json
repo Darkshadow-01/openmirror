@@ -497,6 +497,14 @@
       "timestamp_us": 33333333,
       "data_hex": "0000000141e1a280",
       "packet_hex": "01020001d00200050200000055a0fc0100000000080000000000000141e1a280"
+    },
+    "feedback_packet": {
+      "version": 1,
+      "pressure": true,
+      "reserved": 0,
+      "dropped_frames": 3,
+      "decode_errors": 1,
+      "packet_hex": "010100000300000001000000"
     }
   }
 }

@@ -338,6 +338,30 @@ class ProtocolFixturesTest {
         assertEquals(listOf("baseline", "main"), decoded.profiles)
         assertTrue(decoded.supportsH264())
         assertEquals(FrameKind.CAPABILITY, FrameKind.fromCode(0x07))
+        assertEquals(FrameKind.VIDEO_FEEDBACK, FrameKind.fromCode(0x08))
+
+        val feedbackEntry = video.obj("feedback_packet")
+        assertEquals(feedbackEntry.int("version"), VIDEO_FEEDBACK_VERSION)
+        val feedback = decodeVideoFeedback(Fixtures.hexToBytes(feedbackEntry.str("packet_hex")))
+        assertEquals(feedbackEntry.bool("pressure"), feedback.pressure)
+        assertEquals(feedbackEntry.long("dropped_frames"), feedback.droppedFrames)
+        assertEquals(feedbackEntry.long("decode_errors"), feedback.decodeErrors)
+        assertEquals(
+            feedbackEntry.str("packet_hex"),
+            Fixtures.bytesToHex(
+                encodeVideoFeedback(
+                    VideoFeedback(
+                        feedback.pressure,
+                        feedback.droppedFrames,
+                        feedback.decodeErrors,
+                    ),
+                ),
+            ),
+        )
+        assertEquals(
+            VideoFeedback(pressure = false, droppedFrames = 0, decodeErrors = 0),
+            decodeVideoFeedback(encodeVideoFeedback(VideoFeedback.HEALTHY)),
+        )
 
         for (field in listOf("config_packet", "keyframe_packet", "delta_packet")) {
             val entry = video.obj(field)
@@ -368,6 +392,18 @@ class ProtocolFixturesTest {
         expectFailure { decodeVideoPacket(valid.copyOf().also { it[2] = 2 }) }
         expectFailure { decodeVideoPacket(valid.copyOf().also { it[3] = 4 }) }
         expectFailure { decodeVideoPacket(valid.copyOf(valid.size - 1)) }
+    }
+
+    @Test
+    fun videoFeedbackRejectsInvalidEnvelope() {
+        val valid = Fixtures.hexToBytes("010100000300000001000000")
+        expectFailure { decodeVideoFeedback(valid.copyOf(11)) }
+        expectFailure { decodeVideoFeedback(valid.copyOf(13)) }
+        expectFailure { decodeVideoFeedback(valid.copyOf().also { it[0] = 2 }) }
+        expectFailure { decodeVideoFeedback(valid.copyOf().also { it[1] = 2 }) }
+        expectFailure { decodeVideoFeedback(valid.copyOf().also { it[2] = 1 }) }
+        expectFailure { encodeVideoFeedback(VideoFeedback(true, -1, 0)) }
+        expectFailure { encodeVideoFeedback(VideoFeedback(true, 0, 0x1_0000_0000L)) }
     }
 
     @Test

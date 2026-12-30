@@ -173,7 +173,7 @@ fn run_worker(
         }
     };
     let mut last = session.snapshot();
-    let mut last_video: Option<(u32, u64)> = None;
+    let mut last_video: Option<(u32, u64, u32, u32, u8)> = None;
     let mut video_generation = 0u64;
     let mut last_usb_scan = Instant::now() - Duration::from_secs(2);
     let mut last_usb_probe = None;
@@ -248,9 +248,15 @@ fn run_worker(
         }
 
         let current_video = session.video_frame();
-        let video_key = current_video
-            .as_ref()
-            .map(|frame| (frame.sequence, frame.timestamp_us));
+        let video_key = current_video.as_ref().map(|frame| {
+            (
+                frame.sequence,
+                frame.timestamp_us,
+                frame.width,
+                frame.height,
+                frame.rotation_quarter_turns,
+            )
+        });
         if video_key != last_video {
             last_video = video_key;
             let update = match current_video {
