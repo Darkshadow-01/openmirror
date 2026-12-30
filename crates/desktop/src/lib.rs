@@ -1,5 +1,6 @@
 pub mod adb;
 pub mod aoa;
+pub mod backoff;
 pub mod discovery;
 pub mod host;
 pub mod identity;

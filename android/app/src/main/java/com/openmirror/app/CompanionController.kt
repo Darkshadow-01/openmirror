@@ -28,6 +28,20 @@ import com.openmirror.protocol.encodeVideoPacket
 
 private const val USB_HOST_NAME = "Desktop"
 
+private object DefaultReconnectScheduler {
+    private val executor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "openmirror-reconnect").apply { isDaemon = true }
+    }
+
+    fun schedule(delayMs: Long, task: () -> Unit) {
+        executor.schedule(
+            { task() },
+            delayMs.coerceAtLeast(0L),
+            java.util.concurrent.TimeUnit.MILLISECONDS,
+        )
+    }
+}
+
 sealed class CompanionState {
     data object Pairing : CompanionState()
     data class AwaitingSas(
@@ -86,6 +100,13 @@ class CompanionController(
     private val videoCapture: VideoCaptureControl = NoVideoCapture,
     private val controlInjector: ControlInjector = NoControlInjector,
     private val controlReceiveTimeoutMs: Long = 1_000,
+    private val nowMillis: () -> Long = { System.currentTimeMillis() },
+    reconnectInitialMs: Long = 500L,
+    reconnectMaxMs: Long = 30_000L,
+    reconnectJitterPercent: () -> Int = {
+        kotlin.random.Random.nextInt(ReconnectBackoff.JITTER_MAX_PERCENT + 1)
+    },
+    private val reconnectScheduler: (Long, () -> Unit) -> Unit = DefaultReconnectScheduler::schedule,
 ) {
     @Volatile
     var state: CompanionState = CompanionState.Pairing
@@ -101,8 +122,29 @@ class CompanionController(
     private var encrypted: EncryptedSession? = null
     @Volatile
     private var videoReady: Boolean = false
+    @Volatile
+    private var captureActive: Boolean = false
+    private val reconnectBackoff = ReconnectBackoff(
+        reconnectInitialMs,
+        reconnectMaxMs,
+        reconnectJitterPercent,
+    )
+    private var nextReconnectAtMs: Long? = null
+    private var reconnectGeneration: Long = 0L
+    @Volatile
+    private var reconnectHostKey: PublicKey? = null
 
     fun trustedHosts(): List<TrustedPeer> = trustStore.list()
+
+    fun reconnectAttempts(): Int = reconnectBackoff.attempts
+
+    fun reconnectTarget(): TrustedPeer? =
+        reconnectHostKey?.let { key -> trustStore.get(key) }
+
+    fun nextRetryDelayMs(): Long? {
+        val next = nextReconnectAtMs ?: return null
+        return (next - nowMillis()).coerceAtLeast(0L)
+    }
 
     fun pairFromQr(payloadJson: String) {
         pairFromPayload(payloadJson, connectAddress = null, connectPort = null)
@@ -115,6 +157,7 @@ class CompanionController(
         ) {
             return
         }
+        cancelScheduledReconnect(resetBackoff = true)
         val payload = try {
             PairingPayload.decode(payloadJson)
         } catch (e: Exception) {
@@ -155,6 +198,7 @@ class CompanionController(
         ) {
             return
         }
+        cancelScheduledReconnect(resetBackoff = true)
         if (state is CompanionState.Failed) {
             resetConnection()
             setState(CompanionState.Pairing)
@@ -192,6 +236,7 @@ class CompanionController(
             runCatching { connection.close() }
             return
         }
+        cancelScheduledReconnect(resetBackoff = true)
         val now = nowUnix()
         setState(CompanionState.Connecting(USB_HOST_NAME))
         try {
@@ -215,13 +260,21 @@ class CompanionController(
             runCatching { connection.close() }
             return
         }
+        cancelScheduledReconnect(resetBackoff = true)
         if (state is CompanionState.Failed) {
             resetConnection()
             setState(CompanionState.Pairing)
         }
-        val host = trustedHosts().filter { it.endpoint == null }.maxByOrNull { it.pairedAt }
+        val host = trustedHosts().maxByOrNull { it.pairedAt }
         if (host != null) {
-            reconnectInternal(host, null, manual = false, readyLink = connection, usb = true)
+            reconnectInternal(
+                host,
+                null,
+                manual = false,
+                readyLink = connection,
+                usb = true,
+                persistEndpoint = false,
+            )
         } else {
             pairFromUsb(connection)
         }
@@ -229,10 +282,17 @@ class CompanionController(
 
     fun onUsbDetached() {
         if (!linkIsUsb) return
-        when (state) {
+        when (val current = state) {
             is CompanionState.Connected -> {
+                val host = current.host
                 resetConnection()
-                setState(CompanionState.Pairing)
+                if (host.endpoint != null) {
+                    setState(CompanionState.Pairing)
+                    scheduleReconnect(host)
+                } else {
+                    cancelScheduledReconnect(resetBackoff = true)
+                    setState(CompanionState.Pairing)
+                }
             }
             is CompanionState.AwaitingSas,
             is CompanionState.Connecting -> fail("USB cable disconnected.")
@@ -295,9 +355,10 @@ class CompanionController(
             receiveVideoCapability(connection, session)
             trustStore.add(peer)
             pending = null
+            cancelScheduledReconnect(resetBackoff = true)
             videoReady = true
             setState(CompanionState.Connected(peer))
-            videoCapture.start()
+            startCapture()
             startControlLoop(connection, session)
         } catch (e: Exception) {
             fail(pairingError(e))
@@ -310,6 +371,7 @@ class CompanionController(
 
     fun retry() {
         if (state is CompanionState.Failed) {
+            cancelScheduledReconnect(resetBackoff = true)
             resetConnection()
             setState(CompanionState.Pairing)
         }
@@ -317,25 +379,53 @@ class CompanionController(
 
     fun reconnect(host: TrustedPeer) {
         if (state !is CompanionState.Pairing) return
+        cancelScheduledReconnect(resetBackoff = true)
         reconnectInternal(host, host.endpoint, manual = true)
     }
 
     fun autoReconnect() {
-        if (state !is CompanionState.Pairing) return
-        val host = trustedHosts().filter { it.endpoint != null }.maxByOrNull { it.pairedAt }
-            ?: return
+        val host = synchronized(sessionLock) {
+            val current = state
+            val recoverable = current is CompanionState.Failed && reconnectHostKey != null
+            if (current !is CompanionState.Pairing && !recoverable) return
+            val next = nextReconnectAtMs
+            if (next != null && nowMillis() < next) return
+            nextReconnectAtMs = null
+            if (recoverable) {
+                trustedHosts().firstOrNull {
+                    it.publicKey == reconnectHostKey && it.endpoint != null
+                } ?: return
+            } else {
+                trustedHosts().filter { it.endpoint != null }.maxByOrNull { it.pairedAt } ?: return
+            }
+        }
         reconnectInternal(host, host.endpoint, manual = false)
     }
 
     fun onDiscoveredEndpoint(endpoint: Endpoint) {
-        if (state !is CompanionState.Pairing) return
+        val current = state
+        if (current is CompanionState.Connected && linkIsUsb) {
+            val lanHost = trustedHosts()
+                .firstOrNull { it.publicKey == current.host.publicKey }
+                ?: return
+            // LAN is preferred over USB; tear down the USB session before the fresh LAN handshake.
+            resetConnection()
+            cancelScheduledReconnect(resetBackoff = true)
+            setState(CompanionState.Pairing)
+            reconnectInternal(lanHost, endpoint, manual = false)
+            return
+        }
+        if (current !is CompanionState.Pairing) return
         val host = trustedHosts().filter { it.endpoint != null }.maxByOrNull { it.pairedAt }
             ?: return
+        val next = nextReconnectAtMs
+        if (next != null && nowMillis() < next) return
         reconnectInternal(host, endpoint, manual = false)
     }
 
     fun endSession() {
         resetConnection()
+        cancelScheduledReconnect(resetBackoff = true)
         setState(CompanionState.Pairing)
     }
 
@@ -343,8 +433,12 @@ class CompanionController(
         val connectedToHost = (state as? CompanionState.Connected)?.host?.publicKey == publicKey
         val pairingHost =
             (pending?.payload?.hostPublicKey ?: pending?.companion?.hostIdentityValue()) == publicKey
+        val reconnectingToHost = reconnectHostKey == publicKey
         trustStore.remove(publicKey)
-        if (connectedToHost || pairingHost) {
+        if (reconnectingToHost || pairingHost) {
+            cancelScheduledReconnect(resetBackoff = true)
+        }
+        if (connectedToHost || pairingHost || reconnectingToHost) {
             resetConnection()
             setState(CompanionState.Pairing)
         } else {
@@ -354,6 +448,7 @@ class CompanionController(
 
     fun shutdown() {
         resetConnection()
+        cancelScheduledReconnect(resetBackoff = true)
     }
 
     private fun reconnectInternal(
@@ -368,7 +463,10 @@ class CompanionController(
             if (manual) fail("Could not reconnect: connect this desktop with a USB cable")
             return
         }
+        val recoverable = state is CompanionState.Failed && reconnectHostKey == host.publicKey
+        prepareForReconnect(readyLink)
         setState(CompanionState.Connecting(host.name, reconnecting = true))
+        var connection: Link? = readyLink
         try {
             val initiator = SessionInitiator(
                 identityManager.loadOrCreate(),
@@ -376,20 +474,21 @@ class CompanionController(
                 host.publicKey,
                 deviceName = deviceName,
             )
-            val connection = readyLink
-                ?: run {
-                    val target = requireNotNull(endpoint)
-                    connector.connect(target.address, target.port, connectTimeoutMs)
+            val activeLink = connection ?: run {
+                val target = requireNotNull(endpoint)
+                connector.connect(target.address, target.port, connectTimeoutMs).also {
+                    connection = it
                 }
-            link = connection
+            }
+            link = activeLink
             linkIsUsb = usb
-            connection.send(Frame(FrameKind.HANDSHAKE, encodeSessionHandshake(initiator.hello())))
-            val responseFrame = receiveFrame(connection, FrameKind.HANDSHAKE, "desktop response")
+            activeLink.send(Frame(FrameKind.HANDSHAKE, encodeSessionHandshake(initiator.hello())))
+            val responseFrame = receiveFrame(activeLink, FrameKind.HANDSHAKE, "desktop response")
             val response = decodeSessionHandshake(responseFrame.payload) as? SessionHandshakeMessage.Response
                 ?: throw ProtocolException("unexpected session response")
             initiator.handleResponse(response)
-            connection.send(Frame(FrameKind.HANDSHAKE, encodeSessionHandshake(initiator.confirm())))
-            val confirmFrame = receiveFrame(connection, FrameKind.HANDSHAKE, "desktop confirmation")
+            activeLink.send(Frame(FrameKind.HANDSHAKE, encodeSessionHandshake(initiator.confirm())))
+            val confirmFrame = receiveFrame(activeLink, FrameKind.HANDSHAKE, "desktop confirmation")
             val confirm = decodeSessionHandshake(confirmFrame.payload) as? SessionHandshakeMessage.Confirm
                 ?: throw ProtocolException("unexpected session confirmation")
             initiator.handleConfirm(confirm)
@@ -403,20 +502,92 @@ class CompanionController(
             }
             val session = EncryptedSession(initiator.sessionKeys(), Role.COMPANION)
             encrypted = session
-            receiveVideoCapability(connection, session)
+            receiveVideoCapability(activeLink, session)
             if (updated != host) trustStore.add(updated)
+            cancelScheduledReconnect(resetBackoff = true)
             videoReady = true
             setState(CompanionState.Connected(updated))
-            videoCapture.start()
-            startControlLoop(connection, session)
+            startCapture()
+            startControlLoop(activeLink, session)
         } catch (e: Exception) {
             if (manual) {
                 fail("Could not reconnect: ${reason(e)}")
             } else {
                 resetConnection()
-                setState(CompanionState.Pairing)
+                if (recoverable) {
+                    setState(CompanionState.Failed("Could not reconnect: ${reason(e)}"))
+                } else {
+                    setState(CompanionState.Pairing)
+                }
+                scheduleReconnect(host)
             }
         }
+    }
+
+    private fun prepareForReconnect(readyLink: Link?) {
+        videoReady = false
+        val old = synchronized(sessionLock) {
+            pending = null
+            encrypted = null
+            linkIsUsb = false
+            val current = link
+            link = readyLink
+            controlInjector.cancel()
+            current
+        }
+        stopCaptureIfActive()
+        if (old != null && old !== readyLink) {
+            runCatching { old.close() }
+        }
+    }
+
+    private fun cancelScheduledReconnect(resetBackoff: Boolean) {
+        synchronized(sessionLock) {
+            reconnectGeneration++
+            nextReconnectAtMs = null
+            if (resetBackoff) {
+                reconnectBackoff.reset()
+                reconnectHostKey = null
+            }
+        }
+    }
+
+    private fun scheduleReconnect(host: TrustedPeer) {
+        if (host.endpoint == null) {
+            synchronized(sessionLock) {
+                reconnectGeneration++
+                nextReconnectAtMs = null
+                reconnectHostKey = null
+            }
+            return
+        }
+        val gen: Long
+        val delay: Long
+        synchronized(sessionLock) {
+            gen = ++reconnectGeneration
+            delay = reconnectBackoff.nextDelayMs()
+            nextReconnectAtMs = nowMillis() + delay
+            reconnectHostKey = host.publicKey
+        }
+        reconnectScheduler(delay) { onReconnectTimer(gen, host.publicKey) }
+    }
+
+    private fun onReconnectTimer(gen: Long, key: PublicKey) {
+        synchronized(sessionLock) {
+            if (gen != reconnectGeneration) return
+            if (reconnectHostKey != key) return
+            if (trustStore.get(key) == null) return
+            if (state is CompanionState.Connected ||
+                state is CompanionState.AwaitingSas ||
+                state is CompanionState.Connecting
+            ) {
+                return
+            }
+            val next = nextReconnectAtMs
+            if (next != null && nowMillis() < next) return
+            nextReconnectAtMs = null
+        }
+        autoReconnect()
     }
 
     fun sendVideoPacket(packet: VideoPacket) {
@@ -427,7 +598,7 @@ class CompanionController(
             val encoded = encodeVideoPacket(packet)
             connection.send(session.seal(Frame(FrameKind.VIDEO, encoded)))
         } catch (e: Exception) {
-            fail("Connection lost: ${reason(e)}")
+            sessionLost("Connection lost: ${reason(e)}")
         }
     }
 
@@ -493,7 +664,7 @@ class CompanionController(
                 link === connection &&
                 encrypted === session
         }
-        if (active) fail(message)
+        if (active) sessionLost(message)
     }
 
     private fun receiveVideoCapability(connection: Link, session: EncryptedSession) {
@@ -530,14 +701,27 @@ class CompanionController(
     private fun reason(e: Exception): String =
         e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
 
+    private fun sessionLost(message: String) {
+        val host = (state as? CompanionState.Connected)?.host
+        resetConnection()
+        setState(CompanionState.Failed(message))
+        if (host != null && host.endpoint != null) {
+            reconnectHostKey = host.publicKey
+            scheduleReconnect(host)
+        } else {
+            cancelScheduledReconnect(resetBackoff = true)
+        }
+    }
+
     private fun fail(message: String) {
+        cancelScheduledReconnect(resetBackoff = true)
         resetConnection()
         setState(CompanionState.Failed(message))
     }
 
     private fun resetConnection() {
         videoReady = false
-        videoCapture.stop()
+        stopCaptureIfActive()
         val connectionToClose = synchronized(sessionLock) {
             pending = null
             encrypted = null
@@ -548,6 +732,20 @@ class CompanionController(
             current
         }
         connectionToClose?.let { connection -> runCatching { connection.close() } }
+    }
+
+    private fun startCapture() {
+        synchronized(sessionLock) { captureActive = true }
+        videoCapture.start()
+    }
+
+    private fun stopCaptureIfActive() {
+        val shouldStop = synchronized(sessionLock) {
+            val active = captureActive
+            captureActive = false
+            active
+        }
+        if (shouldStop) videoCapture.stop()
     }
 
     private fun setState(next: CompanionState) {

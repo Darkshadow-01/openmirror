@@ -7,7 +7,8 @@ connection; only the byte transport differs. See `docs/protocol-v1.md` for the w
 
 ## How it works
 
-The Host background worker runs while no LAN/AOA link is attached:
+The Host background worker prefers LAN then AOA; ADB setup runs only while no higher-priority
+link is attached, outgoing reconnect is not paused by End/Forget, and retry backoff allows:
 
 1. `adb devices -l` finds an online (`device`) Android phone. `unauthorized` and `offline` devices
    show a visible status and are not launched.
@@ -20,10 +21,13 @@ The Host background worker runs while no LAN/AOA link is attached:
    Host via the normal encrypted `Handshake` exchange (no pairing secret needed after Trust).
    Video, control, and heartbeats use the same encrypted frames as LAN/AOA.
 
-If the phone unplugs, the link drops, the Host clears the stale frame and shows the ADB status;
-replugging or re-launching re-runs reverse and `am start`. If `adb` is missing from `PATH`, the
-Host shows `USB Link (ADB) unavailable: adb not found on PATH` and LAN QR/AOA continue to work.
-`adb` must be on `PATH` (for example `~/.local/bin/adb` or Android platform-tools).
+If the phone unplugs, the link drops, the Host clears the stale frame, schedules bounded
+backoff, and shows the ADB status; replugging or re-launching re-runs reverse and `am start`
+after the backoff/pause gate allows. AOA is preferred over ADB: after an AOA probe attempt the
+Host briefly holds ADB so AOA can attach first; LAN always preempts both. If `adb` is missing
+from `PATH`, the Host shows `USB Link (ADB) unavailable: adb not found on PATH` and LAN QR/AOA
+continue to work. `adb` must be on `PATH` (for example `~/.local/bin/adb` or Android
+platform-tools).
 
 ## Manual hardware verification steps
 
@@ -40,10 +44,12 @@ Requires a physical Android phone, a USB data cable, and `adb` installed on the 
    pinned on both (Host `trust.json` and Companion Trusted desktops) and video/control/heartbeats
    flow over the encrypted ADB Link.
 6. Unplug the USB cable. Confirm the Host clears the mirror and shows reconnecting/disconnected
-   status; confirm the Companion returns to the pairing screen and keeps Trust.
+   status; confirm the Companion stops capture/control, returns to the pairing screen and keeps
+   Trust. If a LAN endpoint was stored, confirm the Companion falls back to LAN with backoff.
 7. Replug the cable (still authorized for USB debugging). Confirm the Host re-runs reverse and
    `am start`; the Companion auto-reconnects over loopback without a new QR/SAS prompt, and
-   video/control resume.
+   video/control resume (accept the MediaProjection consent prompt again if shown because capture
+   stopped during reconnect).
 8. Failure checks:
    - Temporarily rename `adb` out of `PATH`: Host shows `USB Link (ADB) unavailable: adb not found...`
      while LAN QR pairing still works.
@@ -63,8 +69,11 @@ Requires a physical Android phone, a USB data cable, and `adb` installed on the 
 - The `adb` executable is expected on `PATH`; Windows/macOS paths and platform-specific `adb`
   installation are untested. Use Android platform-tools (Windows may require the USB driver
   installed by adb).
-- USB Link manager preference/backoff/switchover between LAN/AOA/ADB (#133) is not implemented;
-  the Host runs ADB setup only while no link is attached.
+- Link preference order is LAN > AOA > ADB with bounded 500 ms..30 s reconnect backoff and
+  End/Forget pause, covered by Rust/Kotlin headless tests. Physical hot-switch timing, ADB
+  re-launch latency, and Android per-session MediaProjection consent still require real-device
+  smoke verification. Forget Trust is local-only in v1 (no wire revoke frame); forget on both
+  sides to remove both pins.
 - First-contact ADB pairing uses the one-time pairing payload delivered in the `am start` intent
   extra (still SAS-confirmed), while AOA USB pairing is tokenless. No protocol or crypto changes
   are involved.

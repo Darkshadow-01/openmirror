@@ -385,6 +385,10 @@ impl PairingHost {
         self.payload.as_ref()
     }
 
+    pub fn peer_identity(&self) -> Option<PublicKey> {
+        self.peer_identity
+    }
+
     pub fn handle_hello(
         &mut self,
         hello: &PairingHello,

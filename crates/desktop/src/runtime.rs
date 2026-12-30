@@ -17,13 +17,17 @@ use crate::aoa;
 use crate::discovery::{local_ipv4, Advertisement};
 use crate::host::{HostSession, HostSnapshot};
 use crate::identity::HostIdentity;
-use crate::link::TcpLink;
+use crate::link::{LinkKind, TcpLink};
 use crate::video::DecodedFrame;
 
 enum HostCommand {
     ConfirmSas,
     RefreshQr,
     SendControl(ControlEvent),
+    EndSession,
+    ResumeReconnect,
+    ForgetCurrent,
+    ForgetTrust(PublicKey),
     Shutdown,
 }
 
@@ -108,6 +112,22 @@ impl HostRuntime {
         let _ = self.command_tx.send(HostCommand::SendControl(event));
     }
 
+    pub fn end_session(&self) {
+        let _ = self.command_tx.send(HostCommand::EndSession);
+    }
+
+    pub fn resume_reconnect(&self) {
+        let _ = self.command_tx.send(HostCommand::ResumeReconnect);
+    }
+
+    pub fn forget_current_trust(&self) {
+        let _ = self.command_tx.send(HostCommand::ForgetCurrent);
+    }
+
+    pub fn forget_trust(&self, public_key: PublicKey) {
+        let _ = self.command_tx.send(HostCommand::ForgetTrust(public_key));
+    }
+
     pub fn drain_updates(&self) -> Option<HostSnapshot> {
         let mut latest = None;
         while let Ok(snapshot) = self.update_rx.try_recv() {
@@ -178,6 +198,7 @@ fn run_worker(
     let mut last_usb_scan = Instant::now() - Duration::from_secs(2);
     let mut last_usb_probe = None;
     let mut last_usb_error: Option<String> = None;
+    let mut aoa_hold_until: Option<Instant> = None;
     let mut adb = adb::AdbManager::new(endpoint.port);
     let _ = update_tx.send(last.clone());
 
@@ -195,6 +216,21 @@ fn run_worker(
                 HostCommand::SendControl(event) => {
                     let _ = session.send_control(event, now);
                 }
+                HostCommand::EndSession => {
+                    session.end_session(now);
+                    adb.stop();
+                }
+                HostCommand::ResumeReconnect => {
+                    session.resume_reconnect();
+                }
+                HostCommand::ForgetCurrent => {
+                    session.forget_current_trust();
+                    adb.stop();
+                }
+                HostCommand::ForgetTrust(public_key) => {
+                    session.forget_trust(&public_key);
+                    adb.stop();
+                }
                 HostCommand::Shutdown => shutdown = true,
             }
         }
@@ -202,19 +238,31 @@ fn run_worker(
             break;
         }
 
-        if !session.has_link() {
-            match listener.accept() {
-                Ok((stream, _peer_addr)) => match TcpLink::new(stream) {
-                    Ok(link) => session.attach_link(Box::new(link)),
-                    Err(err) => eprintln!("OpenMirror: rejected LAN connection: {err}"),
-                },
-                Err(err) if err.kind() == ErrorKind::WouldBlock => {}
-                Err(err) => eprintln!("OpenMirror: LAN accept failed: {err}"),
-            }
+        // Always probe for a preferred LAN link; HostSession rejects equal/lower transports.
+        match listener.accept() {
+            Ok((stream, peer_addr)) => match TcpLink::new(stream) {
+                Ok(link) => {
+                    // adb reverse dials the loopback listener; classify it as the USB fallback.
+                    if peer_addr.ip().is_loopback() {
+                        session.attach_adb_link(Box::new(link));
+                    } else {
+                        session.attach_link(Box::new(link));
+                    }
+                }
+                Err(err) => eprintln!("OpenMirror: rejected LAN connection: {err}"),
+            },
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {}
+            Err(err) => eprintln!("OpenMirror: LAN accept failed: {err}"),
         }
 
-        if !session.has_link() && last_usb_scan.elapsed() >= Duration::from_secs(1) {
+        let mut aoa_switch_attempted = false;
+        if !session.has_link()
+            && session.reconnect_due(now)
+            && !session.reconnect_paused()
+            && last_usb_scan.elapsed() >= Duration::from_secs(1)
+        {
             last_usb_scan = Instant::now();
+            let probe_before = last_usb_probe;
             match aoa::scan_usb(&mut session, &mut last_usb_probe) {
                 Ok(()) => last_usb_error = None,
                 Err(err) => {
@@ -223,6 +271,10 @@ fn run_worker(
                         last_usb_error = Some(err);
                     }
                 }
+            }
+            if last_usb_probe != probe_before {
+                aoa_switch_attempted = true;
+                aoa_hold_until = Some(Instant::now() + Duration::from_secs(2));
             }
         }
 
@@ -234,12 +286,25 @@ fn run_worker(
         }
 
         let pairing_payload = session.qr_payload().encode().ok();
-        adb.poll(
-            Instant::now(),
-            session.has_link(),
-            pairing_payload.as_deref(),
-        );
-        session.set_adb_status(adb.status());
+        let adb_link_active = session.link_kind() == Some(LinkKind::UsbAdb);
+        let now_instant = Instant::now();
+        let aoa_hold = aoa_hold_until.is_some_and(|until| now_instant < until);
+        let can_attempt_adb = !session.has_link()
+            && session.reconnect_due(now)
+            && !session.reconnect_paused()
+            && !aoa_switch_attempted
+            && !aoa_hold;
+        if adb_link_active || can_attempt_adb {
+            adb.poll(now_instant, adb_link_active, pairing_payload.as_deref());
+        } else if session.has_link() && !adb_link_active {
+            // Prefer LAN/AOA; clear stale ADB status while another transport is active.
+            session.set_adb_status(None);
+        }
+        if adb_link_active
+            || (!session.has_link() && session.reconnect_due(now) && !session.reconnect_paused())
+        {
+            session.set_adb_status(adb.status());
+        }
 
         let snapshot = session.snapshot();
         if snapshot != last {

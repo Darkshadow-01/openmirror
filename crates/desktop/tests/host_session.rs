@@ -13,13 +13,13 @@ use openmirror_core::session::{
     decode_session_handshake, encode_session_handshake, EncryptedSession, SessionHandshakeMessage,
     SessionInitiator,
 };
-use openmirror_core::trust::{Endpoint, FileTrustStore, InMemoryTrustStore};
+use openmirror_core::trust::{Endpoint, FileTrustStore, InMemoryTrustStore, TrustStore};
 use openmirror_core::video::{
     decode_video_capability, decode_video_feedback, encode_video_packet, VideoPacket,
     VideoPacketType,
 };
 use openmirror_core::wire::{ControlEvent, Frame, FrameKind, NavAction};
-use openmirror_desktop::host::{HostSession, HostStatus, Link};
+use openmirror_desktop::host::{HostSession, HostStatus, Link, LinkKind};
 use rusty_h264::{Encoder, EncoderConfig, YuvFrame};
 
 const NOW: u64 = 1_700_000_000;
@@ -29,6 +29,7 @@ struct LinkState {
     inbound: VecDeque<Frame>,
     outbound: VecDeque<Frame>,
     closed: bool,
+    dropped: bool,
 }
 
 #[derive(Clone)]
@@ -52,6 +53,16 @@ impl FakePeer {
 
     fn disconnect(&self) {
         self.0.lock().unwrap().closed = true;
+    }
+
+    fn is_dropped(&self) -> bool {
+        self.0.lock().unwrap().dropped
+    }
+}
+
+impl Drop for FakeLink {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().dropped = true;
     }
 }
 
@@ -1105,4 +1116,352 @@ fn trusted_usb_companion_reconnects_over_fresh_usb_link_without_qr() {
     assert_eq!(session.snapshot().status, HostStatus::Connected);
     assert_eq!(session.trusted_peers().len(), 1);
     assert_eq!(session.trusted_peers()[0].endpoint, None);
+}
+
+#[test]
+fn host_reconnect_backoff_is_bounded_and_resets_after_success_and_end_session() {
+    let (mut session, identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let host_pub = identity.public();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let _ = pair_host(&mut session, &peer, &companion_id, NOW + 1);
+    assert_eq!(session.reconnect_attempts(), 0);
+    assert_eq!(session.snapshot().retry_in_secs, None);
+
+    // A dropped session starts Reconnecting with the initial delay and gates outgoing attempts.
+    peer.disconnect();
+    session.poll(NOW + 2, Duration::ZERO);
+    assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+    assert_eq!(session.reconnect_attempts(), 1);
+    assert_eq!(session.snapshot().retry_in_secs, Some(1));
+    assert!(!session.reconnect_due(NOW + 2));
+    assert!(session.reconnect_due(NOW + 3));
+
+    // Repeated failed reconnects grow exponentially, stay bounded, and never exceed the cap.
+    let mut delays = vec![1u64];
+    let mut clock = NOW + 10;
+    for _ in 0..8 {
+        let (failed_peer, failed_link) = FakePeer::pair();
+        session.attach_link(Box::new(failed_link));
+        failed_peer.disconnect();
+        session.poll(clock, Duration::ZERO);
+        assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+        let retry = session.snapshot().retry_in_secs.expect("retry delay");
+        assert!(
+            (1..=30).contains(&retry),
+            "retry delay {retry} out of bounds"
+        );
+        assert!(
+            retry >= *delays.last().unwrap(),
+            "delays regressed: {delays:?}"
+        );
+        delays.push(retry);
+        clock += 100;
+    }
+    assert_eq!(*delays.last().unwrap(), 30);
+    assert_eq!(session.reconnect_attempts(), 9);
+
+    // A successful trusted reconnect resets the backoff.
+    let (peer_ok, link_ok) = FakePeer::pair();
+    session.attach_link(Box::new(link_ok));
+    let _ = run_session_handshake(
+        &mut session,
+        &peer_ok,
+        &companion_id,
+        host_pub,
+        clock + 1,
+        true,
+    );
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    assert_eq!(session.reconnect_attempts(), 0);
+    assert_eq!(session.snapshot().retry_in_secs, None);
+
+    // End session clears the link/session and stops any backoff while keeping Trust.
+    session.end_session(clock + 2);
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.status, HostStatus::Disconnected);
+    assert_eq!(snapshot.retry_in_secs, None);
+    assert_eq!(snapshot.link_kind, None);
+    assert_eq!(session.reconnect_attempts(), 0);
+    assert!(!session.has_link());
+    assert!(!session.can_send_control());
+    assert!(session.video_frame().is_none());
+    assert_eq!(session.trusted_peers().len(), 1);
+    assert!(snapshot.qr_json.is_some());
+    assert!(session.reconnect_paused());
+
+    // A fresh trusted reconnect after ending resets backoff again and starts at the initial delay
+    // if it later drops.
+    let (peer_after, link_after) = FakePeer::pair();
+    session.attach_link(Box::new(link_after));
+    let _ = run_session_handshake(
+        &mut session,
+        &peer_after,
+        &companion_id,
+        host_pub,
+        clock + 3,
+        false,
+    );
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    assert!(!session.reconnect_paused());
+    peer_after.disconnect();
+    session.poll(clock + 4, Duration::ZERO);
+    assert_eq!(session.reconnect_attempts(), 1);
+    assert_eq!(session.snapshot().retry_in_secs, Some(1));
+}
+
+#[test]
+fn link_manager_prefers_lan_then_aoa_and_switches_with_stream_isolation() {
+    use openmirror_core::wire::{TouchAction, TouchEvent};
+
+    let (mut session, identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let host_pub = identity.public();
+    let (peer_lan0, link_lan0) = FakePeer::pair();
+    session.attach_link(Box::new(link_lan0));
+    let (_companion, _initial_session) =
+        pair_host(&mut session, &peer_lan0, &companion_id, NOW + 1);
+    peer_lan0.disconnect();
+    session.poll(NOW + 2, Duration::ZERO);
+    assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+
+    // Fall back to AOA USB.
+    let (peer_usb, link_usb) = FakePeer::pair();
+    session.attach_usb_link(Box::new(link_usb));
+    let mut usb_session = run_session_handshake(
+        &mut session,
+        &peer_usb,
+        &companion_id,
+        host_pub,
+        NOW + 3,
+        true,
+    );
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    assert_eq!(session.snapshot().link_kind, Some(LinkKind::UsbAoa));
+
+    // Active touch is cancelled on the old USB link before switching away.
+    let down = ControlEvent::Touch(TouchEvent {
+        pointer_id: 7,
+        action: TouchAction::Down,
+        x: 0.4,
+        y: 0.6,
+    });
+    session.send_control(down.clone(), NOW + 4).unwrap();
+    let sealed_down = peer_usb.recv().expect("touch down on usb");
+    let opened = usb_session.open(&sealed_down).unwrap();
+    assert_eq!(
+        openmirror_core::wire::decode_control(&opened.payload).unwrap(),
+        down
+    );
+
+    // ADB is lower priority than AOA and is rejected/dropped without disturbing the session.
+    let (peer_adb, link_adb) = FakePeer::pair();
+    session.attach_adb_link(Box::new(link_adb));
+    assert_eq!(session.snapshot().link_kind, Some(LinkKind::UsbAoa));
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    assert!(peer_adb.is_dropped());
+
+    // LAN arrives: tear down the old encrypted session/decoder/touch and require a fresh handshake.
+    let (peer_lan, link_lan) = FakePeer::pair();
+    session.attach_link(Box::new(link_lan));
+    assert_eq!(session.snapshot().link_kind, Some(LinkKind::Lan));
+    assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+    assert!(session.video_frame().is_none());
+    assert!(!session.can_send_control());
+    assert!(session
+        .send_control(ControlEvent::VolumeUp, NOW + 5)
+        .is_err());
+    assert!(peer_usb.is_dropped());
+    let sealed_cancel = peer_usb.recv().expect("touch cancel on old usb link");
+    let opened_cancel = usb_session.open(&sealed_cancel).unwrap();
+    assert_eq!(
+        openmirror_core::wire::decode_control(&opened_cancel.payload).unwrap(),
+        ControlEvent::Touch(TouchEvent {
+            pointer_id: 7,
+            action: TouchAction::Cancel,
+            x: 0.4,
+            y: 0.6,
+        })
+    );
+
+    let mut lan_session = run_session_handshake(
+        &mut session,
+        &peer_lan,
+        &companion_id,
+        host_pub,
+        NOW + 6,
+        true,
+    );
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    assert!(session.can_send_control());
+
+    // A frame sealed with the old USB session keys is rejected on the new LAN session and cannot
+    // leak a video frame or control into it.
+    let old_replay = usb_session
+        .seal(&Frame {
+            kind: FrameKind::Heartbeat,
+            payload: vec![1, 2, 3],
+        })
+        .unwrap();
+    peer_lan.send(old_replay);
+    session.poll(NOW + 7, Duration::ZERO);
+    assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+    assert!(session.video_frame().is_none());
+    assert!(!session.can_send_control());
+    assert!(session
+        .send_control(ControlEvent::Nav(NavAction::Home), NOW + 7)
+        .is_err());
+
+    // Fresh trusted handshake on a new Link re-keys and resets replay/sequence state: sequence 1
+    // on the new session is accepted.
+    let (peer_lan2, link_lan2) = FakePeer::pair();
+    session.attach_link(Box::new(link_lan2));
+    let mut lan_session2 = run_session_handshake(
+        &mut session,
+        &peer_lan2,
+        &companion_id,
+        host_pub,
+        NOW + 8,
+        true,
+    );
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    let fresh_frame = lan_session2
+        .seal(&Frame {
+            kind: FrameKind::Heartbeat,
+            payload: vec![4, 5, 6],
+        })
+        .unwrap();
+    peer_lan2.send(fresh_frame);
+    session.poll(NOW + 9, Duration::ZERO);
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    assert!(session.can_send_control());
+
+    // Late frames on the dropped old LAN link never reach the active session.
+    peer_lan.send(
+        lan_session
+            .seal(&Frame {
+                kind: FrameKind::Heartbeat,
+                payload: vec![9],
+            })
+            .unwrap(),
+    );
+    session.poll(NOW + 9, Duration::ZERO);
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+
+    // While LAN is active, USB candidates are rejected and dropped.
+    let (peer_usb2, link_usb2) = FakePeer::pair();
+    session.attach_usb_link(Box::new(link_usb2));
+    assert_eq!(session.snapshot().link_kind, Some(LinkKind::Lan));
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    assert!(peer_usb2.is_dropped());
+}
+
+#[test]
+fn forget_trust_removes_persisted_pin_endpoint_and_stops_reconnect_attempts() {
+    let dir = temp_dir("forget");
+    let trust_path = dir.join("trust.json");
+    let host_identity = KeyPair::generate();
+    let companion_id = KeyPair::generate();
+    let host_pub = host_identity.public();
+    let mut session = {
+        let store = FileTrustStore::open(&trust_path).unwrap();
+        HostSession::new(host_identity, Box::new(store), endpoint(), NOW).unwrap()
+    };
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let _ = pair_host(&mut session, &peer, &companion_id, NOW + 1);
+    assert_eq!(session.trusted_peers()[0].endpoint, None);
+
+    peer.disconnect();
+    session.poll(NOW + 2, Duration::ZERO);
+    assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+    assert_eq!(session.reconnect_attempts(), 1);
+
+    let peer_key = companion_id.public();
+    assert!(session.forget_trust(&peer_key));
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.status, HostStatus::Disconnected);
+    assert!(snapshot.trusted_peers.is_empty());
+    assert_eq!(snapshot.retry_in_secs, None);
+    assert_eq!(session.reconnect_attempts(), 0);
+    assert!(!session.has_link());
+    assert!(snapshot.error.is_none());
+    assert!(session.reconnect_paused());
+
+    let reopened = FileTrustStore::open(&trust_path).unwrap();
+    assert!(reopened.list().is_empty());
+
+    // The removed peer's pinned handshake can no longer reconnect automatically.
+    let (peer2, link2) = FakePeer::pair();
+    session.attach_link(Box::new(link2));
+    let initiator = SessionInitiator::new(companion_id.clone(), Role::Companion, host_pub);
+    peer2.send(handshake_frame(&SessionHandshakeMessage::Hello(
+        initiator.hello(),
+    )));
+    session.poll(NOW + 3, Duration::ZERO);
+    assert!(peer2.recv().is_none());
+    assert_eq!(session.snapshot().status, HostStatus::Disconnected);
+    assert!(session.trusted_peers().is_empty());
+
+    // Forgetting an active trusted peer also tears down the session immediately.
+    let (peer4, link4) = FakePeer::pair();
+    session.attach_link(Box::new(link4));
+    let (_companion4, _) = pair_host(&mut session, &peer4, &companion_id, NOW + 5);
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    assert!(session.forget_current_trust());
+    assert_eq!(session.snapshot().status, HostStatus::Disconnected);
+    assert!(session.trusted_peers().is_empty());
+    assert!(!session.has_link());
+    assert!(!session.can_send_control());
+    assert!(peer4.is_dropped());
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn failed_pairing_offers_retry_and_pin_trust_only_after_a_valid_retry() {
+    let (mut session, _identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+
+    // Tampered confirm fails closed, drops the link, stores no Trust, and rotates the offer.
+    let (peer1, link1) = FakePeer::pair();
+    session.attach_link(Box::new(link1));
+    let mut companion = start_pairing(&mut session, &peer1, &companion_id, NOW + 1);
+    let mut confirm = companion.confirm_sas().unwrap();
+    confirm.confirm_mac[0] ^= 0x40;
+    peer1.send(pairing_frame(&PairingMessage::Confirm(confirm)));
+    session.poll(NOW + 2, Duration::ZERO);
+    assert!(session.trusted_peers().is_empty());
+    assert_eq!(session.snapshot().status, HostStatus::Disconnected);
+    assert!(session.snapshot().error.is_some());
+    assert!(session.snapshot().qr_json.is_some());
+    assert!(peer1.is_dropped());
+
+    // Retry on a fresh Link with the rotated QR succeeds and pins exactly one peer.
+    let (peer2, link2) = FakePeer::pair();
+    session.attach_link(Box::new(link2));
+    let _ = pair_host(&mut session, &peer2, &companion_id, NOW + 3);
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    assert_eq!(session.trusted_peers().len(), 1);
+
+    // Expired Pairing offer pins nothing, exposes a fresh QR, and a later retry succeeds.
+    let (mut expired_session, _identity) = session_with_memory(NOW);
+    let (peer3, link3) = FakePeer::pair();
+    expired_session.attach_link(Box::new(link3));
+    let _companion3 = start_pairing(&mut expired_session, &peer3, &companion_id, NOW + 1);
+    expired_session.tick(NOW + 200);
+    assert!(expired_session.trusted_peers().is_empty());
+    assert_eq!(expired_session.snapshot().status, HostStatus::Disconnected);
+    let qr = expired_session
+        .snapshot()
+        .qr_json
+        .expect("fresh QR after expiry");
+    let fresh = PairingPayload::decode(&qr).unwrap();
+    assert!(!fresh.is_expired(NOW + 200));
+    let (peer4, link4) = FakePeer::pair();
+    expired_session.attach_link(Box::new(link4));
+    let _ = pair_host(&mut expired_session, &peer4, &companion_id, NOW + 201);
+    assert_eq!(expired_session.snapshot().status, HostStatus::Connected);
+    assert_eq!(expired_session.trusted_peers().len(), 1);
 }

@@ -176,6 +176,7 @@ private class FakeSessionHostLink(
     hostId: KeyPair,
     private val hostTrust: TrustStore,
     private val sendCapability: Boolean = true,
+    private val failVideoSend: Boolean = false,
 ) : Link {
     var closed = false
         private set
@@ -192,6 +193,7 @@ private class FakeSessionHostLink(
     override fun send(frame: Frame) {
         check(!closed) { "link closed" }
         if (frame.kind == FrameKind.VIDEO) {
+            if (failVideoSend) throw IOException("link closed")
             receivedVideoFrames.add(frame)
             return
         }
@@ -223,8 +225,12 @@ private class FakeSessionHostLink(
     }
 
     fun sendHostControl(event: ControlEvent) {
+        inbox.add(sealHostControl(event))
+    }
+
+    fun sealHostControl(event: ControlEvent): Frame {
         val session = hostSession ?: error("no host session")
-        inbox.add(session.seal(Frame(FrameKind.CONTROL, encodeControl(event))))
+        return session.seal(Frame(FrameKind.CONTROL, encodeControl(event)))
     }
 
     fun sendHostFeedback(feedback: VideoFeedback) {
@@ -234,10 +240,28 @@ private class FakeSessionHostLink(
         )
     }
 
-    override fun receive(timeoutMs: Long): Frame? = inbox.removeFirstOrNull()
+    override fun receive(timeoutMs: Long): Frame? {
+        if (closed) throw IOException("link closed")
+        return inbox.removeFirstOrNull()
+    }
+
+    fun disconnect() {
+        closed = true
+    }
+
+    fun injectRawFrame(frame: Frame) {
+        inbox.add(frame)
+    }
 
     override fun close() {
         closed = true
+    }
+}
+
+private object DefaultTestScheduler {
+    fun schedule(delayMs: Long, task: () -> Unit) {
+        // Existing tests rely on immediate backoff-free behavior; retries are driven explicitly.
+        Unit
     }
 }
 
@@ -245,6 +269,14 @@ class CompanionControllerTest {
     private val now = 1_700_000_000L
     private val hostId = KeyPair.generate()
     private val payload = PairingPayload.generate("127.0.0.1", 47654, hostId.public, now)
+
+    private class RecordingScheduler {
+        val tasks = mutableListOf<Pair<Long, () -> Unit>>()
+
+        fun schedule(delayMs: Long, task: () -> Unit) {
+            tasks.add(delayMs to task)
+        }
+    }
 
     private fun controller(
         trust: TrustStore = InMemoryTrustStore(),
@@ -255,6 +287,11 @@ class CompanionControllerTest {
         deviceName: String? = null,
         videoCapture: VideoCaptureControl = NoVideoCapture,
         controlInjector: ControlInjector = NoControlInjector,
+        nowMillis: () -> Long = { System.currentTimeMillis() },
+        reconnectJitterPercent: () -> Int = { 0 },
+        reconnectScheduler: (Long, () -> Unit) -> Unit = { delay, task ->
+            DefaultTestScheduler.schedule(delay, task)
+        },
     ): CompanionController = CompanionController(
         identityManager = IdentityManager(identityStore),
         trustStore = trust,
@@ -266,6 +303,9 @@ class CompanionControllerTest {
         videoCapture = videoCapture,
         controlInjector = controlInjector,
         controlReceiveTimeoutMs = 50,
+        nowMillis = nowMillis,
+        reconnectJitterPercent = reconnectJitterPercent,
+        reconnectScheduler = reconnectScheduler,
     )
 
     @Test
@@ -1035,6 +1075,371 @@ class CompanionControllerTest {
         assertTrue(controller.state is CompanionState.Failed)
         assertEquals(0, connector.connectCount)
         assertTrue(trust.list().isEmpty())
+    }
+
+
+    @Test
+    fun reconnectBackoffIsBoundedResetsAfterSuccessAndStopsOnEndSessionAndForget() {
+        val identityStore = MemoryIdentityStore()
+        val companionId = IdentityManager(identityStore).loadOrCreate()
+        val hostTrust = InMemoryTrustStore().apply {
+            add(TrustedPeer(companionId.public, "Phone", null, now))
+        }
+        val trust = InMemoryTrustStore().apply {
+            add(TrustedPeer(hostId.public, "Office Desktop", Endpoint("127.0.0.1", 5000), now))
+        }
+        var clockMs = 10_000L
+        val scheduler = RecordingScheduler()
+        var refuse = true
+        var failVideoSend = false
+        val links = mutableListOf<FakeSessionHostLink>()
+        val connector = FakeConnector { _, _ ->
+            if (refuse) throw IOException("connection refused")
+            FakeSessionHostLink(hostId, hostTrust, failVideoSend = failVideoSend).also {
+                links.add(it)
+            }
+        }
+        val controller = controller(
+            trust = trust,
+            identityStore = identityStore,
+            connector = connector,
+            nowMillis = { clockMs },
+            reconnectScheduler = scheduler::schedule,
+        )
+
+        val expectedDelays = listOf(500L, 1_000L, 2_000L, 4_000L, 8_000L, 16_000L, 30_000L, 30_000L)
+        controller.autoReconnect()
+        for (i in expectedDelays.indices) {
+            assertEquals(i + 1, connector.connectCount)
+            assertEquals(i + 1, controller.reconnectAttempts())
+            assertEquals(expectedDelays[i], controller.nextRetryDelayMs())
+            val (delay, task) = scheduler.tasks.last()
+            assertEquals(expectedDelays[i], delay)
+
+            // Early network/lifecycle triggers must not bypass the bounded backoff.
+            clockMs += delay - 1
+            controller.autoReconnect()
+            assertEquals(i + 1, connector.connectCount)
+
+            if (i < expectedDelays.lastIndex) {
+                clockMs += 1
+                task()
+            } else {
+                val staleTask = task
+                controller.endSession()
+                assertNull(controller.nextRetryDelayMs())
+                assertEquals(0, controller.reconnectAttempts())
+                assertTrue(controller.state is CompanionState.Pairing)
+                clockMs += 30_000
+                staleTask()
+                assertEquals(i + 1, connector.connectCount)
+                assertEquals(1, trust.list().size)
+            }
+        }
+
+        // A successful trusted reconnect resets the backoff for a later drop.
+        refuse = false
+        failVideoSend = true
+        clockMs += 1
+        controller.autoReconnect()
+        assertTrue(controller.state is CompanionState.Connected)
+        assertEquals(0, controller.reconnectAttempts())
+        assertNull(controller.nextRetryDelayMs())
+        val successLink = links.single()
+        val finalAttempts = connector.connectCount
+
+        controller.sendVideoPacket(sampleVideoPacket(1))
+        awaitUntil { controller.state is CompanionState.Failed }
+        assertTrue(successLink.closed)
+        assertEquals(1, controller.reconnectAttempts())
+        assertEquals(500L, controller.nextRetryDelayMs())
+        val (forgetDelay, forgetTask) = scheduler.tasks.last()
+        assertEquals(500L, forgetDelay)
+
+        // Forget removes the pin and cancels both pending and future automatic reconnects.
+        controller.forgetHost(hostId.public)
+        assertTrue(trust.list().isEmpty())
+        assertTrue(controller.state is CompanionState.Pairing)
+        assertNull(controller.nextRetryDelayMs())
+        assertEquals(0, controller.reconnectAttempts())
+        clockMs += 1_000
+        forgetTask()
+        controller.autoReconnect()
+        assertEquals(finalAttempts, connector.connectCount)
+        assertTrue(controller.state is CompanionState.Pairing)
+    }
+
+    @Test
+    fun linkLossStopsCaptureInjectionAndTrustedReconnectReKeysWithoutStaleStreams() {
+        val identityStore = MemoryIdentityStore()
+        val companionId = IdentityManager(identityStore).loadOrCreate()
+        val hostTrust = InMemoryTrustStore().apply {
+            add(TrustedPeer(companionId.public, "Phone", null, now))
+        }
+        val trust = InMemoryTrustStore().apply {
+            add(TrustedPeer(hostId.public, "Office Desktop", Endpoint("127.0.0.1", 5000), now))
+        }
+        val capture = RecordingCapture()
+        val injector = RecordingInjector()
+        var clockMs = 0L
+        val scheduler = RecordingScheduler()
+        val links = mutableListOf<FakeSessionHostLink>()
+        lateinit var controller: CompanionController
+        val connector = FakeConnector { _, _ ->
+            if (links.isNotEmpty()) {
+                assertTrue(controller.state is CompanionState.Connecting)
+                assertEquals(1, capture.stops)
+                assertTrue(injector.cancels >= 1)
+            }
+            FakeSessionHostLink(hostId, hostTrust).also { links.add(it) }
+        }
+        controller = controller(
+            trust = trust,
+            identityStore = identityStore,
+            connector = connector,
+            videoCapture = capture,
+            controlInjector = injector,
+            nowMillis = { clockMs },
+            reconnectScheduler = scheduler::schedule,
+        )
+
+        controller.reconnect(trust.list().single())
+        assertTrue(controller.state is CompanionState.Connected)
+        assertEquals(1, capture.starts)
+        val first = links.single()
+        first.sendHostControl(ControlEvent.VolumeUp)
+        awaitUntil { injector.events.size == 1 }
+        val oldSealedFrame = first.sealHostControl(ControlEvent.VolumeDown)
+        val cancelsBeforeLoss = injector.cancels
+
+        first.disconnect()
+        awaitUntil { controller.state is CompanionState.Failed }
+        val lost = controller.state as CompanionState.Failed
+        assertTrue(lost.message.contains("Connection lost"))
+        assertTrue(first.closed)
+        assertEquals(1, capture.stops)
+        assertTrue(injector.cancels > cancelsBeforeLoss)
+        assertEquals(1, injector.events.size)
+        assertEquals(500L, controller.nextRetryDelayMs())
+
+        // No video or control leaves while reconnecting/waiting for retry.
+        controller.sendVideoPacket(sampleVideoPacket(2))
+        assertTrue(first.receivedVideoFrames.isEmpty())
+        assertEquals(1, injector.events.size)
+
+        clockMs += 500
+        val (delay, retryTask) = scheduler.tasks.single()
+        assertEquals(500L, delay)
+        retryTask()
+        assertTrue(controller.state is CompanionState.Connected)
+        assertEquals(2, links.size)
+        val second = links[1]
+        assertTrue(first.closed)
+        assertEquals(2, capture.starts)
+        assertEquals(0, controller.reconnectAttempts())
+        assertNull(controller.nextRetryDelayMs())
+
+        // The new Link has fresh keys and receives only new video, never the old Link's frames.
+        controller.sendVideoPacket(sampleVideoPacket(3))
+        assertEquals(1, second.receivedVideoFrames.size)
+        assertTrue(first.receivedVideoFrames.isEmpty())
+
+        // A frame sealed with the old session keys is rejected on the new Link and never injected.
+        second.injectRawFrame(oldSealedFrame)
+        awaitUntil { controller.state is CompanionState.Failed }
+        Thread.sleep(80)
+        assertEquals(1, injector.events.size)
+        assertFalse(controller.state is CompanionState.Connected)
+    }
+
+    @Test
+    fun forgetTrustRemovesPersistedPinnedKeyAndEndpointAndPreventsAutoReconnect() {
+        val file = java.nio.file.Files.createTempFile("openmirror-trust", ".json").toFile()
+        try {
+            val store = FileTrustStore(file)
+            store.add(
+                TrustedPeer(hostId.public, "Office Desktop", Endpoint("127.0.0.1", 5000), now),
+            )
+            assertTrue(file.readText().contains("127.0.0.1"))
+            var clockMs = 0L
+            val scheduler = RecordingScheduler()
+            val connector = FakeConnector { _, _ -> throw IOException("connection refused") }
+            val controller = controller(
+                trust = store,
+                connector = connector,
+                nowMillis = { clockMs },
+                reconnectScheduler = scheduler::schedule,
+            )
+
+            controller.autoReconnect()
+            assertEquals(1, connector.connectCount)
+            assertEquals(500L, controller.nextRetryDelayMs())
+            val scheduledTask = scheduler.tasks.single().second
+
+            controller.forgetHost(hostId.public)
+            assertTrue(controller.trustedHosts().isEmpty())
+            assertNull(controller.nextRetryDelayMs())
+            assertEquals(0, controller.reconnectAttempts())
+            val reopened = FileTrustStore(file)
+            assertTrue(reopened.list().isEmpty())
+            assertFalse(file.readText().contains("127.0.0.1"))
+
+            clockMs += 1_000
+            scheduledTask()
+            controller.autoReconnect()
+            assertEquals(1, connector.connectCount)
+            assertTrue(controller.state is CompanionState.Pairing)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun linkPolicyPrefersLanAndFallsBackToUsbForTheSameTrustedDevice() {
+        val identityStore = MemoryIdentityStore()
+        val companionId = IdentityManager(identityStore).loadOrCreate()
+        val hostTrust = InMemoryTrustStore().apply {
+            add(TrustedPeer(companionId.public, "Phone", null, now))
+        }
+        val trust = InMemoryTrustStore().apply {
+            add(TrustedPeer(hostId.public, "Office Desktop", Endpoint("192.168.1.5", 5000), now))
+        }
+        val capture = RecordingCapture()
+        val injector = RecordingInjector()
+        var clockMs = 0L
+        val scheduler = RecordingScheduler()
+        val lanLinks = mutableListOf<FakeSessionHostLink>()
+        val connector = FakeConnector { _, _ ->
+            FakeSessionHostLink(hostId, hostTrust).also { lanLinks.add(it) }
+        }
+        val controller = controller(
+            trust = trust,
+            identityStore = identityStore,
+            connector = connector,
+            videoCapture = capture,
+            controlInjector = injector,
+            nowMillis = { clockMs },
+            reconnectScheduler = scheduler::schedule,
+        )
+
+        // LAN-paired trusted host reconnects over USB as fallback without losing its endpoint.
+        val usb = FakeSessionHostLink(hostId, hostTrust)
+        controller.onUsbAttached(usb)
+        assertTrue(controller.state is CompanionState.Connected)
+        assertEquals(0, connector.connectCount)
+        assertEquals(1, trust.list().size)
+        assertEquals(Endpoint("192.168.1.5", 5000), trust.list().single().endpoint)
+        assertEquals(1, capture.starts)
+        usb.sendHostControl(ControlEvent.VolumeUp)
+        awaitUntil { injector.events.size == 1 }
+        val cancelsBeforeSwitch = injector.cancels
+
+        // LAN discovery is preferred: old USB Link is torn down before a fresh LAN handshake.
+        controller.onDiscoveredEndpoint(Endpoint("192.168.1.9", 6000))
+        assertTrue(controller.state is CompanionState.Connected)
+        assertEquals(1, connector.connectCount)
+        assertTrue(usb.closed)
+        assertEquals(1, capture.stops)
+        assertEquals(2, capture.starts)
+        assertTrue(injector.cancels > cancelsBeforeSwitch)
+        assertEquals(Endpoint("192.168.1.9", 6000), trust.list().single().endpoint)
+        val lan = lanLinks.single()
+
+        // While LAN is active USB candidates are rejected and never mix streams.
+        val extraUsb = FakeSessionHostLink(hostId, hostTrust)
+        controller.onUsbAttached(extraUsb)
+        assertTrue(extraUsb.closed)
+        assertTrue(controller.state is CompanionState.Connected)
+        assertEquals(1, connector.connectCount)
+        controller.sendVideoPacket(sampleVideoPacket(1))
+        assertEquals(1, lan.receivedVideoFrames.size)
+        assertTrue(usb.receivedVideoFrames.isEmpty())
+        controller.onUsbDetached()
+        assertTrue(controller.state is CompanionState.Connected)
+
+        // USB detach falls back to the stored LAN endpoint with backoff.
+        controller.endSession()
+        assertTrue(controller.state is CompanionState.Pairing)
+        val usbAgain = FakeSessionHostLink(hostId, hostTrust)
+        controller.onUsbAttached(usbAgain)
+        assertTrue(controller.state is CompanionState.Connected)
+        assertEquals(1, connector.connectCount)
+        controller.onUsbDetached()
+        assertTrue(controller.state is CompanionState.Pairing)
+        assertEquals(500L, controller.nextRetryDelayMs())
+        assertEquals(1, scheduler.tasks.size)
+        clockMs += 500
+        scheduler.tasks.single().second()
+        assertTrue(controller.state is CompanionState.Connected)
+        assertEquals(2, connector.connectCount)
+        assertEquals(Endpoint("192.168.1.9", 6000), trust.list().single().endpoint)
+    }
+
+    @Test
+    fun failedAndExpiredPairingOffersRetryWithoutTrustRemnants() {
+        val trust = InMemoryTrustStore()
+        var tamper = true
+        val connector = FakeConnector { _, _ ->
+            FakePairingHostLink(hostId, payload, now, tamperResponse = tamper)
+        }
+        val controller = controller(trust = trust, connector = connector)
+        controller.pairFromQr(payload.encode())
+        assertTrue(controller.state is CompanionState.Failed)
+        assertTrue(trust.list().isEmpty())
+        controller.retry()
+        assertTrue(controller.state is CompanionState.Pairing)
+        assertTrue(trust.list().isEmpty())
+
+        tamper = false
+        controller.pairFromQr(payload.encode())
+        assertTrue(controller.state is CompanionState.AwaitingSas)
+        assertTrue(trust.list().isEmpty())
+        controller.confirmSas()
+        assertTrue(controller.state is CompanionState.Connected)
+        assertEquals(1, trust.list().size)
+        assertEquals(hostId.public, trust.list().single().publicKey)
+
+        val expiredNow = payload.expiresAt
+        val expiredTrust = InMemoryTrustStore()
+        var linkToReturn: Link? = null
+        val expiredConnector = FakeConnector { _, _ ->
+            linkToReturn ?: throw AssertionError("expired offer must not connect")
+        }
+        val expiredController = controller(
+            trust = expiredTrust,
+            connector = expiredConnector,
+            clock = { expiredNow },
+        )
+        expiredController.pairFromQr(payload.encode())
+        val failed = expiredController.state as CompanionState.Failed
+        assertTrue(failed.message.contains("expired", ignoreCase = true))
+        assertTrue(expiredTrust.list().isEmpty())
+        assertEquals(0, expiredConnector.connectCount)
+        expiredController.retry()
+        assertTrue(expiredController.state is CompanionState.Pairing)
+
+        val freshPayload = PairingPayload.generate("127.0.0.1", 47654, hostId.public, expiredNow)
+        linkToReturn = FakePairingHostLink(hostId, freshPayload, expiredNow)
+        expiredController.pairFromQr(freshPayload.encode())
+        assertTrue(expiredController.state is CompanionState.AwaitingSas)
+        assertTrue(expiredTrust.list().isEmpty())
+        expiredController.confirmSas()
+        assertTrue(expiredController.state is CompanionState.Connected)
+        assertEquals(1, expiredTrust.list().size)
+        assertEquals(hostId.public, expiredTrust.list().single().publicKey)
+    }
+
+    @Test
+    fun reconnectBackoffJitterIsCappedAndReset() {
+        val backoff = ReconnectBackoff(100L, 500L) { 20 }
+        assertEquals(120L, backoff.nextDelayMs())
+        assertEquals(240L, backoff.nextDelayMs())
+        assertEquals(480L, backoff.nextDelayMs())
+        assertEquals(500L, backoff.nextDelayMs())
+        assertEquals(4, backoff.attempts)
+        backoff.reset()
+        assertEquals(0, backoff.attempts)
+        assertEquals(120L, backoff.nextDelayMs())
     }
 
 }

@@ -4,6 +4,8 @@
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use crate::backoff::{time_jitter_percent, Backoff, JITTER_MAX_PERCENT};
+
 pub const ADB_ACTIVITY: &str = "com.openmirror.app/.MainActivity";
 pub const EXTRA_PORT: &str = "openmirror.adb.port";
 pub const EXTRA_PAIRING_PAYLOAD: &str = "openmirror.pairing_payload";
@@ -207,17 +209,28 @@ pub struct AdbManager {
     preferred_serial: Option<String>,
     last_scan: Option<Instant>,
     next_retry: Option<Instant>,
-    retry_delay: Duration,
+    backoff: Backoff,
+    jitter_percent: Box<dyn FnMut() -> u32 + Send>,
     seen_device: bool,
     link_active: bool,
 }
 
 impl AdbManager {
     pub fn new(port: u16) -> Self {
-        Self::with_runner(port, Box::new(SystemAdb))
+        Self::with_runner_and_jitter(port, Box::new(SystemAdb), None)
     }
 
     pub fn with_runner(port: u16, runner: Box<dyn AdbRunner>) -> Self {
+        Self::with_runner_and_jitter(port, runner, Some(0))
+    }
+
+    /// `Some(percent)` fixes jitter for tests; `None` uses a time-based source in production.
+    pub fn with_runner_and_jitter(
+        port: u16,
+        runner: Box<dyn AdbRunner>,
+        jitter_percent: Option<u32>,
+    ) -> Self {
+        let fixed = jitter_percent.map(|pct| pct.min(JITTER_MAX_PERCENT));
         Self {
             port,
             runner,
@@ -225,10 +238,23 @@ impl AdbManager {
             preferred_serial: None,
             last_scan: None,
             next_retry: None,
-            retry_delay: LAUNCH_RETRY_INITIAL,
+            backoff: Backoff::new(LAUNCH_RETRY_INITIAL, LAUNCH_RETRY_MAX),
+            jitter_percent: Box::new(move || fixed.unwrap_or_else(time_jitter_percent)),
             seen_device: false,
             link_active: false,
         }
+    }
+
+    pub fn reset_backoff(&mut self) {
+        self.next_retry = None;
+        self.backoff.reset();
+    }
+
+    pub fn stop(&mut self) {
+        self.reset_backoff();
+        self.last_scan = None;
+        self.link_active = false;
+        self.state = AdbLinkState::Idle;
     }
 
     pub fn state(&self) -> &AdbLinkState {
@@ -271,8 +297,7 @@ impl AdbManager {
         if session_has_link {
             if !self.link_active {
                 self.link_active = true;
-                self.next_retry = None;
-                self.retry_delay = LAUNCH_RETRY_INITIAL;
+                self.reset_backoff();
                 if let Some(serial) = self.preferred_serial.clone() {
                     if matches!(
                         self.state,
@@ -289,8 +314,7 @@ impl AdbManager {
             if matches!(self.state, AdbLinkState::Connected { .. }) {
                 self.state = AdbLinkState::Disconnected;
                 self.last_scan = None;
-                self.next_retry = None;
-                self.retry_delay = LAUNCH_RETRY_INITIAL;
+                self.reset_backoff();
             }
         }
         if self
@@ -304,7 +328,7 @@ impl AdbManager {
             Ok(output) => output,
             Err(message) => {
                 self.state = AdbLinkState::NoAdb { message };
-                self.next_retry = None;
+                self.reset_backoff();
                 return;
             }
         };
@@ -316,27 +340,26 @@ impl AdbManager {
                 } else {
                     AdbLinkState::NoDevice
                 };
-                self.next_retry = None;
+                self.reset_backoff();
             }
             AdbTarget::Unauthorized(device) => {
                 self.state = AdbLinkState::Unauthorized {
                     serial: device.serial,
                 };
-                self.next_retry = None;
+                self.reset_backoff();
             }
             AdbTarget::Offline(device) => {
                 self.state = AdbLinkState::Offline {
                     serial: device.serial,
                 };
-                self.next_retry = None;
+                self.reset_backoff();
             }
             AdbTarget::Online(device) => {
                 self.seen_device = true;
                 let serial = device.serial;
                 if self.preferred_serial.as_deref() != Some(serial.as_str()) {
                     self.preferred_serial = Some(serial.clone());
-                    self.next_retry = None;
-                    self.retry_delay = LAUNCH_RETRY_INITIAL;
+                    self.reset_backoff();
                 }
                 if self.next_retry.is_some_and(|retry_at| now < retry_at) {
                     return;
@@ -358,8 +381,8 @@ impl AdbManager {
                         self.state = AdbLinkState::LaunchFailed { serial, error };
                     }
                 }
-                self.next_retry = Some(now + self.retry_delay);
-                self.retry_delay = (self.retry_delay * 2).min(LAUNCH_RETRY_MAX);
+                let jitter = (self.jitter_percent)();
+                self.next_retry = Some(now + self.backoff.next_delay_with_jitter(jitter));
             }
         }
     }

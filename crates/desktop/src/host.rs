@@ -21,7 +21,9 @@ use openmirror_core::wire::{
     encode_control, ControlEvent, Frame, FrameKind, TouchAction, TouchEvent,
 };
 
-pub use crate::link::Link;
+use crate::backoff::{Backoff, DEFAULT_RECONNECT_INITIAL, DEFAULT_RECONNECT_MAX};
+use crate::link::should_switch_link;
+pub use crate::link::{Link, LinkKind};
 use crate::video::{select_h264_decoder, DecodedFrame, VideoPipeline};
 
 const DEFAULT_PEER_NAME: &str = "Android phone";
@@ -48,6 +50,9 @@ pub struct HostSnapshot {
     pub error: Option<String>,
     pub adb_status: Option<String>,
     pub can_send_control: bool,
+    pub link_kind: Option<LinkKind>,
+    pub retry_in_secs: Option<u64>,
+    pub trusted_peers: Vec<TrustedPeer>,
 }
 
 struct PendingPairing {
@@ -73,7 +78,11 @@ pub struct HostSession {
     session_handshake: Option<PendingSession>,
     encrypted: Option<EncryptedSession>,
     link: Option<Box<dyn Link>>,
-    link_is_usb: bool,
+    link_kind: Option<LinkKind>,
+    now_unix: u64,
+    reconnect_backoff: Backoff,
+    reconnect_not_before: Option<u64>,
+    reconnect_paused: bool,
     peer: Option<TrustedPeer>,
     peer_device_name: Option<String>,
     video: VideoPipeline,
@@ -109,7 +118,11 @@ impl HostSession {
             session_handshake: None,
             encrypted: None,
             link: None,
-            link_is_usb: false,
+            link_kind: None,
+            now_unix,
+            reconnect_backoff: Backoff::new(DEFAULT_RECONNECT_INITIAL, DEFAULT_RECONNECT_MAX),
+            reconnect_not_before: None,
+            reconnect_paused: false,
             peer: None,
             peer_device_name: None,
             video: VideoPipeline::new(Box::new(select_h264_decoder(|message| {
@@ -134,17 +147,72 @@ impl HostSession {
     }
 
     pub fn attach_link(&mut self, link: Box<dyn Link>) {
-        self.link = Some(link);
-        self.link_is_usb = false;
+        self.attach_with_kind(LinkKind::Lan, link);
     }
 
     pub fn attach_usb_link(&mut self, link: Box<dyn Link>) {
+        self.attach_with_kind(LinkKind::UsbAoa, link);
+    }
+
+    pub fn attach_adb_link(&mut self, link: Box<dyn Link>) {
+        self.attach_with_kind(LinkKind::UsbAdb, link);
+    }
+
+    fn attach_with_kind(&mut self, kind: LinkKind, link: Box<dyn Link>) {
+        if !should_switch_link(self.link_kind, kind) {
+            return;
+        }
+        if let Some(mut old) = self.link.take() {
+            self.cancel_active_touch(old.as_mut());
+            drop(old);
+            let active = self.state.state() != SessionState::Disconnected
+                || self.pairing.is_some()
+                || self.session_handshake.is_some();
+            if active {
+                self.handle_failure(
+                    "Link transport changed. Reconnecting…".into(),
+                    self.now_unix,
+                );
+            } else {
+                self.clear_transient_session();
+            }
+        }
         self.link = Some(link);
-        self.link_is_usb = true;
+        self.link_kind = Some(kind);
     }
 
     pub fn has_link(&self) -> bool {
         self.link.is_some()
+    }
+
+    pub fn has_lan_link(&self) -> bool {
+        self.link.is_some() && self.link_kind == Some(LinkKind::Lan)
+    }
+
+    pub fn link_kind(&self) -> Option<LinkKind> {
+        self.link_kind
+    }
+
+    pub fn reconnect_attempts(&self) -> u32 {
+        self.reconnect_backoff.attempts()
+    }
+
+    /// True when an outgoing reconnect attempt may start now (always outside Reconnecting).
+    pub fn reconnect_due(&self, now_unix: u64) -> bool {
+        if self.state.state() != SessionState::Reconnecting {
+            return true;
+        }
+        self.reconnect_not_before
+            .is_none_or(|retry_at| now_unix >= retry_at)
+    }
+
+    /// End session/Forget pause outgoing USB/ADB reconnect attempts until a new user action.
+    pub fn reconnect_paused(&self) -> bool {
+        self.reconnect_paused
+    }
+
+    pub fn resume_reconnect(&mut self) {
+        self.reconnect_paused = false;
     }
 
     pub fn set_adb_status(&mut self, status: Option<String>) {
@@ -168,6 +236,8 @@ impl HostSession {
     }
 
     pub fn refresh_qr(&mut self, now_unix: u64) -> Result<(), ProtocolError> {
+        self.now_unix = now_unix;
+        self.reconnect_paused = false;
         if self.pairing.is_some() || self.state.state() != SessionState::Disconnected {
             return Err(ProtocolError::InvalidStateTransition);
         }
@@ -177,6 +247,7 @@ impl HostSession {
     }
 
     pub fn tick(&mut self, now_unix: u64) {
+        self.now_unix = now_unix;
         let pairing_expired = self
             .pairing
             .as_ref()
@@ -184,6 +255,7 @@ impl HostSession {
             .is_some_and(|expires_at| now_unix >= expires_at);
         if pairing_expired {
             self.link = None;
+            self.link_kind = None;
             self.handle_failure(
                 "Pairing expired. Scan the new code to try again.".into(),
                 now_unix,
@@ -228,10 +300,16 @@ impl HostSession {
             error: self.error.clone(),
             adb_status: self.adb_status.clone(),
             can_send_control: self.state.can_send_control(),
+            link_kind: self.link_kind,
+            retry_in_secs: self
+                .reconnect_not_before
+                .map(|at| at.saturating_sub(self.now_unix)),
+            trusted_peers: self.trust.list(),
         }
     }
 
     pub fn poll(&mut self, now_unix: u64, timeout: Duration) {
+        self.now_unix = now_unix;
         self.tick(now_unix);
         let Some(mut link) = self.link.take() else {
             return;
@@ -250,6 +328,7 @@ impl HostSession {
                 Ok(None) => break,
                 Err(err) => {
                     self.cancel_active_touch(link.as_mut());
+                    self.link_kind = None;
                     self.handle_link_error(err.to_string(), now_unix);
                     keep_link = false;
                     break;
@@ -265,6 +344,7 @@ impl HostSession {
     }
 
     pub fn confirm_sas(&mut self, now_unix: u64) -> Result<(), ProtocolError> {
+        self.now_unix = now_unix;
         let pairing_expired = self
             .pairing
             .as_ref()
@@ -272,6 +352,7 @@ impl HostSession {
             .is_some_and(|expires_at| now_unix >= expires_at);
         if pairing_expired {
             self.link = None;
+            self.link_kind = None;
             self.handle_failure(
                 "Pairing expired. Scan the new code to try again.".into(),
                 now_unix,
@@ -301,20 +382,28 @@ impl HostSession {
         };
         if let Err(err) = send_result {
             self.link = None;
+            self.link_kind = None;
             self.handle_failure(err.to_string(), now_unix);
             return Err(err);
         }
         if complete {
-            if let Err(err) = self.finish_pairing() {
-                self.link = None;
+            let kind = self.link_kind;
+            let mut link = match self.link.take() {
+                Some(link) => link,
+                None => {
+                    let err = ProtocolError::Io("no active link".into());
+                    self.link_kind = None;
+                    self.handle_failure(err.to_string(), now_unix);
+                    return Err(err);
+                }
+            };
+            if let Err(err) = self.complete_pairing(link.as_mut()) {
+                self.link_kind = None;
                 self.handle_failure(err.to_string(), now_unix);
                 return Err(err);
             }
-            if let Err(err) = self.send_capability_via_link() {
-                self.link = None;
-                self.handle_failure(err.to_string(), now_unix);
-                return Err(err);
-            }
+            self.link = Some(link);
+            self.link_kind = kind;
         }
         Ok(())
     }
@@ -324,6 +413,7 @@ impl HostSession {
         event: ControlEvent,
         now_unix: u64,
     ) -> Result<(), ProtocolError> {
+        self.now_unix = now_unix;
         if !self.state.can_send_control() {
             return Err(ProtocolError::InvalidStateTransition);
         }
@@ -344,11 +434,97 @@ impl HostSession {
         };
         if let Err(err) = send_result {
             self.link = None;
+            self.link_kind = None;
             self.handle_failure(err.to_string(), now_unix);
             return Err(err);
         }
         self.track_touch(&event);
         Ok(())
+    }
+
+    /// End the current session locally, keep Trust, and cancel reconnect scheduling.
+    pub fn end_session(&mut self, now_unix: u64) {
+        self.now_unix = now_unix;
+        if let Some(mut link) = self.link.take() {
+            self.cancel_active_touch(link.as_mut());
+        }
+        self.link_kind = None;
+        self.clear_transient_session();
+        self.pairing = None;
+        self.peer = None;
+        self.peer_device_name = None;
+        self.state.disconnect();
+        self.reset_reconnect_backoff();
+        self.reconnect_paused = true;
+        self.error = None;
+        if let Ok(payload) = self.new_qr(now_unix) {
+            self.qr_payload = payload;
+        }
+    }
+
+    /// Remove a pinned peer immediately, tear down its session, and stop reconnect state.
+    pub fn forget_trust(&mut self, public_key: &PublicKey) -> bool {
+        let removed = self.trust.forget(public_key);
+        if removed {
+            self.reconnect_paused = true;
+        }
+        let active_peer = self
+            .peer
+            .as_ref()
+            .is_some_and(|peer| &peer.public_key == public_key);
+        let pairing_peer = self
+            .pairing
+            .as_ref()
+            .and_then(|pairing| pairing.host.peer_identity())
+            .is_some_and(|peer| &peer == public_key);
+        if active_peer || pairing_peer {
+            if let Some(mut link) = self.link.take() {
+                self.cancel_active_touch(link.as_mut());
+            }
+            self.link_kind = None;
+            self.reset_reconnect_backoff();
+            self.clear_transient_session();
+            self.pairing = None;
+            self.peer = None;
+            self.peer_device_name = None;
+            self.state.disconnect();
+            self.error = None;
+            if let Ok(payload) = self.new_qr(self.now_unix) {
+                self.qr_payload = payload;
+            }
+        } else if removed && self.state.state() == SessionState::Disconnected {
+            self.reset_reconnect_backoff();
+            if let Ok(payload) = self.new_qr(self.now_unix) {
+                self.qr_payload = payload;
+            }
+        }
+        removed
+    }
+
+    pub fn forget_current_trust(&mut self) -> bool {
+        let Some(peer) = self.peer.clone() else {
+            return false;
+        };
+        self.forget_trust(&peer.public_key)
+    }
+
+    fn clear_transient_session(&mut self) {
+        self.active_touch = None;
+        self.encrypted = None;
+        self.session_handshake = None;
+        self.clear_video_state();
+    }
+
+    fn reset_reconnect_backoff(&mut self) {
+        self.reconnect_backoff.reset();
+        self.reconnect_not_before = None;
+    }
+
+    fn schedule_reconnect_backoff(&mut self, now_unix: u64) {
+        let jitter = ((now_unix ^ (now_unix >> 3)) % 21) as u32;
+        let delay = self.reconnect_backoff.next_delay_with_jitter(jitter);
+        let secs = ((delay.as_millis() as u64).saturating_add(999) / 1000).max(1);
+        self.reconnect_not_before = Some(now_unix.saturating_add(secs));
     }
 
     fn track_touch(&mut self, event: &ControlEvent) {
@@ -474,7 +650,7 @@ impl HostSession {
     }
 
     fn handle_link_error(&mut self, message: String, now_unix: u64) {
-        let active = self.state.state() == SessionState::Connected
+        let active = self.state.state() != SessionState::Disconnected
             || self.pairing.is_some()
             || self.session_handshake.is_some();
         if active {
@@ -484,6 +660,7 @@ impl HostSession {
 
     fn handle_failure(&mut self, message: String, now_unix: u64) {
         self.active_touch = None;
+        self.link_kind = None;
         if self.state.state() == SessionState::Pairing || self.pairing.is_some() {
             self.pairing = None;
             self.session_handshake = None;
@@ -491,6 +668,7 @@ impl HostSession {
             self.clear_video_state();
             self.peer = None;
             self.peer_device_name = None;
+            self.reset_reconnect_backoff();
             let _ = self.state.pairing_failed();
             if let Ok(payload) = self.new_qr(now_unix) {
                 self.qr_payload = payload;
@@ -504,6 +682,7 @@ impl HostSession {
                 self.session_handshake = None;
                 self.clear_video_state();
                 self.state.connection_lost();
+                self.schedule_reconnect_backoff(now_unix);
                 self.error = Some(message);
             }
             SessionState::Connecting => {
@@ -511,6 +690,11 @@ impl HostSession {
                 self.session_handshake = None;
                 self.clear_video_state();
                 let _ = self.state.connect_failed();
+                if self.state.state() == SessionState::Reconnecting {
+                    self.schedule_reconnect_backoff(now_unix);
+                } else {
+                    self.reset_reconnect_backoff();
+                }
                 self.error = Some(message);
             }
             SessionState::Reconnecting => {
@@ -518,6 +702,11 @@ impl HostSession {
                 self.session_handshake = None;
                 self.clear_video_state();
                 let _ = self.state.connect_failed();
+                if self.state.state() == SessionState::Reconnecting {
+                    self.schedule_reconnect_backoff(now_unix);
+                } else {
+                    self.reset_reconnect_backoff();
+                }
                 self.error = Some(message);
             }
             SessionState::Disconnected => {
@@ -525,6 +714,12 @@ impl HostSession {
                 self.session_handshake = None;
                 self.encrypted = None;
                 self.clear_video_state();
+                self.peer = None;
+                self.peer_device_name = None;
+                self.reset_reconnect_backoff();
+                if let Ok(payload) = self.new_qr(now_unix) {
+                    self.qr_payload = payload;
+                }
                 self.error = Some(message);
             }
             SessionState::Pairing => unreachable!(),
@@ -556,7 +751,7 @@ impl HostSession {
             return Err(ProtocolError::UnexpectedMessage);
         }
         self.peer_device_name = hello.device_name.clone();
-        let (mut host, expires_at) = if self.link_is_usb {
+        let (mut host, expires_at) = if self.link_kind == Some(LinkKind::UsbAoa) {
             // USB pairing is authenticated by the in-person SAS, not a QR token.
             (PairingHost::new_usb(self.identity.clone())?, None)
         } else {
@@ -606,14 +801,13 @@ impl HostSession {
             pairing.host_confirmed && pairing.host.is_complete()
         };
         if complete {
-            self.finish_pairing()?;
-            let sealed = self.seal_capability()?;
-            link.send_frame(&sealed)?;
+            self.complete_pairing(link)?;
         }
         Ok(())
     }
 
-    fn finish_pairing(&mut self) -> Result<(), ProtocolError> {
+    /// Pin Trust only after the encrypted Capability frame has been written to the Link.
+    fn complete_pairing(&mut self, link: &mut dyn Link) -> Result<(), ProtocolError> {
         if self.state.state() != SessionState::Pairing {
             return Err(ProtocolError::InvalidStateTransition);
         }
@@ -637,13 +831,22 @@ impl HostSession {
         if peer.name.is_empty() {
             peer.name = DEFAULT_PEER_NAME.into();
         }
+        let mut encrypted = EncryptedSession::new(keys, Role::Host);
+        let capability = Frame {
+            kind: FrameKind::Capability,
+            payload: encode_video_capability(&VideoCapability::host_h264_v1())?,
+        };
+        let sealed = encrypted.seal(&capability)?;
+        link.send_frame(&sealed)?;
         self.trust.add(peer.clone())?;
         self.pairing = None;
         self.state.pairing_succeeded(peer.public_key)?;
         self.peer = Some(peer);
-        self.encrypted = Some(EncryptedSession::new(keys, Role::Host));
+        self.encrypted = Some(encrypted);
         self.clear_video_state();
         self.error = None;
+        self.reset_reconnect_backoff();
+        self.reconnect_paused = false;
         Ok(())
     }
 
@@ -733,6 +936,8 @@ impl HostSession {
             self.error = None;
             let sealed = self.seal_capability()?;
             link.send_frame(&sealed)?;
+            self.reset_reconnect_backoff();
+            self.reconnect_paused = false;
         }
         Ok(())
     }
@@ -747,15 +952,6 @@ impl HostSession {
             .as_mut()
             .ok_or(ProtocolError::InvalidStateTransition)?;
         session.seal(&frame)
-    }
-
-    fn send_capability_via_link(&mut self) -> Result<(), ProtocolError> {
-        let sealed = self.seal_capability()?;
-        let link = self
-            .link
-            .as_mut()
-            .ok_or(ProtocolError::Io("no active link".into()))?;
-        link.send_frame(&sealed)
     }
 
     fn handle_encrypted_frame(&mut self, frame: Frame) -> Result<(), ProtocolError> {
