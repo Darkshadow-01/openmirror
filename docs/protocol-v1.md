@@ -19,7 +19,7 @@ Existing `wire.rs` framing stays the outer byte stream:
 `[u32 LE payload_len][u8 FrameKind][payload]`, max payload 16 MiB.
 
 `FrameKind`: `Pairing=0x01`, `Video=0x02`, `Control=0x03`, `ControlAck=0x04`,
-`Heartbeat=0x05`, `Handshake=0x06`, `Capability=0x07`.
+`Heartbeat=0x05`, `Handshake=0x06`, `Capability=0x07`, `VideoFeedback=0x08`.
 
 - `Pairing` frames carry unencrypted `PairingMessage` JSON during initial pairing.
 - `Handshake` frames carry unencrypted `SessionHandshakeMessage` JSON on reconnect.
@@ -272,7 +272,7 @@ offset  size  field
 0       1     version          = 1
 1       1     packet_type      1 = Config, 2 = Frame
 2       1     flags            bit 0 = keyframe; all other bits MUST be 0
-3       1     rotation         clockwise quarter turns, 0..=3 (currently always 0)
+3       1     rotation         display rotation quarter turns from natural orientation, 0..=3
 4       2     width            encoded luma width, u16 LE, non-zero
 6       2     height           encoded luma height, u16 LE, non-zero
 8       4     sequence         frame sequence, u32 LE (Config uses 0)
@@ -285,9 +285,23 @@ All multi-byte integers are little-endian. `payload_len` must equal the remainin
 length exactly; unknown types, non-zero flag bits, rotation > 3, zero dimensions, and truncated
 headers are malformed.
 
+`rotation` is the Android display rotation as clockwise quarter turns from the device's
+natural orientation (`Surface.ROTATION_0..ROTATION_270` -> `0..3`). `width`/`height` are the
+encoded luma dimensions **already in that current display orientation** (they swap between
+portrait and landscape), so the decoded frame is upright and the Host does not rotate pixels
+again. `rotation` and `width`/`height` together identify a display geometry change; the Host
+clears any stale frame at the old geometry and re-fits the Mirror View to the new frame
+dimensions.
+
 - **Config** (`packet_type=1`): Annex-B SPS and PPS (`00 00 00 01` or `00 00 01` start codes),
-  emitted before the first frame and whenever the encoder output format changes (Android
-  `csd-0` + `csd-1`). `flags` bit 0 is 0. `sequence`/`timestamp_us` are informational.
+  emitted before the first frame and whenever the encoder output format changes, including every
+  rotation/resize reconfigure (Android `csd-0` + `csd-1`). `flags` bit 0 is 0.
+  `sequence`/`timestamp_us` are informational.
+- **Rotation reconfigure**: on a display rotation/size change the Companion restarts the
+  MediaCodec encoder and virtual display at the new `captureGeometry` (swapped encode dimensions
+  when needed), continues the frame `sequence`, emits the new Config SPS/PPS carrying the new
+  `rotation`/`width`/`height`, requests a sync frame, and the next Frame is a keyframe with the
+  same new metadata. No frame from the old encoder is allowed to interleave after the new Config.
 - **Frame** (`packet_type=2`): one encoded H.264 access unit in Annex-B form. The first frame
   after Config is an IDR keyframe (`flags` bit 0 set). Android MediaCodec output is normalized
   from start-code or AVCC 4-byte length-prefixed NALs into Annex-B; no B-frames are emitted
@@ -305,18 +319,52 @@ headers are malformed.
   complete access units; frames before a keyframe or malformed H.264 packets are counted/ignored
   without dropping the session or crashing.
 - Newest-frame backpressure: only one undecoded packet and one decoded frame are retained. If
-  frames arrive faster than they can be decoded, stale pending frames are overwritten and only
-  the newest complete frame is uploaded/rendered.
+  frames arrive faster than they can be decoded, stale pending frames are overwritten, counted,
+  and only the newest complete frame is uploaded/rendered.
 - The Mirror View renders the newest decoded RGBA frame edge-to-edge with aspect-fit
-  letterboxing/pillarboxing (never stretched). On disconnect, session failure, or reconnect, the
-  last frame and GPU texture are cleared immediately and control remains gated.
-- `rotation` is currently emitted as `0` and not applied by the Host (rotation/ABR is deferred).
-  Screen audio is not part of this video path; control input uses the encrypted `Control` frames
+  letterboxing/pillarboxing (never stretched) using the frame's `width`/`height`, and input
+  mapping maps through the same fitted rect so touch/scroll stay proportional after rotation.
+  On a Config or Frame geometry change (`width`, `height`, or `rotation`), the Host clears the
+  stale current frame before the new keyframe decodes, so an old-aspect frame is never shown.
+  On disconnect, session failure, or reconnect, the last frame and GPU texture are cleared
+  immediately and control remains gated.
+- Screen audio is not part of this video path; control input uses the encrypted `Control` frames
   described below.
 
-Shared cross-language fixtures for the capability JSON and Config/Frame packets live in
-`crates/core/tests/protocol-fixtures.json` under `video`, checked by both
-`crates/core/tests/protocol_fixtures.rs` and Kotlin `ProtocolFixturesTest`.
+## Video feedback (adaptive bitrate)
+
+`FrameKind::VideoFeedback` (`0x08`) is an encrypted **Host -> Companion** frame. Its plaintext
+payload is a fixed 12-byte little-endian binary packet:
+
+```
+offset  size  field
+0       1     version          = 1
+1       1     pressure         0 = healthy, 1 = backpressure/loss observed
+2       2     reserved         must be 0
+4       4     dropped_frames   u32 LE stale undecoded frames overwritten since last feedback
+8       4     decode_errors    u32 LE decode/config failures since last feedback
+```
+
+Unknown version, non-zero reserved bytes, `pressure` outside `0..=1`, or any length other than
+12 is malformed. It consumes the normal Host->Companion encrypted sequence number and replay
+guard; the Companion opens every session frame so gaps/replays are still detected.
+
+- **Host emission**: feedback is emitted immediately when stale frames were dropped or decode
+  errors occurred since the previous feedback, and otherwise at most once per second while video
+  is active (healthy `pressure=0`, zero counters). There is no unbounded queue: feedback is a
+  single best-effort frame and stats only track deltas since the last sent feedback.
+- **Companion AIMD**: pressure means `pressure || dropped_frames > 0 || decode_errors > 0`.
+  Bounds are start `2_000_000` bps, minimum `400_000` bps, maximum `6_000_000` bps. On pressure
+  the bitrate becomes `max(min, floor(current * 3 / 4))` and requests a sync frame; on healthy
+  feedback it becomes `min(max, current + 200_000)`. The controller applies the new bitrate with
+  `MediaCodec.PARAMETER_KEY_VIDEO_BITRATE` and requests a keyframe with
+  `PARAMETER_KEY_REQUEST_SYNC_FRAME` when practical. The same pure AIMD decision logic exists in
+  both `crates/core/src/video.rs` (`AdaptiveBitrateController`) and Kotlin
+  `VideoEncoding.kt` (`AdaptiveBitrateController`).
+
+Shared cross-language fixtures for the capability JSON, Config/Frame packets, and
+`video.feedback_packet` live in `crates/core/tests/protocol-fixtures.json` under `video`, checked
+by both `crates/core/tests/protocol_fixtures.rs` and Kotlin `ProtocolFixturesTest`.
 
 
 ## Control frames

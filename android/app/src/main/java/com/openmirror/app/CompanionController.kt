@@ -15,11 +15,13 @@ import com.openmirror.protocol.SessionHandshakeMessage
 import com.openmirror.protocol.SessionInitiator
 import com.openmirror.protocol.TrustStore
 import com.openmirror.protocol.TrustedPeer
+import com.openmirror.protocol.VideoFeedback
 import com.openmirror.protocol.VideoPacket
 import com.openmirror.protocol.decodeControl
 import com.openmirror.protocol.decodePairingMessage
 import com.openmirror.protocol.decodeSessionHandshake
 import com.openmirror.protocol.decodeVideoCapability
+import com.openmirror.protocol.decodeVideoFeedback
 import com.openmirror.protocol.encodePairingMessage
 import com.openmirror.protocol.encodeSessionHandshake
 import com.openmirror.protocol.encodeVideoPacket
@@ -52,6 +54,7 @@ private class PendingPairing(
 interface VideoCaptureControl {
     fun start()
     fun stop()
+    fun onFeedback(feedback: VideoFeedback) = Unit
 }
 
 object NoVideoCapture : VideoCaptureControl {
@@ -455,7 +458,9 @@ class CompanionController(
                     }
                     continue
                 }
-                if (frame.kind != FrameKind.CONTROL) continue
+                if (frame.kind != FrameKind.CONTROL && frame.kind != FrameKind.VIDEO_FEEDBACK) {
+                    continue
+                }
                 try {
                     synchronized(sessionLock) {
                         if (state !is CompanionState.Connected ||
@@ -465,10 +470,12 @@ class CompanionController(
                             return@synchronized
                         }
                         val opened = session.open(frame)
-                        if (opened.kind != FrameKind.CONTROL) {
-                            throw ProtocolException("unexpected control frame")
+                        when (opened.kind) {
+                            FrameKind.CONTROL -> controlInjector.inject(decodeControl(opened.payload))
+                            FrameKind.VIDEO_FEEDBACK ->
+                                videoCapture.onFeedback(decodeVideoFeedback(opened.payload))
+                            else -> throw ProtocolException("unexpected session frame")
                         }
-                        controlInjector.inject(decodeControl(opened.payload))
                     }
                 } catch (e: Exception) {
                     failControlSession(connection, session, "Connection lost: ${reason(e)}")

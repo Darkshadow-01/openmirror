@@ -18,6 +18,7 @@ import com.openmirror.protocol.TrustStore
 import com.openmirror.protocol.TrustedPeer
 import com.openmirror.protocol.VideoCapability
 import com.openmirror.protocol.VideoPacket
+import com.openmirror.protocol.VideoFeedback
 import com.openmirror.protocol.VideoPacketType
 import com.openmirror.protocol.decodePairingMessage
 import com.openmirror.protocol.decodeSessionHandshake
@@ -27,6 +28,7 @@ import com.openmirror.protocol.encodeControl
 import com.openmirror.protocol.encodePairingMessage
 import com.openmirror.protocol.encodeSessionHandshake
 import com.openmirror.protocol.encodeVideoCapability
+import com.openmirror.protocol.encodeVideoFeedback
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -156,6 +158,13 @@ private class FakePairingHostLink(
         inbox.add(session.seal(Frame(FrameKind.CONTROL, encodeControl(event))))
     }
 
+    fun sendHostFeedback(feedback: VideoFeedback) {
+        val session = hostSession ?: error("no host session")
+        inbox.add(
+            session.seal(Frame(FrameKind.VIDEO_FEEDBACK, encodeVideoFeedback(feedback))),
+        )
+    }
+
     override fun receive(timeoutMs: Long): Frame? = inbox.removeFirstOrNull()
 
     override fun close() {
@@ -216,6 +225,13 @@ private class FakeSessionHostLink(
     fun sendHostControl(event: ControlEvent) {
         val session = hostSession ?: error("no host session")
         inbox.add(session.seal(Frame(FrameKind.CONTROL, encodeControl(event))))
+    }
+
+    fun sendHostFeedback(feedback: VideoFeedback) {
+        val session = hostSession ?: error("no host session")
+        inbox.add(
+            session.seal(Frame(FrameKind.VIDEO_FEEDBACK, encodeVideoFeedback(feedback))),
+        )
     }
 
     override fun receive(timeoutMs: Long): Frame? = inbox.removeFirstOrNull()
@@ -573,6 +589,7 @@ class CompanionControllerTest {
             private set
         var stops = 0
             private set
+        val feedbacks = java.util.Collections.synchronizedList(mutableListOf<VideoFeedback>())
 
         override fun start() {
             starts++
@@ -580,6 +597,10 @@ class CompanionControllerTest {
 
         override fun stop() {
             stops++
+        }
+
+        override fun onFeedback(feedback: VideoFeedback) {
+            feedbacks.add(feedback)
         }
     }
 
@@ -838,6 +859,57 @@ class CompanionControllerTest {
         assertTrue(injector.events.isEmpty())
         assertEquals(1, injector.cancels)
         assertTrue(trust.list().isEmpty())
+    }
+
+    @Test
+    fun sendVideoPacketPreservesRotationMetadata() {
+        lateinit var link: FakePairingHostLink
+        val connector = FakeConnector { _, _ ->
+            FakePairingHostLink(hostId, payload, now).also { link = it }
+        }
+        val controller = controller(connector = connector)
+        controller.pairFromQr(payload.encode())
+        controller.confirmSas()
+        val rotated = VideoPacket(
+            type = VideoPacketType.FRAME,
+            keyframe = true,
+            rotationQuarterTurns = 1,
+            width = 1600,
+            height = 720,
+            sequence = 1,
+            timestampUs = 16_666L,
+            data = byteArrayOf(0, 0, 0, 1, 0x65, 0x01),
+        )
+        controller.sendVideoPacket(rotated)
+        val opened = link.openFromCompanion(link.receivedVideoFrames.single())
+        assertEquals(rotated, decodeVideoPacket(opened.payload))
+    }
+
+    @Test
+    fun hostVideoFeedbackReachesCaptureWithoutDroppingControl() {
+        val capture = RecordingCapture()
+        lateinit var link: FakePairingHostLink
+        val connector = FakeConnector { _, _ ->
+            FakePairingHostLink(hostId, payload, now).also { link = it }
+        }
+        val injector = RecordingInjector()
+        val controller = controller(
+            connector = connector,
+            videoCapture = capture,
+            controlInjector = injector,
+        )
+        controller.pairFromQr(payload.encode())
+        controller.confirmSas()
+        assertTrue(controller.state is CompanionState.Connected)
+
+        val pressure = VideoFeedback(pressure = true, droppedFrames = 2, decodeErrors = 1)
+        val healthy = VideoFeedback.HEALTHY
+        link.sendHostFeedback(pressure)
+        link.sendHostFeedback(healthy)
+        link.sendHostControl(ControlEvent.VolumeUp)
+        awaitUntil { capture.feedbacks.size == 2 && injector.events.size == 1 }
+        assertEquals(listOf(pressure, healthy), capture.feedbacks.toList())
+        assertEquals(listOf<ControlEvent>(ControlEvent.VolumeUp), injector.events.toList())
     }
 
     @Test

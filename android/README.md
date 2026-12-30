@@ -63,11 +63,15 @@ the Rust and Kotlin suites pass.
   runtime CAMERA permission, camera error/retry, trusted desktop Reconnect/Forget, and the
   MediaProjection consent launcher (including notifications permission and denial/retry UI).
 - `MirrorForegroundService.kt` / `VideoEncoding.kt`: foreground notification, virtual display,
-  MediaCodec H.264 encoder (Baseline, no B-frames, ~720p short side, 30 fps, ~2 Mbps, 1 s
-  I-frame interval), and Annex-B config/frame packet emission over the encrypted session.
+  MediaCodec H.264 encoder (Baseline, no B-frames, ~720p short side, 30 fps, 2 Mbps start,
+  1 s I-frame interval), Annex-B config/frame packet emission over the encrypted session,
+  `DisplayManager.DisplayListener` + configuration-change rotation detection that reconfigures
+  the encoder/virtual display and emits Config + keyframe with the new rotation/dimensions, and
+  the pure AIMD bitrate controller (400 kbps min, 6 Mbps max, 3/4 decrease on Host
+  `VideoFeedback` pressure, +200 kbps healthy recovery) applied through MediaCodec parameters.
 - `CompanionController.kt`: waits for the Host video capability, starts capture on Connected,
-  sends encrypted `Video` packets, and stops capture/encoder/service on End session, failure, or
-  link drop.
+  sends encrypted `Video` packets, routes encrypted Host `VideoFeedback` frames to the capture
+  controller, and stops capture/encoder/service on End session, failure, or link drop.
 
 ## Manual physical-device smoke test (LAN live video)
 
@@ -87,7 +91,18 @@ Requires a desktop Host and an Android phone on the same LAN with a built APK.
    screen with correct aspect (letterboxed/pillarboxed, never stretched).
 5. Tap **End session** in the Companion: the Host clears the mirrored frame immediately and shows
    Reconnecting; the "Mirroring screen" notification disappears and capture stops.
-6. Optional failure checks: deny/cancel the MediaProjection consent prompt (the Companion shows
+6. Rotation: while mirroring, rotate the phone (enable auto-rotate and turn portrait -> landscape
+   -> portrait; also try 180°). The Host Mirror View must re-fit to the new aspect promptly after
+   the new keyframe, never stretch or keep showing an old-aspect frame, and taps/drags/scrolls
+   must land on the same visual point on the phone after each rotation.
+7. Adaptive bitrate: keep a screen with motion updating (e.g. a video or fling a list) and
+   throttle the network or saturate the link so Host frames drop/backpressure occurs. The Host
+   emits encrypted `VideoFeedback` with pressure; the Companion lowers the encoder bitrate in
+   steps toward 400 kbps, then recovers gradually toward 6 Mbps once the link is healthy again.
+   Interaction should stay responsive (newest frame, no corrupt or stale frames); inspect
+   `dumpsys media.metrics`/logcat or temporarily log `AdaptiveBitrateController` decisions to
+   confirm the bitrate changes if needed.
+8. Optional failure checks: deny/cancel the MediaProjection consent prompt (the Companion shows
    "Screen capture permission was denied." with Try again), and stop screen sharing from the
    Android status bar during a session (the Companion reports the error and releases capture
    while the Host clears the stale frame).

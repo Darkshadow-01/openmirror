@@ -47,7 +47,9 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import com.openmirror.protocol.TrustedPeer
+import com.openmirror.protocol.VideoFeedback
 import com.openmirror.protocol.VideoPacket
+import com.openmirror.protocol.VideoPacketType
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -121,7 +123,9 @@ class MainActivity : ComponentActivity() {
     private var captureRequestPending = false
     @Volatile
     private var captureActive = false
-    private val pendingVideo = AtomicReference<VideoPacket?>(null)
+    private val pendingVideoConfig = AtomicReference<VideoPacket?>(null)
+    private val pendingVideoKeyframe = AtomicReference<VideoPacket?>(null)
+    private val pendingVideoFrame = AtomicReference<VideoPacket?>(null)
     private val videoSendScheduled = AtomicBoolean(false)
 
     private val videoCapture = object : VideoCaptureControl {
@@ -131,6 +135,10 @@ class MainActivity : ComponentActivity() {
 
         override fun stop() {
             mainHandler.post { stopCapture() }
+        }
+
+        override fun onFeedback(feedback: VideoFeedback) {
+            VideoCaptureBridge.onFeedback?.invoke(feedback)
         }
     }
 
@@ -368,13 +376,13 @@ class MainActivity : ComponentActivity() {
 
     private fun onCaptureFailure(message: String) {
         captureRequestPending = false
-        pendingVideo.set(null)
+        clearPendingVideo()
         runOnController { controller.captureFailed(message) }
     }
 
     private fun stopCapture() {
         captureRequestPending = false
-        pendingVideo.set(null)
+        clearPendingVideo()
         if (captureActive) {
             captureActive = false
             stopService(Intent(this, MirrorForegroundService::class.java))
@@ -383,14 +391,33 @@ class MainActivity : ComponentActivity() {
 
     private fun stopCaptureServiceNow() {
         captureRequestPending = false
-        pendingVideo.set(null)
+        clearPendingVideo()
         captureActive = false
         stopService(Intent(this, MirrorForegroundService::class.java))
     }
 
+    private fun clearPendingVideo() {
+        pendingVideoConfig.set(null)
+        pendingVideoKeyframe.set(null)
+        pendingVideoFrame.set(null)
+    }
+
     private fun offerVideoPacket(packet: VideoPacket) {
         if (!captureActive) return
-        pendingVideo.set(packet)
+        when {
+            packet.type == VideoPacketType.CONFIG -> {
+                // A new Config starts a new geometry: discard older frames until its keyframe.
+                pendingVideoConfig.set(packet)
+                pendingVideoKeyframe.set(null)
+                pendingVideoFrame.set(null)
+            }
+            packet.keyframe -> {
+                pendingVideoKeyframe.set(packet)
+                pendingVideoFrame.set(null)
+            }
+            pendingVideoKeyframe.get() == null && pendingVideoConfig.get() == null ->
+                pendingVideoFrame.set(packet)
+        }
         scheduleVideoSend()
     }
 
@@ -399,11 +426,19 @@ class MainActivity : ComponentActivity() {
         // One packet per turn so controller commands never queue behind continuous frames.
         val task = Runnable {
             try {
-                pendingVideo.getAndSet(null)?.let { controller.sendVideoPacket(it) }
+                val next = pendingVideoConfig.getAndSet(null)
+                    ?: pendingVideoKeyframe.getAndSet(null)
+                    ?: pendingVideoFrame.getAndSet(null)
+                next?.let { controller.sendVideoPacket(it) }
             } finally {
                 videoSendScheduled.set(false)
             }
-            if (pendingVideo.get() != null) scheduleVideoSend()
+            if (pendingVideoConfig.get() != null ||
+                pendingVideoKeyframe.get() != null ||
+                pendingVideoFrame.get() != null
+            ) {
+                scheduleVideoSend()
+            }
         }
         if (executor.isShutdown) {
             videoSendScheduled.set(false)

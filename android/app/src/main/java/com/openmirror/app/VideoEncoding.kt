@@ -1,12 +1,69 @@
 package com.openmirror.app
 
+import com.openmirror.protocol.VideoFeedback
 import java.io.ByteArrayOutputStream
 import kotlin.math.roundToInt
 
 const val ENCODE_SHORT_SIDE: Int = 720
 const val ENCODE_FRAME_RATE: Int = 30
 const val ENCODE_BIT_RATE: Int = 2_000_000
+const val MIN_ENCODE_BIT_RATE: Int = 400_000
+const val MAX_ENCODE_BIT_RATE: Int = 6_000_000
+const val BITRATE_RECOVERY_STEP: Int = 200_000
 const val ENCODE_I_FRAME_INTERVAL_SECONDS: Int = 1
+
+data class CaptureGeometry(
+    val encodeWidth: Int,
+    val encodeHeight: Int,
+    val rotationQuarterTurns: Int,
+)
+
+fun captureGeometry(
+    displayWidth: Int,
+    displayHeight: Int,
+    rotationQuarterTurns: Int,
+    shortSide: Int = ENCODE_SHORT_SIDE,
+): CaptureGeometry {
+    require(rotationQuarterTurns in 0..3) {
+        "rotation must be 0..3 quarter turns: $rotationQuarterTurns"
+    }
+    val (width, height) = fitEncodeSize(displayWidth, displayHeight, shortSide)
+    return CaptureGeometry(width, height, rotationQuarterTurns)
+}
+
+fun needsEncoderReconfigure(current: CaptureGeometry?, next: CaptureGeometry): Boolean =
+    current != next
+
+data class BitrateDecision(
+    val bitrateBps: Int,
+    val requestKeyframe: Boolean,
+)
+
+/** AIMD controller: 3/4 multiplicative decrease on pressure, +200 kbps additive recovery. */
+class AdaptiveBitrateController(
+    startBps: Int = ENCODE_BIT_RATE,
+    private val minBps: Int = MIN_ENCODE_BIT_RATE,
+    private val maxBps: Int = MAX_ENCODE_BIT_RATE,
+) {
+    init {
+        require(minBps > 0 && maxBps >= minBps) { "invalid bitrate bounds: $minBps..$maxBps" }
+    }
+
+    var bitrateBps: Int = startBps.coerceIn(minBps, maxBps)
+        private set
+
+    fun onFeedback(feedback: VideoFeedback): BitrateDecision =
+        onPressure(feedback.pressure || feedback.droppedFrames > 0 || feedback.decodeErrors > 0)
+
+    fun onPressure(pressure: Boolean): BitrateDecision {
+        bitrateBps = if (pressure) {
+            maxOf(minBps, bitrateBps * 3 / 4)
+        } else {
+            minOf(maxBps, bitrateBps + BITRATE_RECOVERY_STEP)
+        }
+        return BitrateDecision(bitrateBps, requestKeyframe = pressure)
+    }
+}
 
 /** Scales the shorter display side to at most [shortSide], keeping aspect and even dimensions. */
 fun fitEncodeSize(

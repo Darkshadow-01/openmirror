@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
@@ -16,37 +17,52 @@ import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
+import android.util.DisplayMetrics
+import android.view.Display
 import android.view.Surface
+import com.openmirror.protocol.VideoFeedback
 import com.openmirror.protocol.VideoPacket
 import com.openmirror.protocol.VideoPacketType
 import java.nio.ByteBuffer
 
-/** Process-wide callbacks from the capture service to the connected controller. */
+/** Process-wide callbacks between the capture service and the connected controller. */
 object VideoCaptureBridge {
     @Volatile var onPacket: ((VideoPacket) -> Unit)? = null
     @Volatile var onError: ((String) -> Unit)? = null
+    @Volatile var onFeedback: ((VideoFeedback) -> Unit)? = null
 }
 
 // Foreground host for MediaProjection + MediaCodec H.264 screen capture.
 class MirrorForegroundService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val encoderLock = Any()
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
+    @Volatile
     private var encoder: MediaCodec? = null
     private var encoderThread: HandlerThread? = null
+    private var encoderHandler: Handler? = null
+    private var displayManager: DisplayManager? = null
     private var inputSurface: Surface? = null
     @Volatile
     private var stopped = false
     private var sequence = 0L
     private var configSent = false
     @Volatile
-    private var encodeWidth = 0
-    @Volatile
-    private var encodeHeight = 0
+    private var activeGeometry: CaptureGeometry? = null
+    private var densityDpi = DisplayMetrics.DENSITY_DEFAULT
+    private val bitrateController = AdaptiveBitrateController()
+
+    override fun onCreate() {
+        super.onCreate()
+        displayManager = getSystemService(DisplayManager::class.java)
+        VideoCaptureBridge.onFeedback = { feedback -> handleFeedback(feedback) }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -65,7 +81,15 @@ class MirrorForegroundService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        checkDisplayGeometry()
+    }
+
     override fun onDestroy() {
+        if (VideoCaptureBridge.onFeedback != null) {
+            VideoCaptureBridge.onFeedback = null
+        }
         if (!stopped) {
             stopped = true
             cleanup()
@@ -108,50 +132,147 @@ class MirrorForegroundService : Service() {
             projection = mediaProjection
             mediaProjection.registerCallback(projectionCallback, mainHandler)
 
-            val metrics = resources.displayMetrics
-            val (width, height) = fitEncodeSize(metrics.widthPixels, metrics.heightPixels)
-            encodeWidth = width
-            encodeHeight = height
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-                setInteger(
-                    MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
-                )
-                setInteger(MediaFormat.KEY_BIT_RATE, ENCODE_BIT_RATE)
-                setInteger(MediaFormat.KEY_FRAME_RATE, ENCODE_FRAME_RATE)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, ENCODE_I_FRAME_INTERVAL_SECONDS)
-                setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
-            }
-
-            val thread = HandlerThread("openmirror-video").also { it.start() }
-            encoderThread = thread
-            val handler = Handler(thread.looper)
-            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            encoder = codec
-            codec.setCallback(encoderCallback, handler)
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            val surface = codec.createInputSurface()
-            inputSurface = surface
-            codec.start()
-
-            val displayManager = getSystemService(DisplayManager::class.java)
-            val display = mediaProjection.createVirtualDisplay(
-                "OpenMirror",
-                width,
-                height,
-                metrics.densityDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                surface,
-                null,
-                handler,
-            )
-            if (display == null) {
-                requestStop("Screen capture display could not start.")
+            densityDpi = resources.displayMetrics.densityDpi
+            val geometry = currentDisplayGeometry()
+            if (geometry == null) {
+                requestStop("Screen capture display is unavailable.")
                 return
             }
-            virtualDisplay = display
+            val thread = HandlerThread("openmirror-video").also { it.start() }
+            encoderThread = thread
+            encoderHandler = Handler(thread.looper)
+            displayManager?.registerDisplayListener(displayListener, mainHandler)
+            startEncoder(geometry)
         } catch (e: Exception) {
             requestStop("Screen capture failed: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    private fun currentDisplayGeometry(): CaptureGeometry? {
+        val display = displayManager?.getDisplay(Display.DEFAULT_DISPLAY) ?: return null
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        display.getRealMetrics(metrics)
+        if (metrics.widthPixels <= 0 || metrics.heightPixels <= 0) return null
+        return captureGeometry(metrics.widthPixels, metrics.heightPixels, display.rotation)
+    }
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+
+        override fun onDisplayRemoved(displayId: Int) = Unit
+
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) checkDisplayGeometry()
+        }
+    }
+
+    private fun checkDisplayGeometry() {
+        if (stopped || projection == null) return
+        val geometry = currentDisplayGeometry() ?: return
+        val handler = encoderHandler ?: return
+        handler.post {
+            if (stopped || !needsEncoderReconfigure(activeGeometry, geometry)) return@post
+            try {
+                synchronized(encoderLock) {
+                    stopEncoderLocked()
+                    startEncoderLocked(geometry)
+                }
+            } catch (e: Exception) {
+                requestStop("Video encoder reconfigure failed: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun handleFeedback(feedback: VideoFeedback) {
+        val handler = encoderHandler ?: return
+        if (stopped) return
+        handler.post {
+            if (stopped) return@post
+            val decision = bitrateController.onFeedback(feedback)
+            synchronized(encoderLock) {
+                val codec = encoder ?: return@synchronized
+                val params = Bundle().apply {
+                    putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, decision.bitrateBps)
+                    if (decision.requestKeyframe) {
+                        putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                    }
+                }
+                runCatching { codec.setParameters(params) }
+            }
+        }
+    }
+
+    private fun startEncoder(geometry: CaptureGeometry) {
+        synchronized(encoderLock) {
+            stopEncoderLocked()
+            startEncoderLocked(geometry)
+        }
+    }
+
+    private fun startEncoderLocked(geometry: CaptureGeometry) {
+        val width = geometry.encodeWidth
+        val height = geometry.encodeHeight
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            setInteger(
+                MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
+            )
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrateController.bitrateBps)
+            setInteger(MediaFormat.KEY_FRAME_RATE, ENCODE_FRAME_RATE)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, ENCODE_I_FRAME_INTERVAL_SECONDS)
+            setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+        }
+        val handler = encoderHandler ?: error("encoder handler missing")
+        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        codec.setCallback(encoderCallback, handler)
+        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        val surface = codec.createInputSurface()
+        activeGeometry = geometry
+        configSent = false
+        encoder = codec
+        inputSurface = surface
+        codec.start()
+        requestSyncFrame(codec)
+
+        val display = projection?.createVirtualDisplay(
+            "OpenMirror",
+            width,
+            height,
+            densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            surface,
+            null,
+            handler,
+        )
+        if (display == null) {
+            error("Screen capture display could not start.")
+        }
+        virtualDisplay = display
+        requestSyncFrame(codec)
+    }
+
+    private fun stopEncoderLocked() {
+        val codec = encoder
+        encoder = null
+        activeGeometry = null
+        configSent = false
+        if (codec != null) {
+            runCatching { codec.stop() }
+            runCatching { codec.release() }
+        }
+        inputSurface?.let { runCatching { it.release() } }
+        inputSurface = null
+        virtualDisplay?.let { runCatching { it.release() } }
+        virtualDisplay = null
+    }
+
+    private fun requestSyncFrame(codec: MediaCodec) {
+        runCatching {
+            val params = Bundle().apply {
+                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+            }
+            codec.setParameters(params)
         }
     }
 
@@ -165,7 +286,7 @@ class MirrorForegroundService : Service() {
         override fun onInputBufferAvailable(codec: MediaCodec, index: Int) = Unit
 
         override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
-            if (stopped) return
+            if (stopped || codec !== encoder) return
             configSent = false
             val csd0 = format.getByteBuffer("csd-0")?.let { bufferToBytes(it) }
             val csd1 = format.getByteBuffer("csd-1")?.let { bufferToBytes(it) }
@@ -177,7 +298,7 @@ class MirrorForegroundService : Service() {
             index: Int,
             info: MediaCodec.BufferInfo,
         ) {
-            if (stopped) {
+            if (stopped || codec !== encoder) {
                 runCatching { codec.releaseOutputBuffer(index, false) }
                 return
             }
@@ -197,6 +318,7 @@ class MirrorForegroundService : Service() {
                             bufferToBytes(buffer, info.offset, info.size),
                         )
                         if (annexB.isNotEmpty()) {
+                            val geometry = activeGeometry ?: return
                             val keyframe = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0 ||
                                 containsIdrFrame(annexB)
                             sequence += 1
@@ -208,9 +330,9 @@ class MirrorForegroundService : Service() {
                             val packet = VideoPacket(
                                 type = VideoPacketType.FRAME,
                                 keyframe = keyframe,
-                                rotationQuarterTurns = 0,
-                                width = encodeWidth,
-                                height = encodeHeight,
+                                rotationQuarterTurns = geometry.rotationQuarterTurns,
+                                width = geometry.encodeWidth,
+                                height = geometry.encodeHeight,
                                 sequence = sequence,
                                 timestampUs = timestampUs,
                                 data = annexB,
@@ -227,20 +349,23 @@ class MirrorForegroundService : Service() {
         }
 
         override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
-            requestStop("Video encoder error (${e.errorCode}): ${e.message ?: "unknown"}")
+            if (codec === encoder) {
+                requestStop("Video encoder error (${e.errorCode}): ${e.message ?: "unknown"}")
+            }
         }
     }
 
     private fun emitConfig(csd0: ByteArray?, csd1: ByteArray?) {
+        val geometry = activeGeometry ?: return
         val config = mergeCodecConfig(csd0, csd1)
         if (config.isEmpty()) return
         configSent = true
         val packet = VideoPacket(
             type = VideoPacketType.CONFIG,
             keyframe = false,
-            rotationQuarterTurns = 0,
-            width = encodeWidth,
-            height = encodeHeight,
+            rotationQuarterTurns = geometry.rotationQuarterTurns,
+            width = geometry.encodeWidth,
+            height = geometry.encodeHeight,
             sequence = sequence,
             timestampUs = 0,
             data = config,
@@ -271,22 +396,15 @@ class MirrorForegroundService : Service() {
     }
 
     private fun cleanup() {
-        val codec = encoder
-        encoder = null
-        if (codec != null) {
-            runCatching { codec.stop() }
-            runCatching { codec.release() }
-        }
-        inputSurface?.let { runCatching { it.release() } }
-        inputSurface = null
-        virtualDisplay?.let { runCatching { it.release() } }
-        virtualDisplay = null
+        displayManager?.unregisterDisplayListener(displayListener)
+        synchronized(encoderLock) { stopEncoderLocked() }
         val activeProjection = projection
         projection = null
         if (activeProjection != null) {
             runCatching { activeProjection.unregisterCallback(projectionCallback) }
             runCatching { activeProjection.stop() }
         }
+        encoderHandler = null
         encoderThread?.let { runCatching { it.quitSafely() } }
         encoderThread = null
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
