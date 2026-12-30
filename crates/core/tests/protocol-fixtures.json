@@ -63,6 +63,14 @@
     {
       "name": "rotate_270",
       "payload_hex": "040000000e01"
+    },
+    {
+      "name": "volume_up",
+      "payload_hex": "05000000"
+    },
+    {
+      "name": "volume_down",
+      "payload_hex": "06000000"
     }
   ],
   "default_pairing_ttl_secs": 120,

@@ -1,5 +1,6 @@
 package com.openmirror.app
 
+import com.openmirror.protocol.ControlEvent
 import com.openmirror.protocol.EncryptedSession
 import com.openmirror.protocol.Endpoint
 import com.openmirror.protocol.Frame
@@ -15,6 +16,7 @@ import com.openmirror.protocol.SessionInitiator
 import com.openmirror.protocol.TrustStore
 import com.openmirror.protocol.TrustedPeer
 import com.openmirror.protocol.VideoPacket
+import com.openmirror.protocol.decodeControl
 import com.openmirror.protocol.decodePairingMessage
 import com.openmirror.protocol.decodeSessionHandshake
 import com.openmirror.protocol.decodeVideoCapability
@@ -54,6 +56,17 @@ object NoVideoCapture : VideoCaptureControl {
     override fun stop() = Unit
 }
 
+/** Injects authenticated control events into Android Accessibility (JVM tests use a fake). */
+interface ControlInjector {
+    fun inject(event: ControlEvent)
+    fun cancel()
+}
+
+object NoControlInjector : ControlInjector {
+    override fun inject(event: ControlEvent) = Unit
+    override fun cancel() = Unit
+}
+
 // JVM-testable Companion session controller over injected Link and Trust seams.
 class CompanionController(
     private val identityManager: IdentityManager,
@@ -65,13 +78,20 @@ class CompanionController(
     private val listener: (CompanionState) -> Unit = {},
     private val deviceName: String? = null,
     private val videoCapture: VideoCaptureControl = NoVideoCapture,
+    private val controlInjector: ControlInjector = NoControlInjector,
+    private val controlReceiveTimeoutMs: Long = 1_000,
 ) {
+    @Volatile
     var state: CompanionState = CompanionState.Pairing
         private set
 
+    private val sessionLock = Any()
+    @Volatile
     private var link: Link? = null
     private var pending: PendingPairing? = null
+    @Volatile
     private var encrypted: EncryptedSession? = null
+    @Volatile
     private var videoReady: Boolean = false
 
     fun trustedHosts(): List<TrustedPeer> = trustStore.list()
@@ -157,6 +177,7 @@ class CompanionController(
             videoReady = true
             setState(CompanionState.Connected(peer))
             videoCapture.start()
+            startControlLoop(connection, session)
         } catch (e: Exception) {
             fail(pairingError(e))
         }
@@ -247,6 +268,7 @@ class CompanionController(
             videoReady = true
             setState(CompanionState.Connected(updated))
             videoCapture.start()
+            startControlLoop(connection, session)
         } catch (e: Exception) {
             if (manual) {
                 fail("Could not reconnect: ${reason(e)}")
@@ -271,6 +293,63 @@ class CompanionController(
 
     fun captureFailed(message: String) {
         fail(message)
+    }
+
+    private fun startControlLoop(connection: Link, session: EncryptedSession) {
+        val thread = Thread({
+            while (true) {
+                val active = synchronized(sessionLock) {
+                    state is CompanionState.Connected &&
+                        link === connection &&
+                        encrypted === session
+                }
+                if (!active) break
+                val frame = try {
+                    connection.receive(controlReceiveTimeoutMs)
+                } catch (e: Exception) {
+                    failControlSession(connection, session, "Connection lost: ${reason(e)}")
+                    break
+                }
+                if (frame == null) {
+                    try {
+                        Thread.sleep(10)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                    continue
+                }
+                if (frame.kind != FrameKind.CONTROL) continue
+                try {
+                    synchronized(sessionLock) {
+                        if (state !is CompanionState.Connected ||
+                            link !== connection ||
+                            encrypted !== session
+                        ) {
+                            return@synchronized
+                        }
+                        val opened = session.open(frame)
+                        if (opened.kind != FrameKind.CONTROL) {
+                            throw ProtocolException("unexpected control frame")
+                        }
+                        controlInjector.inject(decodeControl(opened.payload))
+                    }
+                } catch (e: Exception) {
+                    failControlSession(connection, session, "Connection lost: ${reason(e)}")
+                    break
+                }
+            }
+        }, "openmirror-control")
+        thread.isDaemon = true
+        thread.start()
+    }
+
+    private fun failControlSession(connection: Link, session: EncryptedSession, message: String) {
+        val active = synchronized(sessionLock) {
+            state is CompanionState.Connected &&
+                link === connection &&
+                encrypted === session
+        }
+        if (active) fail(message)
     }
 
     private fun receiveVideoCapability(connection: Link, session: EncryptedSession) {
@@ -315,10 +394,15 @@ class CompanionController(
     private fun resetConnection() {
         videoReady = false
         videoCapture.stop()
-        pending = null
-        encrypted = null
-        link?.let { connection -> runCatching { connection.close() } }
-        link = null
+        val connectionToClose = synchronized(sessionLock) {
+            pending = null
+            encrypted = null
+            val current = link
+            link = null
+            controlInjector.cancel()
+            current
+        }
+        connectionToClose?.let { connection -> runCatching { connection.close() } }
     }
 
     private fun setState(next: CompanionState) {

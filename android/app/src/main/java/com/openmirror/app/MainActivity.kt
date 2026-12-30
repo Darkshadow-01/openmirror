@@ -1,6 +1,7 @@
 package com.openmirror.app
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
@@ -14,6 +15,7 @@ import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.provider.Settings
 import android.media.projection.MediaProjectionManager
 import android.net.ConnectivityManager
 import android.net.Network
@@ -22,6 +24,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.accessibility.AccessibilityManager
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
@@ -131,6 +134,7 @@ class MainActivity : ComponentActivity() {
             },
             deviceName = Build.MODEL,
             videoCapture = videoCapture,
+            controlInjector = ControlAccessibilityBridge,
         )
         VideoCaptureBridge.onPacket = { packet -> offerVideoPacket(packet) }
         VideoCaptureBridge.onError = { message ->
@@ -146,6 +150,11 @@ class MainActivity : ComponentActivity() {
         discovery.start { endpoint -> runOnController { controller.onDiscoveredEndpoint(endpoint) } }
         registerNetworkCallback()
         runOnController { controller.autoReconnect() }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!scannerVisible) render(controller.state)
     }
 
     override fun onStop() {
@@ -318,6 +327,7 @@ class MainActivity : ComponentActivity() {
             actionButton("Connect with USB", R.drawable.ic_usb, primary = false) { showUsbStub() },
             matchTop(10),
         )
+        content.addView(accessibilityCard(), matchTop(18))
         val hosts = controller.trustedHosts().sortedByDescending { it.pairedAt }
         if (hosts.isNotEmpty()) {
             content.addView(sectionLabel("TRUSTED DESKTOPS"), matchTop(30))
@@ -512,6 +522,16 @@ class MainActivity : ComponentActivity() {
                 layoutParams = matchTop(8)
             },
         )
+        if (isControlAccessibilityEnabled()) {
+            column.addView(
+                mediumText("Control ready · Accessibility enabled", 11.5f, GREEN_STRONG).apply {
+                    gravity = Gravity.CENTER
+                    layoutParams = matchTop(14)
+                },
+            )
+        } else {
+            column.addView(accessibilityWarning(), matchTop(18))
+        }
         val end = actionButton("End session", null, primary = false) {
             runOnController { controller.endSession() }
         }
@@ -519,6 +539,102 @@ class MainActivity : ComponentActivity() {
         column.addView(end)
         root.addView(column)
         return root
+    }
+
+    // ---- Accessibility onboarding ----
+
+    private fun isControlAccessibilityEnabled(): Boolean {
+        val manager = getSystemService(AccessibilityManager::class.java) ?: return false
+        if (!manager.isEnabled) return false
+        val serviceName = ControlAccessibilityService::class.java.name
+        val shortName = "$packageName/.${ControlAccessibilityService::class.java.simpleName}"
+        return manager
+            .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            .any { info ->
+                val id = info.id ?: return@any false
+                id == "$packageName/$serviceName" || id == shortName || id.endsWith("/$serviceName")
+            }
+    }
+
+    private fun openAccessibilitySettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        } catch (e: Exception) {
+            AlertDialog.Builder(this)
+                .setTitle("Accessibility settings unavailable")
+                .setMessage(
+                    "Open Android Settings > Accessibility > OpenMirror and enable control access.",
+                )
+                .setPositiveButton("OK", null)
+                .show()
+        }
+    }
+
+    private fun accessibilityCard(): View {
+        val enabled = isControlAccessibilityEnabled()
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(if (enabled) GREEN_SOFT else BLUE_SOFT, 14, LINE)
+            setPadding(dp(14), dp(12), dp(10), dp(12))
+        }
+        val labels = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        labels.addView(mediumText("Control access", 13f, INK))
+        labels.addView(
+            plainText(
+                if (enabled) {
+                    "Accessibility is enabled. Touch, scroll and keyboard control are ready."
+                } else {
+                    "Enable Accessibility once so your desktop can tap, scroll and type on this phone."
+                },
+                11f,
+                MUTED,
+            ).apply { setLineSpacing(0f, 1.15f) },
+            matchTop(3),
+        )
+        row.addView(labels)
+        if (!enabled) {
+            row.addView(
+                pillText("Enable", BLUE_STRONG, Color.WHITE) { openAccessibilitySettings() },
+            )
+        } else {
+            row.addView(
+                pillText("Settings", MUTED, Color.TRANSPARENT) { openAccessibilitySettings() },
+            )
+        }
+        return row
+    }
+
+    private fun accessibilityWarning(): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = roundedBg(BLUE_SOFT, 14, LINE)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            layoutParams = matchTop(0)
+        }
+        card.addView(mediumText("Control input is off", 12.5f, INK))
+        card.addView(
+            plainText(
+                "Screen mirroring works, but touch and keyboard control need Accessibility. " +
+                    "Enable it in Settings to control this phone.",
+                11f,
+                MUTED,
+            ).apply {
+                gravity = Gravity.CENTER
+                setLineSpacing(0f, 1.15f)
+                layoutParams = matchTop(4)
+            },
+        )
+        card.addView(
+            pillText("Enable Accessibility", BLUE_STRONG, Color.WHITE) {
+                openAccessibilitySettings()
+            }.apply { layoutParams = matchTop(8) },
+        )
+        return card
     }
 
     // ---- Error / failed ----

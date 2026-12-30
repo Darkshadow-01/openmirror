@@ -594,6 +594,8 @@ fn fixture_frames_and_control_payloads_match_bincode() {
         ),
         ("nav_lock", ControlEvent::Nav(NavAction::Lock)),
         ("rotate_270", ControlEvent::Rotate(270)),
+        ("volume_up", ControlEvent::VolumeUp),
+        ("volume_down", ControlEvent::VolumeDown),
     ]);
     let fixture_controls = v["control_events"].as_array().unwrap();
     assert_eq!(fixture_controls.len(), controls.len());

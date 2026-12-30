@@ -716,3 +716,180 @@ fn drop_clears_frame_shows_reconnecting_and_gates_control_until_trusted_reconnec
     assert!(session.video_frame().is_none());
     assert!(session.can_send_control());
 }
+
+#[test]
+fn connected_host_round_trips_all_control_events_and_gates_non_connected_states() {
+    use openmirror_core::wire::{
+        ControlEvent, KeyAction, KeyEvent, ScrollEvent, TouchAction, TouchEvent,
+    };
+
+    let (mut session, _identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+
+    // Untrusted/disconnected state rejects control before pairing.
+    assert!(session.send_control(ControlEvent::VolumeUp, NOW).is_err());
+
+    let (_companion, mut companion_session) =
+        pair_host(&mut session, &peer, &companion_id, NOW + 1);
+
+    let events = vec![
+        ControlEvent::Touch(TouchEvent {
+            pointer_id: 0,
+            action: TouchAction::Down,
+            x: 0.25,
+            y: 0.5,
+        }),
+        ControlEvent::Touch(TouchEvent {
+            pointer_id: 0,
+            action: TouchAction::Move,
+            x: 0.3,
+            y: 0.55,
+        }),
+        ControlEvent::Touch(TouchEvent {
+            pointer_id: 0,
+            action: TouchAction::Up,
+            x: 0.3,
+            y: 0.55,
+        }),
+        ControlEvent::Scroll(ScrollEvent {
+            x: 0.5,
+            y: 0.5,
+            dx: 0.0,
+            dy: 0.25,
+        }),
+        ControlEvent::Key(KeyEvent {
+            keycode: 29,
+            action: KeyAction::Down,
+            character: Some('a'),
+            modifiers: 0,
+        }),
+        ControlEvent::Nav(NavAction::Notifications),
+        ControlEvent::Nav(NavAction::QuickSettings),
+        ControlEvent::Rotate(90),
+        ControlEvent::VolumeUp,
+        ControlEvent::VolumeDown,
+    ];
+    for event in &events {
+        session.send_control(event.clone(), NOW + 2).unwrap();
+        let sealed = peer.recv().expect("encrypted control frame");
+        assert_eq!(sealed.kind, FrameKind::Control);
+        let opened = companion_session.open(&sealed).unwrap();
+        assert_eq!(
+            openmirror_core::wire::decode_control(&opened.payload).unwrap(),
+            *event
+        );
+    }
+
+    // Pairing/Connecting/Reconnecting gate control: drop link and verify rejection.
+    peer.disconnect();
+    session.poll(NOW + 3, Duration::ZERO);
+    assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+    assert!(!session.can_send_control());
+    for event in [
+        ControlEvent::Touch(TouchEvent {
+            pointer_id: 0,
+            action: TouchAction::Down,
+            x: 0.5,
+            y: 0.5,
+        }),
+        ControlEvent::Scroll(ScrollEvent {
+            x: 0.5,
+            y: 0.5,
+            dx: 0.0,
+            dy: 0.1,
+        }),
+        ControlEvent::Key(KeyEvent {
+            keycode: 66,
+            action: KeyAction::Down,
+            character: None,
+            modifiers: 0,
+        }),
+        ControlEvent::Nav(NavAction::Back),
+        ControlEvent::Rotate(90),
+        ControlEvent::VolumeUp,
+        ControlEvent::VolumeDown,
+    ] {
+        assert!(matches!(
+            session.send_control(event, NOW + 4),
+            Err(ProtocolError::InvalidStateTransition)
+        ));
+    }
+}
+
+#[test]
+fn host_sends_touch_cancel_before_failing_session_and_clears_touch_on_drop() {
+    use openmirror_core::wire::{ControlEvent, TouchAction, TouchEvent};
+
+    let (mut session, identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let (_companion, mut companion_session) =
+        pair_host(&mut session, &peer, &companion_id, NOW + 1);
+
+    let down = ControlEvent::Touch(TouchEvent {
+        pointer_id: 3,
+        action: TouchAction::Down,
+        x: 0.4,
+        y: 0.6,
+    });
+    session.send_control(down.clone(), NOW + 2).unwrap();
+    let sealed = peer.recv().unwrap();
+    let opened = companion_session.open(&sealed).unwrap();
+    assert_eq!(
+        openmirror_core::wire::decode_control(&opened.payload).unwrap(),
+        down
+    );
+
+    // Malformed encrypted frame fails the session while the fake link is still writable.
+    peer.send(Frame {
+        kind: FrameKind::Capability,
+        payload: vec![0xFF; 4],
+    });
+    session.poll(NOW + 3, Duration::ZERO);
+    assert_ne!(session.snapshot().status, HostStatus::Connected);
+    let sealed_cancel = peer.recv().expect("best-effort touch cancel frame");
+    assert_eq!(sealed_cancel.kind, FrameKind::Control);
+    let opened_cancel = companion_session.open(&sealed_cancel).unwrap();
+    assert_eq!(
+        openmirror_core::wire::decode_control(&opened_cancel.payload).unwrap(),
+        ControlEvent::Touch(TouchEvent {
+            pointer_id: 3,
+            action: TouchAction::Cancel,
+            x: 0.4,
+            y: 0.6,
+        })
+    );
+
+    // After reconnect no stale active touch leaks; transport drop also clears state.
+    let (peer2, link2) = FakePeer::pair();
+    session.attach_link(Box::new(link2));
+    let _session2 = run_session_handshake(
+        &mut session,
+        &peer2,
+        &companion_id,
+        identity.public(),
+        NOW + 4,
+        false,
+    );
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    session
+        .send_control(
+            ControlEvent::Touch(TouchEvent {
+                pointer_id: 0,
+                action: TouchAction::Down,
+                x: 0.1,
+                y: 0.2,
+            }),
+            NOW + 5,
+        )
+        .unwrap();
+    peer2.disconnect();
+    session.poll(NOW + 6, Duration::ZERO);
+    assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+    assert!(session
+        .send_control(ControlEvent::VolumeUp, NOW + 6)
+        .is_err());
+}

@@ -10,7 +10,8 @@ Open-source, end-to-end encrypted screen mirroring and control between a desktop
 
 ## Status
 
-Early v1 scaffold after the minimal reset. The repository contains the crypto and framing core, the desktop shell, and the Android companion skeleton. iOS is deferred.
+Early v1: E2E encrypted pairing/trust, H.264 screen mirroring, and control input (touch, drag,
+scroll, keyboard, navigation, volume, rotate) are wired end-to-end. iOS is deferred.
 
 ## Structure
 
@@ -32,3 +33,79 @@ cargo check -p openmirror-desktop
 ## Decisions
 
 See `docs/adr/` and `GLOSSARY.md`. Product surface is locked in `docs/adr/0004-v1-scope-minimal-mirror.md`.
+
+
+## Control
+
+When a trusted phone is connected, the Mirror View sends input to the phone only over the
+encrypted session. Click/tap and drag on the phone screen map proportionally to normalized device
+coordinates; points in aspect-fit letterbox bars are ignored. Scroll sends a normalized swipe,
+and keyboard typing goes to the phone's focused text field (best effort, see limitations).
+
+### Floating Capsule
+
+The compact capsule at the bottom of the Mirror View appears only while connected:
+
+| Button | Action |
+| --- | --- |
+| Home | Android Home |
+| Back | Android Back |
+| Recents | Android Recents |
+| Lock | Lock screen (Android 9+) |
+| Rotate | Best-effort rotate (Android Accessibility cannot force app rotation) |
+| More | Toggles overflow: Notifications, Quick Settings, Volume +, Volume - |
+
+### Keyboard shortcuts
+
+Shortcuts use **Ctrl+Alt** (Cmd+Option on macOS) so normal typing is not intercepted; plain
+**Esc** also maps to Back.
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+Alt+H | Home |
+| Ctrl+Alt+B | Back |
+| Ctrl+Alt+R | Recents |
+| Ctrl+Alt+L | Lock |
+| Ctrl+Alt+O | Rotate |
+| Ctrl+Alt+M | Toggle More overflow |
+| Ctrl+Alt+N | Notifications |
+| Ctrl+Alt+Q | Quick Settings |
+| Ctrl+Alt+Up / Ctrl+Alt+Down | Volume up / down |
+| Esc | Back |
+
+### Accessibility onboarding (Companion)
+
+Control injection uses Android Accessibility; no ADB, shell, or root is used.
+
+1. Install/open the Companion app and complete QR Pairing.
+2. On the Pairing screen tap **Enable** on the **Control access** card (or on the connected screen
+   tap **Enable Accessibility** if the warning is shown).
+3. In Android Settings > Accessibility > OpenMirror, enable the service, then return to the app.
+4. The Pairing card should read "Accessibility is enabled"; the connected screen shows
+   "Control ready" instead of the warning.
+
+Honest Android limitations:
+
+- Touch/drag use `dispatchGesture` with continued strokes; scroll is injected as a swipe gesture.
+- Keyboard input uses the focused editable node's `ACTION_SET_TEXT` (append/backspace/newline);
+  arbitrary hardware key synthesis is not available through Accessibility, and some apps/password
+  fields may not accept text or may mask existing text.
+- Lock requires Android 9+; Quick Settings uses the global action on Android 12+ and a shade
+  swipe fallback on older versions.
+- Rotate has no Accessibility API to force another app's orientation; the device's auto-rotate
+  setting governs rotation.
+
+### Manual physical-device smoke check
+
+1. Pair Host and Companion over LAN; confirm SAS on both; allow screen capture on the phone.
+2. On the phone open Settings > Accessibility > OpenMirror and enable Control access. Confirm the
+   Companion card/connected screen shows Accessibility enabled.
+3. In the Host Mirror View tap an app icon, drag a list, scroll with the mouse wheel, and type
+   into a text field; confirm the phone responds.
+4. Tap each capsule button: Home, Back, Recents, Lock, Rotate, and More -> Notifications, Quick
+   Settings, Volume +, Volume -. Repeat with the keyboard shortcuts above.
+5. Start a drag on the Host and disconnect/end the session (or stop the phone's Wi-Fi) mid-drag;
+   confirm the phone is not left with a stuck touch and the Host shows Reconnecting with control
+   disabled.
+6. Reconnect without re-pairing; confirm control works again only after the trusted encrypted
+   session is Connected.

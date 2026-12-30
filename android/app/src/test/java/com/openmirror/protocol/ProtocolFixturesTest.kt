@@ -55,6 +55,8 @@ class ProtocolFixturesTest {
         "nav_quick_settings" to ControlEvent.Nav(NavAction.QUICK_SETTINGS),
         "nav_lock" to ControlEvent.Nav(NavAction.LOCK),
         "rotate_270" to ControlEvent.Rotate(270),
+        "volume_up" to ControlEvent.VolumeUp,
+        "volume_down" to ControlEvent.VolumeDown,
     )
 
     @Test
