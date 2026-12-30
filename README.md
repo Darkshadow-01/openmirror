@@ -33,6 +33,8 @@ cargo check -p openmirror-desktop
 ## Decisions
 
 See `docs/adr/` and `GLOSSARY.md`. Product surface is locked in `docs/adr/0004-v1-scope-minimal-mirror.md`.
+Host video decode backends (VA-API / Media Foundation / VideoToolbox with automatic software
+fallback) and their platform status are documented in `docs/decoding.md`.
 
 
 ## Control

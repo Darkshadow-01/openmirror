@@ -1,10 +1,26 @@
-//! H.264 software decode behind a seam, plus newest-frame video pipeline semantics.
+//! H.264 hardware/software decode behind a seam, plus newest-frame video pipeline semantics.
 
 use std::sync::Arc;
 
 use openmirror_core::error::ProtocolError;
 use openmirror_core::video::{decode_video_packet, VideoPacket, VideoPacketType};
 use rusty_h264::{Decoder, YuvFrame};
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+mod os_codec;
+#[cfg(target_os = "linux")]
+mod vaapi;
+#[cfg(target_os = "windows")]
+mod windows;
+
+#[cfg(target_os = "macos")]
+use macos as platform;
+#[cfg(target_os = "linux")]
+use vaapi as platform;
+#[cfg(target_os = "windows")]
+use windows as platform;
 
 #[derive(Clone, Debug)]
 pub struct DecodedFrame {
@@ -28,7 +44,7 @@ impl PartialEq for DecodedFrame {
 
 impl Eq for DecodedFrame {}
 
-/// Decoder seam so a later ticket can add platform hardware decoders.
+/// Decoder seam shared by platform hardware backends and the software fallback.
 pub trait VideoDecoder {
     fn configure(&mut self, config: &VideoPacket) -> Result<(), String>;
     fn decode(&mut self, frame: &VideoPacket) -> Result<Option<DecodedFrame>, String>;
@@ -87,6 +103,17 @@ fn clamp_u8(value: i32) -> u8 {
     value.clamp(0, 255) as u8
 }
 
+/// BT.601 limited-range YUV sample to RGBA8888.
+fn yuv_to_rgba_pixel(luma: u8, u: u8, v: u8) -> [u8; 4] {
+    let c = (i32::from(luma) - 16).max(0);
+    let u = i32::from(u) - 128;
+    let v = i32::from(v) - 128;
+    let r = (298 * c + 409 * v + 128) >> 8;
+    let g = (298 * c - 100 * u - 208 * v + 128) >> 8;
+    let b = (298 * c + 516 * u + 128) >> 8;
+    [clamp_u8(r), clamp_u8(g), clamp_u8(b), 255]
+}
+
 /// BT.601 limited-range YUV 4:2:0 to RGBA8888.
 fn yuv_to_rgba(frame: &YuvFrame) -> Vec<u8> {
     let width = frame.width;
@@ -95,22 +122,128 @@ fn yuv_to_rgba(frame: &YuvFrame) -> Vec<u8> {
     let mut rgba = vec![0u8; width * height * 4];
     for y in 0..height {
         for x in 0..width {
-            let luma = frame.y[y * width + x] as i32;
-            let c = (luma - 16).max(0);
             let chroma_index = (y / 2) * chroma_width + (x / 2);
-            let u = frame.u[chroma_index] as i32 - 128;
-            let v = frame.v[chroma_index] as i32 - 128;
-            let r = (298 * c + 409 * v + 128) >> 8;
-            let g = (298 * c - 100 * u - 208 * v + 128) >> 8;
-            let b = (298 * c + 516 * u + 128) >> 8;
+            let pixel = yuv_to_rgba_pixel(
+                frame.y[y * width + x],
+                frame.u[chroma_index],
+                frame.v[chroma_index],
+            );
             let out = (y * width + x) * 4;
-            rgba[out] = clamp_u8(r);
-            rgba[out + 1] = clamp_u8(g);
-            rgba[out + 2] = clamp_u8(b);
-            rgba[out + 3] = 255;
+            rgba[out..out + 4].copy_from_slice(&pixel);
         }
     }
     rgba
+}
+
+/// Software H.264 fallback wrapped around an optional hardware backend.
+/// Hardware is tried first and permanently replaced by the software decoder on
+/// init, configure, or decode failure.
+pub struct FallbackH264Decoder {
+    hardware_name: &'static str,
+    hardware: Option<Box<dyn VideoDecoder>>,
+    hardware_active: bool,
+    software: SoftwareH264Decoder,
+    config: Option<VideoPacket>,
+    log: Box<dyn FnMut(&str)>,
+}
+
+impl FallbackH264Decoder {
+    pub fn new(
+        hardware_name: &'static str,
+        hardware: Result<Box<dyn VideoDecoder>, String>,
+        mut log: impl FnMut(&str) + 'static,
+    ) -> Self {
+        let (hardware, hardware_active) = match hardware {
+            Ok(decoder) => {
+                log(&format!(
+                    "video decoder: {hardware_name} hardware H.264 selected"
+                ));
+                (Some(decoder), true)
+            }
+            Err(err) => {
+                log(&format!(
+                    "video decoder: software (rusty_h264); {hardware_name} hardware unavailable: {err}"
+                ));
+                (None, false)
+            }
+        };
+        Self {
+            hardware_name,
+            hardware,
+            hardware_active,
+            software: SoftwareH264Decoder::new(),
+            config: None,
+            log: Box::new(log),
+        }
+    }
+
+    fn fallback_to_software(&mut self, reason: String) {
+        self.hardware_active = false;
+        self.hardware = None;
+        (self.log)(&format!(
+            "video decoder: {} hardware failed ({reason}); falling back to software (rusty_h264)",
+            self.hardware_name
+        ));
+    }
+}
+
+impl VideoDecoder for FallbackH264Decoder {
+    fn configure(&mut self, config: &VideoPacket) -> Result<(), String> {
+        self.config = Some(config.clone());
+        if self.hardware_active {
+            let result = match self.hardware.as_mut() {
+                Some(hardware) => hardware.configure(config),
+                None => Err("hardware decoder missing".into()),
+            };
+            match result {
+                Ok(()) => return Ok(()),
+                Err(err) => self.fallback_to_software(err),
+            }
+        }
+        self.software.configure(config)
+    }
+
+    fn decode(&mut self, frame: &VideoPacket) -> Result<Option<DecodedFrame>, String> {
+        if self.hardware_active {
+            let result = match self.hardware.as_mut() {
+                Some(hardware) => hardware.decode(frame),
+                None => Err("hardware decoder missing".into()),
+            };
+            match result {
+                Ok(decoded) => return Ok(decoded),
+                Err(err) => {
+                    self.fallback_to_software(err);
+                    if let Some(config) = self.config.clone() {
+                        let _ = self.software.configure(&config);
+                    }
+                }
+            }
+        }
+        self.software.decode(frame)
+    }
+
+    fn reset(&mut self) {
+        if let Some(hardware) = self.hardware.as_mut() {
+            hardware.reset();
+        }
+        self.software.reset();
+        self.config = None;
+    }
+}
+
+/// Select the platform hardware H.264 decoder when it probes/initializes,
+/// wrapping it in automatic software fallback.
+pub fn select_h264_decoder(log: impl FnMut(&str) + 'static) -> FallbackH264Decoder {
+    let hardware = platform::open_hardware_h264();
+    FallbackH264Decoder::new(platform::HARDWARE_NAME, hardware, log)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+mod platform {
+    pub const HARDWARE_NAME: &str = "platform";
+    pub fn open_hardware_h264() -> Result<Box<dyn super::VideoDecoder>, String> {
+        Err("no hardware H.264 backend for this platform".into())
+    }
 }
 
 /// Fits a decoded frame inside an area without stretching (letterbox or pillarbox).
@@ -218,6 +351,88 @@ mod tests {
             timestamp_us: sequence as u64 * 16_666,
             data,
         }
+    }
+
+    struct FakeHardware {
+        fail_configure: bool,
+        fail_decode: bool,
+    }
+
+    impl FakeHardware {
+        fn new() -> Self {
+            Self {
+                fail_configure: false,
+                fail_decode: false,
+            }
+        }
+    }
+
+    impl VideoDecoder for FakeHardware {
+        fn configure(&mut self, _config: &VideoPacket) -> Result<(), String> {
+            if self.fail_configure {
+                Err("fake hardware configure failed".into())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn decode(&mut self, frame: &VideoPacket) -> Result<Option<DecodedFrame>, String> {
+            if self.fail_decode {
+                return Err("fake hardware decode failed".into());
+            }
+            Ok(Some(DecodedFrame {
+                width: frame.width as u32,
+                height: frame.height as u32,
+                rotation_quarter_turns: frame.rotation_quarter_turns,
+                sequence: frame.sequence,
+                timestamp_us: frame.timestamp_us,
+                rgba: vec![7; frame.width as usize * frame.height as usize * 4],
+            }))
+        }
+
+        fn reset(&mut self) {}
+    }
+
+    fn log_sink() -> (
+        Arc<std::sync::Mutex<Vec<String>>>,
+        impl FnMut(&str) + 'static,
+    ) {
+        let logs = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = logs.clone();
+        (logs, move |message: &str| {
+            sink.lock().unwrap().push(message.to_string())
+        })
+    }
+
+    fn tiny_h264_packets() -> (VideoPacket, VideoPacket) {
+        let width = 64u16;
+        let height = 64u16;
+        let mut config = EncoderConfig::new(width.into(), height.into());
+        config.lookahead = 0;
+        config.scenecut = 0;
+        let mut encoder = Encoder::new(config).unwrap();
+        let mut bitstream = encoder.encode(&YuvFrame::black(width.into(), height.into()));
+        bitstream.extend_from_slice(&encoder.flush());
+        let mut config_bytes = Vec::new();
+        let mut frame_bytes = Vec::new();
+        for nal in split_nals(&bitstream) {
+            match nal[4] & 0x1f {
+                7 | 8 => config_bytes.extend_from_slice(&nal),
+                5 | 1 => frame_bytes.extend_from_slice(&nal),
+                _ => {}
+            }
+        }
+        assert!(!config_bytes.is_empty());
+        assert!(!frame_bytes.is_empty());
+        (
+            packet(VideoPacketType::Config, false, 0, config_bytes),
+            packet(VideoPacketType::Frame, true, 1, frame_bytes),
+        )
+    }
+
+    fn assert_software_black(decoded: &DecodedFrame) {
+        assert_eq!(&decoded.rgba[0..4], &[0, 0, 0, 255]);
+        assert_eq!(decoded.rgba.len(), 64 * 64 * 4);
     }
 
     struct FakeDecoder {
@@ -361,6 +576,68 @@ mod tests {
         pipeline.offer(packet(VideoPacketType::Frame, false, 3, vec![0, 0, 0, 1]));
         pipeline.decode_pending();
         assert_eq!(pipeline.current().unwrap().sequence, 3);
+    }
+
+    #[test]
+    fn fallback_selects_hardware_when_available() {
+        let (logs, sink) = log_sink();
+        let mut decoder =
+            FallbackH264Decoder::new("FakeHW", Ok(Box::new(FakeHardware::new())), sink);
+        let (config, frame) = tiny_h264_packets();
+        decoder.configure(&config).unwrap();
+        let decoded = decoder.decode(&frame).unwrap().expect("decoded frame");
+        assert!(decoded.rgba.iter().all(|&byte| byte == 7));
+        let logs = logs.lock().unwrap().join("\n");
+        assert!(logs.contains("FakeHW hardware H.264 selected"), "{logs}");
+        assert!(!logs.contains("falling back"), "{logs}");
+    }
+
+    #[test]
+    fn fallback_uses_software_when_hardware_init_fails() {
+        let (logs, sink) = log_sink();
+        let mut decoder = FallbackH264Decoder::new("FakeHW", Err("no device".into()), sink);
+        let (config, frame) = tiny_h264_packets();
+        decoder.configure(&config).unwrap();
+        let decoded = decoder.decode(&frame).unwrap().expect("decoded frame");
+        assert_software_black(&decoded);
+        let logs = logs.lock().unwrap().join("\n");
+        assert!(logs.contains("software (rusty_h264)"), "{logs}");
+        assert!(logs.contains("no device"), "{logs}");
+    }
+
+    #[test]
+    fn fallback_uses_software_when_hardware_configure_fails() {
+        let (logs, sink) = log_sink();
+        let hardware = FakeHardware {
+            fail_configure: true,
+            ..FakeHardware::new()
+        };
+        let mut decoder = FallbackH264Decoder::new("FakeHW", Ok(Box::new(hardware)), sink);
+        let (config, frame) = tiny_h264_packets();
+        decoder.configure(&config).unwrap();
+        let decoded = decoder.decode(&frame).unwrap().expect("decoded frame");
+        assert_software_black(&decoded);
+        let logs = logs.lock().unwrap().join("\n");
+        assert!(logs.contains("falling back to software"), "{logs}");
+    }
+
+    #[test]
+    fn fallback_uses_software_when_hardware_decode_fails() {
+        let (logs, sink) = log_sink();
+        let hardware = FakeHardware {
+            fail_decode: true,
+            ..FakeHardware::new()
+        };
+        let mut decoder = FallbackH264Decoder::new("FakeHW", Ok(Box::new(hardware)), sink);
+        let (config, frame) = tiny_h264_packets();
+        decoder.configure(&config).unwrap();
+        let decoded = decoder.decode(&frame).unwrap().expect("decoded frame");
+        assert_eq!(decoded.sequence, 1);
+        assert_software_black(&decoded);
+        let logs = logs.lock().unwrap().join("\n");
+        assert!(logs.contains("FakeHW hardware failed"), "{logs}");
+        assert!(logs.contains("fake hardware decode failed"), "{logs}");
+        assert!(logs.contains("falling back to software"), "{logs}");
     }
 
     #[test]

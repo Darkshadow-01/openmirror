@@ -20,7 +20,7 @@ use openmirror_core::wire::{
 };
 
 pub use crate::link::Link;
-use crate::video::{DecodedFrame, SoftwareH264Decoder, VideoPipeline};
+use crate::video::{select_h264_decoder, DecodedFrame, VideoPipeline};
 
 const DEFAULT_PEER_NAME: &str = "Android phone";
 
@@ -101,7 +101,9 @@ impl HostSession {
             link: None,
             peer: None,
             peer_device_name: None,
-            video: VideoPipeline::new(Box::new(SoftwareH264Decoder::new())),
+            video: VideoPipeline::new(Box::new(select_h264_decoder(|message| {
+                eprintln!("OpenMirror: {message}");
+            }))),
             active_touch: None,
             error: None,
         })

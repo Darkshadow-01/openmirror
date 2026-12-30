@@ -218,8 +218,10 @@ headers are malformed.
 
 ### Host decode and rendering behavior
 
-- The Host decodes with a pure-Rust H.264 software decoder (`rusty_h264`) behind a `VideoDecoder`
-  seam so a later ticket can add hardware decode. Decode supports H.264 baseline/main streams.
+- The Host decodes H.264 behind a `VideoDecoder` seam: hardware VA-API (Linux), Media Foundation
+  (Windows), or VideoToolbox (macOS), with automatic fallback to the pure-Rust `rusty_h264`
+  software decoder on probe/init, configure, or decode failure. Backend selection, logging, and
+  platform status are documented in `docs/decoding.md`. Decode supports H.264 baseline/main streams.
 - A Config packet resets the decoder and installs SPS/PPS. The Host only produces frames for
   complete access units; frames before a keyframe or malformed H.264 packets are counted/ignored
   without dropping the session or crashing.
@@ -230,8 +232,8 @@ headers are malformed.
   letterboxing/pillarboxing (never stretched). On disconnect, session failure, or reconnect, the
   last frame and GPU texture are cleared immediately and control remains gated.
 - `rotation` is currently emitted as `0` and not applied by the Host (rotation/ABR is deferred).
-  Screen audio and hardware decode are not part of this video path; control input uses the
-  encrypted `Control` frames described below.
+  Screen audio is not part of this video path; control input uses the encrypted `Control` frames
+  described below.
 
 Shared cross-language fixtures for the capability JSON and Config/Frame packets live in
 `crates/core/tests/protocol-fixtures.json` under `video`, checked by both
