@@ -19,3 +19,12 @@ mdns-sd = "0.11"
 openmirror-core = { path = "../core" }
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 rusty_h264 = "1.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+kodecs-vaapi = "0.11"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+kessel-video = { version = "0.1", default-features = false, features = ["windows-codecs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+kessel-video = { version = "0.1", default-features = false, features = ["apple-codecs"] }

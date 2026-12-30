@@ -1,0 +1,51 @@
+# Host video decoding
+
+The Host decodes H.264 behind the `VideoDecoder` seam in
+`crates/desktop/src/video.rs`. Hardware is preferred and the pure-Rust
+`rusty_h264` decoder is always available as the fallback.
+
+## Backend selection
+
+| Platform | Hardware backend | Software fallback |
+| --- | --- | --- |
+| Linux | VA-API via `kodecs-vaapi` (libva loaded at runtime; probes a DRM render node for an H.264 decode entrypoint; NV12 output converted to RGBA) | `rusty_h264` |
+| Windows | Media Foundation H.264 decoder MFT via `kessel-video`, hardware-only (`HardwareOnly`) | `rusty_h264` |
+| macOS | VideoToolbox H.264 decode via `kessel-video`, hardware-only (`HardwareOnly`, verified when the session opens on the first SPS/PPS) | `rusty_h264` |
+
+`HostSession::new` probes and selects the platform backend once and logs one
+line to stderr: either `video decoder: <backend> hardware H.264 selected` or
+`video decoder: software (rusty_h264); <backend> hardware unavailable: <reason>`.
+The Host never silently claims hardware: the Windows/macOS wrappers refuse
+software OS sessions, and any failed hardware probe, configure, or decode logs
+a fallback line and switches permanently to `rusty_h264` for the session.
+
+## Fallback behavior
+
+- Probe/init failure at session start selects software immediately.
+- A Config packet (SPS/PPS) that the hardware decoder rejects falls back to
+  software, which configures from the same packet.
+- A hardware decode error or timeout (500 ms) falls back to software, replays
+  the cached SPS/PPS into it, and retries the pending access unit.
+- Hardware decoders receive the cached SPS/PPS prepended to keyframes where
+  their OS API expects in-band parameter sets.
+- Newest-frame backpressure (one pending packet, one current frame) and
+  clearing the frame/decoder on disconnect or failure are unchanged. Software
+  decode handles any remaining stream the hardware refuses.
+
+## Status and limitations
+
+- Linux: compile- and unit-tested here, including real VA-API probing. The
+  development host's radeonsi driver exposes no H.264 decode profile, so the
+  runtime path exercised here logs a fallback to `rusty_h264`; actual VA-API
+  H.264 pixel decode was not run on this host. VA-API output requires even
+  NV12 dimensions; odd sizes fall back to software.
+- Windows: Media Foundation path uses `kessel-video`'s hardware-only H.264
+  decoder. The platform wrapper was cross-target type-checked in isolation
+  against `x86_64-pc-windows-msvc`, not run on Windows hardware here (a full
+  desktop cross-build needs a Windows C toolchain for `ring`).
+- macOS: VideoToolbox path uses `kessel-video`'s hardware-only H.264 decoder.
+  The platform wrapper was cross-target type-checked in isolation against
+  `x86_64-apple-darwin`, not run on macOS hardware here (same `ring` C build
+  limitation for a full desktop cross-build).
+- No wire-format change; the Companion still sends Annex-B H.264 Config and
+  Frame packets. The Host workspace stays free of `unsafe`.
