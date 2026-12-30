@@ -13,7 +13,6 @@ import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.openmirror.protocol.ControlEvent
-import com.openmirror.protocol.KeyAction
 import com.openmirror.protocol.NavAction
 import com.openmirror.protocol.TouchAction
 import kotlin.math.hypot
@@ -265,38 +264,76 @@ class ControlAccessibilityService : AccessibilityService() {
     }
 
     private fun handleKey(event: ControlEvent.Key) {
-        val key = event.event
-        if (key.action != KeyAction.DOWN) return
-        val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return
-        if (!node.isEditable) return
-        val existing = node.text?.toString().orEmpty()
-        val updated = when {
-            key.character != null -> existing + key.character
-            key.keycode == 67 -> {
-                if (existing.isEmpty()) return
-                val cut = existing.offsetByCodePoints(existing.length, -1)
-                existing.substring(0, cut)
+        val node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+            ?: return
+        val editable = if (node.isEditable) {
+            val text = node.text?.toString().orEmpty()
+            val start = node.textSelectionStart.takeIf { it >= 0 } ?: text.length
+            val end = node.textSelectionEnd.takeIf { it >= 0 } ?: start
+            EditableTextState(text, start, end)
+        } else {
+            null
+        }
+        val imeEnterAvailable = Build.VERSION.SDK_INT >= 30 &&
+            node.actionList.any {
+                it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
             }
-            key.keycode == 66 -> {
+        when (
+            val plan = KeyInjectionPlanner.plan(
+                event.event,
+                editable,
+                imeEnterAvailable,
+            )
+        ) {
+            KeyInjectionPlan.Ignore -> Unit
+            KeyInjectionPlan.ImeEnter -> {
                 if (Build.VERSION.SDK_INT >= 30) {
                     val imeEnter = AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER
-                    if (node.actionList.any { it.id == imeEnter.id } &&
-                        node.performAction(imeEnter.id)
-                    ) {
-                        return
-                    }
+                    node.performAction(imeEnter.id)
                 }
-                existing + "\n"
             }
-            else -> return
+            is KeyInjectionPlan.SetText -> {
+                val args = Bundle().apply {
+                    putCharSequence(
+                        AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                        plan.text,
+                    )
+                }
+                if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                    setSelection(node, plan.selectionStart, plan.selectionEnd)
+                }
+            }
+            is KeyInjectionPlan.SetSelection -> setSelection(node, plan.start, plan.end)
+            is KeyInjectionPlan.PerformNodeAction -> performNodeAction(node, plan.action)
         }
+    }
+
+    private fun setSelection(node: AccessibilityNodeInfo, start: Int, end: Int) {
         val args = Bundle().apply {
-            putCharSequence(
-                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                updated,
-            )
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
         }
-        node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
+    }
+
+    private fun performNodeAction(node: AccessibilityNodeInfo, action: NodeAction) {
+        val actionId = when (action) {
+            NodeAction.COPY -> AccessibilityNodeInfo.ACTION_COPY
+            NodeAction.CUT -> AccessibilityNodeInfo.ACTION_CUT
+            NodeAction.PASTE -> AccessibilityNodeInfo.ACTION_PASTE
+            NodeAction.SCROLL_FORWARD -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            NodeAction.SCROLL_BACKWARD -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            NodeAction.SCROLL_LEFT -> {
+                if (Build.VERSION.SDK_INT < 23) return
+                AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id
+            }
+            NodeAction.SCROLL_RIGHT -> {
+                if (Build.VERSION.SDK_INT < 23) return
+                AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id
+            }
+        }
+        node.performAction(actionId)
     }
 
     private fun screenSize(): Pair<Float, Float> {

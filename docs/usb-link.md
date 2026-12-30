@@ -87,9 +87,10 @@ cable (not charge-only).
    stopped during reconnect); inspect the Trust record to confirm a USB-paired Host has no LAN
    endpoint address, while a LAN-paired Host keeps its endpoint after USB fallback.
 9. While connected over USB, join the desktop LAN (or let mDNS resolve it): confirm the Link
-   manager prefers LAN, tears down the old USB encrypted session/capture/control, and reconnects
-   on a fresh LAN handshake with no stale frame. USB candidates attached while LAN is active are
-   rejected/closed.
+   manager prefers LAN, tears down the old USB encrypted session/capture/control (this applies to
+   both AOA and ADB Links), and reconnects on a fresh LAN handshake with no stale frame only when
+   the Host mDNS `identity` TXT matches the pinned Host key. USB candidates attached while LAN is
+   active are rejected/closed.
 10. Pairing failure checks: reject the SAS on either side and confirm no Trust is saved; unplug
     during SAS and confirm the Companion returns cleanly with no Trust pinned.
 
@@ -106,7 +107,13 @@ cable (not charge-only).
   reset); physical hot-switch behavior and Android projection-consent timing still need a real
   device/cable smoke run. ADB fallback is separate (`docs/adb-link.md`) and runs only while no
   higher-priority link is attached and outgoing reconnect is not paused by End/Forget.
-- Reconnect backoff is bounded at 500 ms initial, 30 s cap, with 0..=20% jitter. Companion
+- mDNS discovery advertises the Host's 32-byte identity as base64url `identity` TXT; unknown or
+  mismatched identities are ignored, and legacy TXT-less ads are skipped when multiple trusted
+  Hosts exist. A manual Reconnect is available on the Companion Failed screen for trusted Hosts
+  and on the Host's trusted-phone list; the Host's action resets backoff and resumes USB/ADB
+  attempts to wait for the phone, since the Host cannot dial a LAN phone.
+- Reconnect backoff is bounded at 500 ms initial, 30 s cap, with 0..=20% jitter, using
+  millisecond delays end-to-end (no whole-second rounding of the initial 500 ms). Companion
   MediaProjection capture stops while reconnecting and requires a fresh system consent prompt
   before video resumes; control can reconnect without capture. Forget Trust is local to each
   side (no v1 wire revoke frame), so forget on both desktop and phone to remove both pins.

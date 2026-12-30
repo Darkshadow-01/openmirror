@@ -2,27 +2,157 @@
 //! loaded at runtime). Output is NV12 converted to RGBA for the Host.
 
 use kodecs_vaapi::decode::{Config, Decoder};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
+use std::time::Duration;
 
 use super::{yuv_to_rgba_pixel, DecodedFrame, VideoDecoder};
 use openmirror_core::video::VideoPacket;
 
 pub const HARDWARE_NAME: &str = "VA-API";
+/// Documented decode deadline; a synchronous libva call cannot be cancelled, so a
+/// caller gives up at this deadline and FallbackH264Decoder switches to software.
+pub const HARDWARE_DEADLINE: Duration = Duration::from_millis(500);
 
 pub fn open_hardware_h264() -> Result<Box<dyn VideoDecoder>, String> {
-    let decoder =
-        Decoder::new(Config::new()).map_err(|err| format!("VA-API H.264 probe failed: {err}"))?;
-    Ok(Box::new(VaapiH264Decoder {
-        decoder: Some(decoder),
-        nv12: Vec::new(),
-    }))
+    let worker = VaapiWorker::spawn()?;
+    Ok(Box::new(VaapiH264Decoder { worker }))
 }
 
 struct VaapiH264Decoder {
+    worker: VaapiWorker,
+}
+
+impl VideoDecoder for VaapiH264Decoder {
+    fn configure(&mut self, config: &VideoPacket) -> Result<(), String> {
+        self.worker.configure(config.clone())
+    }
+
+    fn decode(&mut self, frame: &VideoPacket) -> Result<Option<DecodedFrame>, String> {
+        self.worker.decode(frame.clone())
+    }
+
+    fn reset(&mut self) {
+        self.worker.reset();
+    }
+}
+
+enum Command {
+    Configure(VideoPacket),
+    Decode(VideoPacket),
+    Reset,
+}
+
+enum Reply {
+    Ready(Result<(), String>),
+    Configure(Result<(), String>),
+    Decode(Result<Option<DecodedFrame>, String>),
+}
+
+struct VaapiWorker {
+    tx: Sender<Command>,
+    rx: Receiver<Reply>,
+    deadline: Duration,
+}
+
+impl VaapiWorker {
+    fn spawn() -> Result<Self, String> {
+        let (tx, command_rx) = mpsc::channel();
+        let (reply_tx, rx) = mpsc::channel();
+        thread::Builder::new()
+            .name("openmirror-vaapi".into())
+            .spawn(move || worker_main(command_rx, reply_tx))
+            .map_err(|err| format!("VA-API H.264 worker failed to start: {err}"))?;
+        let worker = Self {
+            tx,
+            rx,
+            deadline: HARDWARE_DEADLINE,
+        };
+        match worker.receive()? {
+            Reply::Ready(result) => result.map(|()| worker),
+            _ => Err("VA-API H.264 worker sent an unexpected handshake".into()),
+        }
+    }
+
+    fn receive(&self) -> Result<Reply, String> {
+        match self.rx.recv_timeout(self.deadline) {
+            Ok(reply) => Ok(reply),
+            Err(RecvTimeoutError::Timeout) => Err(format!(
+                "VA-API H.264 decode timed out after {} ms",
+                self.deadline.as_millis()
+            )),
+            Err(RecvTimeoutError::Disconnected) => {
+                Err("VA-API H.264 worker stopped unexpectedly".into())
+            }
+        }
+    }
+
+    fn configure(&self, config: VideoPacket) -> Result<(), String> {
+        self.tx
+            .send(Command::Configure(config))
+            .map_err(|_| "VA-API H.264 worker stopped unexpectedly".to_string())?;
+        match self.receive()? {
+            Reply::Configure(result) => result,
+            _ => Err("VA-API H.264 worker sent an unexpected reply".into()),
+        }
+    }
+
+    fn decode(&self, frame: VideoPacket) -> Result<Option<DecodedFrame>, String> {
+        self.tx
+            .send(Command::Decode(frame))
+            .map_err(|_| "VA-API H.264 worker stopped unexpectedly".to_string())?;
+        match self.receive()? {
+            Reply::Decode(result) => result,
+            _ => Err("VA-API H.264 worker sent an unexpected reply".into()),
+        }
+    }
+
+    fn reset(&self) {
+        let _ = self.tx.send(Command::Reset);
+    }
+}
+
+fn worker_main(command_rx: Receiver<Command>, reply_tx: Sender<Reply>) {
+    let mut core = match VaapiCore::open() {
+        Ok(core) => core,
+        Err(err) => {
+            let _ = reply_tx.send(Reply::Ready(Err(err)));
+            return;
+        }
+    };
+    if reply_tx.send(Reply::Ready(Ok(()))).is_err() {
+        return;
+    }
+    while let Ok(command) = command_rx.recv() {
+        let reply = match command {
+            Command::Configure(config) => Reply::Configure(core.configure(&config)),
+            Command::Decode(frame) => Reply::Decode(core.decode(&frame)),
+            Command::Reset => {
+                core.reset();
+                continue;
+            }
+        };
+        if reply_tx.send(reply).is_err() {
+            break;
+        }
+    }
+}
+
+struct VaapiCore {
     decoder: Option<Decoder>,
     nv12: Vec<u8>,
 }
 
-impl VaapiH264Decoder {
+impl VaapiCore {
+    fn open() -> Result<Self, String> {
+        let decoder = Decoder::new(Config::new())
+            .map_err(|err| format!("VA-API H.264 probe failed: {err}"))?;
+        Ok(Self {
+            decoder: Some(decoder),
+            nv12: Vec::new(),
+        })
+    }
+
     fn reopen(&mut self) -> Result<&mut Decoder, String> {
         if self.decoder.is_none() {
             let decoder = Decoder::new(Config::new())
@@ -31,9 +161,7 @@ impl VaapiH264Decoder {
         }
         Ok(self.decoder.as_mut().expect("decoder was opened"))
     }
-}
 
-impl VideoDecoder for VaapiH264Decoder {
     fn configure(&mut self, config: &VideoPacket) -> Result<(), String> {
         self.decoder = None;
         let decoder = self.reopen()?;
@@ -113,6 +241,41 @@ fn nv12_to_rgba(width: u32, height: u32, data: &[u8]) -> Result<Vec<u8>, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_enforces_decode_deadline_and_reports_timeout() {
+        use openmirror_core::video::VideoPacketType;
+        use std::time::Instant;
+
+        assert_eq!(HARDWARE_DEADLINE, Duration::from_millis(500));
+        let (tx, command_rx) = mpsc::channel();
+        let (reply_tx, rx) = mpsc::channel();
+        let fake = thread::spawn(move || {
+            let _ = command_rx.recv();
+            thread::sleep(Duration::from_millis(120));
+            let _ = reply_tx.send(Reply::Decode(Err("late".into())));
+        });
+        let worker = VaapiWorker {
+            tx,
+            rx,
+            deadline: Duration::from_millis(20),
+        };
+        let packet = VideoPacket {
+            packet_type: VideoPacketType::Frame,
+            keyframe: true,
+            rotation_quarter_turns: 0,
+            width: 16,
+            height: 16,
+            sequence: 1,
+            timestamp_us: 0,
+            data: vec![],
+        };
+        let started = Instant::now();
+        let err = worker.decode(packet).unwrap_err();
+        assert!(err.contains("timed out after 20 ms"), "{err}");
+        assert!(started.elapsed() < Duration::from_millis(120));
+        fake.join().unwrap();
+    }
 
     #[test]
     fn nv12_to_rgba_primary_colors() {

@@ -5,7 +5,7 @@ use openmirror_core::wire::{
     ControlEvent, KeyAction, KeyEvent, NavAction, ScrollEvent, TouchAction, TouchEvent,
 };
 
-use crate::video::aspect_fit_size;
+use crate::video::{aspect_fit_rect, aspect_fit_size};
 
 pub const MODIFIER_SHIFT: u32 = 1 << 0;
 pub const MODIFIER_CTRL: u32 = 1 << 1;
@@ -19,9 +19,7 @@ pub fn map_mirror_point(
     area: (f32, f32),
     point: (f32, f32),
 ) -> Option<(f32, f32)> {
-    let (fit_w, fit_h) = aspect_fit_size(frame, area);
-    let left = (area.0 - fit_w) / 2.0;
-    let top = (area.1 - fit_h) / 2.0;
+    let (left, top, fit_w, fit_h) = aspect_fit_rect(frame, area);
     if point.0 < left || point.0 > left + fit_w || point.1 < top || point.1 > top + fit_h {
         return None;
     }
@@ -37,9 +35,7 @@ pub fn map_mirror_point_clamped(
     area: (f32, f32),
     point: (f32, f32),
 ) -> (f32, f32) {
-    let (fit_w, fit_h) = aspect_fit_size(frame, area);
-    let left = (area.0 - fit_w) / 2.0;
-    let top = (area.1 - fit_h) / 2.0;
+    let (left, top, fit_w, fit_h) = aspect_fit_rect(frame, area);
     (
         ((point.0 - left) / fit_w).clamp(0.0, 1.0),
         ((point.1 - top) / fit_h).clamp(0.0, 1.0),
@@ -268,6 +264,37 @@ mod tests {
         approx((scroll_landscape.dx, scroll_landscape.dy), (0.2, -0.2));
         let scroll_portrait = scroll_event(portrait, area, (320.0, 180.0), (40.5, -72.0)).unwrap();
         approx((scroll_portrait.dx, scroll_portrait.dy), (0.2, -0.2));
+    }
+
+    #[test]
+    fn input_mapping_matches_rendered_aspect_fit_rect_after_window_fit() {
+        use crate::video::{
+            aspect_fit_rect, desired_window_size, LAYOUT_CHROME_X, LAYOUT_CHROME_Y,
+        };
+        for frame in [(720u32, 1280u32), (1280, 720), (100, 3000)] {
+            let window = desired_window_size(frame);
+            let screen = (window.0 - LAYOUT_CHROME_X, window.1 - LAYOUT_CHROME_Y);
+            let (left, top, w, h) = aspect_fit_rect(frame, screen);
+            // Center and exact corners of the rendered rect map to 0/1 and the bar outside is ignored.
+            approx(
+                map_mirror_point(frame, screen, (left + w / 2.0, top + h / 2.0)).unwrap(),
+                (0.5, 0.5),
+            );
+            approx(
+                map_mirror_point(frame, screen, (left, top)).unwrap(),
+                (0.0, 0.0),
+            );
+            approx(
+                map_mirror_point(frame, screen, (left + w, top + h)).unwrap(),
+                (1.0, 1.0),
+            );
+            if left > 0.0 {
+                assert!(map_mirror_point(frame, screen, (left - 0.5, top + h / 2.0)).is_none());
+            }
+            if top > 0.0 {
+                assert!(map_mirror_point(frame, screen, (left + w / 2.0, top - 0.5)).is_none());
+            }
+        }
     }
 
     #[test]

@@ -28,6 +28,7 @@ enum HostCommand {
     ResumeReconnect,
     ForgetCurrent,
     ForgetTrust(PublicKey),
+    ReconnectTrusted(PublicKey),
     Shutdown,
 }
 
@@ -128,6 +129,12 @@ impl HostRuntime {
         let _ = self.command_tx.send(HostCommand::ForgetTrust(public_key));
     }
 
+    pub fn reconnect_trusted(&self, public_key: PublicKey) {
+        let _ = self
+            .command_tx
+            .send(HostCommand::ReconnectTrusted(public_key));
+    }
+
     pub fn drain_updates(&self) -> Option<HostSnapshot> {
         let mut latest = None;
         while let Ok(snapshot) = self.update_rx.try_recv() {
@@ -164,6 +171,13 @@ fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 fn run_worker(
     listener: TcpListener,
     identity: KeyPair,
@@ -195,7 +209,9 @@ fn run_worker(
     let mut last = session.snapshot();
     let mut last_video: Option<(u32, u64, u32, u32, u8)> = None;
     let mut video_generation = 0u64;
-    let mut last_usb_scan = Instant::now() - Duration::from_secs(2);
+    let mut last_usb_scan = Instant::now()
+        .checked_sub(Duration::from_secs(2))
+        .unwrap_or_else(Instant::now);
     let mut last_usb_probe = None;
     let mut last_usb_error: Option<String> = None;
     let mut aoa_hold_until: Option<Instant> = None;
@@ -203,21 +219,22 @@ fn run_worker(
     let _ = update_tx.send(last.clone());
 
     loop {
-        let now = now_unix();
+        let now = now_ms();
+        session.set_now_ms(now);
         let mut shutdown = false;
         while let Ok(command) = command_rx.try_recv() {
             match command {
                 HostCommand::ConfirmSas => {
-                    let _ = session.confirm_sas(now);
+                    let _ = session.confirm_sas_ms(now);
                 }
                 HostCommand::RefreshQr => {
-                    let _ = session.refresh_qr(now);
+                    let _ = session.refresh_qr_ms(now);
                 }
                 HostCommand::SendControl(event) => {
-                    let _ = session.send_control(event, now);
+                    let _ = session.send_control_ms(event, now);
                 }
                 HostCommand::EndSession => {
-                    session.end_session(now);
+                    session.end_session_ms(now);
                     adb.stop();
                 }
                 HostCommand::ResumeReconnect => {
@@ -230,6 +247,16 @@ fn run_worker(
                 HostCommand::ForgetTrust(public_key) => {
                     session.forget_trust(&public_key);
                     adb.stop();
+                }
+                HostCommand::ReconnectTrusted(public_key) => {
+                    if session.reconnect_trusted(&public_key) {
+                        adb.stop();
+                        last_usb_probe = None;
+                        last_usb_scan = Instant::now()
+                            .checked_sub(Duration::from_secs(2))
+                            .unwrap_or_else(Instant::now);
+                        aoa_hold_until = None;
+                    }
                 }
                 HostCommand::Shutdown => shutdown = true,
             }
@@ -257,7 +284,7 @@ fn run_worker(
 
         let mut aoa_switch_attempted = false;
         if !session.has_link()
-            && session.reconnect_due(now)
+            && session.reconnect_due_ms(now)
             && !session.reconnect_paused()
             && last_usb_scan.elapsed() >= Duration::from_secs(1)
         {
@@ -279,9 +306,9 @@ fn run_worker(
         }
 
         if session.has_link() {
-            session.poll(now, Duration::from_millis(15));
+            session.poll_ms(now, Duration::from_millis(15));
         } else {
-            session.tick(now);
+            session.tick_ms(now);
             thread::sleep(Duration::from_millis(15));
         }
 
@@ -290,7 +317,7 @@ fn run_worker(
         let now_instant = Instant::now();
         let aoa_hold = aoa_hold_until.is_some_and(|until| now_instant < until);
         let can_attempt_adb = !session.has_link()
-            && session.reconnect_due(now)
+            && session.reconnect_due_ms(now)
             && !session.reconnect_paused()
             && !aoa_switch_attempted
             && !aoa_hold;
@@ -301,7 +328,7 @@ fn run_worker(
             session.set_adb_status(None);
         }
         if adb_link_active
-            || (!session.has_link() && session.reconnect_due(now) && !session.reconnect_paused())
+            || (!session.has_link() && session.reconnect_due_ms(now) && !session.reconnect_paused())
         {
             session.set_adb_status(adb.status());
         }

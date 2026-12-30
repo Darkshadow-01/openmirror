@@ -621,6 +621,24 @@ impl SessionStateMachine {
         Ok(())
     }
 
+    /// Host manual/manual-resume path: wait in Reconnecting for a pinned peer to dial in,
+    /// without pretending the Host can outbound-dial a LAN Companion.
+    pub fn await_reconnect(
+        &mut self,
+        peer: PublicKey,
+        trust: &dyn TrustStore,
+    ) -> Result<(), ProtocolError> {
+        if !trust.contains(&peer) {
+            return Err(ProtocolError::UntrustedPeer);
+        }
+        if self.state != SessionState::Disconnected && self.state != SessionState::Reconnecting {
+            return Err(ProtocolError::InvalidStateTransition);
+        }
+        self.state = SessionState::Reconnecting;
+        self.peer = Some(peer);
+        Ok(())
+    }
+
     pub fn connect_failed(&mut self) -> Result<(), ProtocolError> {
         match self.state {
             SessionState::Connecting | SessionState::Reconnecting => {

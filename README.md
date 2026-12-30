@@ -89,9 +89,24 @@ Control injection uses Android Accessibility; no ADB, shell, or root is used.
 Honest Android limitations:
 
 - Touch/drag use `dispatchGesture` with continued strokes; scroll is injected as a swipe gesture.
-- Keyboard input uses the focused editable node's `ACTION_SET_TEXT` (append/backspace/newline);
-  arbitrary hardware key synthesis is not available through Accessibility, and some apps/password
-  fields may not accept text or may mask existing text.
+- Keyboard input is best-effort through the focused node, because Android Accessibility has no
+  general key-injection API. Printable text edits the focused editable node with
+  `ACTION_SET_TEXT` (replacing the current selection; only Down applies text, Up is ignored so
+  text is not doubled). Enter uses the IME action when offered or inserts a newline, Backspace and
+  Forward Delete edit around the selection, Tab inserts a tab, Left/Right and Home/End move the
+  caret/selection (`ACTION_SET_SELECTION`, Shift extends), Ctrl+A selects all, and
+  Ctrl+C/X/V request copy/cut/paste node actions. On non-editable focused content arrows and
+  Page Up/Down request node scrolling. Arbitrary keycodes, shortcuts, modifier chords, IME
+  composition and games remain unsupported; some apps/password fields may reject edits or mask
+  existing text.
+- The Host window fits the current decoded video geometry on connect/rotation within
+  `320x560..1000x720` bounds so the Mirror View fills the window without letterboxing where
+  practical; extreme aspects stay clamped and fall back to centered aspect-fit (never stretched).
+  Input mapping always uses the same rendered frame rect.
+- A Failed Companion screen can reconnect a trusted Host directly (in addition to Try again and
+  Forget desktop). On the Host, each trusted phone has a Reconnect action that clears backoff,
+  resumes USB/ADB attempts and shows an honest reconnecting/waiting state because the Host cannot
+  dial a phone over LAN itself.
 - Lock requires Android 9+; Quick Settings uses the global action on Android 12+ and a shade
   swipe fallback on older versions.
 - Rotate has no Accessibility API to force another app's orientation; the device's auto-rotate

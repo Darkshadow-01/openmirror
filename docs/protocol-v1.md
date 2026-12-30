@@ -198,7 +198,21 @@ AOA and LAN. See `docs/adb-link.md` for manual verification and limitations.
 {"version":1,"peers":[{"public_key":"<b64url32>","name":"Pixel 9","endpoint":{"address":"192.168.1.44","port":47654},"paired_at":1700000000}]}
 ```
 
-Writes are atomic (temp file + rename) with mode `0600` on Unix.
+Writes are atomic (temp file + rename) with mode `0600` on Unix. Both the Rust Host and Android
+Companion create/restrict the temporary file to the owner before writing any trust data, so a
+stale temp file with broad permissions cannot expose new Trust records or make the final file
+world-readable.
+
+## Host discovery (mDNS)
+
+The Host advertises `_openmirror._tcp.local.` via DNS-SD with TXT properties `version=1`,
+`protocol=v1`, `identity=<b64url32 Host identity public key>`, `address=<LAN address>`, and
+`port=<port>`. The Companion parses `identity` as a base64url 32-byte public key and only
+auto-reconnects a `TrustedPeer` whose pinned public key equals the advertised identity; mismatched
+or untrusted identities are ignored. Legacy advertisements without `identity` are only accepted
+when exactly one LAN-paired trusted Host exists; when multiple Hosts are trusted, generic ads are
+skipped rather than guessing the most recent peer. A lost DNS-SD service clears its seen/resolved
+state so rediscovery can resolve and emit it again (including a changed endpoint or identity).
 
 ## Encrypted session envelope
 
@@ -254,17 +268,23 @@ to exist in the Trust store.
 
 - Both Host and Companion use bounded exponential backoff starting at 500 ms, doubling per
   failed attempt, capped at 30 s, with 0..=20% jitter and the final delay also capped at 30 s.
-  Backoff state resets after a successful trusted handshake or pairing.
+  Delays are kept in milliseconds end-to-end (the Host snapshot exposes `retry_in_ms`; UI formats
+  sub-second waits in ms) so the initial 500 ms is not rounded up to a whole second. Backoff
+  state resets after a successful trusted handshake or pairing.
 - Host schedules backoff when a `Connected`/`Connecting`/`Reconnecting` session drops or fails,
   exposes the next retry delay in its snapshot, and gates outgoing USB/ADB connection attempts
   while a retry wait is active. End session and Forget Trust clear the retry schedule and pause
   outgoing USB/ADB scans until a new user action (Refresh QR, Connect with USB, or a successful
-  session/pairing); LAN acceptance still lets a trusted Companion reconnect explicitly.
+  session/pairing); LAN acceptance still lets a trusted Companion reconnect explicitly. A Host
+  Reconnect action for a trusted phone resets backoff, resumes outgoing USB/ADB attempts and
+  enters Reconnecting to wait for the pinned Companion to dial in; the Host never claims to
+  outbound-dial a LAN phone itself.
 - Companion schedules the next automatic reconnect after a dropped trusted LAN session or a
   failed automatic attempt, and ignores network/lifecycle triggers until the delay elapses.
   End session and Forget Trust cancel any pending timer and reset backoff; after End a later
   explicit/lifecycle reconnect starts a fresh initial-delay attempt. Forget deletes the pin so no
-  automatic reconnect can find the peer.
+  automatic reconnect can find the peer. The Companion Failed screen also offers direct
+  Reconnect for trusted Hosts (clearing backoff) in addition to Try again and Forget desktop.
 - Failed/tampered/expired Pairing offers pin nothing and leave the Companion in `Failed`/
   retryable state; Host rotates the QR on pairing failure/expiry. Retry with a fresh Link (and
   fresh QR if expired) stores no remnants of the failed offer.
@@ -281,10 +301,12 @@ session and cannot reach video or control.
 
 Host always accepts a LAN candidate while USB is active (switching to LAN); it scans AOA only
 when no Link is attached, and prefers AOA before starting the ADB fallback (after an AOA probe
-attempt it briefly holds ADB so AOA can win). Companion tears down an active USB session before
-a fresh LAN handshake when LAN discovery arrives, rejects USB candidates while LAN (or any
-session) is active, and reconnects a LAN-paired trusted Host over USB only as fallback while
-preserving the stored endpoint.
+attempt it briefly holds ADB so AOA can win). Companion treats both AOA and ADB launches as USB
+Links (including ADB's loopback TCP transport), so LAN discovery preempts either active USB
+session with a fresh LAN handshake only when the discovered Host identity matches (or is
+unambiguously the sole trusted Host). It rejects USB candidates while LAN (or any session) is
+active, preserves the stored LAN endpoint for fallback, and never picks a different trusted Host
+from an unrelated or legacy discovery advertisement.
 
 ### Reconnecting state and MediaProjection consent
 
@@ -420,9 +442,13 @@ dimensions.
   and only the newest complete frame is uploaded/rendered.
 - The Mirror View renders the newest decoded RGBA frame edge-to-edge with aspect-fit
   letterboxing/pillarboxing (never stretched) using the frame's `width`/`height`, and input
-  mapping maps through the same fitted rect so touch/scroll stay proportional after rotation.
-  On a Config or Frame geometry change (`width`, `height`, or `rotation`), the Host clears the
-  stale current frame before the new keyframe decodes, so an old-aspect frame is never shown.
+  mapping maps through the same centered fitted rect so touch/scroll stay proportional after
+  rotation. When the video geometry becomes known or changes on rotation, the Host resizes its
+  window toward the phone aspect within `320x560..1000x720` bounds so the Mirror View fills the
+  window without letterboxing where practical; extreme aspects stay clamped and aspect-fit
+  inside the bounds. On a Config or Frame geometry change (`width`, `height`, or `rotation`), the
+  Host clears the stale current frame before the new keyframe decodes, so an old-aspect frame is
+  never shown.
   On disconnect, session failure, or reconnect, the last frame and GPU texture are cleared
   immediately and control remains gated.
 - Screen audio is not part of this video path; control input uses the encrypted `Control` frames
@@ -498,7 +524,14 @@ Semantics:
   `character` is one Unicode scalar for text input, and `modifiers` is a bitmask:
   `Shift=1`, `Ctrl=2`, `Alt=4`, `Meta=8`. Printable text is sent as `Down` + `Up` with
   `character=Some(ch)`; non-text keys (Enter, Backspace, Delete, Tab, arrows, Home/End/Page keys)
-  use their Android keycode.
+  use their Android keycode. The Companion applies text/actions on `Down` only and ignores `Up`
+  so text is not doubled. Through Accessibility it edits the focused editable node's text and
+  selection (`ACTION_SET_TEXT`, `ACTION_SET_SELECTION`), uses the IME Enter action when offered
+  (else inserts a newline), handles Backspace/Forward Delete/Tab/shift-extended arrows and
+  Home/End over caret/selection, maps Ctrl+A to select-all and Ctrl+C/X/V to node copy/cut/paste
+  actions, and requests node scrolling for arrows/Page Up/Down on non-editable content. Android
+  Accessibility cannot inject arbitrary keycodes, modifier chords, IME composition or game input;
+  unsupported keys are ignored rather than claimed.
 - **Nav** maps to Android global actions (Home, Back, Recents, Notifications, Quick Settings,
   Lock). `Lock` requires Android 9+; `QuickSettings` uses the global action on Android 12+ and
   falls back to a top-edge shade swipe on older versions.

@@ -56,8 +56,11 @@ the Rust and Kotlin suites pass.
 - `Link.kt`: `TcpLink` framed byte-stream transport to the Host LAN listener.
 - `Identity.kt` / `FileTrustStore.kt`: Companion identity private key wrapped by a
   non-exportable Android Keystore AES-GCM key; Host public keys/endpoints stored in
-  app-private `files/trust.json` (no private keys).
-- `NsdDiscovery.kt`: Android `NsdManager` discovery for `_openmirror._tcp.local.`.
+  app-private `files/trust.json` (no private keys). Saves create the temporary file owner-only
+  (`0600` on POSIX) before writing and atomically rename it, replacing stale temp files.
+- `NsdDiscovery.kt`: Android `NsdManager` discovery for `_openmirror._tcp.local.`, including the
+  Host `identity` TXT property and clearing seen state on `onServiceLost` so rediscovery emits
+  again; generic TXT-less ads are only used when one LAN-paired trusted Host exists.
 - `QrAnalyzer.kt` / `LuminanceRotation.kt`: CameraX analysis + ZXing core QR decoding.
 - `MainActivity.kt`: card-based Pairing UI, SAS confirmation, Connected session shell,
   runtime CAMERA permission, camera error/retry, trusted desktop Reconnect/Forget, and the
@@ -71,7 +74,13 @@ the Rust and Kotlin suites pass.
   `VideoFeedback` pressure, +200 kbps healthy recovery) applied through MediaCodec parameters.
 - `CompanionController.kt`: waits for the Host video capability, starts capture on Connected,
   sends encrypted `Video` packets, routes encrypted Host `VideoFeedback` frames to the capture
-  controller, and stops capture/encoder/service on End session, failure, or link drop.
+  controller, and stops capture/encoder/service on End session, failure, or link drop. It marks
+  AOA and ADB sessions as USB Links, matches mDNS discoveries by advertised Host identity, lets
+  LAN preempt active USB Links, and allows manual Reconnect from the Failed screen.
+- `ControlAccessibilityService.kt` / `KeyInjectionPlanner.kt`: pure key/selection planning plus
+  Accessibility execution for focused-node text edits, selections, Ctrl+A/C/X/V node actions,
+  and non-editable scroll actions; Down/Up events never double-apply text, and unsupported
+  arbitrary key injection is ignored and documented.
 
 ## Manual physical-device smoke test (LAN live video)
 

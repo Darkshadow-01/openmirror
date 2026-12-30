@@ -13,7 +13,10 @@ use openmirror_desktop::input::{
 };
 use openmirror_desktop::qr::QrMatrix;
 use openmirror_desktop::runtime::{HostRuntime, VideoUpdate};
-use openmirror_desktop::video::{aspect_fit_size, DecodedFrame};
+use openmirror_desktop::video::{
+    aspect_fit_rect, desired_window_size, DecodedFrame, DEFAULT_WINDOW_SIZE, MAX_WINDOW_SIZE,
+    MIN_WINDOW_SIZE,
+};
 
 const STAGE: Color32 = Color32::from_rgb(238, 242, 247);
 const CARD: Color32 = Color32::from_rgb(252, 253, 254);
@@ -26,8 +29,8 @@ const DANGER: Color32 = Color32::from_rgb(185, 28, 28);
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([400.0, 720.0])
-            .with_min_inner_size([320.0, 560.0])
+            .with_inner_size([DEFAULT_WINDOW_SIZE.0, DEFAULT_WINDOW_SIZE.1])
+            .with_min_inner_size([MIN_WINDOW_SIZE.0, MIN_WINDOW_SIZE.1])
             .with_title("OpenMirror"),
         ..Default::default()
     };
@@ -51,6 +54,7 @@ struct App {
     video_texture_key: Option<u64>,
     capsule_more_open: bool,
     active_touch: Option<(u32, f32, f32)>,
+    fitted_geometry: Option<(u32, u32, u8)>,
 }
 
 impl App {
@@ -69,6 +73,7 @@ impl App {
                 video_texture_key: None,
                 capsule_more_open: false,
                 active_touch: None,
+                fitted_geometry: None,
             },
             Err(err) => Self {
                 runtime: None,
@@ -83,6 +88,7 @@ impl App {
                 video_texture_key: None,
                 capsule_more_open: false,
                 active_touch: None,
+                fitted_geometry: None,
             },
         }
     }
@@ -113,6 +119,7 @@ impl App {
         if self.video_frame.is_none() {
             self.video_texture = None;
             self.video_texture_key = None;
+            self.fitted_geometry = None;
         }
         let qr_json = self
             .snapshot
@@ -215,6 +222,19 @@ impl App {
         }
     }
 
+    fn fit_window_to_video(&mut self, ctx: &egui::Context) {
+        let Some(frame) = &self.video_frame else {
+            return;
+        };
+        let geometry = (frame.width, frame.height, frame.rotation_quarter_turns);
+        if self.fitted_geometry == Some(geometry) {
+            return;
+        }
+        let (width, height) = desired_window_size((frame.width, frame.height));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(width, height)));
+        self.fitted_geometry = Some(geometry);
+    }
+
     fn sync_video_texture(&mut self, ctx: &egui::Context) {
         let Some(frame) = &self.video_frame else {
             return;
@@ -242,11 +262,14 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump();
         self.handle_keyboard(ctx);
+        self.fit_window_to_video(ctx);
         self.sync_video_texture(ctx);
         egui::CentralPanel::default()
             .frame(Frame::new().fill(STAGE).inner_margin(Margin::same(20)))
             .show(ctx, |ui| {
-                let width = ui.available_width().min(360.0);
+                let width = ui
+                    .available_width()
+                    .min(MAX_WINDOW_SIZE.0 - openmirror_desktop::video::LAYOUT_CHROME_X);
                 ui.allocate_ui_with_layout(
                     Vec2::new(width, ui.available_height()),
                     egui::Layout::top_down(egui::Align::Center),
@@ -315,6 +338,7 @@ impl App {
         ui.add_space(ui.available_height() * 0.18);
         let mut refresh_clicked = false;
         let mut forget_key = None;
+        let mut reconnect_key = None;
         let qr_matrix = self.qr_cache.as_ref().map(|(_, matrix)| matrix.clone());
         let qr_error = self.qr_error.clone();
         let runtime = self.runtime.as_ref();
@@ -333,7 +357,7 @@ impl App {
             }
             ui.add_space(12.0);
             ui.label(
-                RichText::new("Pair with your desktop")
+                RichText::new("Pair with your phone")
                     .size(16.0)
                     .strong()
                     .color(INK),
@@ -431,6 +455,18 @@ impl App {
                 for peer in &snapshot.trusted_peers {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&peer.name).size(11.0).color(INK));
+                        let reconnect = egui::Button::new(
+                            RichText::new("Reconnect")
+                                .size(10.0)
+                                .strong()
+                                .color(Color32::from_rgb(37, 99, 235)),
+                        )
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(6));
+                        if ui.add(reconnect).clicked() {
+                            reconnect_key = Some(peer.public_key);
+                        }
                         let forget = egui::Button::new(
                             RichText::new("Forget").size(10.0).strong().color(DANGER),
                         )
@@ -452,6 +488,11 @@ impl App {
         if let Some(key) = forget_key {
             if let Some(runtime) = runtime {
                 runtime.forget_trust(key);
+            }
+        }
+        if let Some(key) = reconnect_key {
+            if let Some(runtime) = runtime {
+                runtime.reconnect_trusted(key);
             }
         }
     }
@@ -532,7 +573,7 @@ impl App {
         snapshot: &HostSnapshot,
         mode: ShellMode,
     ) {
-        let host_height = ui.available_height().min(700.0);
+        let host_height = ui.available_height().min(MAX_WINDOW_SIZE.1 - 2.0 * 20.0);
         let host_size = Vec2::new(width, host_height);
         let (host_rect, _) = ui.allocate_exact_size(host_size, egui::Sense::hover());
         let painter = ui.painter().clone();
@@ -620,9 +661,7 @@ impl App {
                 );
             }
             ShellMode::Reconnecting => {
-                let retry = snapshot
-                    .retry_in_secs
-                    .map(|secs| format!("Retry in {secs}s."));
+                let retry = snapshot.retry_in_ms.map(format_retry_delay);
                 let base = snapshot
                     .error
                     .as_deref()
@@ -656,11 +695,14 @@ impl App {
         let mut video_rect = None;
         let painted_video = match (&self.video_frame, &self.video_texture) {
             (Some(frame), Some(texture)) => {
-                let (w, h) = aspect_fit_size(
+                let (left, top, w, h) = aspect_fit_rect(
                     (frame.width, frame.height),
                     (screen_rect.width(), screen_rect.height()),
                 );
-                let rect = egui::Rect::from_center_size(screen_rect.center(), Vec2::new(w, h));
+                let rect = egui::Rect::from_min_size(
+                    screen_rect.min + Vec2::new(left, top),
+                    Vec2::new(w, h),
+                );
                 painter.image(
                     texture.id(),
                     rect,
@@ -780,7 +822,7 @@ impl App {
                 Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 46)),
                 egui::StrokeKind::Inside,
             );
-            let labels = ["Notifications", "Quick Settings", "Vol +", "Vol -"];
+            let labels = ["Notifications", "Quick Settings", "Volume +", "Volume -"];
             let actions = [
                 ControlEvent::Nav(NavAction::Notifications),
                 ControlEvent::Nav(NavAction::QuickSettings),
@@ -993,4 +1035,26 @@ fn now_unix() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
+}
+
+fn format_retry_delay(ms: u64) -> String {
+    if ms < 1000 {
+        format!("Retry in {ms} ms.")
+    } else if ms.is_multiple_of(1000) {
+        format!("Retry in {}s.", ms / 1000)
+    } else {
+        format!("Retry in {:.1}s.", ms as f64 / 1000.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_delay_text_preserves_subsecond_backoff() {
+        assert_eq!(format_retry_delay(500), "Retry in 500 ms.");
+        assert_eq!(format_retry_delay(1000), "Retry in 1s.");
+        assert_eq!(format_retry_delay(1500), "Retry in 1.5s.");
+    }
 }
