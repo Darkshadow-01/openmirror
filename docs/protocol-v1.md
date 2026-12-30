@@ -140,8 +140,9 @@ The Companion declares `<uses-feature android:name="android.hardware.usb.accesso
 version `1`. When attached, the filtered activity opens the accessory `ParcelFileDescriptor`
 (after USB permission if needed) and either:
 
-- reconnects automatically if a trusted USB peer exists (Trust record with `endpoint = null`),
-  using the existing `Handshake` exchange over the new bulk link, or
+- reconnects automatically if a trusted peer exists (including a LAN-paired peer with a stored
+  endpoint, which is preserved for fallback), using the existing `Handshake` exchange over the
+  new bulk link, or
 - starts USB pairing: `PairingMessage.Hello` with **no** `token_proof`, receives `Response` with
   no `token_proof`, displays the 6-digit/6-word SAS, and pins Trust only after both sides confirm.
 
@@ -151,11 +152,14 @@ rejected on LAN. USB pairing stores the Companion's trusted Host with `endpoint 
 is no LAN address to save). Host and Companion confirm the same SAS before pinning Trust, then
 the Host sends the encrypted `Capability` frame exactly as on LAN.
 
-On unplug the USB link closes: the Host returns to reconnecting state and the Companion keeps
-Trust and returns to its pairing screen. Re-attaching the accessory triggers the automatic
-reconnect above; no QR or token is involved, and fresh ephemeral keys reset session keys and
-sequence spaces. See `docs/usb-link.md` for Linux udev, Windows WinUSB/Zadig, LAN fallback, and
-manual hardware verification steps.
+On unplug the USB link closes: the Host clears the mirror and returns to reconnecting state;
+the Companion stops capture/control, keeps Trust, and returns to its pairing screen. If the
+trusted Host has a stored LAN endpoint the Companion schedules a backoff-bounded LAN fallback;
+otherwise it waits for the accessory to re-attach. Re-attaching triggers the automatic reconnect
+above (fresh ephemeral keys reset session keys and replay state; see Resilience below). The
+Companion never switches from an active LAN Link to USB; LAN always wins when discovered. See
+`docs/usb-link.md` for Linux udev, Windows WinUSB/Zadig, LAN fallback, and manual hardware
+verification steps.
 
 ## USB Link (ADB fallback)
 
@@ -243,6 +247,99 @@ sequence spaces reset safely without reusing AES/ChaCha nonces.
 and `connect_failed` goes to `Reconnecting` when a peer is known else `Disconnected`.
 `can_send_control()` is true only in `Connected`. Connecting/reconnecting requires the peer key
 to exist in the Trust store.
+
+## Resilience: reconnect backoff, Link manager, Forget, Pairing retry
+
+### Reconnect backoff
+
+- Both Host and Companion use bounded exponential backoff starting at 500 ms, doubling per
+  failed attempt, capped at 30 s, with 0..=20% jitter and the final delay also capped at 30 s.
+  Backoff state resets after a successful trusted handshake or pairing.
+- Host schedules backoff when a `Connected`/`Connecting`/`Reconnecting` session drops or fails,
+  exposes the next retry delay in its snapshot, and gates outgoing USB/ADB connection attempts
+  while a retry wait is active. End session and Forget Trust clear the retry schedule and pause
+  outgoing USB/ADB scans until a new user action (Refresh QR, Connect with USB, or a successful
+  session/pairing); LAN acceptance still lets a trusted Companion reconnect explicitly.
+- Companion schedules the next automatic reconnect after a dropped trusted LAN session or a
+  failed automatic attempt, and ignores network/lifecycle triggers until the delay elapses.
+  End session and Forget Trust cancel any pending timer and reset backoff; after End a later
+  explicit/lifecycle reconnect starts a fresh initial-delay attempt. Forget deletes the pin so no
+  automatic reconnect can find the peer.
+- Failed/tampered/expired Pairing offers pin nothing and leave the Companion in `Failed`/
+  retryable state; Host rotates the QR on pairing failure/expiry. Retry with a fresh Link (and
+  fresh QR if expired) stores no remnants of the failed offer.
+
+### Link manager and stream isolation
+
+Preference order for the same trusted device is **LAN -> AOA USB -> ADB loopback**. A candidate
+replaces the active Link only when strictly preferred; equal/lower candidates are rejected and
+dropped so two transports never feed one session. During a switch the old Link is closed, any
+active touch gets a best-effort `Cancel`, and the old encrypted session, video decoder/frame,
+control state, and replay guard are discarded before a fresh handshake with fresh ephemeral keys
+on the new Link. Late frames from the old session fail authentication/replay checks on the new
+session and cannot reach video or control.
+
+Host always accepts a LAN candidate while USB is active (switching to LAN); it scans AOA only
+when no Link is attached, and prefers AOA before starting the ADB fallback (after an AOA probe
+attempt it briefly holds ADB so AOA can win). Companion tears down an active USB session before
+a fresh LAN handshake when LAN discovery arrives, rejects USB candidates while LAN (or any
+session) is active, and reconnects a LAN-paired trusted Host over USB only as fallback while
+preserving the stored endpoint.
+
+### Reconnecting state and MediaProjection consent
+
+During Reconnecting the Host clears its last decoded frame, GPU texture, active touch, and
+encrypted session, and refuses control until a new encrypted session is `Connected`. The
+Companion stops capture (`VideoCaptureControl.stop`), cancels any active injected gesture, drops
+video-ready/encrypted/link references, and ignores video send/control frames until the fresh
+session completes; old control-loop threads are gated on the exact link/session identity.
+
+On Android, `MediaProjection` requires user consent for each capture session, and the Companion
+stops capture when entering Reconnecting. When the trusted session reconnects the Companion
+calls `VideoCaptureControl.start`, which requests the system projection consent again when no
+capture is active; video cannot silently resume if the user denies/ignores the prompt. Control
+may reconnect, but mirroring resumes only after consent; denial fails capture cleanly, keeps
+Trust, and lets the user retry.
+
+### Forget Trust
+
+v1 has no wire-level revoke frame, so Forget Trust is **local on each side**. Forgetting removes
+the peer's pinned identity key and stored endpoint immediately from the local Trust store
+(atomically `0600` file on desktop/Android), closes the Link, cancels retries/capture/injection,
+clears stale video/control, and prevents automatic reconnect because the peer key is no longer
+trusted. Incoming reconnect `hello` from that key is rejected. The other side must also Forget
+locally (or stop retrying) to remove its copy of the pin; there is no remote delete notification
+in v1.
+
+### Resilience tests and manual smoke steps
+
+Headless Rust tests cover bounded backoff/reset/stop, LAN/AOA/ADB preference with Host/Link
+switchover and stream isolation, stale replay rejection, reconnect video/control clearing, Host
+Forget Trust persistence/rejection, and Pairing retry. Kotlin JVM tests cover Companion
+backoff/reset/stop, link-loss capture/injection teardown, fresh-key/replay reset on reconnect,
+LAN-over-USB policy and USB->LAN fallback, Forget removal/no auto-reconnect, and Pairing retry.
+
+Manual smoke steps (physical Android phone + desktop):
+
+1. Pair over LAN, start mirroring/control, then disable Wi-Fi (or sleep/wake the phone):
+   confirm Host clears the mirror and gates control, Companion stops capture/injection, and both
+   retry with increasing delays capped at 30 s. Re-enable Wi-Fi; confirm a fresh trusted
+   handshake reconnects with no QR/SAS prompt. On Android accept the system MediaProjection
+   prompt if it appears; denying it leaves mirroring stopped but Trust intact.
+2. While connected over USB (AOA or ADB), join the same LAN / let mDNS discover the desktop:
+   confirm the Host/Companion tear down the USB session and reconnect on LAN with fresh keys;
+   reconnect control/video work and no stale frame appears. Unplug USB while on LAN: session
+   drops cleanly as above.
+3. Connect via USB while LAN is unavailable/reserved for a LAN-paired trusted Host: confirm USB
+   fallback works without a new SAS/QR; unplug USB and confirm it falls back to the stored LAN
+   endpoint with backoff.
+4. Press End session on Host (top bar) or Companion: confirm retries stop and mirror/capture/
+   control stop; on Host outgoing USB/ADB scans pause until Refresh QR/Connect with USB.
+5. Press Forget on Host (pairing card or top bar) and Forget on Companion (Trusted desktops):
+   confirm both local trust files lose the key/endpoint, sessions close, and neither side
+   auto-reconnects; a manual reconnect attempt is rejected until paired again.
+6. Let a QR expire or reject/tamper a Pairing confirm: confirm no Trust file entry is written and
+   the UI offers retry; retry with the fresh QR/valid confirm succeeds and pins once.
 
 ## Video capability handshake
 

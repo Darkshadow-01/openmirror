@@ -837,6 +837,15 @@ class MainActivity : ComponentActivity() {
             },
             matchTop(26),
         )
+        val forgetHost = controller.reconnectTarget()
+        if (forgetHost != null) {
+            content.addView(
+                actionButton("Forget desktop", null, primary = false) {
+                    confirmForget(forgetHost)
+                },
+                matchTop(10),
+            )
+        }
         return root
     }
 

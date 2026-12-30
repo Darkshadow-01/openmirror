@@ -78,13 +78,18 @@ cable (not charge-only).
    controls affect the phone, the phone shows the media-projection foreground notification, and
    Control works only after the encrypted session is connected.
 7. Unplug the USB cable. Confirm the desktop stops showing the mirror and returns to a
-   disconnected/reconnecting state; confirm the phone returns to its pairing screen and keeps the
-   desktop in Trusted desktops.
+   disconnected/reconnecting state; confirm the phone stops capture/control, returns to its
+   pairing screen and keeps the desktop in Trusted desktops. If the trusted Host has a stored
+   LAN endpoint the Companion schedules a backoff-bounded LAN fallback; otherwise it waits for
+   replug.
 8. Replug the cable. Confirm the phone auto-reconnects over USB (no QR, no SAS prompt) and
-   mirroring/control resume; inspect the Trust record to confirm a USB-paired Host has no LAN
-   endpoint address.
-9. While connected over USB, confirm LAN QR pairing/reconnect still works (unplug USB, pair or
-   reconnect over Wi-Fi; Host accepts LAN while no USB link is attached).
+   mirroring/control resume (Android may prompt for MediaProjection consent again because capture
+   stopped during reconnect); inspect the Trust record to confirm a USB-paired Host has no LAN
+   endpoint address, while a LAN-paired Host keeps its endpoint after USB fallback.
+9. While connected over USB, join the desktop LAN (or let mDNS resolve it): confirm the Link
+   manager prefers LAN, tears down the old USB encrypted session/capture/control, and reconnects
+   on a fresh LAN handshake with no stale frame. USB candidates attached while LAN is active are
+   rejected/closed.
 10. Pairing failure checks: reject the SAS on either side and confirm no Trust is saved; unplug
     during SAS and confirm the Companion returns cleanly with no Trust pinned.
 
@@ -96,6 +101,12 @@ cable (not charge-only).
   require a real Android device and USB cable and were not exercised in this environment.
 - Windows WinUSB binding cannot be automated in code; it is a documented one-time manual step
   with LAN QR fallback as required.
-- USB Link is not yet dynamically switched against an active LAN Link (ticket #133); the Host
-  prefers LAN while connected and tries USB when no link is attached. When AOA is unavailable,
-  the ADB fallback is separate (`docs/adb-link.md`) and also only runs while no link is attached.
+- USB Link switchover is implemented in the Host/Companion state machines and covered with fake
+  Link tests (`LAN > AOA > ADB`, strict priority, old Link teardown and fresh handshake/replay
+  reset); physical hot-switch behavior and Android projection-consent timing still need a real
+  device/cable smoke run. ADB fallback is separate (`docs/adb-link.md`) and runs only while no
+  higher-priority link is attached and outgoing reconnect is not paused by End/Forget.
+- Reconnect backoff is bounded at 500 ms initial, 30 s cap, with 0..=20% jitter. Companion
+  MediaProjection capture stops while reconnecting and requires a fresh system consent prompt
+  before video resumes; control can reconnect without capture. Forget Trust is local to each
+  side (no v1 wire revoke frame), so forget on both desktop and phone to remove both pins.

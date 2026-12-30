@@ -314,6 +314,7 @@ impl App {
     fn pair_card(&mut self, ui: &mut egui::Ui, snapshot: &HostSnapshot) {
         ui.add_space(ui.available_height() * 0.18);
         let mut refresh_clicked = false;
+        let mut forget_key = None;
         let qr_matrix = self.qr_cache.as_ref().map(|(_, matrix)| matrix.clone());
         let qr_error = self.qr_error.clone();
         let runtime = self.runtime.as_ref();
@@ -401,6 +402,9 @@ impl App {
             .min_size(Vec2::new(ui.available_width(), 34.0));
             if ui.add(usb).clicked() {
                 self.usb_notice = true;
+                if let Some(runtime) = runtime {
+                    runtime.resume_reconnect();
+                }
             }
             if self.usb_notice {
                 ui.add_space(6.0);
@@ -416,10 +420,38 @@ impl App {
                 ui.add_space(6.0);
                 ui.label(RichText::new(status).size(10.0).color(MUTED));
             }
+            if !snapshot.trusted_peers.is_empty() {
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new("Trusted phones")
+                        .size(10.5)
+                        .strong()
+                        .color(MUTED),
+                );
+                for peer in &snapshot.trusted_peers {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&peer.name).size(11.0).color(INK));
+                        let forget = egui::Button::new(
+                            RichText::new("Forget").size(10.0).strong().color(DANGER),
+                        )
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(6));
+                        if ui.add(forget).clicked() {
+                            forget_key = Some(peer.public_key);
+                        }
+                    });
+                }
+            }
         });
         if refresh_clicked {
             if let Some(runtime) = runtime {
                 runtime.refresh_qr();
+            }
+        }
+        if let Some(key) = forget_key {
+            if let Some(runtime) = runtime {
+                runtime.forget_trust(key);
             }
         }
     }
@@ -536,6 +568,34 @@ impl App {
             egui::FontId::proportional(11.0),
             MUTED,
         );
+        let end_rect = egui::Rect::from_center_size(
+            egui::pos2(host_rect.right() - 74.0, top_y),
+            Vec2::new(34.0, 22.0),
+        );
+        let forget_rect = egui::Rect::from_center_size(
+            egui::pos2(host_rect.right() - 30.0, top_y),
+            Vec2::new(46.0, 22.0),
+        );
+        let end_response = ui.interact(end_rect, ui.id().with("host-end"), egui::Sense::click());
+        let forget_response = ui.interact(
+            forget_rect,
+            ui.id().with("host-forget"),
+            egui::Sense::click(),
+        );
+        painter.text(
+            end_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "End",
+            egui::FontId::proportional(10.0),
+            MUTED,
+        );
+        painter.text(
+            forget_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Forget",
+            egui::FontId::proportional(10.0),
+            DANGER,
+        );
 
         let screen_rect = egui::Rect::from_min_max(
             egui::pos2(host_rect.left(), host_rect.top() + 34.0),
@@ -560,12 +620,29 @@ impl App {
                 );
             }
             ShellMode::Reconnecting => {
-                let detail = snapshot
+                let retry = snapshot
+                    .retry_in_secs
+                    .map(|secs| format!("Retry in {secs}s."));
+                let base = snapshot
                     .error
                     .as_deref()
                     .or(snapshot.adb_status.as_deref())
                     .unwrap_or("Waiting for your phone to reconnect.");
-                paint_status(&painter, screen_rect, "Reconnecting…", detail);
+                let detail = match retry {
+                    Some(retry) => format!("{base} {retry}"),
+                    None => base.to_string(),
+                };
+                paint_status(&painter, screen_rect, "Reconnecting…", &detail);
+            }
+        }
+        if end_response.clicked() {
+            if let Some(runtime) = &self.runtime {
+                runtime.end_session();
+            }
+        }
+        if forget_response.clicked() {
+            if let Some(runtime) = &self.runtime {
+                runtime.forget_current_trust();
             }
         }
     }
