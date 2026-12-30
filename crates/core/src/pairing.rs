@@ -7,7 +7,7 @@ use rand::RngCore;
 use ring::{digest, hmac};
 use serde::{Deserialize, Serialize};
 
-use crate::codec::{b64_32, b64_public_key, b64_token};
+use crate::codec::{b64_32, b64_32_opt, b64_public_key, b64_token};
 use crate::crypto::fingerprint::{
     compute_combined_fingerprint, fingerprint_to_sas_digits, fingerprint_to_sas_string, Fingerprint,
 };
@@ -177,8 +177,8 @@ pub struct PairingHello {
     pub identity_public_key: PublicKey,
     #[serde(with = "b64_public_key")]
     pub ephemeral_public_key: PublicKey,
-    #[serde(with = "b64_32")]
-    pub token_proof: [u8; AUTH_LEN],
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "b64_32_opt")]
+    pub token_proof: Option<[u8; AUTH_LEN]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
 }
@@ -191,8 +191,8 @@ pub struct PairingResponse {
     pub identity_public_key: PublicKey,
     #[serde(with = "b64_public_key")]
     pub ephemeral_public_key: PublicKey,
-    #[serde(with = "b64_32")]
-    pub token_proof: [u8; AUTH_LEN],
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "b64_32_opt")]
+    pub token_proof: Option<[u8; AUTH_LEN]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,7 +316,8 @@ pub(crate) fn verify_confirm_mac(
 pub struct PairingHost {
     identity: KeyPair,
     ephemeral: KeyPair,
-    payload: PairingPayload,
+    /// `Some` for QR pairing (token-gated), `None` for USB pairing (SAS-gated).
+    payload: Option<PairingPayload>,
     peer_identity: Option<PublicKey>,
     static_shared: Option<SharedSecret>,
     session_keys: Option<SessionKeys>,
@@ -344,7 +345,7 @@ impl PairingHost {
         Ok(Self {
             identity,
             ephemeral,
-            payload,
+            payload: Some(payload),
             peer_identity: None,
             static_shared: None,
             session_keys: None,
@@ -356,8 +357,32 @@ impl PairingHost {
         })
     }
 
-    pub fn payload(&self) -> &PairingPayload {
-        &self.payload
+    /// USB pairing has no QR payload/token; both users confirm the SAS instead.
+    pub fn new_usb(identity: KeyPair) -> Result<Self, ProtocolError> {
+        Self::new_usb_with_ephemeral(identity, KeyPair::generate())
+    }
+
+    pub fn new_usb_with_ephemeral(
+        identity: KeyPair,
+        ephemeral: KeyPair,
+    ) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            identity,
+            ephemeral,
+            payload: None,
+            peer_identity: None,
+            static_shared: None,
+            session_keys: None,
+            transcript: None,
+            fingerprint: None,
+            paired_at: 0,
+            local_confirmed: false,
+            peer_confirmed: false,
+        })
+    }
+
+    pub fn payload(&self) -> Option<&PairingPayload> {
+        self.payload.as_ref()
     }
 
     pub fn handle_hello(
@@ -368,21 +393,33 @@ impl PairingHost {
         if self.peer_identity.is_some() {
             return Err(ProtocolError::UnexpectedMessage);
         }
-        self.payload.validate(now_unix)?;
         if hello.version != PROTOCOL_VERSION {
             return Err(ProtocolError::UnsupportedVersion(hello.version));
         }
         if hello.role != Role::Companion {
             return Err(ProtocolError::UnexpectedMessage);
         }
-        if !verify_token_proof(
-            &self.payload.token,
-            Role::Companion,
-            &hello.identity_public_key,
-            &hello.ephemeral_public_key,
-            &hello.token_proof,
-        ) {
-            return Err(ProtocolError::InvalidTokenProof);
+        match &self.payload {
+            Some(payload) => {
+                payload.validate(now_unix)?;
+                let Some(proof) = hello.token_proof.as_ref() else {
+                    return Err(ProtocolError::InvalidTokenProof);
+                };
+                if !verify_token_proof(
+                    &payload.token,
+                    Role::Companion,
+                    &hello.identity_public_key,
+                    &hello.ephemeral_public_key,
+                    proof,
+                ) {
+                    return Err(ProtocolError::InvalidTokenProof);
+                }
+            }
+            None => {
+                if hello.token_proof.is_some() {
+                    return Err(ProtocolError::UnexpectedMessage);
+                }
+            }
         }
 
         let ephemeral_shared =
@@ -400,12 +437,10 @@ impl PairingHost {
             &hello.ephemeral_public_key,
         );
         let fingerprint = compute_combined_fingerprint(&host_public, &hello.identity_public_key);
-        let proof = token_proof(
-            &self.payload.token,
-            Role::Host,
-            &host_public,
-            &host_ephemeral,
-        );
+        let proof = self
+            .payload
+            .as_ref()
+            .map(|payload| token_proof(&payload.token, Role::Host, &host_public, &host_ephemeral));
 
         self.peer_identity = Some(hello.identity_public_key);
         self.static_shared = Some(static_shared);
@@ -514,7 +549,9 @@ impl PairingHost {
 pub struct PairingCompanion {
     identity: KeyPair,
     ephemeral: KeyPair,
-    payload: PairingPayload,
+    /// `Some` for QR pairing, `None` for USB pairing.
+    payload: Option<PairingPayload>,
+    host_identity: Option<PublicKey>,
     host_ephemeral: Option<PublicKey>,
     static_shared: Option<SharedSecret>,
     session_keys: Option<SessionKeys>,
@@ -541,10 +578,12 @@ impl PairingCompanion {
         ephemeral: KeyPair,
     ) -> Result<Self, ProtocolError> {
         payload.validate(now_unix)?;
+        let host_identity = Some(payload.host_public_key);
         Ok(Self {
             identity,
             ephemeral,
-            payload,
+            payload: Some(payload),
+            host_identity,
             host_ephemeral: None,
             static_shared: None,
             session_keys: None,
@@ -556,8 +595,39 @@ impl PairingCompanion {
         })
     }
 
-    pub fn payload(&self) -> &PairingPayload {
-        &self.payload
+    /// USB pairing has no QR payload/token; the Host identity comes from the response
+    /// and is pinned only after both sides confirm the matching SAS.
+    pub fn new_usb(identity: KeyPair, now_unix: u64) -> Result<Self, ProtocolError> {
+        Self::new_usb_with_ephemeral(identity, now_unix, KeyPair::generate())
+    }
+
+    pub fn new_usb_with_ephemeral(
+        identity: KeyPair,
+        now_unix: u64,
+        ephemeral: KeyPair,
+    ) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            identity,
+            ephemeral,
+            payload: None,
+            host_identity: None,
+            host_ephemeral: None,
+            static_shared: None,
+            session_keys: None,
+            transcript: None,
+            fingerprint: None,
+            paired_at: now_unix,
+            local_confirmed: false,
+            peer_confirmed: false,
+        })
+    }
+
+    pub fn payload(&self) -> Option<&PairingPayload> {
+        self.payload.as_ref()
+    }
+
+    pub fn host_identity(&self) -> Option<PublicKey> {
+        self.host_identity
     }
 
     pub fn hello(&self) -> PairingHello {
@@ -568,12 +638,14 @@ impl PairingCompanion {
             role: Role::Companion,
             identity_public_key,
             ephemeral_public_key,
-            token_proof: token_proof(
-                &self.payload.token,
-                Role::Companion,
-                &identity_public_key,
-                &ephemeral_public_key,
-            ),
+            token_proof: self.payload.as_ref().map(|payload| {
+                token_proof(
+                    &payload.token,
+                    Role::Companion,
+                    &identity_public_key,
+                    &ephemeral_public_key,
+                )
+            }),
             device_name: None,
         }
     }
@@ -588,17 +660,29 @@ impl PairingCompanion {
         if response.role != Role::Host {
             return Err(ProtocolError::UnexpectedMessage);
         }
-        if response.identity_public_key != self.payload.host_public_key {
-            return Err(ProtocolError::HostKeyMismatch);
-        }
-        if !verify_token_proof(
-            &self.payload.token,
-            Role::Host,
-            &response.identity_public_key,
-            &response.ephemeral_public_key,
-            &response.token_proof,
-        ) {
-            return Err(ProtocolError::InvalidTokenProof);
+        match &self.payload {
+            Some(payload) => {
+                if response.identity_public_key != payload.host_public_key {
+                    return Err(ProtocolError::HostKeyMismatch);
+                }
+                let Some(proof) = response.token_proof.as_ref() else {
+                    return Err(ProtocolError::InvalidTokenProof);
+                };
+                if !verify_token_proof(
+                    &payload.token,
+                    Role::Host,
+                    &response.identity_public_key,
+                    &response.ephemeral_public_key,
+                    proof,
+                ) {
+                    return Err(ProtocolError::InvalidTokenProof);
+                }
+            }
+            None => {
+                if response.token_proof.is_some() {
+                    return Err(ProtocolError::UnexpectedMessage);
+                }
+            }
         }
 
         let ephemeral_shared =
@@ -618,6 +702,7 @@ impl PairingCompanion {
         let fingerprint =
             compute_combined_fingerprint(&response.identity_public_key, &companion_public);
 
+        self.host_identity = Some(response.identity_public_key);
         self.host_ephemeral = Some(response.ephemeral_public_key);
         self.static_shared = Some(static_shared);
         self.session_keys = Some(session_keys);
@@ -697,9 +782,9 @@ impl PairingCompanion {
             return None;
         }
         Some(TrustedPeer {
-            public_key: self.payload.host_public_key,
+            public_key: self.host_identity?,
             name: String::new(),
-            endpoint: Some(self.payload.endpoint()),
+            endpoint: self.payload.as_ref().map(|payload| payload.endpoint()),
             paired_at: self.paired_at,
         })
     }
@@ -747,7 +832,7 @@ mod tests {
             role: Role::Companion,
             identity_public_key: key,
             ephemeral_public_key: key,
-            token_proof: [0u8; AUTH_LEN],
+            token_proof: Some([0u8; AUTH_LEN]),
             device_name: None,
         });
         let bytes = encode_pairing_message(&message).unwrap();

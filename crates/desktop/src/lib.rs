@@ -1,3 +1,4 @@
+pub mod aoa;
 pub mod discovery;
 pub mod host;
 pub mod identity;

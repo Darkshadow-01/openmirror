@@ -58,7 +58,10 @@ Internally tagged with `"type":"hello" | "response" | "confirm"`:
 ```
 
 Each side generates a fresh X25519 **ephemeral** keypair per handshake and has a long-term
-X25519 **identity** keypair. The Host identity public key must match the QR payload.
+X25519 **identity** keypair. For QR (LAN) pairing the Host identity public key must match the QR
+payload and `token_proof` is mandatory; for USB pairing `token_proof` is omitted from both
+`hello` and `response`, and the Host identity is learned from `response` and pinned only after
+both sides confirm the matching SAS (see USB Link).
 
 Token proof (HMAC-SHA256, key = 16-byte token, 32-byte tag):
 
@@ -103,6 +106,54 @@ msg = "openmirror-v1-confirm"
 
 Both sides must explicitly confirm the matching SAS (`confirm` frame with `sas_confirmed=true`)
 before Trust is pinned. Failed, cancelled, or expired pairing pins no Trust.
+
+## USB Link (AOA)
+
+USB Link uses Android Open Accessory (AOA) mode and carries the **same** length-prefixed wire
+frames as LAN TCP: `Pairing`, `Handshake`, `Capability`, encrypted `Video`, `Control`,
+`ControlAck`, and `Heartbeat`. Only the byte transport changes (AOA accessory bulk IN/OUT
+endpoints). There is no ADB fallback and no separate USB session protocol.
+
+### Mode switch (Host -> Android phone)
+
+The Host enumerates USB devices and probes known Android vendor IDs plus Google
+(`0x18d1`) with the AOA control requests (`bmRequestType` vendor/device, `wIndex=0`):
+
+| Request | Code | Direction | `wValue` | Data |
+| --- | --- | --- | --- | --- |
+| `GET_PROTOCOL_VERSION` | `0x33` | IN | 0 | 2 bytes LE protocol version (must be >= 1) |
+| `SEND_STRING` | `0x34` | OUT | string id `0..5` | UTF-8 string with trailing NUL |
+| `START_ACCESSORY` | `0x35` | OUT | 0 | none |
+
+The six strings are `0: "OpenMirror"`, `1: "OpenMirror Host"`, `2: "OpenMirror USB Link"`,
+`3: "1"`, `4: ""`, `5: ""`. After `START_ACCESSORY` the phone disconnects and re-enumerates
+as an AOA accessory with vendor ID `0x18d1` and product ID `0x2d00`..`0x2d05`; the Host claims
+interface 0 and selects its first bulk OUT/IN endpoint pair.
+
+### Companion declaration and attach behavior
+
+The Companion declares `<uses-feature android:name="android.hardware.usb.accessory">` and an
+`android.hardware.usb.action.USB_ACCESSORY_ATTACHED` intent filter with
+`res/xml/accessory_filter.xml` matching manufacturer `OpenMirror`, model `OpenMirror Host`,
+version `1`. When attached, the filtered activity opens the accessory `ParcelFileDescriptor`
+(after USB permission if needed) and either:
+
+- reconnects automatically if a trusted USB peer exists (Trust record with `endpoint = null`),
+  using the existing `Handshake` exchange over the new bulk link, or
+- starts USB pairing: `PairingMessage.Hello` with **no** `token_proof`, receives `Response` with
+  no `token_proof`, displays the 6-digit/6-word SAS, and pins Trust only after both sides confirm.
+
+The Host accepts tokenless `PairingHello` **only** on a USB link and uses SAS-gated USB pairing
+with no QR payload/expiry; a token-proof Hello is rejected on USB, and a tokenless Hello is
+rejected on LAN. USB pairing stores the Companion's trusted Host with `endpoint = null` (there
+is no LAN address to save). Host and Companion confirm the same SAS before pinning Trust, then
+the Host sends the encrypted `Capability` frame exactly as on LAN.
+
+On unplug the USB link closes: the Host returns to reconnecting state and the Companion keeps
+Trust and returns to its pairing screen. Re-attaching the accessory triggers the automatic
+reconnect above; no QR or token is involved, and fresh ephemeral keys reset session keys and
+sequence spaces. See `docs/usb-link.md` for Linux udev, Windows WinUSB/Zadig, LAN fallback, and
+manual hardware verification steps.
 
 ## Trust store
 

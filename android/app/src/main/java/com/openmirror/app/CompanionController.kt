@@ -24,6 +24,8 @@ import com.openmirror.protocol.encodePairingMessage
 import com.openmirror.protocol.encodeSessionHandshake
 import com.openmirror.protocol.encodeVideoPacket
 
+private const val USB_HOST_NAME = "Desktop"
+
 sealed class CompanionState {
     data object Pairing : CompanionState()
     data class AwaitingSas(
@@ -41,7 +43,8 @@ sealed class CompanionState {
 
 private class PendingPairing(
     val companion: PairingCompanion,
-    val payload: PairingPayload,
+    val payload: PairingPayload?,
+    val hostName: String,
     val pairedAt: Long,
 )
 
@@ -88,6 +91,8 @@ class CompanionController(
     private val sessionLock = Any()
     @Volatile
     private var link: Link? = null
+    @Volatile
+    private var linkIsUsb: Boolean = false
     private var pending: PendingPairing? = null
     @Volatile
     private var encrypted: EncryptedSession? = null
@@ -125,23 +130,92 @@ class CompanionController(
         setState(CompanionState.Connecting(payload.address))
         try {
             val connection = connector.connect(payload.address, payload.port, connectTimeoutMs)
-            link = connection
-            connection.send(Frame(FrameKind.PAIRING, encodePairingMessage(companion.hello())))
-            val responseFrame = receiveFrame(connection, FrameKind.PAIRING, "desktop response")
-            val response = decodePairingMessage(responseFrame.payload) as? PairingMessage.Response
-                ?: throw ProtocolException("unexpected pairing response")
-            companion.handleResponse(response)
-            pending = PendingPairing(companion, payload, now)
-            setState(
-                CompanionState.AwaitingSas(
-                    hostName = payload.address,
-                    sasDigits = companion.sasDigits(),
-                    sasWords = companion.sas(),
-                ),
-            )
+            beginPairing(connection, companion, payload, payload.address, now, usb = false)
         } catch (e: Exception) {
             fail(pairingError(e))
         }
+    }
+
+    /** Pair over an already-open AOA USB bulk link; both users confirm the SAS. */
+    fun pairFromUsb(connection: Link) {
+        if (state is CompanionState.Connected ||
+            state is CompanionState.AwaitingSas ||
+            state is CompanionState.Connecting
+        ) {
+            runCatching { connection.close() }
+            return
+        }
+        val now = nowUnix()
+        setState(CompanionState.Connecting(USB_HOST_NAME))
+        try {
+            val companion = PairingCompanion.forUsb(
+                identityManager.loadOrCreate(),
+                now,
+                deviceName = deviceName,
+            )
+            beginPairing(connection, companion, null, USB_HOST_NAME, now, usb = true)
+        } catch (e: Exception) {
+            fail(pairingError(e))
+        }
+    }
+
+    /** Called when an AOA accessory is attached: reconnect a trusted USB host or start USB pairing. */
+    fun onUsbAttached(connection: Link) {
+        if (state is CompanionState.Connected ||
+            state is CompanionState.AwaitingSas ||
+            state is CompanionState.Connecting
+        ) {
+            runCatching { connection.close() }
+            return
+        }
+        if (state is CompanionState.Failed) {
+            resetConnection()
+            setState(CompanionState.Pairing)
+        }
+        val host = trustedHosts().filter { it.endpoint == null }.maxByOrNull { it.pairedAt }
+        if (host != null) {
+            reconnectInternal(host, null, manual = false, readyLink = connection, usb = true)
+        } else {
+            pairFromUsb(connection)
+        }
+    }
+
+    fun onUsbDetached() {
+        if (!linkIsUsb) return
+        when (state) {
+            is CompanionState.Connected -> {
+                resetConnection()
+                setState(CompanionState.Pairing)
+            }
+            is CompanionState.AwaitingSas,
+            is CompanionState.Connecting -> fail("USB cable disconnected.")
+            else -> Unit
+        }
+    }
+
+    private fun beginPairing(
+        connection: Link,
+        companion: PairingCompanion,
+        payload: PairingPayload?,
+        hostName: String,
+        pairedAt: Long,
+        usb: Boolean,
+    ) {
+        link = connection
+        linkIsUsb = usb
+        connection.send(Frame(FrameKind.PAIRING, encodePairingMessage(companion.hello())))
+        val responseFrame = receiveFrame(connection, FrameKind.PAIRING, "desktop response")
+        val response = decodePairingMessage(responseFrame.payload) as? PairingMessage.Response
+            ?: throw ProtocolException("unexpected pairing response")
+        companion.handleResponse(response)
+        pending = PendingPairing(companion, payload, hostName, pairedAt)
+        setState(
+            CompanionState.AwaitingSas(
+                hostName = hostName,
+                sasDigits = companion.sasDigits(),
+                sasWords = companion.sas(),
+            ),
+        )
     }
 
     fun confirmSas() {
@@ -165,8 +239,8 @@ class CompanionController(
                 ?: throw ProtocolException("pairing did not complete")
             val peer = TrustedPeer(
                 publicKey = trusted.publicKey,
-                name = pendingPairing.payload.address,
-                endpoint = pendingPairing.payload.endpoint(),
+                name = pendingPairing.payload?.address ?: pendingPairing.hostName,
+                endpoint = trusted.endpoint,
                 pairedAt = pendingPairing.pairedAt,
             )
             val session = EncryptedSession(pendingPairing.companion.sessionKeys(), Role.COMPANION)
@@ -201,13 +275,15 @@ class CompanionController(
 
     fun autoReconnect() {
         if (state !is CompanionState.Pairing) return
-        val host = trustedHosts().maxByOrNull { it.pairedAt } ?: return
+        val host = trustedHosts().filter { it.endpoint != null }.maxByOrNull { it.pairedAt }
+            ?: return
         reconnectInternal(host, host.endpoint, manual = false)
     }
 
     fun onDiscoveredEndpoint(endpoint: Endpoint) {
         if (state !is CompanionState.Pairing) return
-        val host = trustedHosts().maxByOrNull { it.pairedAt } ?: return
+        val host = trustedHosts().filter { it.endpoint != null }.maxByOrNull { it.pairedAt }
+            ?: return
         reconnectInternal(host, endpoint, manual = false)
     }
 
@@ -218,7 +294,8 @@ class CompanionController(
 
     fun forgetHost(publicKey: PublicKey) {
         val connectedToHost = (state as? CompanionState.Connected)?.host?.publicKey == publicKey
-        val pairingHost = pending?.payload?.hostPublicKey == publicKey
+        val pairingHost =
+            (pending?.payload?.hostPublicKey ?: pending?.companion?.hostIdentityValue()) == publicKey
         trustStore.remove(publicKey)
         if (connectedToHost || pairingHost) {
             resetConnection()
@@ -232,9 +309,15 @@ class CompanionController(
         resetConnection()
     }
 
-    private fun reconnectInternal(host: TrustedPeer, endpoint: Endpoint?, manual: Boolean) {
-        if (endpoint == null) {
-            if (manual) fail("Could not reconnect: no saved desktop address")
+    private fun reconnectInternal(
+        host: TrustedPeer,
+        endpoint: Endpoint?,
+        manual: Boolean,
+        readyLink: Link? = null,
+        usb: Boolean = false,
+    ) {
+        if (endpoint == null && readyLink == null) {
+            if (manual) fail("Could not reconnect: connect this desktop with a USB cable")
             return
         }
         setState(CompanionState.Connecting(host.name, reconnecting = true))
@@ -245,8 +328,13 @@ class CompanionController(
                 host.publicKey,
                 deviceName = deviceName,
             )
-            val connection = connector.connect(endpoint.address, endpoint.port, connectTimeoutMs)
+            val connection = readyLink
+                ?: run {
+                    val target = requireNotNull(endpoint)
+                    connector.connect(target.address, target.port, connectTimeoutMs)
+                }
             link = connection
+            linkIsUsb = usb
             connection.send(Frame(FrameKind.HANDSHAKE, encodeSessionHandshake(initiator.hello())))
             val responseFrame = receiveFrame(connection, FrameKind.HANDSHAKE, "desktop response")
             val response = decodeSessionHandshake(responseFrame.payload) as? SessionHandshakeMessage.Response
@@ -397,6 +485,7 @@ class CompanionController(
         val connectionToClose = synchronized(sessionLock) {
             pending = null
             encrypted = null
+            linkIsUsb = false
             val current = link
             link = null
             controlInjector.cancel()

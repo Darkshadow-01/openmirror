@@ -4,8 +4,11 @@ import android.Manifest
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Canvas
@@ -15,6 +18,8 @@ import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.hardware.usb.UsbAccessory
+import android.hardware.usb.UsbManager
 import android.provider.Settings
 import android.media.projection.MediaProjectionManager
 import android.net.ConnectivityManager
@@ -44,6 +49,8 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import com.openmirror.protocol.TrustedPeer
 import com.openmirror.protocol.VideoPacket
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -62,11 +69,45 @@ private val GREEN_SOFT = Color.parseColor("#DCFCE7")
 private val GREEN_STRONG = Color.parseColor("#16A34A")
 private val USB_BUTTON_COLOR = Color.parseColor("#38BDF8")
 private val USB_BUTTON_END = Color.parseColor("#2563EB")
+private const val ACTION_USB_PERMISSION = "com.openmirror.app.USB_PERMISSION"
+private const val USB_MANUFACTURER = "OpenMirror"
+private const val USB_MODEL = "OpenMirror Host"
 
 class MainActivity : ComponentActivity() {
     private lateinit var controller: CompanionController
     private lateinit var discovery: HostDiscovery
     private lateinit var connectivity: ConnectivityManager
+    private lateinit var usbManager: UsbManager
+    private var usbLink: UsbAccessoryLink? = null
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                ACTION_USB_PERMISSION -> {
+                    val accessory = accessoryExtra(intent)
+                    if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) &&
+                        accessory != null
+                    ) {
+                        openUsbAccessory(accessory)
+                    } else if (accessory != null) {
+                        mainHandler.post {
+                            if (!isDestroyed) {
+                                AlertDialog.Builder(this@MainActivity)
+                                    .setTitle("USB access denied")
+                                    .setMessage("Allow USB access to connect to your desktop over the cable.")
+                                    .setPositiveButton("OK", null)
+                                    .show()
+                            }
+                        }
+                    }
+                }
+                UsbManager.ACTION_USB_ACCESSORY_DETACHED -> {
+                    usbLink?.close()
+                    usbLink = null
+                    runOnController { controller.onUsbDetached() }
+                }
+            }
+        }
+    }
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val mainExecutor = Executor { command -> mainHandler.post(command) }
@@ -142,13 +183,94 @@ class MainActivity : ComponentActivity() {
         }
         discovery = NsdDiscovery(this)
         connectivity = getSystemService(ConnectivityManager::class.java)
+        usbManager = getSystemService(UsbManager::class.java)
+        val usbFilter = IntentFilter().apply {
+            addAction(ACTION_USB_PERMISSION)
+            addAction(UsbManager.ACTION_USB_ACCESSORY_DETACHED)
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(usbReceiver, usbFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(usbReceiver, usbFilter)
+        }
         render(controller.state)
+        handleUsbIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleUsbIntent(intent)
+    }
+
+    private fun accessoryExtra(intent: Intent): UsbAccessory? =
+        if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY)
+        }
+
+    private fun handleUsbIntent(intent: Intent?) {
+        if (intent?.action == UsbManager.ACTION_USB_ACCESSORY_ATTACHED) {
+            accessoryExtra(intent)?.let { requestOrOpenUsbAccessory(it) }
+        }
+    }
+
+    private fun attachedOpenMirrorAccessory(): UsbAccessory? =
+        runCatching { usbManager.accessoryList }
+            .getOrNull()
+            ?.firstOrNull { it.manufacturer == USB_MANUFACTURER && it.model == USB_MODEL }
+
+    private fun requestOrOpenUsbAccessory(accessory: UsbAccessory) {
+        if (usbManager.hasPermission(accessory)) {
+            openUsbAccessory(accessory)
+            return
+        }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+        val permissionIntent = PendingIntent.getBroadcast(
+            this,
+            0,
+            Intent(ACTION_USB_PERMISSION).setPackage(packageName),
+            flags,
+        )
+        usbManager.requestPermission(accessory, permissionIntent)
+    }
+
+    private fun openUsbAccessory(accessory: UsbAccessory) {
+        if (isDestroyed || isFinishing) return
+        val descriptor = try {
+            usbManager.openAccessory(accessory)
+        } catch (_: Exception) {
+            null
+        }
+        if (descriptor == null) {
+            AlertDialog.Builder(this)
+                .setTitle("USB unavailable")
+                .setMessage("Could not open the USB accessory connection. Replug the cable and try again.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        usbLink?.close()
+        val link = UsbAccessoryLink(
+            FileInputStream(descriptor.fileDescriptor),
+            FileOutputStream(descriptor.fileDescriptor),
+            descriptor,
+        )
+        usbLink = link
+        runOnController { controller.onUsbAttached(link) }
     }
 
     override fun onStart() {
         super.onStart()
         discovery.start { endpoint -> runOnController { controller.onDiscoveredEndpoint(endpoint) } }
         registerNetworkCallback()
+        if (usbLink == null) {
+            attachedOpenMirrorAccessory()?.let { requestOrOpenUsbAccessory(it) }
+        }
         runOnController { controller.autoReconnect() }
     }
 
@@ -170,6 +292,9 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         closeScanner()
+        runCatching { unregisterReceiver(usbReceiver) }
+        usbLink?.close()
+        usbLink = null
         controller.shutdown()
         stopCaptureServiceNow()
         VideoCaptureBridge.onPacket = null
@@ -324,7 +449,7 @@ class MainActivity : ComponentActivity() {
             matchTop(24),
         )
         content.addView(
-            actionButton("Connect with USB", R.drawable.ic_usb, primary = false) { showUsbStub() },
+            actionButton("Connect with USB", R.drawable.ic_usb, primary = false) { showUsbHelp() },
             matchTop(10),
         )
         content.addView(accessibilityCard(), matchTop(18))
@@ -375,10 +500,19 @@ class MainActivity : ComponentActivity() {
             .show()
     }
 
-    private fun showUsbStub() {
+    private fun showUsbHelp() {
+        val accessory = attachedOpenMirrorAccessory()
+        if (accessory != null && usbLink == null) {
+            requestOrOpenUsbAccessory(accessory)
+            return
+        }
         AlertDialog.Builder(this)
             .setTitle("Connect with USB")
-            .setMessage("USB pairing is not available yet. Use Scan QR code over Wi-Fi for now.")
+            .setMessage(
+                "Plug your phone into your desktop with a USB cable. OpenMirror opens " +
+                    "automatically when the desktop starts USB Link. On Windows, install " +
+                    "the one-time WinUSB driver with Zadig first.",
+            )
             .setPositiveButton("OK", null)
             .show()
     }

@@ -893,3 +893,137 @@ fn host_sends_touch_cancel_before_failing_session_and_clears_touch_on_drop() {
         .send_control(ControlEvent::VolumeUp, NOW + 6)
         .is_err());
 }
+
+#[test]
+fn usb_pairing_omits_token_shows_same_sas_and_pins_trust_without_endpoint() {
+    let (mut session, host_identity) = session_with_memory(NOW);
+    let (peer, link) = FakePeer::pair();
+    session.attach_usb_link(Box::new(link));
+
+    let companion_id = KeyPair::generate();
+    let mut companion = PairingCompanion::new_usb(companion_id.clone(), NOW).unwrap();
+    assert!(companion.payload().is_none());
+    let hello = companion.hello();
+    assert_eq!(hello.token_proof, None);
+    assert!(!String::from_utf8(
+        encode_pairing_message(&PairingMessage::Hello(hello.clone())).unwrap()
+    )
+    .unwrap()
+    .contains("token_proof"));
+    peer.send(pairing_frame(&PairingMessage::Hello(hello)));
+    session.poll(NOW, Duration::ZERO);
+
+    let response = decode_pairing(&peer.recv().expect("host pairing response"));
+    let PairingMessage::Response(response) = response else {
+        panic!("expected pairing response");
+    };
+    assert_eq!(response.token_proof, None);
+    companion.handle_response(&response).unwrap();
+    match session.snapshot().status {
+        HostStatus::PairingSas {
+            sas_digits,
+            sas_words,
+            host_confirmed,
+        } => {
+            assert_eq!(sas_digits, companion.sas_digits().unwrap());
+            assert_eq!(sas_words, companion.sas().unwrap());
+            assert!(!host_confirmed);
+        }
+        other => panic!("expected USB pairing SAS, got {other:?}"),
+    }
+    assert!(session.trusted_peers().is_empty());
+
+    let companion_confirm = companion.confirm_sas().unwrap();
+    peer.send(pairing_frame(&PairingMessage::Confirm(companion_confirm)));
+    session.poll(NOW, Duration::ZERO);
+    assert!(session.trusted_peers().is_empty());
+    session.confirm_sas(NOW).unwrap();
+    let host_confirm = decode_pairing(&peer.recv().expect("host confirm"));
+    let PairingMessage::Confirm(host_confirm) = host_confirm else {
+        panic!("expected host confirm");
+    };
+    companion.handle_confirm(&host_confirm).unwrap();
+    assert!(companion.is_complete());
+
+    let peers = session.trusted_peers();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].public_key, companion_id.public());
+    assert_eq!(peers[0].endpoint, None);
+    assert_eq!(
+        companion.trusted_peer().unwrap().public_key,
+        host_identity.public()
+    );
+    assert_eq!(companion.trusted_peer().unwrap().endpoint, None);
+
+    let keys = companion.session_keys().unwrap();
+    let mut encrypted = EncryptedSession::new(keys, Role::Companion);
+    expect_capability(&peer, &mut encrypted);
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+}
+
+#[test]
+fn lan_link_rejects_tokenless_usb_pairing_hello() {
+    let (mut session, _host_identity) = session_with_memory(NOW);
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+
+    let companion_id = KeyPair::generate();
+    let companion = PairingCompanion::new_usb(companion_id, NOW).unwrap();
+    peer.send(pairing_frame(&PairingMessage::Hello(companion.hello())));
+    session.poll(NOW, Duration::ZERO);
+
+    assert!(peer.recv().is_none());
+    assert!(session.trusted_peers().is_empty());
+    assert!(!matches!(
+        session.snapshot().status,
+        HostStatus::PairingSas { .. }
+    ));
+    assert!(session.snapshot().error.is_some());
+}
+
+#[test]
+fn trusted_usb_companion_reconnects_over_fresh_usb_link_without_qr() {
+    let (mut session, host_identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    {
+        let (peer, link) = FakePeer::pair();
+        session.attach_usb_link(Box::new(link));
+        let mut companion = PairingCompanion::new_usb(companion_id.clone(), NOW).unwrap();
+        peer.send(pairing_frame(&PairingMessage::Hello(companion.hello())));
+        session.poll(NOW, Duration::ZERO);
+        let PairingMessage::Response(response) =
+            decode_pairing(&peer.recv().expect("pairing response"))
+        else {
+            panic!("expected response");
+        };
+        companion.handle_response(&response).unwrap();
+        let confirm = companion.confirm_sas().unwrap();
+        peer.send(pairing_frame(&PairingMessage::Confirm(confirm)));
+        session.poll(NOW, Duration::ZERO);
+        session.confirm_sas(NOW).unwrap();
+        let PairingMessage::Confirm(host_confirm) =
+            decode_pairing(&peer.recv().expect("host confirm"))
+        else {
+            panic!("expected confirm");
+        };
+        companion.handle_confirm(&host_confirm).unwrap();
+        assert_eq!(session.snapshot().status, HostStatus::Connected);
+        peer.disconnect();
+        session.poll(NOW, Duration::ZERO);
+    }
+    assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+
+    let (peer, link) = FakePeer::pair();
+    session.attach_usb_link(Box::new(link));
+    let _encrypted = run_session_handshake(
+        &mut session,
+        &peer,
+        &companion_id,
+        host_identity.public(),
+        NOW + 5,
+        false,
+    );
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    assert_eq!(session.trusted_peers().len(), 1);
+    assert_eq!(session.trusted_peers()[0].endpoint, None);
+}
