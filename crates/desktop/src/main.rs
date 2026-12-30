@@ -406,11 +406,15 @@ impl App {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(
-                        "Plug in your Android phone with a USB cable. If it does not appear, install the one-time WinUSB driver with Zadig on Windows or add the udev rule on Linux (see docs/usb-link.md).",
+                        "Plug in your Android phone with a USB cable. AOA opens automatically; with USB debugging enabled, OpenMirror uses the ADB fallback. If it does not appear, install the one-time WinUSB driver with Zadig on Windows or add the udev rule on Linux (see docs/usb-link.md and docs/adb-link.md).",
                     )
                     .size(10.0)
                     .color(MUTED),
                 );
+            }
+            if let Some(status) = &snapshot.adb_status {
+                ui.add_space(6.0);
+                ui.label(RichText::new(status).size(10.0).color(MUTED));
             }
         });
         if refresh_clicked {
@@ -559,6 +563,7 @@ impl App {
                 let detail = snapshot
                     .error
                     .as_deref()
+                    .or(snapshot.adb_status.as_deref())
                     .unwrap_or("Waiting for your phone to reconnect.");
                 paint_status(&painter, screen_rect, "Reconnecting…", detail);
             }

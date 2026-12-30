@@ -2,7 +2,8 @@
 
 OpenMirror USB Link uses Android Open Accessory (AOA) mode so a phone without USB debugging
 enabled can mirror and be controlled over a cable. The protocol and Trust rules are in
-`docs/protocol-v1.md`. If USB is unavailable or denied, LAN QR pairing/reconnect still works
+`docs/protocol-v1.md`. If AOA is unavailable or denied and USB debugging is enabled, the Host
+falls back to the ADB Link (`docs/adb-link.md`); otherwise LAN QR pairing/reconnect still works
 unchanged.
 
 ## Linux (one-time udev permissions)
@@ -56,9 +57,9 @@ one-time step per phone/port (repeat if Windows assigns a new device instance):
    rebind the device after it appears in accessory mode (`18d1:2d0x`).
 4. Replug the phone and start OpenMirror desktop.
 
-If binding is not possible or fails, the Host logs a `USB:` error and keeps listening on LAN;
-pair over Wi-Fi QR instead. No driver installation is required on Linux or macOS beyond the udev
-permissions above.
+If binding is not possible or fails, the Host logs a `USB:` error and can still use the ADB
+fallback if USB debugging is enabled (`docs/adb-link.md`), or keeps listening on LAN for QR
+pairing. No driver installation is required on Linux or macOS beyond the udev permissions above.
 
 ## Manual hardware verification steps
 
@@ -95,5 +96,6 @@ cable (not charge-only).
   require a real Android device and USB cable and were not exercised in this environment.
 - Windows WinUSB binding cannot be automated in code; it is a documented one-time manual step
   with LAN QR fallback as required.
-- USB Link is not yet dynamically switched against an active LAN Link (ticket #132/#133); the
-  Host prefers LAN while connected and tries USB when no link is attached.
+- USB Link is not yet dynamically switched against an active LAN Link (ticket #133); the Host
+  prefers LAN while connected and tries USB when no link is attached. When AOA is unavailable,
+  the ADB fallback is separate (`docs/adb-link.md`) and also only runs while no link is attached.

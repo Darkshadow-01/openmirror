@@ -44,6 +44,7 @@ pub struct HostSnapshot {
     pub qr_expires_at: Option<u64>,
     pub peer_name: Option<String>,
     pub error: Option<String>,
+    pub adb_status: Option<String>,
     pub can_send_control: bool,
 }
 
@@ -76,6 +77,7 @@ pub struct HostSession {
     video: VideoPipeline,
     active_touch: Option<TouchEvent>,
     error: Option<String>,
+    adb_status: Option<String>,
 }
 
 impl HostSession {
@@ -109,6 +111,7 @@ impl HostSession {
             }))),
             active_touch: None,
             error: None,
+            adb_status: None,
         })
     }
 
@@ -132,6 +135,10 @@ impl HostSession {
 
     pub fn has_link(&self) -> bool {
         self.link.is_some()
+    }
+
+    pub fn set_adb_status(&mut self, status: Option<String>) {
+        self.adb_status = status;
     }
 
     pub fn can_send_control(&self) -> bool {
@@ -209,6 +216,7 @@ impl HostSession {
                 .map(|peer| peer.name.clone())
                 .filter(|name| !name.is_empty()),
             error: self.error.clone(),
+            adb_status: self.adb_status.clone(),
             can_send_control: self.state.can_send_control(),
         }
     }
