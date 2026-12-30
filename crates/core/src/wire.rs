@@ -144,6 +144,8 @@ pub enum ControlEvent {
     Scroll(ScrollEvent),
     Nav(NavAction),
     Rotate(u16),
+    VolumeUp,
+    VolumeDown,
 }
 
 pub fn encode_control(event: &ControlEvent) -> Result<Vec<u8>, WireError> {

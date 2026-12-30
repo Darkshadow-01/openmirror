@@ -1,5 +1,6 @@
 package com.openmirror.app
 
+import com.openmirror.protocol.ControlEvent
 import com.openmirror.protocol.EncryptedSession
 import com.openmirror.protocol.Endpoint
 import com.openmirror.protocol.Frame
@@ -22,6 +23,7 @@ import com.openmirror.protocol.decodePairingMessage
 import com.openmirror.protocol.decodeSessionHandshake
 import com.openmirror.protocol.decodeVideoCapability
 import com.openmirror.protocol.decodeVideoPacket
+import com.openmirror.protocol.encodeControl
 import com.openmirror.protocol.encodePairingMessage
 import com.openmirror.protocol.encodeSessionHandshake
 import com.openmirror.protocol.encodeVideoCapability
@@ -69,6 +71,7 @@ private class FakePairingHostLink(
     private val sendCapability: Boolean = true,
     private val capability: VideoCapability = VideoCapability.HOST_H264_V1,
     private val failVideoSend: Boolean = false,
+    private val preCapabilityControl: ControlEvent? = null,
 ) : Link {
     val host = PairingHost(hostId, payload)
     var closed = false
@@ -125,6 +128,13 @@ private class FakePairingHostLink(
                     if (sendCapability && host.isComplete()) {
                         val session = EncryptedSession(host.sessionKeys(), Role.HOST)
                         hostSession = session
+                        preCapabilityControl?.let {
+                            inbox.add(
+                                session.seal(
+                                    Frame(FrameKind.CONTROL, encodeControl(it)),
+                                ),
+                            )
+                        }
                         inbox.add(
                             session.seal(
                                 Frame(
@@ -138,6 +148,11 @@ private class FakePairingHostLink(
             }
             is PairingMessage.Response -> error("unexpected response from companion")
         }
+    }
+
+    fun sendHostControl(event: ControlEvent) {
+        val session = hostSession ?: error("no host session")
+        inbox.add(session.seal(Frame(FrameKind.CONTROL, encodeControl(event))))
     }
 
     override fun receive(timeoutMs: Long): Frame? = inbox.removeFirstOrNull()
@@ -197,6 +212,11 @@ private class FakeSessionHostLink(
         }
     }
 
+    fun sendHostControl(event: ControlEvent) {
+        val session = hostSession ?: error("no host session")
+        inbox.add(session.seal(Frame(FrameKind.CONTROL, encodeControl(event))))
+    }
+
     override fun receive(timeoutMs: Long): Frame? = inbox.removeFirstOrNull()
 
     override fun close() {
@@ -217,6 +237,7 @@ class CompanionControllerTest {
         listener: (CompanionState) -> Unit = {},
         deviceName: String? = null,
         videoCapture: VideoCaptureControl = NoVideoCapture,
+        controlInjector: ControlInjector = NoControlInjector,
     ): CompanionController = CompanionController(
         identityManager = IdentityManager(identityStore),
         trustStore = trust,
@@ -226,6 +247,8 @@ class CompanionControllerTest {
         listener = listener,
         deviceName = deviceName,
         videoCapture = videoCapture,
+        controlInjector = controlInjector,
+        controlReceiveTimeoutMs = 50,
     )
 
     @Test
@@ -643,5 +666,113 @@ class CompanionControllerTest {
         assertTrue(failed.message.contains("Connection lost"))
         assertEquals(1, capture.stops)
         assertEquals(1, trust.list().size)
+    }
+
+    private class RecordingInjector : ControlInjector {
+        val events = java.util.Collections.synchronizedList(mutableListOf<ControlEvent>())
+        var cancels = 0
+            private set
+
+        override fun inject(event: ControlEvent) {
+            events.add(event)
+        }
+
+        override fun cancel() {
+            synchronized(this) { cancels++ }
+        }
+    }
+
+    private fun awaitUntil(timeoutMs: Long = 2_000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (condition()) return
+            Thread.sleep(10)
+        }
+        assertTrue("condition not met within ${timeoutMs}ms", condition())
+    }
+
+    @Test
+    fun connectedCompanionInjectsAuthenticatedControlAndCancelsOnEndSession() {
+        val trust = InMemoryTrustStore()
+        val injector = RecordingInjector()
+        lateinit var link: FakePairingHostLink
+        val connector = FakeConnector { _, _ ->
+            FakePairingHostLink(hostId, payload, now).also { link = it }
+        }
+        val controller = controller(
+            trust = trust,
+            connector = connector,
+            controlInjector = injector,
+        )
+        controller.pairFromQr(payload.encode())
+        controller.confirmSas()
+        assertTrue(controller.state is CompanionState.Connected)
+
+        val events = listOf(
+            ControlEvent.Touch(com.openmirror.protocol.TouchEvent(0, com.openmirror.protocol.TouchAction.DOWN, 0.25f, 0.75f)),
+            ControlEvent.Scroll(com.openmirror.protocol.ScrollEvent(0.5f, 0.5f, 0.0f, 0.25f)),
+            ControlEvent.Key(com.openmirror.protocol.KeyEvent(66, com.openmirror.protocol.KeyAction.DOWN, null, 0)),
+            ControlEvent.Nav(com.openmirror.protocol.NavAction.HOME),
+            ControlEvent.Rotate(90),
+            ControlEvent.VolumeUp,
+            ControlEvent.VolumeDown,
+        )
+        events.forEach { link.sendHostControl(it) }
+        awaitUntil { injector.events.size == events.size }
+        assertEquals(events, injector.events.toList())
+
+        controller.endSession()
+        assertTrue(controller.state is CompanionState.Pairing)
+        assertEquals(1, injector.cancels)
+        link.sendHostControl(ControlEvent.VolumeUp)
+        Thread.sleep(100)
+        assertEquals(events.size, injector.events.size)
+    }
+
+    @Test
+    fun controlIsNotInjectedWithoutTrustedConnectedSession() {
+        val trust = InMemoryTrustStore()
+        val injector = RecordingInjector()
+        lateinit var link: FakePairingHostLink
+        val connector = FakeConnector { _, _ ->
+            FakePairingHostLink(
+                hostId,
+                payload,
+                now,
+                preCapabilityControl = ControlEvent.Nav(com.openmirror.protocol.NavAction.HOME),
+            ).also { link = it }
+        }
+        val controller = controller(
+            trust = trust,
+            connector = connector,
+            controlInjector = injector,
+        )
+        controller.pairFromQr(payload.encode())
+        assertTrue(controller.state is CompanionState.AwaitingSas)
+        // A control frame before the capability/completion is rejected, never injected.
+        controller.confirmSas()
+        assertTrue(controller.state is CompanionState.Failed)
+        assertTrue(injector.events.isEmpty())
+        assertEquals(1, injector.cancels)
+        assertTrue(trust.list().isEmpty())
+    }
+
+    @Test
+    fun captureFailureAndShutdownCancelInjectedGesture() {
+        val trust = InMemoryTrustStore()
+        val injector = RecordingInjector()
+        val connector = FakeConnector { _, _ -> FakePairingHostLink(hostId, payload, now) }
+        val controller = controller(
+            trust = trust,
+            connector = connector,
+            controlInjector = injector,
+        )
+        controller.pairFromQr(payload.encode())
+        controller.confirmSas()
+        assertTrue(controller.state is CompanionState.Connected)
+        controller.captureFailed("Screen capture permission is required.")
+        assertEquals(1, injector.cancels)
+        controller.shutdown()
+        assertTrue(injector.cancels >= 2)
     }
 }

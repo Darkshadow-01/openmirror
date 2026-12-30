@@ -230,8 +230,57 @@ headers are malformed.
   letterboxing/pillarboxing (never stretched). On disconnect, session failure, or reconnect, the
   last frame and GPU texture are cleared immediately and control remains gated.
 - `rotation` is currently emitted as `0` and not applied by the Host (rotation/ABR is deferred).
-  Screen audio, touch injection, and hardware decode are not part of this video path.
+  Screen audio and hardware decode are not part of this video path; control input uses the
+  encrypted `Control` frames described below.
 
 Shared cross-language fixtures for the capability JSON and Config/Frame packets live in
 `crates/core/tests/protocol-fixtures.json` under `video`, checked by both
 `crates/core/tests/protocol_fixtures.rs` and Kotlin `ProtocolFixturesTest`.
+
+
+## Control frames
+
+`FrameKind::Control` carries an encrypted plaintext payload: the `ControlEvent` enum encoded with
+Rust `bincode` 1.3 defaults (little-endian integers, `u32` variant tags, `f32` IEEE-754 LE, and
+UTF-8 `char` / `Option<char>` tag `0` or `1`). Kotlin `encodeControl`/`decodeControl` in
+`Wire.kt` must stay byte-for-byte compatible. Shared vectors live in
+`crates/core/tests/protocol-fixtures.json` under `control_events`.
+
+| Tag | Variant | Payload fields |
+| --- | --- | --- |
+| 0 | `Touch` | `pointer_id: i32`, `action: u32` (`Down=0, Up=1, Move=2, Cancel=3`), `x: f32`, `y: f32` |
+| 1 | `Key` | `keycode: u32`, `action: u32` (`Down=0, Up=1`), `character: Option<char>`, `modifiers: u32` |
+| 2 | `Scroll` | `x: f32`, `y: f32`, `dx: f32`, `dy: f32` |
+| 3 | `Nav` | `action: u32` (`Home=0, Back=1, Recents=2, Notifications=3, QuickSettings=4, Lock=5`) |
+| 4 | `Rotate` | `degrees: u16` |
+| 5 | `VolumeUp` | none |
+| 6 | `VolumeDown` | none |
+
+Semantics:
+
+- **Touch** `x`/`y` are normalized `0.0..=1.0` device coordinates in the current display
+  orientation. The Host maps Mirror View points through the aspect-fit video rect, ignoring
+  letterbox/pillarbox bars and clamping drag/up points that leave the fitted frame. `Cancel` (and
+  session teardown) must release any active touch; the Host tracks the active pointer and sends a
+  best-effort `Touch(Cancel)` at the last position before failing a still-writable link, and clears
+  it on disconnect.
+- **Scroll** `x`/`y` are the normalized pointer position; `dx`/`dy` are normalized finger-drag
+  deltas relative to the device dimensions (positive `dx` = finger moves right, positive `dy` =
+  finger moves down; this scrolls content left/up). The Host maps wheel/trackpad deltas directly
+  into `dx`/`dy`; the Companion injects a short swipe gesture.
+- **Key** `keycode` is an Android `KeyEvent.KEYCODE_*` value (`0` when not representable),
+  `character` is one Unicode scalar for text input, and `modifiers` is a bitmask:
+  `Shift=1`, `Ctrl=2`, `Alt=4`, `Meta=8`. Printable text is sent as `Down` + `Up` with
+  `character=Some(ch)`; non-text keys (Enter, Backspace, Delete, Tab, arrows, Home/End/Page keys)
+  use their Android keycode.
+- **Nav** maps to Android global actions (Home, Back, Recents, Notifications, Quick Settings,
+  Lock). `Lock` requires Android 9+; `QuickSettings` uses the global action on Android 12+ and
+  falls back to a top-edge shade swipe on older versions.
+- **Rotate** is clockwise degrees; Android Accessibility exposes no API to force another app's
+  orientation, so the Companion treats it as best-effort/no-op and rotation follows device
+  auto-rotate.
+- **VolumeUp/VolumeDown** adjust the Android media stream.
+- Control is accepted only on a trusted, `Connected` encrypted session. Host rejects control in
+  Disconnected/Pairing/Connecting/Reconnecting; Companion injects only decrypted `Control` frames
+  from its active trusted session and cancels any active injected gesture on `endSession`,
+  failure, or shutdown.

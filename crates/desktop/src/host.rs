@@ -15,7 +15,9 @@ use openmirror_core::session::{
 };
 use openmirror_core::trust::{Endpoint, TrustStore, TrustedPeer};
 use openmirror_core::video::{encode_video_capability, VideoCapability};
-use openmirror_core::wire::{encode_control, ControlEvent, Frame, FrameKind};
+use openmirror_core::wire::{
+    encode_control, ControlEvent, Frame, FrameKind, TouchAction, TouchEvent,
+};
 
 pub use crate::link::Link;
 use crate::video::{DecodedFrame, SoftwareH264Decoder, VideoPipeline};
@@ -70,6 +72,7 @@ pub struct HostSession {
     peer: Option<TrustedPeer>,
     peer_device_name: Option<String>,
     video: VideoPipeline,
+    active_touch: Option<TouchEvent>,
     error: Option<String>,
 }
 
@@ -99,6 +102,7 @@ impl HostSession {
             peer: None,
             peer_device_name: None,
             video: VideoPipeline::new(Box::new(SoftwareH264Decoder::new())),
+            active_touch: None,
             error: None,
         })
     }
@@ -215,6 +219,7 @@ impl HostSession {
                 }
                 Ok(None) => break,
                 Err(err) => {
+                    self.cancel_active_touch(link.as_mut());
                     self.handle_link_error(err.to_string(), now_unix);
                     keep_link = false;
                     break;
@@ -310,7 +315,55 @@ impl HostSession {
             self.handle_failure(err.to_string(), now_unix);
             return Err(err);
         }
+        self.track_touch(&event);
         Ok(())
+    }
+
+    fn track_touch(&mut self, event: &ControlEvent) {
+        let ControlEvent::Touch(touch) = event else {
+            return;
+        };
+        match touch.action {
+            TouchAction::Down => self.active_touch = Some(touch.clone()),
+            TouchAction::Move => {
+                if let Some(active) = self.active_touch.as_mut() {
+                    if active.pointer_id == touch.pointer_id {
+                        active.x = touch.x;
+                        active.y = touch.y;
+                    }
+                }
+            }
+            TouchAction::Up | TouchAction::Cancel => {
+                if self
+                    .active_touch
+                    .as_ref()
+                    .is_some_and(|active| active.pointer_id == touch.pointer_id)
+                {
+                    self.active_touch = None;
+                }
+            }
+        }
+    }
+
+    /// Best-effort Touch Cancel before tearing down a still-writable link.
+    fn cancel_active_touch(&mut self, link: &mut dyn Link) {
+        let Some(mut touch) = self.active_touch.take() else {
+            return;
+        };
+        touch.action = TouchAction::Cancel;
+        let Ok(payload) = encode_control(&ControlEvent::Touch(touch)) else {
+            return;
+        };
+        let Some(session) = self.encrypted.as_mut() else {
+            return;
+        };
+        let frame = Frame {
+            kind: FrameKind::Control,
+            payload,
+        };
+        if let Ok(sealed) = session.seal(&frame) {
+            let _ = link.send_frame(&sealed);
+        }
     }
 
     fn new_qr(&self, now_unix: u64) -> Result<PairingPayload, ProtocolError> {
@@ -331,6 +384,7 @@ impl HostSession {
         match result {
             Ok(()) => true,
             Err(err) => {
+                self.cancel_active_touch(link);
                 self.handle_failure(err.to_string(), now_unix);
                 false
             }
@@ -347,6 +401,7 @@ impl HostSession {
     }
 
     fn handle_failure(&mut self, message: String, now_unix: u64) {
+        self.active_touch = None;
         if self.state.state() == SessionState::Pairing || self.pairing.is_some() {
             self.pairing = None;
             self.session_handshake = None;

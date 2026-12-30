@@ -103,6 +103,8 @@ sealed class ControlEvent {
     data class Scroll(val event: ScrollEvent) : ControlEvent()
     data class Nav(val action: NavAction) : ControlEvent()
     data class Rotate(val degrees: Int) : ControlEvent()
+    data object VolumeUp : ControlEvent()
+    data object VolumeDown : ControlEvent()
 }
 
 internal class ByteWriter {
@@ -241,6 +243,8 @@ fun encodeControl(event: ControlEvent): ByteArray {
             w.u32le(4)
             w.u16le(event.degrees)
         }
+        ControlEvent.VolumeUp -> w.u32le(5)
+        ControlEvent.VolumeDown -> w.u32le(6)
     }
     return w.toByteArray()
 }
@@ -281,6 +285,8 @@ fun decodeControl(payload: ByteArray): ControlEvent {
             ControlEvent.Nav(action)
         }
         4 -> ControlEvent.Rotate(r.u16le())
+        5 -> ControlEvent.VolumeUp
+        6 -> ControlEvent.VolumeDown
         else -> throw ProtocolException("serialization failed: invalid control variant $variant")
     }
 }

@@ -5,8 +5,12 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke, Vec2};
-use openmirror_core::wire::{ControlEvent, NavAction};
+use openmirror_core::wire::{ControlEvent, KeyAction, KeyEvent, NavAction, TouchAction};
 use openmirror_desktop::host::{HostSnapshot, HostStatus};
+use openmirror_desktop::input::{
+    android_keycode_for_char, map_mirror_point, map_mirror_point_clamped, modifiers_bits,
+    scroll_event, shortcut_for, special_key_event, touch_event, Shortcut,
+};
 use openmirror_desktop::qr::QrMatrix;
 use openmirror_desktop::runtime::{HostRuntime, VideoUpdate};
 use openmirror_desktop::video::{aspect_fit_size, DecodedFrame};
@@ -45,6 +49,8 @@ struct App {
     video_generation: u64,
     video_texture: Option<egui::TextureHandle>,
     video_texture_key: Option<u64>,
+    capsule_more_open: bool,
+    active_touch: Option<(u32, f32, f32)>,
 }
 
 impl App {
@@ -61,6 +67,8 @@ impl App {
                 video_generation: 0,
                 video_texture: None,
                 video_texture_key: None,
+                capsule_more_open: false,
+                active_touch: None,
             },
             Err(err) => Self {
                 runtime: None,
@@ -73,6 +81,8 @@ impl App {
                 video_generation: 0,
                 video_texture: None,
                 video_texture_key: None,
+                capsule_more_open: false,
+                active_touch: None,
             },
         }
     }
@@ -97,6 +107,8 @@ impl App {
             .is_some_and(|snapshot| snapshot.status == HostStatus::Connected);
         if !connected {
             self.video_frame = None;
+            self.capsule_more_open = false;
+            self.active_touch = None;
         }
         if self.video_frame.is_none() {
             self.video_texture = None;
@@ -131,6 +143,78 @@ impl App {
 }
 
 impl App {
+    fn handle_keyboard(&mut self, ctx: &egui::Context) {
+        let can_send = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.can_send_control);
+        if !can_send {
+            return;
+        }
+        let events = ctx.input(|input| input.events.clone());
+        let modifiers = ctx.input(|input| input.modifiers);
+        let mut outgoing = Vec::new();
+        for event in events {
+            match event {
+                egui::Event::Key {
+                    key,
+                    pressed,
+                    repeat,
+                    modifiers,
+                    ..
+                } => {
+                    if key == egui::Key::Escape && self.capsule_more_open {
+                        if pressed {
+                            self.capsule_more_open = false;
+                        }
+                        continue;
+                    }
+                    if let Some(shortcut) = shortcut_for(key, &modifiers) {
+                        if pressed && !repeat {
+                            match shortcut {
+                                Shortcut::ToggleMore => {
+                                    self.capsule_more_open = !self.capsule_more_open;
+                                }
+                                Shortcut::Control(event) => outgoing.push(event),
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(key_event) = special_key_event(key, pressed, &modifiers) {
+                        outgoing.push(ControlEvent::Key(key_event));
+                    }
+                }
+                egui::Event::Text(text) => {
+                    if modifiers.ctrl || modifiers.alt {
+                        continue;
+                    }
+                    let mods = modifiers_bits(&modifiers);
+                    for ch in text.chars() {
+                        let keycode = android_keycode_for_char(ch);
+                        outgoing.push(ControlEvent::Key(KeyEvent {
+                            keycode,
+                            action: KeyAction::Down,
+                            character: Some(ch),
+                            modifiers: mods,
+                        }));
+                        outgoing.push(ControlEvent::Key(KeyEvent {
+                            keycode,
+                            action: KeyAction::Up,
+                            character: Some(ch),
+                            modifiers: mods,
+                        }));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(runtime) = &self.runtime {
+            for event in outgoing {
+                runtime.send_control(event);
+            }
+        }
+    }
+
     fn sync_video_texture(&mut self, ctx: &egui::Context) {
         let Some(frame) = &self.video_frame else {
             return;
@@ -157,6 +241,7 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump();
+        self.handle_keyboard(ctx);
         self.sync_video_texture(ctx);
         egui::CentralPanel::default()
             .frame(Frame::new().fill(STAGE).inner_margin(Margin::same(20)))
@@ -484,6 +569,7 @@ impl App {
         painter: &egui::Painter,
         screen_rect: egui::Rect,
     ) {
+        let mut video_rect = None;
         let painted_video = match (&self.video_frame, &self.video_texture) {
             (Some(frame), Some(texture)) => {
                 let (w, h) = aspect_fit_size(
@@ -497,6 +583,7 @@ impl App {
                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                     Color32::WHITE,
                 );
+                video_rect = Some(rect);
                 true
             }
             _ => false,
@@ -526,6 +613,14 @@ impl App {
             egui::pos2(screen_rect.center().x, screen_rect.bottom() - 30.0),
             capsule_size,
         );
+        let more_rect = self.capsule_more_open.then(|| {
+            egui::Rect::from_center_size(
+                egui::pos2(capsule_rect.center().x, capsule_rect.top() - 30.0),
+                Vec2::new(300.0, 40.0),
+            )
+        });
+        self.handle_mirror_input(ui, video_rect, capsule_rect, more_rect);
+
         painter.rect_filled(capsule_rect, CornerRadius::same(23), CAPSULE);
         painter.rect_stroke(
             capsule_rect,
@@ -540,7 +635,7 @@ impl App {
             Some(ControlEvent::Nav(NavAction::Back)),
             Some(ControlEvent::Nav(NavAction::Recents)),
             Some(ControlEvent::Nav(NavAction::Lock)),
-            None,
+            Some(ControlEvent::Rotate(90)),
             None,
         ];
         let step = capsule_rect.width() / labels.len() as f32;
@@ -556,7 +651,8 @@ impl App {
                 ui.id().with(("capsule", i)),
                 egui::Sense::click(),
             );
-            if response.hovered() {
+            let active = *label == "More" && self.capsule_more_open;
+            if response.hovered() || active {
                 painter.circle_filled(
                     center,
                     16.0,
@@ -568,7 +664,12 @@ impl App {
                 );
             }
             if response.clicked() {
-                clicked_action = actions[i].clone();
+                if *label == "More" {
+                    self.capsule_more_open = !self.capsule_more_open;
+                } else {
+                    clicked_action = actions[i].clone();
+                    self.capsule_more_open = false;
+                }
             }
             let color = if *label == "Home" {
                 Color32::from_rgb(15, 23, 42)
@@ -586,9 +687,147 @@ impl App {
                 color,
             );
         }
+
+        if let Some(rect) = more_rect {
+            painter.rect_filled(rect, CornerRadius::same(20), CAPSULE);
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(20),
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 46)),
+                egui::StrokeKind::Inside,
+            );
+            let labels = ["Notifications", "Quick Settings", "Vol +", "Vol -"];
+            let actions = [
+                ControlEvent::Nav(NavAction::Notifications),
+                ControlEvent::Nav(NavAction::QuickSettings),
+                ControlEvent::VolumeUp,
+                ControlEvent::VolumeDown,
+            ];
+            let step = rect.width() / labels.len() as f32;
+            for (i, label) in labels.iter().enumerate() {
+                let center = egui::pos2(rect.left() + step * (i as f32 + 0.5), rect.center().y);
+                let button_rect = egui::Rect::from_center_size(center, Vec2::new(step, 34.0));
+                let response = ui.interact(
+                    button_rect,
+                    ui.id().with(("capsule-more", i)),
+                    egui::Sense::click(),
+                );
+                if response.hovered() {
+                    painter.rect_filled(
+                        button_rect.shrink(3.0),
+                        CornerRadius::same(15),
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 34),
+                    );
+                }
+                if response.clicked() {
+                    clicked_action = Some(actions[i].clone());
+                    self.capsule_more_open = false;
+                }
+                painter.text(
+                    center,
+                    egui::Align2::CENTER_CENTER,
+                    *label,
+                    egui::FontId::proportional(8.5),
+                    Color32::from_rgb(226, 232, 240),
+                );
+            }
+        }
+
         if let Some(action) = clicked_action {
             if let Some(runtime) = &self.runtime {
                 runtime.send_control(action);
+            }
+        }
+    }
+
+    fn handle_mirror_input(
+        &mut self,
+        ui: &egui::Ui,
+        video_rect: Option<egui::Rect>,
+        capsule_rect: egui::Rect,
+        more_rect: Option<egui::Rect>,
+    ) {
+        let can_send = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.can_send_control);
+        if !can_send {
+            self.active_touch = None;
+            return;
+        }
+        let Some(frame) = self
+            .video_frame
+            .as_ref()
+            .map(|frame| (frame.width, frame.height))
+        else {
+            return;
+        };
+        let Some(rect) = video_rect else {
+            return;
+        };
+        let area = (rect.width(), rect.height());
+        let (pressed, down, released, pointer_pos, scroll, focused) = ui.input(|input| {
+            (
+                input.pointer.primary_pressed(),
+                input.pointer.primary_down(),
+                input.pointer.primary_released(),
+                input.pointer.interact_pos(),
+                input.smooth_scroll_delta,
+                input.focused,
+            )
+        });
+        let blocked = |pos: egui::Pos2| {
+            capsule_rect.contains(pos) || more_rect.is_some_and(|rect| rect.contains(pos))
+        };
+        let local = |pos: egui::Pos2| (pos.x - rect.left(), pos.y - rect.top());
+        let mut outgoing = Vec::new();
+        if !focused {
+            if let Some((_id, lx, ly)) = self.active_touch.take() {
+                outgoing.push(touch_event(TouchAction::Cancel, lx, ly));
+            }
+        } else if let Some(pos) = pointer_pos {
+            if !blocked(pos) {
+                if pressed && self.active_touch.is_none() {
+                    if let Some((x, y)) = map_mirror_point(frame, area, local(pos)) {
+                        self.active_touch = Some((0, x, y));
+                        outgoing.push(touch_event(TouchAction::Down, x, y));
+                    }
+                } else if down {
+                    if let Some((_id, lx, ly)) = self.active_touch.as_mut() {
+                        let (x, y) = map_mirror_point_clamped(frame, area, local(pos));
+                        if (x - *lx).abs() > 0.0001 || (y - *ly).abs() > 0.0001 {
+                            *lx = x;
+                            *ly = y;
+                            outgoing.push(touch_event(TouchAction::Move, x, y));
+                        }
+                    }
+                }
+            }
+            if released {
+                if let Some((_id, lx, ly)) = self.active_touch.take() {
+                    let (x, y) = map_mirror_point_clamped(frame, area, local(pos));
+                    let (x, y) = if (x - lx).abs() < 0.0001 && (y - ly).abs() < 0.0001 {
+                        (lx, ly)
+                    } else {
+                        (x, y)
+                    };
+                    outgoing.push(touch_event(TouchAction::Up, x, y));
+                }
+            }
+            if !blocked(pos) && scroll.length_sq() > 0.0 && self.active_touch.is_none() && !pressed
+            {
+                if let Some(event) = scroll_event(frame, area, local(pos), (scroll.x, scroll.y)) {
+                    outgoing.push(ControlEvent::Scroll(event));
+                }
+            }
+        } else if released {
+            if let Some((_id, lx, ly)) = self.active_touch.take() {
+                outgoing.push(touch_event(TouchAction::Up, lx, ly));
+            }
+        }
+        if let Some(runtime) = &self.runtime {
+            for event in outgoing {
+                runtime.send_control(event);
             }
         }
     }
