@@ -5,7 +5,7 @@ Android is a Kotlin Companion app using `MediaProjection` for screen capture and
 ## Considered Options
 
 - ADB-only USB (scrcpy model): battle-tested, but needs developer options; kept only as fallback.
-- Bluetooth transport: ruled out — throughput is far below what video needs; Apple's iPhone Mirroring uses Bluetooth only for proximity/auth and Wi-Fi for video.
+- Bluetooth Link: ruled out — throughput is far below what video needs; Apple's iPhone Mirroring uses Bluetooth only for proximity/auth and Wi-Fi for video.
 
 ## Consequences
 

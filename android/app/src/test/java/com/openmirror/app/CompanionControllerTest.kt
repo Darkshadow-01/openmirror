@@ -1025,6 +1025,29 @@ class CompanionControllerTest {
     }
 
     @Test
+    fun adbLaunchMalformedPayloadFailsWithoutFallbackToTrustedHost() {
+        val trust = InMemoryTrustStore().apply {
+            add(TrustedPeer(hostId.public, "Recent Desktop", Endpoint("192.168.1.20", 47654), now))
+        }
+        val connector = FakeConnector { _, _ ->
+            throw AssertionError("malformed ADB payload must not connect or reconnect")
+        }
+        val controller = controller(trust = trust, connector = connector)
+
+        for (malformed in listOf("{not json", """{"version":1}""")) {
+            controller.onAdbLaunch(47654, malformed)
+
+            val failed = controller.state as CompanionState.Failed
+            assertTrue(
+                failed.message,
+                failed.message.contains("Invalid QR pairing payload", ignoreCase = true),
+            )
+            assertEquals(0, connector.connectCount)
+            assertEquals(1, trust.list().size)
+        }
+    }
+
+    @Test
     fun adbLaunchTrustedReconnectIgnoresExpiredPairingPayload() {
         val identityStore = MemoryIdentityStore()
         val companionId = IdentityManager(identityStore).loadOrCreate()

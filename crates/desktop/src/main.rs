@@ -364,7 +364,7 @@ impl App {
             );
             ui.add_space(4.0);
             ui.label(
-                RichText::new("Scan this code from the OpenMirror app on your phone.")
+                RichText::new("Scan this QR code from the OpenMirror app on your phone.")
                     .size(11.0)
                     .color(MUTED),
             );
@@ -392,7 +392,7 @@ impl App {
                     ui.add_space(18.0);
                     ui.label(
                         RichText::new(format!(
-                            "New code in {}:{:02}",
+                            "New QR code in {}:{:02}",
                             remaining / 60,
                             remaining % 60
                         ))
@@ -517,7 +517,7 @@ impl App {
             );
             ui.add_space(6.0);
             ui.label(
-                RichText::new("Check this code matches your phone.")
+                RichText::new("Check this 6-digit SAS matches your phone.")
                     .size(11.0)
                     .color(MUTED),
             );
@@ -541,7 +541,7 @@ impl App {
                 ui.add_space(10.0);
             } else {
                 let confirm = egui::Button::new(
-                    RichText::new("Confirm code")
+                    RichText::new("Confirm SAS")
                         .size(12.0)
                         .strong()
                         .color(Color32::WHITE),

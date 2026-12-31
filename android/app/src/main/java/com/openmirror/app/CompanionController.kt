@@ -164,12 +164,7 @@ class CompanionController(
             return
         }
         cancelScheduledReconnect(resetBackoff = true)
-        val payload = try {
-            PairingPayload.decode(payloadJson)
-        } catch (e: Exception) {
-            fail("Invalid pairing code: ${reason(e)}")
-            return
-        }
+        val payload = parsePairingPayload(payloadJson) ?: return
         val now = nowUnix()
         try {
             payload.validate(now)
@@ -210,7 +205,7 @@ class CompanionController(
             setState(CompanionState.Pairing)
         }
         val payload = pairingPayload?.let {
-            runCatching { PairingPayload.decode(it) }.getOrNull()
+            parsePairingPayload(it) ?: return
         }
         val trusted = if (payload != null) {
             trustedHosts().firstOrNull { it.publicKey == payload.hostPublicKey }
@@ -714,10 +709,18 @@ class CompanionController(
         return frame
     }
 
+    private fun parsePairingPayload(payloadJson: String): PairingPayload? =
+        try {
+            PairingPayload.decode(payloadJson)
+        } catch (e: Exception) {
+            fail("Invalid QR pairing payload: ${reason(e)}")
+            null
+        }
+
     private fun pairingError(e: Exception): String {
         val message = e.message.orEmpty()
         return if (message.contains("expired", ignoreCase = true)) {
-            "Pairing code expired. Scan a new QR code."
+            "QR pairing payload expired. Scan a new QR code."
         } else {
             "Pairing failed: ${reason(e)}"
         }
