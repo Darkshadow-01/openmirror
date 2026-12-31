@@ -573,7 +573,7 @@ class MainActivity : ComponentActivity() {
         content.addView(title("Confirm pairing"), matchTop(34))
         content.addView(
             description(
-                "Check that this 6-digit code matches the one shown on ${state.hostName}.",
+                "Check that this 6-digit SAS matches the one shown on ${state.hostName}.",
             ),
             matchTop(10),
         )
@@ -936,7 +936,7 @@ class MainActivity : ComponentActivity() {
         )
         panel.addView(
             TextView(this).apply {
-                text = "Point your camera at the code shown in the OpenMirror Host window."
+                text = "Point your camera at the QR code shown in the OpenMirror Host window."
                 textSize = 12f
                 setTextColor(Color.parseColor("#CBD5E1"))
                 gravity = Gravity.CENTER

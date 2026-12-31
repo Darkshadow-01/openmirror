@@ -251,9 +251,13 @@ impl AdbManager {
     }
 
     pub fn stop(&mut self) {
+        if let Some(serial) = self.preferred_serial.take() {
+            let _ = self.runner.run(&remove_reverse_args(&serial, self.port));
+        }
         self.reset_backoff();
         self.last_scan = None;
         self.link_active = false;
+        self.seen_device = false;
         self.state = AdbLinkState::Idle;
     }
 
@@ -787,6 +791,42 @@ emulator-5554          offline\n\
         );
         assert_eq!(fake.launch_calls().len(), 2);
         assert_eq!(fake.reverse_calls().len(), 4);
+    }
+
+    #[test]
+    fn stop_removes_reverse_mapping_and_clears_poll_state() {
+        let fake = FakeAdb::new();
+        fake.script_devices(Ok(
+            "List of devices attached\nSER123\tdevice model:Pixel\n".into()
+        ));
+        let mut adb = manager(&fake);
+        let t0 = Instant::now();
+        adb.poll(t0, false, None);
+        adb.poll(t0 + Duration::from_millis(50), true, None);
+        assert_eq!(
+            *adb.state(),
+            AdbLinkState::Connected {
+                serial: "SER123".into()
+            }
+        );
+
+        adb.stop();
+
+        assert_eq!(*adb.state(), AdbLinkState::Idle);
+        assert!(adb.status().is_none());
+        let calls = fake.calls();
+        assert_eq!(calls.last().unwrap(), &remove_reverse_args("SER123", 47654));
+        let reverse_count = fake.reverse_calls().len();
+
+        // No stale backoff/device state: the next poll sets up reverse and launch immediately.
+        adb.poll(t0 + Duration::from_millis(60), false, None);
+        assert_eq!(fake.reverse_calls().len(), reverse_count + 2);
+        assert_eq!(
+            *adb.state(),
+            AdbLinkState::WaitingForCompanion {
+                serial: "SER123".into()
+            }
+        );
     }
 
     #[test]

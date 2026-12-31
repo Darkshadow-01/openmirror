@@ -72,8 +72,8 @@ cable (not charge-only).
 3. Confirm the Host detects the phone, switches it into AOA accessory mode, and the phone
    re-enumerates as `18d1:2d0x` (`lsusb` on Linux, Device Manager on Windows).
 4. On the phone, confirm the OpenMirror Companion launches/opens automatically from the
-   accessory intent and shows the SAS screen (6-digit code + words).
-5. Confirm the desktop shows the same 6-digit code + words. Confirm on both sides.
+   accessory intent and shows the SAS screen (6-digit SAS + words).
+5. Confirm the desktop shows the same 6-digit SAS + words. Confirm on both sides.
 6. Confirm mirroring starts over USB: video is visible on the desktop, Host touch/key/scroll
    controls affect the phone, the phone shows the media-projection foreground notification, and
    Control works only after the encrypted session is connected.

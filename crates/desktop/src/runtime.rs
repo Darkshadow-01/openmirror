@@ -265,7 +265,7 @@ fn run_worker(
             break;
         }
 
-        // Always probe for a preferred LAN link; HostSession rejects equal/lower transports.
+        // Always probe for a preferred LAN Link; HostSession rejects equal/lower Links.
         match listener.accept() {
             Ok((stream, peer_addr)) => match TcpLink::new(stream) {
                 Ok(link) => {
@@ -324,7 +324,8 @@ fn run_worker(
         if adb_link_active || can_attempt_adb {
             adb.poll(now_instant, adb_link_active, pairing_payload.as_deref());
         } else if session.has_link() && !adb_link_active {
-            // Prefer LAN/AOA; clear stale ADB status while another transport is active.
+            // Prefer LAN/AOA; detach ADB and clear stale status/retries while another Link is active.
+            adb.stop();
             session.set_adb_status(None);
         }
         if adb_link_active

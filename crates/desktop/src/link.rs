@@ -12,7 +12,7 @@ pub trait Link {
     fn recv_frame(&mut self, timeout: Duration) -> Result<Option<Frame>, ProtocolError>;
 }
 
-/// Host transport preference: LAN, then AOA USB, then the ADB loopback fallback.
+/// Host Link preference: LAN, then AOA USB, then the ADB loopback fallback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkKind {
     Lan,
@@ -31,12 +31,12 @@ impl LinkKind {
 }
 
 /// A candidate replaces the active Link only when it is strictly preferred.
-/// Equal/lower candidates are rejected so two transports never share one session.
+/// Equal/lower candidates are rejected so two Links never share one session.
 pub fn should_switch_link(active: Option<LinkKind>, candidate: LinkKind) -> bool {
     active.is_none_or(|active| candidate.rank() < active.rank())
 }
 
-/// Pick the single best available transport for the manager's current candidates.
+/// Pick the single best available Link for the manager's current candidates.
 pub fn select_preferred_link(available: &[LinkKind]) -> Option<LinkKind> {
     available.iter().copied().min_by_key(|kind| kind.rank())
 }

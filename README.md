@@ -4,7 +4,7 @@ Open-source, end-to-end encrypted screen mirroring and control between a desktop
 
 - **Desktop (Host):** pure Rust UI (`eframe`/`egui` + `wgpu`)
 - **Android (Companion):** Kotlin, `MediaProjection` + Accessibility
-- **Transport:** Wi-Fi (primary) or USB (AOA primary, ADB fallback), one E2E-encrypted framed stream
+- **Link:** LAN Link over Wi-Fi (primary) or USB Link (AOA primary, ADB fallback), one E2E-encrypted Mirror Session
 - **Pairing:** QR over LAN or USB plug-in, 6-digit SAS confirmation, auto-reconnect without an account
 - **License:** Apache-2.0, no cloud, no telemetry, no paid tier
 

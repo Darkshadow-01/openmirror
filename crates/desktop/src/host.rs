@@ -298,7 +298,7 @@ impl HostSession {
             self.link = None;
             self.link_kind = None;
             self.handle_failure(
-                "Pairing expired. Scan the new code to try again.".into(),
+                "Pairing expired. Scan the new QR code to try again.".into(),
                 now_ms,
             );
             return;
@@ -403,7 +403,7 @@ impl HostSession {
             self.link = None;
             self.link_kind = None;
             self.handle_failure(
-                "Pairing expired. Scan the new code to try again.".into(),
+                "Pairing expired. Scan the new QR code to try again.".into(),
                 now_ms,
             );
             return Err(ProtocolError::PairingExpired);
@@ -582,8 +582,7 @@ impl HostSession {
     }
 
     fn schedule_reconnect_backoff(&mut self, now_ms: u64) {
-        let jitter = ((now_ms ^ (now_ms >> 3)) % 21) as u32;
-        let delay = self.reconnect_backoff.next_delay_with_jitter(jitter);
+        let delay = self.reconnect_backoff.next_delay();
         let delay_ms = delay.as_millis() as u64;
         self.reconnect_not_before_ms = Some(now_ms.saturating_add(delay_ms));
     }
@@ -695,6 +694,9 @@ impl HostSession {
     }
 
     fn handle_frame(&mut self, link: &mut dyn Link, frame: Frame, now_ms: u64) -> bool {
+        let is_pinned_reconnect_hello = frame.kind == FrameKind::Handshake
+            && self.state.state() == SessionState::Reconnecting
+            && self.session_handshake.is_none();
         let result = match frame.kind {
             FrameKind::Pairing => self.handle_pairing_frame(link, frame.payload, now_ms),
             FrameKind::Handshake => self.handle_handshake_frame(link, frame.payload),
@@ -702,6 +704,11 @@ impl HostSession {
         };
         match result {
             Ok(()) => true,
+            // Reject an unrelated trusted peer without clobbering the selected reconnect state.
+            Err(ProtocolError::PeerKeyMismatch) if is_pinned_reconnect_hello => {
+                self.link_kind = None;
+                false
+            }
             Err(err) => {
                 self.cancel_active_touch(link);
                 self.handle_failure(err.to_string(), now_ms);
@@ -935,6 +942,13 @@ impl HostSession {
         ) {
             return Err(ProtocolError::UnexpectedMessage);
         }
+        if self.state.state() == SessionState::Reconnecting {
+            if let Some(pinned) = self.state.peer() {
+                if hello.identity_public_key != pinned {
+                    return Err(ProtocolError::PeerKeyMismatch);
+                }
+            }
+        }
         let mut responder = SessionResponder::new(self.identity.clone(), Role::Host);
         let response = responder.handle_hello(&hello, self.trust.as_ref())?;
         let mut peer = responder
@@ -948,7 +962,7 @@ impl HostSession {
         {
             if peer.name != name {
                 peer.name = name;
-                let _ = self.trust.add(peer.clone());
+                self.trust.add(peer.clone())?;
             }
         }
         self.state

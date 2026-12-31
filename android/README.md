@@ -53,7 +53,7 @@ the Rust and Kotlin suites pass.
   `Link`/`TrustStore` seams.
 - `AdbLaunch.kt`: parses `openmirror.adb.port` / `openmirror.pairing_payload` intent extras
   used by the Host's ADB Link fallback (loopback connect, one-time pairing or trusted reconnect).
-- `Link.kt`: `TcpLink` framed byte-stream transport to the Host LAN listener.
+- `Link.kt`: `TcpLink` framed byte stream to the Host LAN listener.
 - `Identity.kt` / `FileTrustStore.kt`: Companion identity private key wrapped by a
   non-exportable Android Keystore AES-GCM key; Host public keys/endpoints stored in
   app-private `files/trust.json` (no private keys). Saves create the temporary file owner-only

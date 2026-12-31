@@ -111,7 +111,7 @@ before Trust is pinned. Failed, cancelled, or expired pairing pins no Trust.
 
 USB Link uses Android Open Accessory (AOA) mode and carries the **same** length-prefixed wire
 frames as LAN TCP: `Pairing`, `Handshake`, `Capability`, encrypted `Video`, `Control`,
-`ControlAck`, and `Heartbeat`. Only the byte transport changes (AOA accessory bulk IN/OUT
+`ControlAck`, and `Heartbeat`. Only the byte stream changes (AOA accessory bulk IN/OUT
 endpoints). When AOA is unavailable, the ADB fallback carries the exact same wire frames over a
 TCP loopback connection reached through `adb reverse` (see ADB Link below). There is no separate
 USB session protocol.
@@ -181,7 +181,10 @@ The Companion reads `openmirror.adb.port` and optional `openmirror.pairing_paylo
 `Confirm`) with the matching 6-digit SAS; Trust is pinned only after both sides confirm and the
 encrypted `Capability` frame arrives. On later launches a trusted Host matching the payload's
 `host_public_key` (or the most recent trusted Host when no payload is supplied) reconnects with
-the normal `Handshake` exchange without using the one-time token, even if the payload has expired.
+the normal `Handshake` exchange without using the one-time token, even if the payload has
+expired. If a payload is supplied but malformed or undecodable, the Companion fails explicitly
+without connecting or falling back to another trusted Host; only an absent payload selects the
+most recent trusted Host.
 A paired Companion keeps its LAN endpoint if one was in the payload. Failed/expired first
 contact pins no Trust. On link drop the Host returns to reconnecting, re-runs reverse, and
 re-launches the Companion; credentials/keys and sequence spaces reset per fresh session as on
@@ -201,7 +204,8 @@ AOA and LAN. See `docs/adb-link.md` for manual verification and limitations.
 Writes are atomic (temp file + rename) with mode `0600` on Unix. Both the Rust Host and Android
 Companion create/restrict the temporary file to the owner before writing any trust data, so a
 stale temp file with broad permissions cannot expose new Trust records or make the final file
-world-readable.
+world-readable. Host propagates Trust write failures (including device-name updates during
+reconnect) instead of diverging in-memory state from the persisted Trust file.
 
 ## Host discovery (mDNS)
 
@@ -278,7 +282,8 @@ to exist in the Trust store.
   session/pairing); LAN acceptance still lets a trusted Companion reconnect explicitly. A Host
   Reconnect action for a trusted phone resets backoff, resumes outgoing USB/ADB attempts and
   enters Reconnecting to wait for the pinned Companion to dial in; the Host never claims to
-  outbound-dial a LAN phone itself.
+  outbound-dial a LAN phone itself, and accepts only the pinned peer's reconnect Hello while
+  rejecting unrelated trusted peers without disturbing the selected reconnect state.
 - Companion schedules the next automatic reconnect after a dropped trusted LAN session or a
   failed automatic attempt, and ignores network/lifecycle triggers until the delay elapses.
   End session and Forget Trust cancel any pending timer and reset backoff; after End a later
@@ -293,7 +298,7 @@ to exist in the Trust store.
 
 Preference order for the same trusted device is **LAN -> AOA USB -> ADB loopback**. A candidate
 replaces the active Link only when strictly preferred; equal/lower candidates are rejected and
-dropped so two transports never feed one session. During a switch the old Link is closed, any
+dropped so two Links never feed one Mirror Session. During a switch the old Link is closed, any
 active touch gets a best-effort `Cancel`, and the old encrypted session, video decoder/frame,
 control state, and replay guard are discarded before a fresh handshake with fresh ephemeral keys
 on the new Link. Late frames from the old session fail authentication/replay checks on the new
@@ -302,7 +307,7 @@ session and cannot reach video or control.
 Host always accepts a LAN candidate while USB is active (switching to LAN); it scans AOA only
 when no Link is attached, and prefers AOA before starting the ADB fallback (after an AOA probe
 attempt it briefly holds ADB so AOA can win). Companion treats both AOA and ADB launches as USB
-Links (including ADB's loopback TCP transport), so LAN discovery preempts either active USB
+Links (including ADB's loopback TCP connection), so LAN discovery preempts either active USB
 session with a fresh LAN handshake only when the discovered Host identity matches (or is
 unambiguously the sole trusted Host). It rejects USB candidates while LAN (or any session) is
 active, preserves the stored LAN endpoint for fallback, and never picks a different trusted Host

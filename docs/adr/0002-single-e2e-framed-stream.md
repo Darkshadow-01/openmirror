@@ -5,7 +5,7 @@ All data between Host and Companion uses one length-prefixed byte-stream protoco
 ## Considered Options
 
 - QUIC/TLS: better lossy-network behavior, but extra dependencies and complexity on Rust, Kotlin, and later Swift.
-- Plain ADB-only transport: proven by scrcpy, but requires USB debugging on the phone and does not match the no-setup goal.
+- Plain ADB-only Link: proven by scrcpy, but requires USB debugging on the phone and does not match the no-setup goal.
 
 ## Consequences
 

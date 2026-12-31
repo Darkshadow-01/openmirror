@@ -13,7 +13,9 @@ use openmirror_core::session::{
     decode_session_handshake, encode_session_handshake, EncryptedSession, SessionHandshakeMessage,
     SessionInitiator,
 };
-use openmirror_core::trust::{Endpoint, FileTrustStore, InMemoryTrustStore, TrustStore};
+use openmirror_core::trust::{
+    Endpoint, FileTrustStore, InMemoryTrustStore, TrustStore, TrustedPeer,
+};
 use openmirror_core::video::{
     decode_video_capability, decode_video_feedback, encode_video_packet, VideoPacket,
     VideoPacketType,
@@ -85,6 +87,28 @@ impl Link for FakeLink {
             return Err(ProtocolError::Io("peer closed link".into()));
         }
         Ok(None)
+    }
+}
+
+struct FailingAddTrustStore {
+    inner: InMemoryTrustStore,
+}
+
+impl TrustStore for FailingAddTrustStore {
+    fn add(&mut self, _peer: TrustedPeer) -> Result<(), ProtocolError> {
+        Err(ProtocolError::Io("trust store write failed".into()))
+    }
+
+    fn get(&self, public_key: &PublicKey) -> Option<TrustedPeer> {
+        self.inner.get(public_key)
+    }
+
+    fn list(&self) -> Vec<TrustedPeer> {
+        self.inner.list()
+    }
+
+    fn remove(&mut self, public_key: &PublicKey) -> bool {
+        self.inner.remove(public_key)
     }
 }
 
@@ -953,7 +977,7 @@ fn host_sends_touch_cancel_before_failing_session_and_clears_touch_on_drop() {
         })
     );
 
-    // After reconnect no stale active touch leaks; transport drop also clears state.
+    // After reconnect no stale active touch leaks; Link drop also clears state.
     let (peer2, link2) = FakePeer::pair();
     session.attach_link(Box::new(link2));
     let _session2 = run_session_handshake(
@@ -1266,6 +1290,132 @@ fn host_manual_reconnect_resets_backoff_and_waits_for_pinned_phone() {
     );
     assert_eq!(session.snapshot().status, HostStatus::Connected);
     assert_eq!(session.reconnect_attempts(), 0);
+}
+
+#[test]
+fn device_name_update_fails_honestly_when_trust_write_fails() {
+    let identity = KeyPair::generate();
+    let companion_id = KeyPair::generate();
+    let original = TrustedPeer {
+        public_key: companion_id.public(),
+        name: "Original Phone".into(),
+        endpoint: None,
+        paired_at: NOW,
+    };
+    let mut inner = InMemoryTrustStore::new();
+    inner.add(original.clone()).unwrap();
+    let mut session = HostSession::new(
+        identity.clone(),
+        Box::new(FailingAddTrustStore { inner }),
+        endpoint(),
+        NOW,
+    )
+    .unwrap();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+
+    let initiator = SessionInitiator::new(companion_id.clone(), Role::Companion, identity.public());
+    let mut hello = initiator.hello();
+    hello.device_name = Some("Renamed Phone".into());
+    peer.send(handshake_frame(&SessionHandshakeMessage::Hello(hello)));
+    session.poll(NOW + 1, Duration::ZERO);
+
+    assert!(peer.recv().is_none());
+    assert!(peer.is_dropped());
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.status, HostStatus::Disconnected);
+    assert!(snapshot
+        .error
+        .as_deref()
+        .is_some_and(|err| err.contains("trust store write failed")));
+    assert_eq!(snapshot.peer_name, None);
+    assert_eq!(session.trusted_peers(), vec![original]);
+}
+
+#[test]
+fn host_manual_reconnect_accepts_only_selected_trusted_peer() {
+    let identity = KeyPair::generate();
+    let selected_id = KeyPair::generate();
+    let other_id = KeyPair::generate();
+    let host_pub = identity.public();
+    let selected = TrustedPeer {
+        public_key: selected_id.public(),
+        name: "Selected Phone".into(),
+        endpoint: None,
+        paired_at: NOW,
+    };
+    let other = TrustedPeer {
+        public_key: other_id.public(),
+        name: "Other Phone".into(),
+        endpoint: None,
+        paired_at: NOW + 1,
+    };
+    let mut trust = InMemoryTrustStore::new();
+    trust.add(selected.clone()).unwrap();
+    trust.add(other.clone()).unwrap();
+    let mut session = HostSession::new(identity, Box::new(trust), endpoint(), NOW).unwrap();
+
+    assert!(session.reconnect_trusted(&selected.public_key));
+    assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+    assert_eq!(
+        session.snapshot().peer_name.as_deref(),
+        Some("Selected Phone")
+    );
+
+    // An unrelated trusted phone's Hello is rejected and dropped without disturbing selected state.
+    let (other_peer, other_link) = FakePeer::pair();
+    session.attach_link(Box::new(other_link));
+    let other_initiator = SessionInitiator::new(other_id.clone(), Role::Companion, host_pub);
+    let mut other_hello = other_initiator.hello();
+    other_hello.device_name = Some("Renamed Other".into());
+    other_peer.send(handshake_frame(&SessionHandshakeMessage::Hello(
+        other_hello,
+    )));
+    session.poll(NOW + 1, Duration::ZERO);
+    assert!(other_peer.is_dropped());
+    assert!(other_peer.recv().is_none());
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.status, HostStatus::Reconnecting);
+    assert_eq!(snapshot.peer_name.as_deref(), Some("Selected Phone"));
+    assert!(snapshot.error.is_none());
+    assert_eq!(snapshot.retry_in_ms, None);
+    assert_eq!(session.reconnect_attempts(), 0);
+    assert!(!session.has_link());
+    let peers = session.trusted_peers();
+    assert_eq!(peers.len(), 2);
+    assert_eq!(
+        peers
+            .iter()
+            .find(|peer| peer.public_key == selected.public_key)
+            .unwrap()
+            .name,
+        "Selected Phone"
+    );
+    assert_eq!(
+        peers
+            .iter()
+            .find(|peer| peer.public_key == other.public_key)
+            .unwrap()
+            .name,
+        "Other Phone"
+    );
+
+    // The selected trusted phone still completes the reconnect.
+    let (selected_peer, selected_link) = FakePeer::pair();
+    session.attach_link(Box::new(selected_link));
+    let _ = run_session_handshake(
+        &mut session,
+        &selected_peer,
+        &selected_id,
+        host_pub,
+        NOW + 2,
+        true,
+    );
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    assert_eq!(
+        session.snapshot().peer_name.as_deref(),
+        Some("Selected Phone")
+    );
 }
 
 #[test]
