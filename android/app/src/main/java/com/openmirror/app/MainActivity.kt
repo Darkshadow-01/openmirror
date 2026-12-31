@@ -24,6 +24,7 @@ import android.provider.Settings
 import android.media.projection.MediaProjectionManager
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -189,6 +190,9 @@ class MainActivity : ComponentActivity() {
         VideoCaptureBridge.onError = { message ->
             runOnController { controller.captureFailed(message) }
         }
+        VideoCaptureBridge.onEndSession = {
+            runOnController { controller.endSession() }
+        }
         discovery = NsdDiscovery(this)
         connectivity = getSystemService(ConnectivityManager::class.java)
         usbManager = getSystemService(UsbManager::class.java)
@@ -320,6 +324,7 @@ class MainActivity : ComponentActivity() {
         stopCaptureServiceNow()
         VideoCaptureBridge.onPacket = null
         VideoCaptureBridge.onError = null
+        VideoCaptureBridge.onEndSession = null
         executor.shutdownNow()
         discovery.stop()
     }
@@ -501,6 +506,7 @@ class MainActivity : ComponentActivity() {
             matchTop(10),
         )
         content.addView(accessibilityCard(), matchTop(18))
+        content.addView(rotationSettingsCard(), matchTop(10))
         val hosts = controller.trustedHosts().sortedByDescending { it.pairedAt }
         if (hosts.isNotEmpty()) {
             content.addView(sectionLabel("TRUSTED DESKTOPS"), matchTop(30))
@@ -720,6 +726,9 @@ class MainActivity : ComponentActivity() {
         } else {
             column.addView(accessibilityWarning(), matchTop(18))
         }
+        if (!isWriteSettingsAllowed()) {
+            column.addView(rotationWarning(), matchTop(14))
+        }
         val end = actionButton("End session", null, primary = false) {
             runOnController { controller.endSession() }
         }
@@ -820,6 +829,101 @@ class MainActivity : ComponentActivity() {
         card.addView(
             pillText("Enable Accessibility", BLUE_STRONG, Color.WHITE) {
                 openAccessibilitySettings()
+            }.apply { layoutParams = matchTop(8) },
+        )
+        return card
+    }
+
+    // ---- Rotation system-settings special access ----
+
+    private fun isWriteSettingsAllowed(): Boolean = Settings.System.canWrite(this)
+
+    private fun openWriteSettings() {
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                    Uri.parse("package:$packageName"),
+                ),
+            )
+        } catch (e: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_SETTINGS))
+            } catch (_: Exception) {
+                AlertDialog.Builder(this)
+                    .setTitle("System settings unavailable")
+                    .setMessage(
+                        "Open Android Settings > Apps > OpenMirror > Special app access > " +
+                            "Modify system settings.",
+                    )
+                    .setPositiveButton("OK", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun rotationSettingsCard(): View {
+        val allowed = isWriteSettingsAllowed()
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(if (allowed) GREEN_SOFT else BLUE_SOFT, 14, LINE)
+            setPadding(dp(14), dp(12), dp(10), dp(12))
+        }
+        val labels = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        labels.addView(mediumText("Rotation control", 13f, INK))
+        labels.addView(
+            plainText(
+                if (allowed) {
+                    "Modify system settings is allowed. Rotate can switch the orientation."
+                } else {
+                    "Allow Modify system settings so Rotate can turn this phone without root or ADB."
+                },
+                11f,
+                MUTED,
+            ).apply { setLineSpacing(0f, 1.15f) },
+            matchTop(3),
+        )
+        row.addView(labels)
+        if (!allowed) {
+            row.addView(
+                pillText("Allow", BLUE_STRONG, Color.WHITE) { openWriteSettings() },
+            )
+        } else {
+            row.addView(
+                pillText("Settings", MUTED, Color.TRANSPARENT) { openWriteSettings() },
+            )
+        }
+        return row
+    }
+
+    private fun rotationWarning(): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = roundedBg(BLUE_SOFT, 14, LINE)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            layoutParams = matchTop(0)
+        }
+        card.addView(mediumText("Rotation control is off", 12.5f, INK))
+        card.addView(
+            plainText(
+                "Allow Modify system settings so Rotate can switch orientation. " +
+                    "Mirroring works without it.",
+                11f,
+                MUTED,
+            ).apply {
+                gravity = Gravity.CENTER
+                setLineSpacing(0f, 1.15f)
+                layoutParams = matchTop(4)
+            },
+        )
+        card.addView(
+            pillText("Allow rotation control", BLUE_STRONG, Color.WHITE) {
+                openWriteSettings()
             }.apply { layoutParams = matchTop(8) },
         )
         return card

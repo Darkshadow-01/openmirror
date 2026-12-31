@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
+import android.graphics.drawable.Icon
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
@@ -35,6 +36,7 @@ object VideoCaptureBridge {
     @Volatile var onPacket: ((VideoPacket) -> Unit)? = null
     @Volatile var onError: ((String) -> Unit)? = null
     @Volatile var onFeedback: ((VideoFeedback) -> Unit)? = null
+    @Volatile var onEndSession: (() -> Unit)? = null
 }
 
 // Foreground host for MediaProjection + MediaCodec H.264 screen capture.
@@ -67,6 +69,11 @@ class MirrorForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_END_SESSION) {
+            VideoCaptureBridge.onEndSession?.invoke()
+            requestStop(null)
+            return START_NOT_STICKY
+        }
         if (intent == null) {
             requestStop(null)
             return START_NOT_STICKY
@@ -428,6 +435,12 @@ class MirrorForegroundService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val endSession = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, MirrorForegroundService::class.java).setAction(ACTION_END_SESSION),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_check)
             .setContentTitle("Mirroring screen")
@@ -435,10 +448,18 @@ class MirrorForegroundService : Service() {
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setContentIntent(openApp)
+            .addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(this, R.drawable.ic_stop),
+                    "End session",
+                    endSession,
+                ).build(),
+            )
             .build()
     }
 
     companion object {
+        const val ACTION_END_SESSION = "com.openmirror.app.action.END_SESSION"
         const val EXTRA_RESULT_CODE = "openmirror.media_projection.result_code"
         const val EXTRA_RESULT_DATA = "openmirror.media_projection.result_data"
         private const val CHANNEL_ID = "openmirror_mirroring"

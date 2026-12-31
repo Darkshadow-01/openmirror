@@ -3,6 +3,7 @@ package com.openmirror.protocol
 // OpenMirror wire v1: [4B LE payload_len][1B frame kind][payload]
 const val MAX_FRAME_SIZE: Int = 16 * 1024 * 1024
 const val LENGTH_PREFIX_SIZE: Int = 4
+const val TRUST_REVOKE_VERSION: Int = 1
 
 enum class FrameKind(val code: Int) {
     PAIRING(0x01),
@@ -12,7 +13,8 @@ enum class FrameKind(val code: Int) {
     HEARTBEAT(0x05),
     HANDSHAKE(0x06),
     CAPABILITY(0x07),
-    VIDEO_FEEDBACK(0x08);
+    VIDEO_FEEDBACK(0x08),
+    TRUST_REVOKE(0x09);
 
     companion object {
         fun fromCode(code: Int): FrameKind =
@@ -195,6 +197,18 @@ internal class ByteReader(private val data: ByteArray) {
             throw ProtocolException("serialization failed: invalid utf-8 character")
         }
         return text
+    }
+}
+
+fun encodeTrustRevoke(): ByteArray = byteArrayOf(TRUST_REVOKE_VERSION.toByte())
+
+fun decodeTrustRevoke(payload: ByteArray) {
+    when {
+        payload.size == 1 && (payload[0].toInt() and 0xFF) == TRUST_REVOKE_VERSION -> Unit
+        payload.size == 1 -> throw ProtocolException(
+            "unsupported protocol version: ${payload[0].toInt() and 0xFF}",
+        )
+        else -> throw ProtocolException("malformed frame: invalid trust revoke payload")
     }
 }
 

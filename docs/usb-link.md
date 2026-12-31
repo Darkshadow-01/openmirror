@@ -115,5 +115,7 @@ cable (not charge-only).
 - Reconnect backoff is bounded at 500 ms initial, 30 s cap, with 0..=20% jitter, using
   millisecond delays end-to-end (no whole-second rounding of the initial 500 ms). Companion
   MediaProjection capture stops while reconnecting and requires a fresh system consent prompt
-  before video resumes; control can reconnect without capture. Forget Trust is local to each
-  side (no v1 wire revoke frame), so forget on both desktop and phone to remove both pins.
+  before video resumes; control can reconnect without capture. Forget Trust removes the local
+  pin/endpoint and sends an encrypted `TrustRevoke` over an established session so the peer
+  forgets too; when the peer is offline the revoke is best effort only, so forget locally on
+  that side as well.

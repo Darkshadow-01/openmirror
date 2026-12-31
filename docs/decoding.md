@@ -34,7 +34,9 @@ a fallback line and switches permanently to `rusty_h264` for the session.
   their OS API expects in-band parameter sets.
 - Newest-frame backpressure (one pending packet, one current frame) and
   clearing the frame/decoder on disconnect or failure are unchanged. Software
-  decode handles any remaining stream the hardware refuses.
+  decode handles any remaining stream the hardware refuses. After a Config or
+  a geometry/rotation change the pipeline ignores and counts delta frames until
+  an IDR keyframe; a failed keyframe decode re-arms that wait.
 
 ## Status and limitations
 

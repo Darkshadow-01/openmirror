@@ -21,9 +21,11 @@ import com.openmirror.protocol.decodeControl
 import com.openmirror.protocol.decodePairingMessage
 import com.openmirror.protocol.decodeSessionHandshake
 import com.openmirror.protocol.decodeVideoCapability
+import com.openmirror.protocol.decodeTrustRevoke
 import com.openmirror.protocol.decodeVideoFeedback
 import com.openmirror.protocol.encodePairingMessage
 import com.openmirror.protocol.encodeSessionHandshake
+import com.openmirror.protocol.encodeTrustRevoke
 import com.openmirror.protocol.encodeVideoPacket
 
 private const val USB_HOST_NAME = "Desktop"
@@ -449,19 +451,32 @@ class CompanionController(
     }
 
     fun forgetHost(publicKey: PublicKey) {
+        if ((state as? CompanionState.Connected)?.host?.publicKey == publicKey) {
+            sendTrustRevoke()
+        }
+        removeHostTrust(publicKey)
+    }
+
+    private fun removeHostTrust(publicKey: PublicKey) {
         val connectedToHost = (state as? CompanionState.Connected)?.host?.publicKey == publicKey
         val pairingHost =
             (pending?.payload?.hostPublicKey ?: pending?.companion?.hostIdentityValue()) == publicKey
         val reconnectingToHost = reconnectHostKey == publicKey
         trustStore.remove(publicKey)
-        if (reconnectingToHost || pairingHost) {
-            cancelScheduledReconnect(resetBackoff = true)
-        }
         if (connectedToHost || pairingHost || reconnectingToHost) {
+            cancelScheduledReconnect(resetBackoff = true)
             resetConnection()
             setState(CompanionState.Pairing)
         } else {
             listener(state)
+        }
+    }
+
+    private fun sendTrustRevoke() {
+        val connection = link ?: return
+        val session = encrypted ?: return
+        runCatching {
+            connection.send(session.seal(Frame(FrameKind.TRUST_REVOKE, encodeTrustRevoke())))
         }
     }
 
@@ -649,9 +664,13 @@ class CompanionController(
                     }
                     continue
                 }
-                if (frame.kind != FrameKind.CONTROL && frame.kind != FrameKind.VIDEO_FEEDBACK) {
+                if (frame.kind != FrameKind.CONTROL &&
+                    frame.kind != FrameKind.VIDEO_FEEDBACK &&
+                    frame.kind != FrameKind.TRUST_REVOKE
+                ) {
                     continue
                 }
+                var revokedKey: PublicKey? = null
                 try {
                     synchronized(sessionLock) {
                         if (state !is CompanionState.Connected ||
@@ -665,11 +684,20 @@ class CompanionController(
                             FrameKind.CONTROL -> controlInjector.inject(decodeControl(opened.payload))
                             FrameKind.VIDEO_FEEDBACK ->
                                 videoCapture.onFeedback(decodeVideoFeedback(opened.payload))
+                            FrameKind.TRUST_REVOKE -> {
+                                decodeTrustRevoke(opened.payload)
+                                revokedKey = (state as? CompanionState.Connected)?.host?.publicKey
+                                    ?: throw ProtocolException("unexpected session frame")
+                            }
                             else -> throw ProtocolException("unexpected session frame")
                         }
                     }
                 } catch (e: Exception) {
                     failControlSession(connection, session, "Mirror Session lost: ${reason(e)}")
+                    break
+                }
+                if (revokedKey != null) {
+                    removeHostTrust(revokedKey!!)
                     break
                 }
             }

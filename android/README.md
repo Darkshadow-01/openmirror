@@ -65,18 +65,29 @@ the Rust and Kotlin suites pass.
 - `MainActivity.kt`: card-based Pairing UI, SAS confirmation, Connected session shell,
   runtime CAMERA permission, camera error/retry, trusted desktop Reconnect/Forget, and the
   MediaProjection consent launcher (including notifications permission and denial/retry UI).
-- `MirrorForegroundService.kt` / `VideoEncoding.kt`: foreground notification, virtual display,
-  MediaCodec H.264 encoder (Baseline, no B-frames, ~720p short side, 30 fps, 2 Mbps start,
-  1 s I-frame interval), Annex-B config/frame packet emission over the encrypted session,
-  `DisplayManager.DisplayListener` + configuration-change rotation detection that reconfigures
-  the encoder/virtual display and emits Config + keyframe with the new rotation/dimensions, and
-  the pure AIMD bitrate controller (400 kbps min, 6 Mbps max, 3/4 decrease on Host
-  `VideoFeedback` pressure, +200 kbps healthy recovery) applied through MediaCodec parameters.
+- `MirrorForegroundService.kt` / `VideoEncoding.kt`: foreground notification with an **End
+  session** action (PendingIntent to the service using `FLAG_UPDATE_CURRENT or
+  FLAG_IMMUTABLE`; stops capture/MediaProjection/service and ends the active Mirror Session
+  while preserving Trust and returning the UI to Pairing), virtual display, MediaCodec H.264
+  encoder (Baseline, no B-frames, ~720p short side, 30 fps, 2 Mbps start, 1 s I-frame interval),
+  Annex-B config/frame packet emission over the encrypted session, `DisplayManager.DisplayListener`
+  + configuration-change rotation detection that reconfigures the encoder/virtual display and
+  emits Config + keyframe with the new rotation/dimensions, and the pure AIMD bitrate controller
+  (400 kbps min, 6 Mbps max, 3/4 decrease on Host `VideoFeedback` pressure, +200 kbps healthy
+  recovery) applied through MediaCodec parameters.
 - `CompanionController.kt`: waits for the Host video capability, starts capture on Connected,
   sends encrypted `Video` packets, routes encrypted Host `VideoFeedback` frames to the capture
-  controller, and stops capture/encoder/service on End session, failure, or link drop. It marks
-  AOA and ADB sessions as USB Links, matches mDNS discoveries by advertised Host identity, lets
-  LAN preempt active USB Links, and allows manual Reconnect from the Failed screen.
+  controller, sends/receives encrypted `TrustRevoke` frames on Forget (removing the peer's
+  pin/endpoint and stopping capture/control/retries), and stops capture/encoder/service on End
+  session, failure, or link drop. It marks AOA and ADB sessions as USB Links, matches mDNS
+  discoveries by advertised Host identity, lets LAN preempt active USB Links, and allows manual
+  Reconnect from the Failed screen.
+- `RotationController.kt` / `MainActivity.kt`: pure JVM-testable rotation decision/controller
+  behind a fake `RotationSettings` seam; `AndroidRotationSettings` writes
+  `Settings.System.USER_ROTATION` and `ACCELEROMETER_ROTATION` through the declared
+  `WRITE_SETTINGS` special access. The Pairing card and connected screen show grant/status/actions
+  for **Modify system settings**, and `ControlAccessibilityService` handles `ControlEvent.Rotate`
+  through this controller with an honest error toast/status when access is missing.
 - `ControlAccessibilityService.kt` / `KeyInjectionPlanner.kt`: pure key/selection planning plus
   Accessibility execution for focused-node text edits, selections, Ctrl+A/C/X/V node actions,
   and non-editable scroll actions; Down/Up events never double-apply text, and unsupported
@@ -98,20 +109,25 @@ Requires a desktop Host and an Android phone on the same LAN with a built APK.
 4. When the Android MediaProjection consent dialog appears, approve "Start now". The foreground
    notification "Mirroring screen" stays visible; the Host Mirror View should show the live phone
    screen with correct aspect (letterboxed/pillarboxed, never stretched).
-5. Tap **End session** in the Companion: the Host clears the mirrored frame immediately and shows
-   Reconnecting; the "Mirroring screen" notification disappears and capture stops.
+5. Tap **End session** in the Companion (or **End session** on the "Mirroring screen" foreground
+   notification): the Host clears the mirrored frame immediately and shows Reconnecting; the
+   notification disappears, capture stops, the Companion returns to Pairing, and Trust is kept.
 6. Rotation: while mirroring, rotate the phone (enable auto-rotate and turn portrait -> landscape
    -> portrait; also try 180°). The Host Mirror View must re-fit to the new aspect promptly after
    the new keyframe, never stretch or keep showing an old-aspect frame, and taps/drags/scrolls
    must land on the same visual point on the phone after each rotation.
-7. Adaptive bitrate: keep a screen with motion updating (e.g. a video or fling a list) and
+7. Rotation control: on the Pairing screen grant **Modify system settings** from the Rotation
+   control card (or approve the connected-screen warning). Press Rotate on the Host and confirm
+   the phone rotates 90° clockwise using system rotation. Revoke the permission and press Rotate
+   again: the orientation stays unchanged and the Companion shows the missing-access message.
+8. Adaptive bitrate: keep a screen with motion updating (e.g. a video or fling a list) and
    throttle the network or saturate the link so Host frames drop/backpressure occurs. The Host
    emits encrypted `VideoFeedback` with pressure; the Companion lowers the encoder bitrate in
    steps toward 400 kbps, then recovers gradually toward 6 Mbps once the link is healthy again.
    Interaction should stay responsive (newest frame, no corrupt or stale frames); inspect
    `dumpsys media.metrics`/logcat or temporarily log `AdaptiveBitrateController` decisions to
    confirm the bitrate changes if needed.
-8. Optional failure checks: deny/cancel the MediaProjection consent prompt (the Companion shows
+9. Optional failure checks: deny/cancel the MediaProjection consent prompt (the Companion shows
    "Screen capture permission was denied." with Try again), and stop screen sharing from the
    Android status bar during a session (the Companion reports the error and releases capture
    while the Host clears the stale frame).
@@ -119,5 +135,5 @@ Requires a desktop Host and an Android phone on the same LAN with a built APK.
 ## Manifest
 
 The manifest declares internet/network/multicast/camera access, foreground media-projection
-service support, and the accessibility service used for input injection. No Google Play
-services are required.
+service support, the accessibility service used for input injection, and the `WRITE_SETTINGS`
+special access used for system rotation control. No Google Play services are required.

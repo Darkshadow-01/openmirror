@@ -1627,6 +1627,88 @@ fn forget_trust_removes_persisted_pin_endpoint_and_stops_reconnect_attempts() {
 }
 
 #[test]
+fn forget_trust_sends_encrypted_revoke_and_receiving_revoke_removes_trust() {
+    let (mut session, identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let host_pub = identity.public();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let (_companion, mut encrypted) = pair_host(&mut session, &peer, &companion_id, NOW + 1);
+    let peer_key = companion_id.public();
+    assert!(session.forget_trust(&peer_key));
+
+    let sealed = peer.recv().expect("revoke frame sent before teardown");
+    assert_eq!(sealed.kind, FrameKind::TrustRevoke);
+    let opened = encrypted.open(&sealed).unwrap();
+    assert_eq!(opened.kind, FrameKind::TrustRevoke);
+    assert_eq!(opened.payload, openmirror_core::wire::encode_trust_revoke());
+    assert_eq!(session.snapshot().status, HostStatus::Disconnected);
+    assert!(session.trusted_peers().is_empty());
+    assert!(!session.has_link());
+    assert!(peer.is_dropped());
+
+    // Receiving an encrypted revoke from the trusted Companion forgets it and tears down.
+    let (peer2, link2) = FakePeer::pair();
+    session.attach_link(Box::new(link2));
+    let (_companion2, mut encrypted2) = pair_host(&mut session, &peer2, &companion_id, NOW + 3);
+    assert_eq!(session.trusted_peers().len(), 1);
+    let revoke = encrypted2
+        .seal(&Frame {
+            kind: FrameKind::TrustRevoke,
+            payload: openmirror_core::wire::encode_trust_revoke(),
+        })
+        .unwrap();
+    peer2.send(revoke);
+    session.poll(NOW + 4, Duration::ZERO);
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.status, HostStatus::Disconnected);
+    assert!(snapshot.trusted_peers.is_empty());
+    assert!(snapshot.qr_json.is_some());
+    assert_eq!(snapshot.retry_in_ms, None);
+    assert!(!session.has_link());
+    assert!(!session.can_send_control());
+    assert!(snapshot.error.is_none());
+    assert!(peer2.is_dropped());
+    assert!(session.reconnect_paused());
+
+    // The revoked Companion cannot reconnect with the normal trusted handshake.
+    let (peer3, link3) = FakePeer::pair();
+    session.attach_link(Box::new(link3));
+    let initiator = SessionInitiator::new(companion_id.clone(), Role::Companion, host_pub);
+    peer3.send(handshake_frame(&SessionHandshakeMessage::Hello(
+        initiator.hello(),
+    )));
+    session.poll(NOW + 5, Duration::ZERO);
+    assert!(peer3.recv().is_none());
+    assert!(session.trusted_peers().is_empty());
+}
+
+#[test]
+fn invalid_trust_revoke_payload_is_rejected_and_keeps_trust() {
+    let (mut session, _identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let (_companion, mut encrypted) = pair_host(&mut session, &peer, &companion_id, NOW + 1);
+    let bad = encrypted
+        .seal(&Frame {
+            kind: FrameKind::TrustRevoke,
+            payload: vec![2],
+        })
+        .unwrap();
+    peer.send(bad);
+    session.poll(NOW + 2, Duration::ZERO);
+    assert_eq!(session.trusted_peers().len(), 1);
+    assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+    assert!(session
+        .snapshot()
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("unsupported protocol version")));
+    assert!(peer.is_dropped());
+}
+
+#[test]
 fn failed_pairing_offers_retry_and_pin_trust_only_after_a_valid_retry() {
     let (mut session, _identity) = session_with_memory(NOW);
     let companion_id = KeyPair::generate();
