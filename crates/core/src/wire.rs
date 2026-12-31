@@ -3,11 +3,27 @@
 //
 // [4B LE payload_len][1B frame kind][payload]
 
-use crate::error::WireError;
+use crate::error::{ProtocolError, WireError};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_FRAME_SIZE: usize = 16 * 1024 * 1024;
 pub const LENGTH_PREFIX_SIZE: usize = 4;
+pub const TRUST_REVOKE_VERSION: u8 = 1;
+
+/// Encrypted payload of a `TrustRevoke` frame: one version byte.
+pub fn encode_trust_revoke() -> Vec<u8> {
+    vec![TRUST_REVOKE_VERSION]
+}
+
+pub fn decode_trust_revoke(payload: &[u8]) -> Result<(), ProtocolError> {
+    match payload {
+        [version] if *version == TRUST_REVOKE_VERSION => Ok(()),
+        [version] => Err(ProtocolError::UnsupportedVersion(*version)),
+        _ => Err(ProtocolError::MalformedFrame(
+            "invalid trust revoke payload".into(),
+        )),
+    }
+}
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +36,7 @@ pub enum FrameKind {
     Handshake = 0x06,
     Capability = 0x07,
     VideoFeedback = 0x08,
+    TrustRevoke = 0x09,
 }
 
 impl TryFrom<u8> for FrameKind {
@@ -35,6 +52,7 @@ impl TryFrom<u8> for FrameKind {
             0x06 => Ok(Self::Handshake),
             0x07 => Ok(Self::Capability),
             0x08 => Ok(Self::VideoFeedback),
+            0x09 => Ok(Self::TrustRevoke),
             other => Err(WireError::InvalidFrameType(other)),
         }
     }

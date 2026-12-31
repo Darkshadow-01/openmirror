@@ -54,7 +54,7 @@ The compact capsule at the bottom of the Mirror View appears only while connecte
 | Back | Android Back |
 | Recents | Android Recents |
 | Lock | Lock screen (Android 9+) |
-| Rotate | Best-effort rotate (Android Accessibility cannot force app rotation) |
+| Rotate | Rotate 90° clockwise via Android system rotation settings (requires Modify system settings special access) |
 | More | Toggles overflow: Notifications, Quick Settings, Volume +, Volume - |
 
 ### Keyboard shortcuts
@@ -75,9 +75,10 @@ Shortcuts use **Ctrl+Alt** (Cmd+Option on macOS) so normal typing is not interce
 | Ctrl+Alt+Up / Ctrl+Alt+Down | Volume up / down |
 | Esc | Back |
 
-### Accessibility onboarding (Companion)
+### Accessibility and rotation onboarding (Companion)
 
-Control injection uses Android Accessibility; no ADB, shell, or root is used.
+Control injection uses Android Accessibility; rotation uses the `WRITE_SETTINGS` special access.
+No ADB, shell, or root is used.
 
 1. Install/open the Companion app and complete QR Pairing.
 2. On the Pairing screen tap **Enable** on the **Control access** card (or on the connected screen
@@ -85,6 +86,9 @@ Control injection uses Android Accessibility; no ADB, shell, or root is used.
 3. In Android Settings > Accessibility > OpenMirror, enable the service, then return to the app.
 4. The Pairing card should read "Accessibility is enabled"; the connected screen shows
    "Control ready" instead of the warning.
+5. On the Pairing screen tap **Allow** on the **Rotation control** card (or on the connected
+   screen tap **Allow rotation control**) and grant **Modify system settings**. Without this grant
+   Rotate leaves the orientation unchanged and the Companion reports the missing access.
 
 Honest Android limitations:
 
@@ -109,8 +113,13 @@ Honest Android limitations:
   dial a phone over LAN itself.
 - Lock requires Android 9+; Quick Settings uses the global action on Android 12+ and a shade
   swipe fallback on older versions.
-- Rotate has no Accessibility API to force another app's orientation; the device's auto-rotate
-  setting governs rotation.
+- Rotate changes Android's system rotation (`ACCELEROMETER_ROTATION` / `USER_ROTATION`) via the
+  `WRITE_SETTINGS` special access; Android Accessibility has no API to force a specific app's
+  orientation, so apps locked to a fixed orientation may ignore the system rotation. Without the
+  grant the Companion shows a status/toast and leaves rotation unchanged.
+- Forget Trust removes the local pin/endpoint and, over an established trusted session, sends an
+  encrypted `TrustRevoke` so the peer forgets too. If the peer is offline the revoke cannot be
+  delivered; the local Forget still completes and the other device must forget locally as well.
 
 ### Manual physical-device smoke check
 

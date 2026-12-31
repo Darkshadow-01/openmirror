@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Toast
 import com.openmirror.protocol.ControlEvent
 import com.openmirror.protocol.NavAction
 import com.openmirror.protocol.TouchAction
@@ -36,6 +37,20 @@ object ControlAccessibilityBridge : ControlInjector {
 class ControlAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activeTouch: ActiveTouch? = null
+    private val rotationController by lazy {
+        RotationController(AndroidRotationSettings(applicationContext)) { result ->
+            val message = when (result) {
+                is RotationResult.Applied -> null
+                is RotationResult.NotPermitted ->
+                    "Allow Modify system settings in OpenMirror to use Rotate."
+                is RotationResult.WriteFailed -> "Could not change the rotation setting."
+                is RotationResult.InvalidDegrees -> "Unsupported rotation request."
+            }
+            if (message != null) {
+                Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     private class ActiveTouch(
         val pointerId: Int,
@@ -84,7 +99,7 @@ class ControlAccessibilityService : AccessibilityService() {
                 is ControlEvent.Nav -> handleNav(event.action)
                 ControlEvent.VolumeUp -> adjustVolume(AudioManager.ADJUST_RAISE)
                 ControlEvent.VolumeDown -> adjustVolume(AudioManager.ADJUST_LOWER)
-                is ControlEvent.Rotate -> Unit // Accessibility has no API to rotate other apps.
+                is ControlEvent.Rotate -> rotationController.rotateClockwise(event.degrees)
             }
         }
     }

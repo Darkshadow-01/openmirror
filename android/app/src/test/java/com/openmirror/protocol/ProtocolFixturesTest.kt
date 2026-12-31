@@ -312,6 +312,15 @@ class ProtocolFixturesTest {
             assertNull(decoder.tryDecode())
         }
 
+        assertEquals(FrameKind.TRUST_REVOKE, FrameKind.fromCode(0x09))
+        assertArrayEquals(
+            byteArrayOf(TRUST_REVOKE_VERSION.toByte()),
+            encodeTrustRevoke(),
+        )
+        decodeTrustRevoke(byteArrayOf(TRUST_REVOKE_VERSION.toByte()))
+        assertEquals("01", Fixtures.bytesToHex(encodeTrustRevoke()))
+        expectFailure { decodeTrustRevoke(byteArrayOf(2)) }
+
         val controls = expectedControls()
         val fixtureControls = fixture.arr("control_events")
         assertEquals(controls.size, fixtureControls.size)

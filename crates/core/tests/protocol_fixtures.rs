@@ -452,6 +452,17 @@ fn fixture_video_packets_and_capability_match_kotlin() {
     assert!(decoded_capability.supports_h264());
     assert_eq!(FrameKind::try_from(0x07).unwrap(), FrameKind::Capability);
     assert_eq!(FrameKind::try_from(0x08).unwrap(), FrameKind::VideoFeedback);
+    assert_eq!(FrameKind::try_from(0x09).unwrap(), FrameKind::TrustRevoke);
+    assert_eq!(
+        openmirror_core::wire::encode_trust_revoke(),
+        vec![openmirror_core::wire::TRUST_REVOKE_VERSION]
+    );
+    openmirror_core::wire::decode_trust_revoke(&[openmirror_core::wire::TRUST_REVOKE_VERSION])
+        .unwrap();
+    assert!(
+        openmirror_core::wire::decode_trust_revoke(&[2]).is_err(),
+        "unsupported revoke version must be rejected"
+    );
 
     let feedback_entry = &video["feedback_packet"];
     let feedback = VideoFeedback {

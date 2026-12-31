@@ -19,7 +19,8 @@ Existing `wire.rs` framing stays the outer byte stream:
 `[u32 LE payload_len][u8 FrameKind][payload]`, max payload 16 MiB.
 
 `FrameKind`: `Pairing=0x01`, `Video=0x02`, `Control=0x03`, `ControlAck=0x04`,
-`Heartbeat=0x05`, `Handshake=0x06`, `Capability=0x07`, `VideoFeedback=0x08`.
+`Heartbeat=0x05`, `Handshake=0x06`, `Capability=0x07`, `VideoFeedback=0x08`,
+`TrustRevoke=0x09`.
 
 - `Pairing` frames carry unencrypted `PairingMessage` JSON during initial pairing.
 - `Handshake` frames carry unencrypted `SessionHandshakeMessage` JSON on reconnect.
@@ -111,7 +112,7 @@ before Trust is pinned. Failed, cancelled, or expired pairing pins no Trust.
 
 USB Link uses Android Open Accessory (AOA) mode and carries the **same** length-prefixed wire
 frames as LAN TCP: `Pairing`, `Handshake`, `Capability`, encrypted `Video`, `Control`,
-`ControlAck`, and `Heartbeat`. Only the byte transport changes (AOA accessory bulk IN/OUT
+`ControlAck`, `Heartbeat`, `VideoFeedback`, and `TrustRevoke`. Only the byte transport changes (AOA accessory bulk IN/OUT
 endpoints). When AOA is unavailable, the ADB fallback carries the exact same wire frames over a
 TCP loopback connection reached through `adb reverse` (see ADB Link below). There is no separate
 USB session protocol.
@@ -170,7 +171,9 @@ the protocol or crypto. The Host runs the `adb` CLI with argument arrays (no she
    visibly and never launch the Companion.
 2. `adb -s <serial> reverse tcp:<host_port> tcp:<host_port>` so the Companion can dial the Host's
    existing TCP listener on `127.0.0.1:<host_port>`. The reverse mapping is removed and re-added
-   before every launch attempt, including retries and reconnects.
+   before every launch attempt, including retries and reconnects. A reverse setup failure is shown
+   as `ReverseFailed` and schedules the same bounded launch retry backoff (2 s, 4 s, ... capped at
+   10 s with 0..=20% jitter), not the 1 s device scan interval.
 3. `adb -s <serial> shell am start -n com.openmirror.app/.MainActivity --es openmirror.adb.port <port> --es openmirror.pairing_payload <json>`
    to foreground the Companion and hand it the Host's current one-time QR `PairingPayload`.
    The JSON is single-quoted for the remote `adb shell`, not concatenated into a local shell.
@@ -325,21 +328,31 @@ Trust, and lets the user retry.
 
 ### Forget Trust
 
-v1 has no wire-level revoke frame, so Forget Trust is **local on each side**. Forgetting removes
-the peer's pinned identity key and stored endpoint immediately from the local Trust store
-(atomically `0600` file on desktop/Android), closes the Link, cancels retries/capture/injection,
-clears stale video/control, and prevents automatic reconnect because the peer key is no longer
-trusted. Incoming reconnect `hello` from that key is rejected. The other side must also Forget
-locally (or stop retrying) to remove its copy of the pin; there is no remote delete notification
-in v1.
+Forgetting a trusted peer removes its pinned identity key and stored endpoint immediately from
+the local Trust store (atomically `0600` file on desktop/Android), closes the Link, cancels
+retries/capture/control, clears stale video/control, updates the UI, and prevents automatic
+reconnect because the peer key is no longer trusted. Incoming reconnect `hello` from that key is
+rejected.
+
+When the peer is a `Connected` trusted session, the forgetting side first sends an encrypted
+`TrustRevoke` frame (`FrameKind::TrustRevoke = 0x09`) whose plaintext payload is the one-byte
+`TRUST_REVOKE_VERSION = 1` (`[0x01]`), then forgets locally. The receiving side validates the
+version, removes the peer's Trust pin and stored endpoint, cancels retries/capture/control, tears
+down the session, updates its UI, and rejects future reconnect attempts from that key. A
+malformed or unsupported `TrustRevoke` payload is rejected as a protocol failure without removing
+Trust. Delivery is best effort: if the Link is down or the peer is offline, the frame cannot be
+sent and local Forget still completes; the other side must Forget locally (or stop retrying) to
+remove its copy of the pin.
 
 ### Resilience tests and manual smoke steps
 
 Headless Rust tests cover bounded backoff/reset/stop, LAN/AOA/ADB preference with Host/Link
-switchover and stream isolation, stale replay rejection, reconnect video/control clearing, Host
-Forget Trust persistence/rejection, and Pairing retry. Kotlin JVM tests cover Companion
+switchover and stream isolation, stale replay rejection, reconnect video/control clearing,
+keyframe enforcement and reverse-setup backoff, Host Forget Trust persistence/encrypted
+revocation/invalid-payload rejection, and Pairing retry. Kotlin JVM tests cover Companion
 backoff/reset/stop, link-loss capture/injection teardown, fresh-key/replay reset on reconnect,
-LAN-over-USB policy and USB->LAN fallback, Forget removal/no auto-reconnect, and Pairing retry.
+LAN-over-USB policy and USB->LAN fallback, Forget revoke/receipt/no auto-reconnect, rotation
+decisions, and Pairing retry.
 
 Manual smoke steps (physical Android phone + desktop):
 
@@ -357,9 +370,12 @@ Manual smoke steps (physical Android phone + desktop):
    endpoint with backoff.
 4. Press End session on Host (top bar) or Companion: confirm retries stop and mirror/capture/
    control stop; on Host outgoing USB/ADB scans pause until Refresh QR/Connect with USB.
-5. Press Forget on Host (pairing card or top bar) and Forget on Companion (Trusted desktops):
-   confirm both local trust files lose the key/endpoint, sessions close, and neither side
-   auto-reconnects; a manual reconnect attempt is rejected until paired again.
+5. While connected, press Forget on Host (pairing card or top bar) or Companion (Trusted
+   desktops): confirm the encrypted `TrustRevoke` removes the other side's Trust pin/endpoint,
+   both sessions close, retries/capture/control stop, UI returns to pairing/disconnected, and
+   neither side auto-reconnects; a manual reconnect attempt is rejected until paired again.
+   Repeat with the other device offline: confirm local Forget still works and forget locally on
+   the offline side as well.
 6. Let a QR expire or reject/tamper a Pairing confirm: confirm no Trust file entry is written and
    the UI offers retry; retry with the fresh QR/valid confirm succeeds and pins once.
 
@@ -434,9 +450,14 @@ dimensions.
   (Windows), or VideoToolbox (macOS), with automatic fallback to the pure-Rust `rusty_h264`
   software decoder on probe/init, configure, or decode failure. Backend selection, logging, and
   platform status are documented in `docs/decoding.md`. Decode supports H.264 baseline/main streams.
-- A Config packet resets the decoder and installs SPS/PPS. The Host only produces frames for
-  complete access units; frames before a keyframe or malformed H.264 packets are counted/ignored
-  without dropping the session or crashing.
+- A Config packet resets the decoder and installs SPS/PPS, clears any pending frame, and requires
+  a fresh IDR keyframe before any `Frame` packet is decoded. A `Frame` whose geometry
+  (`width`, `height`, or `rotation`) changes also clears stale current/pending frames and
+  re-arms this keyframe requirement. Non-keyframe `Frame` packets arriving before the keyframe are
+  counted as stale dropped frames (not decode errors) and ignored; a failed or empty keyframe
+  decode re-arms the requirement. `clear()` resets this state. The Host only produces frames for
+  complete access units; malformed H.264 packets are counted/ignored without dropping the session
+  or crashing.
 - Newest-frame backpressure: only one undecoded packet and one decoded frame are retained. If
   frames arrive faster than they can be decoded, stale pending frames are overwritten, counted,
   and only the newest complete frame is uploaded/rendered.
@@ -535,9 +556,13 @@ Semantics:
 - **Nav** maps to Android global actions (Home, Back, Recents, Notifications, Quick Settings,
   Lock). `Lock` requires Android 9+; `QuickSettings` uses the global action on Android 12+ and
   falls back to a top-edge shade swipe on older versions.
-- **Rotate** is clockwise degrees; Android Accessibility exposes no API to force another app's
-  orientation, so the Companion treats it as best-effort/no-op and rotation follows device
-  auto-rotate.
+- **Rotate** is clockwise degrees (multiples of 90). Android Accessibility exposes no API to
+  force another app's orientation, so the Companion rotates at system level: it writes
+  `Settings.System.USER_ROTATION` to the next clockwise quarter turn from the current display
+  rotation and sets `ACCELEROMETER_ROTATION=0` to lock it. This requires the `WRITE_SETTINGS`
+  special access ("Modify system settings"); the Companion onboarding card/status lets the user
+  grant it, and without it Rotate reports the missing permission in the UI and leaves rotation
+  unchanged. Apps locked to a fixed orientation may ignore the system rotation.
 - **VolumeUp/VolumeDown** adjust the Android media stream.
 - Control is accepted only on a trusted, `Connected` encrypted session. Host rejects control in
   Disconnected/Pairing/Connecting/Reconnecting; Companion injects only decrypted `Control` frames

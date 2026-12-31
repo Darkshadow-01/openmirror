@@ -18,7 +18,8 @@ use openmirror_core::video::{
     encode_video_capability, encode_video_feedback, VideoCapability, VideoFeedback,
 };
 use openmirror_core::wire::{
-    encode_control, ControlEvent, Frame, FrameKind, TouchAction, TouchEvent,
+    decode_trust_revoke, encode_control, encode_trust_revoke, ControlEvent, Frame, FrameKind,
+    TouchAction, TouchEvent,
 };
 
 use crate::backoff::{Backoff, DEFAULT_RECONNECT_INITIAL, DEFAULT_RECONNECT_MAX};
@@ -523,12 +524,13 @@ impl HostSession {
         }
     }
 
-    /// Remove a pinned peer immediately, tear down its session, and stop reconnect state.
+    /// Remove a pinned peer immediately, notify it if connected, tear down its session,
+    /// and stop reconnect state.
     pub fn forget_trust(&mut self, public_key: &PublicKey) -> bool {
-        let removed = self.trust.forget(public_key);
-        if removed {
-            self.reconnect_paused = true;
-        }
+        self.forget_trust_internal(public_key, true)
+    }
+
+    fn forget_trust_internal(&mut self, public_key: &PublicKey, notify_remote: bool) -> bool {
         let active_peer = self
             .peer
             .as_ref()
@@ -538,6 +540,13 @@ impl HostSession {
             .as_ref()
             .and_then(|pairing| pairing.host.peer_identity())
             .is_some_and(|peer| &peer == public_key);
+        if notify_remote && active_peer && self.state.state() == SessionState::Connected {
+            self.send_trust_revoke();
+        }
+        let removed = self.trust.forget(public_key);
+        if removed {
+            self.reconnect_paused = true;
+        }
         if active_peer || pairing_peer {
             if let Some(mut link) = self.link.take() {
                 self.cancel_active_touch(link.as_mut());
@@ -560,6 +569,22 @@ impl HostSession {
             }
         }
         removed
+    }
+
+    fn send_trust_revoke(&mut self) {
+        let Some(session) = self.encrypted.as_mut() else {
+            return;
+        };
+        let frame = Frame {
+            kind: FrameKind::TrustRevoke,
+            payload: encode_trust_revoke(),
+        };
+        let Ok(sealed) = session.seal(&frame) else {
+            return;
+        };
+        if let Some(link) = self.link.as_mut() {
+            let _ = link.send_frame(&sealed);
+        }
     }
 
     pub fn forget_current_trust(&mut self) -> bool {
@@ -696,12 +721,16 @@ impl HostSession {
 
     fn handle_frame(&mut self, link: &mut dyn Link, frame: Frame, now_ms: u64) -> bool {
         let result = match frame.kind {
-            FrameKind::Pairing => self.handle_pairing_frame(link, frame.payload, now_ms),
-            FrameKind::Handshake => self.handle_handshake_frame(link, frame.payload),
+            FrameKind::Pairing => self
+                .handle_pairing_frame(link, frame.payload, now_ms)
+                .map(|_| true),
+            FrameKind::Handshake => self
+                .handle_handshake_frame(link, frame.payload)
+                .map(|_| true),
             _ => self.handle_encrypted_frame(frame),
         };
         match result {
-            Ok(()) => true,
+            Ok(keep_link) => keep_link,
             Err(err) => {
                 self.cancel_active_touch(link);
                 self.handle_failure(err.to_string(), now_ms);
@@ -1013,7 +1042,7 @@ impl HostSession {
         session.seal(&frame)
     }
 
-    fn handle_encrypted_frame(&mut self, frame: Frame) -> Result<(), ProtocolError> {
+    fn handle_encrypted_frame(&mut self, frame: Frame) -> Result<bool, ProtocolError> {
         if self.state.state() != SessionState::Connected {
             return Err(ProtocolError::InvalidStateTransition);
         }
@@ -1028,6 +1057,15 @@ impl HostSession {
                 let _ = self.video.offer_bytes(&opened.payload);
             }
             FrameKind::Heartbeat | FrameKind::Control | FrameKind::ControlAck => {}
+            FrameKind::TrustRevoke => {
+                decode_trust_revoke(&opened.payload)?;
+                let peer = self
+                    .peer
+                    .clone()
+                    .ok_or(ProtocolError::InvalidStateTransition)?;
+                self.forget_trust_internal(&peer.public_key, false);
+                return Ok(false);
+            }
             FrameKind::Pairing
             | FrameKind::Handshake
             | FrameKind::Capability
@@ -1035,6 +1073,6 @@ impl HostSession {
                 return Err(ProtocolError::UnexpectedMessage);
             }
         }
-        Ok(())
+        Ok(true)
     }
 }

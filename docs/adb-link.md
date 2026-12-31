@@ -15,6 +15,8 @@ link is attached, outgoing reconnect is not paused by End/Forget, and retry back
 2. `adb -s <serial> reverse --remove tcp:<port>` then
    `adb -s <serial> reverse tcp:<port> tcp:<port>` maps the phone's loopback port to the Host's
    existing TCP listener (re-run on every retry and reconnect so a restarted adb server recovers).
+   A reverse setup failure shows `ReverseFailed` and schedules the same bounded retry backoff as
+   a launch failure (2 s, 4 s, ... capped at 10 s, plus 0..=20% jitter), not every 1 s scan.
 3. `adb -s <serial> shell am start -n com.openmirror.app/.MainActivity --es openmirror.adb.port <port> --es openmirror.pairing_payload <json>`
    foregrounds the Companion with the port and the Host's current one-time pairing payload.
 4. The Companion either pairs with the one-time payload and matching SAS, or reconnects a trusted
@@ -76,8 +78,9 @@ Requires a physical Android phone, a USB data cable, and `adb` installed on the 
 - Link preference order is LAN > AOA > ADB with bounded 500 ms..30 s reconnect backoff and
   End/Forget pause, covered by Rust/Kotlin headless tests. Physical hot-switch timing, ADB
   re-launch latency, and Android per-session MediaProjection consent still require real-device
-  smoke verification. Forget Trust is local-only in v1 (no wire revoke frame); forget on both
-  sides to remove both pins.
+  smoke verification. Forget Trust removes the local pin/endpoint and sends an encrypted
+  `TrustRevoke` over an established session so the peer forgets too; if the peer is offline the
+  revoke cannot be delivered, so forget locally on that side as well.
 - First-contact ADB pairing uses the one-time pairing payload delivered in the `am start` intent
   extra (still SAS-confirmed), while AOA USB pairing is tokenless. No protocol or crypto changes
   are involved.

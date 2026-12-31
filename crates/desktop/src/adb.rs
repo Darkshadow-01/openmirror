@@ -368,6 +368,8 @@ impl AdbManager {
                 let _ = self.runner.run(&remove_reverse_args(&serial, self.port));
                 if let Err(error) = self.runner.run(&reverse_args(&serial, self.port)) {
                     self.state = AdbLinkState::ReverseFailed { serial, error };
+                    let jitter = (self.jitter_percent)();
+                    self.next_retry = Some(now + self.backoff.next_delay_with_jitter(jitter));
                     return;
                 }
                 match self
@@ -708,15 +710,16 @@ emulator-5554          offline\n\
     }
 
     #[test]
-    fn reverse_failure_is_visible_and_does_not_launch() {
+    fn reverse_failure_is_visible_retries_with_backoff_and_does_not_launch() {
         let fake = FakeAdb::new();
         fake.script_devices(Ok(
             "List of devices attached\nSER123\tdevice model:Pixel\n".into()
         ));
         fake.fail_reverse("cannot bind listener");
         let mut adb = manager(&fake);
+        let t0 = Instant::now();
 
-        adb.poll(Instant::now(), false, None);
+        adb.poll(t0, false, None);
 
         assert_eq!(
             *adb.state(),
@@ -726,8 +729,28 @@ emulator-5554          offline\n\
             }
         );
         assert!(fake.launch_calls().is_empty());
+        assert_eq!(fake.reverse_calls().len(), 2);
         let status = adb.status().unwrap();
         assert!(status.contains("setup failed") && status.contains("cannot bind listener"));
+
+        // Reverse setup failure schedules the bounded retry backoff just like launch failure.
+        adb.poll(t0 + SCAN_INTERVAL, false, None);
+        assert_eq!(fake.reverse_calls().len(), 2);
+        adb.poll(t0 + LAUNCH_RETRY_INITIAL, false, None);
+        assert_eq!(fake.reverse_calls().len(), 4);
+        assert!(fake.launch_calls().is_empty());
+        assert!(matches!(adb.state(), AdbLinkState::ReverseFailed { .. }));
+
+        // The second failure backs off further (4 s) rather than retrying every scan.
+        adb.poll(t0 + LAUNCH_RETRY_INITIAL + SCAN_INTERVAL, false, None);
+        assert_eq!(fake.reverse_calls().len(), 4);
+        adb.poll(
+            t0 + LAUNCH_RETRY_INITIAL + Duration::from_secs(4),
+            false,
+            None,
+        );
+        assert_eq!(fake.reverse_calls().len(), 6);
+        assert!(fake.launch_calls().is_empty());
     }
 
     #[test]
