@@ -7,7 +7,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
 
@@ -42,6 +44,35 @@ class FileTrustStoreTest {
 
         val emptyFile = java.io.File(dir, "empty-trust.json")
         assertEquals(emptyList<TrustedPeer>(), FileTrustStore(emptyFile).list())
+    }
+
+    @Test
+    fun failedAddAndRemoveLeaveMemoryAndDiskConsistent() {
+        val dir = Files.createTempDirectory("openmirror-trust-failure").toFile()
+        val file = java.io.File(dir, "trust.json")
+        val first = TrustedPeer(KeyPair.generate().public, "Office Desktop", null, 1)
+        val second = TrustedPeer(KeyPair.generate().public, "Home Desktop", null, 2)
+        val store = FileTrustStore(file)
+        store.add(first)
+
+        val tmp = java.io.File(dir, "trust.json.tmp").apply { mkdirs() }
+        java.io.File(tmp, "blocker").writeText("stale")
+
+        assertThrows(IOException::class.java) { store.add(second) }
+        assertNull(store.get(second.publicKey))
+        assertEquals(listOf(first), store.list())
+        assertEquals(listOf(first), FileTrustStore(file).list())
+
+        assertThrows(IOException::class.java) { store.remove(first.publicKey) }
+        assertEquals(first, store.get(first.publicKey))
+        assertEquals(listOf(first), store.list())
+        assertEquals(listOf(first), FileTrustStore(file).list())
+
+        tmp.deleteRecursively()
+        assertTrue(store.remove(first.publicKey))
+        assertTrue(store.list().isEmpty())
+        assertTrue(FileTrustStore(file).list().isEmpty())
+        dir.deleteRecursively()
     }
 
     @Test

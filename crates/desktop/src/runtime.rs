@@ -241,12 +241,14 @@ fn run_worker(
                     session.resume_reconnect();
                 }
                 HostCommand::ForgetCurrent => {
-                    session.forget_current_trust();
-                    adb.stop();
+                    if session.forget_current_trust().unwrap_or(false) {
+                        adb.stop();
+                    }
                 }
                 HostCommand::ForgetTrust(public_key) => {
-                    session.forget_trust(&public_key);
-                    adb.stop();
+                    if session.forget_trust(&public_key).unwrap_or(false) {
+                        adb.stop();
+                    }
                 }
                 HostCommand::ReconnectTrusted(public_key) => {
                     if session.reconnect_trusted(&public_key) {

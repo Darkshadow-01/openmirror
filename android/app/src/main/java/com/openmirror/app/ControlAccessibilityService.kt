@@ -30,6 +30,10 @@ object ControlAccessibilityBridge : ControlInjector {
     override fun cancel() {
         service?.cancelActiveGesture()
     }
+
+    fun restoreRotation() {
+        service?.restoreRotation()
+    }
 }
 
 // Android Accessibility injection: gestures for touch/scroll, global actions for nav,
@@ -37,19 +41,8 @@ object ControlAccessibilityBridge : ControlInjector {
 class ControlAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activeTouch: ActiveTouch? = null
-    private val rotationController by lazy {
-        RotationController(AndroidRotationSettings(applicationContext)) { result ->
-            val message = when (result) {
-                is RotationResult.Applied -> null
-                is RotationResult.NotPermitted ->
-                    "Allow Modify system settings in OpenMirror to use Rotate."
-                is RotationResult.WriteFailed -> "Could not change the rotation setting."
-                is RotationResult.InvalidDegrees -> "Unsupported rotation request."
-            }
-            if (message != null) {
-                Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
-            }
-        }
+    private val rotationController = lazy {
+        RotationController(AndroidRotationSettings(applicationContext))
     }
 
     private class ActiveTouch(
@@ -69,6 +62,7 @@ class ControlAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        restoreRotation()
         cancelActiveGesture()
         if (ControlAccessibilityBridge.service === this) {
             ControlAccessibilityBridge.service = null
@@ -77,6 +71,7 @@ class ControlAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        restoreRotation()
         cancelActiveGesture()
         if (ControlAccessibilityBridge.service === this) {
             ControlAccessibilityBridge.service = null
@@ -99,9 +94,30 @@ class ControlAccessibilityService : AccessibilityService() {
                 is ControlEvent.Nav -> handleNav(event.action)
                 ControlEvent.VolumeUp -> adjustVolume(AudioManager.ADJUST_RAISE)
                 ControlEvent.VolumeDown -> adjustVolume(AudioManager.ADJUST_LOWER)
-                is ControlEvent.Rotate -> rotationController.rotateClockwise(event.degrees)
+                is ControlEvent.Rotate -> {
+                    val result = rotationController.value.rotateClockwise(event.degrees)
+                    rotationErrorMessage(result)?.let { message ->
+                        Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
+    }
+
+    fun restoreRotation() {
+        mainHandler.post {
+            if (rotationController.isInitialized()) {
+                rotationController.value.restoreAutoRotate()
+            }
+        }
+    }
+
+    private fun rotationErrorMessage(result: RotationResult): String? = when (result) {
+        is RotationResult.Applied -> null
+        is RotationResult.NotPermitted ->
+            "Allow Modify system settings in OpenMirror to use Rotate."
+        is RotationResult.WriteFailed -> "Could not change the rotation setting."
+        is RotationResult.InvalidDegrees -> "Unsupported rotation request."
     }
 
     fun cancelActiveGesture() {

@@ -525,12 +525,24 @@ impl HostSession {
     }
 
     /// Remove a pinned peer immediately, notify it if connected, tear down its session,
-    /// and stop reconnect state.
-    pub fn forget_trust(&mut self, public_key: &PublicKey) -> bool {
+    /// and stop reconnect state. The local Trust store is persisted before any remote
+    /// notification or teardown so a save failure keeps the session and pin intact.
+    pub fn forget_trust(&mut self, public_key: &PublicKey) -> Result<bool, ProtocolError> {
         self.forget_trust_internal(public_key, true)
     }
 
-    fn forget_trust_internal(&mut self, public_key: &PublicKey, notify_remote: bool) -> bool {
+    fn forget_trust_internal(
+        &mut self,
+        public_key: &PublicKey,
+        notify_remote: bool,
+    ) -> Result<bool, ProtocolError> {
+        let removed = match self.trust.forget(public_key) {
+            Ok(removed) => removed,
+            Err(err) => {
+                self.error = Some(err.to_string());
+                return Err(err);
+            }
+        };
         let active_peer = self
             .peer
             .as_ref()
@@ -540,10 +552,10 @@ impl HostSession {
             .as_ref()
             .and_then(|pairing| pairing.host.peer_identity())
             .is_some_and(|peer| &peer == public_key);
-        if notify_remote && active_peer && self.state.state() == SessionState::Connected {
+        if removed && notify_remote && active_peer && self.state.state() == SessionState::Connected
+        {
             self.send_trust_revoke();
         }
-        let removed = self.trust.forget(public_key);
         if removed {
             self.reconnect_paused = true;
         }
@@ -568,7 +580,7 @@ impl HostSession {
                 self.qr_payload = payload;
             }
         }
-        removed
+        Ok(removed)
     }
 
     fn send_trust_revoke(&mut self) {
@@ -587,9 +599,9 @@ impl HostSession {
         }
     }
 
-    pub fn forget_current_trust(&mut self) -> bool {
+    pub fn forget_current_trust(&mut self) -> Result<bool, ProtocolError> {
         let Some(peer) = self.peer.clone() else {
-            return false;
+            return Ok(false);
         };
         self.forget_trust(&peer.public_key)
     }
@@ -1077,7 +1089,7 @@ impl HostSession {
                     .peer
                     .clone()
                     .ok_or(ProtocolError::InvalidStateTransition)?;
-                self.forget_trust_internal(&peer.public_key, false);
+                self.forget_trust_internal(&peer.public_key, false)?;
                 return Ok(false);
             }
             FrameKind::Pairing
