@@ -33,13 +33,13 @@ pub trait TrustStore {
     fn add(&mut self, peer: TrustedPeer) -> Result<(), ProtocolError>;
     fn get(&self, public_key: &PublicKey) -> Option<TrustedPeer>;
     fn list(&self) -> Vec<TrustedPeer>;
-    fn remove(&mut self, public_key: &PublicKey) -> bool;
+    fn remove(&mut self, public_key: &PublicKey) -> Result<bool, ProtocolError>;
 
     fn contains(&self, public_key: &PublicKey) -> bool {
         self.get(public_key).is_some()
     }
 
-    fn forget(&mut self, public_key: &PublicKey) -> bool {
+    fn forget(&mut self, public_key: &PublicKey) -> Result<bool, ProtocolError> {
         self.remove(public_key)
     }
 }
@@ -69,8 +69,8 @@ impl TrustStore for InMemoryTrustStore {
         sorted_peers(&self.peers)
     }
 
-    fn remove(&mut self, public_key: &PublicKey) -> bool {
-        self.peers.remove(public_key).is_some()
+    fn remove(&mut self, public_key: &PublicKey) -> Result<bool, ProtocolError> {
+        Ok(self.peers.remove(public_key).is_some())
     }
 }
 
@@ -158,17 +158,15 @@ impl TrustStore for FileTrustStore {
         sorted_peers(&self.peers)
     }
 
-    fn remove(&mut self, public_key: &PublicKey) -> bool {
+    fn remove(&mut self, public_key: &PublicKey) -> Result<bool, ProtocolError> {
         if !self.peers.contains_key(public_key) {
-            return false;
+            return Ok(false);
         }
         let mut next = self.peers.clone();
         next.remove(public_key);
-        if self.save_peers(&next).is_err() {
-            return false;
-        }
+        self.save_peers(&next)?;
         self.peers = next;
-        true
+        Ok(true)
     }
 }
 
@@ -241,8 +239,46 @@ mod tests {
         assert!(store.contains(&a.public_key));
         assert_eq!(store.get(&a.public_key), Some(a.clone()));
         assert_eq!(store.list().len(), 2);
-        assert!(store.forget(&a.public_key));
-        assert!(!store.forget(&a.public_key));
+        assert!(store.forget(&a.public_key).unwrap());
+        assert!(!store.forget(&a.public_key).unwrap());
         assert_eq!(store.list(), vec![b]);
+    }
+
+    #[test]
+    fn file_store_failed_add_and_remove_leave_memory_and_disk_consistent() {
+        let dir = std::env::temp_dir().join(format!(
+            "openmirror-trust-atomic-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("trust.json");
+        let first = peer("first");
+        let second = peer("second");
+        let mut store = FileTrustStore::open(&path).unwrap();
+        store.add(first.clone()).unwrap();
+
+        // A non-empty directory at the temp path makes the atomic save fail reliably.
+        let tmp = path.with_extension("tmp");
+        std::fs::create_dir_all(tmp.join("blocker")).unwrap();
+        std::fs::write(tmp.join("blocker/stale"), b"stale").unwrap();
+
+        assert!(store.add(second.clone()).is_err());
+        assert_eq!(store.get(&second.public_key), None);
+        assert_eq!(store.list(), vec![first.clone()]);
+        let reopened = FileTrustStore::open(&path).unwrap();
+        assert_eq!(reopened.list(), vec![first.clone()]);
+
+        assert!(store.remove(&first.public_key).is_err());
+        assert_eq!(store.get(&first.public_key), Some(first.clone()));
+        let reopened = FileTrustStore::open(&path).unwrap();
+        assert_eq!(reopened.get(&first.public_key), Some(first.clone()));
+
+        std::fs::remove_dir_all(&tmp).unwrap();
+        assert!(store.remove(&first.public_key).unwrap());
+        assert!(FileTrustStore::open(&path).unwrap().list().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

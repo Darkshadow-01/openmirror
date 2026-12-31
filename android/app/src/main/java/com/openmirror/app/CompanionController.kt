@@ -110,6 +110,7 @@ class CompanionController(
         kotlin.random.Random.nextInt(ReconnectBackoff.JITTER_MAX_PERCENT + 1)
     },
     private val reconnectScheduler: (Long, () -> Unit) -> Unit = DefaultReconnectScheduler::schedule,
+    private val onSessionEnded: () -> Unit = {},
 ) {
     @Volatile
     var state: CompanionState = CompanionState.Pairing
@@ -450,19 +451,23 @@ class CompanionController(
         setState(CompanionState.Pairing)
     }
 
-    fun forgetHost(publicKey: PublicKey) {
-        if ((state as? CompanionState.Connected)?.host?.publicKey == publicKey) {
-            sendTrustRevoke()
-        }
-        removeHostTrust(publicKey)
+    fun forgetHost(publicKey: PublicKey): Result<Unit> = runCatching {
+        val connectedToHost = (state as? CompanionState.Connected)?.host?.publicKey == publicKey
+        trustStore.remove(publicKey)
+        if (connectedToHost) sendTrustRevoke()
+        finishHostRemoval(publicKey)
     }
 
     private fun removeHostTrust(publicKey: PublicKey) {
+        trustStore.remove(publicKey)
+        finishHostRemoval(publicKey)
+    }
+
+    private fun finishHostRemoval(publicKey: PublicKey) {
         val connectedToHost = (state as? CompanionState.Connected)?.host?.publicKey == publicKey
         val pairingHost =
             (pending?.payload?.hostPublicKey ?: pending?.companion?.hostIdentityValue()) == publicKey
         val reconnectingToHost = reconnectHostKey == publicKey
-        trustStore.remove(publicKey)
         if (connectedToHost || pairingHost || reconnectingToHost) {
             cancelScheduledReconnect(resetBackoff = true)
             resetConnection()
@@ -697,7 +702,10 @@ class CompanionController(
                     break
                 }
                 if (revokedKey != null) {
-                    removeHostTrust(revokedKey!!)
+                    val error = runCatching { removeHostTrust(revokedKey!!) }.exceptionOrNull()
+                    if (error != null) {
+                        fail("Could not forget desktop: ${reason(error)}")
+                    }
                     break
                 }
             }
@@ -754,7 +762,7 @@ class CompanionController(
         }
     }
 
-    private fun reason(e: Exception): String =
+    private fun reason(e: Throwable): String =
         e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
 
     private fun sessionLost(message: String) {
@@ -788,6 +796,7 @@ class CompanionController(
             current
         }
         connectionToClose?.let { connection -> runCatching { connection.close() } }
+        onSessionEnded()
     }
 
     private fun startCapture() {

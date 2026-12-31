@@ -107,8 +107,30 @@ impl TrustStore for FailingAddTrustStore {
         self.inner.list()
     }
 
-    fn remove(&mut self, public_key: &PublicKey) -> bool {
+    fn remove(&mut self, public_key: &PublicKey) -> Result<bool, ProtocolError> {
         self.inner.remove(public_key)
+    }
+}
+
+struct FailingRemoveTrustStore {
+    inner: InMemoryTrustStore,
+}
+
+impl TrustStore for FailingRemoveTrustStore {
+    fn add(&mut self, peer: TrustedPeer) -> Result<(), ProtocolError> {
+        self.inner.add(peer)
+    }
+
+    fn get(&self, public_key: &PublicKey) -> Option<TrustedPeer> {
+        self.inner.get(public_key)
+    }
+
+    fn list(&self) -> Vec<TrustedPeer> {
+        self.inner.list()
+    }
+
+    fn remove(&mut self, _public_key: &PublicKey) -> Result<bool, ProtocolError> {
+        Err(ProtocolError::Io("trust store remove failed".into()))
     }
 }
 
@@ -1586,7 +1608,7 @@ fn forget_trust_removes_persisted_pin_endpoint_and_stops_reconnect_attempts() {
     assert_eq!(session.reconnect_attempts(), 1);
 
     let peer_key = companion_id.public();
-    assert!(session.forget_trust(&peer_key));
+    assert!(session.forget_trust(&peer_key).unwrap());
     let snapshot = session.snapshot();
     assert_eq!(snapshot.status, HostStatus::Disconnected);
     assert!(snapshot.trusted_peers.is_empty());
@@ -1616,7 +1638,7 @@ fn forget_trust_removes_persisted_pin_endpoint_and_stops_reconnect_attempts() {
     session.attach_link(Box::new(link4));
     let (_companion4, _) = pair_host(&mut session, &peer4, &companion_id, NOW + 5);
     assert_eq!(session.snapshot().status, HostStatus::Connected);
-    assert!(session.forget_current_trust());
+    assert!(session.forget_current_trust().unwrap());
     assert_eq!(session.snapshot().status, HostStatus::Disconnected);
     assert!(session.trusted_peers().is_empty());
     assert!(!session.has_link());
@@ -1635,7 +1657,7 @@ fn forget_trust_sends_encrypted_revoke_and_receiving_revoke_removes_trust() {
     session.attach_link(Box::new(link));
     let (_companion, mut encrypted) = pair_host(&mut session, &peer, &companion_id, NOW + 1);
     let peer_key = companion_id.public();
-    assert!(session.forget_trust(&peer_key));
+    assert!(session.forget_trust(&peer_key).unwrap());
 
     let sealed = peer.recv().expect("revoke frame sent before teardown");
     assert_eq!(sealed.kind, FrameKind::TrustRevoke);
@@ -1681,6 +1703,80 @@ fn forget_trust_sends_encrypted_revoke_and_receiving_revoke_removes_trust() {
     session.poll(NOW + 5, Duration::ZERO);
     assert!(peer3.recv().is_none());
     assert!(session.trusted_peers().is_empty());
+}
+
+#[test]
+fn local_forget_trust_write_failure_keeps_session_and_sends_no_revoke() {
+    let identity = KeyPair::generate();
+    let companion_id = KeyPair::generate();
+    let mut session = HostSession::new(
+        identity,
+        Box::new(FailingRemoveTrustStore {
+            inner: InMemoryTrustStore::new(),
+        }),
+        endpoint(),
+        NOW,
+    )
+    .unwrap();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let (_companion, _encrypted) = pair_host(&mut session, &peer, &companion_id, NOW + 1);
+    let peer_key = companion_id.public();
+
+    assert!(session.forget_trust(&peer_key).is_err());
+
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.status, HostStatus::Connected);
+    assert_eq!(snapshot.trusted_peers.len(), 1);
+    assert_eq!(snapshot.trusted_peers[0].public_key, peer_key);
+    assert!(snapshot
+        .error
+        .as_deref()
+        .is_some_and(|err| err.contains("trust store remove failed")));
+    assert!(session.has_link());
+    assert!(session.can_send_control());
+    assert!(!session.reconnect_paused());
+    assert!(
+        peer.recv().is_none(),
+        "failed local forget must not notify peer"
+    );
+}
+
+#[test]
+fn received_revoke_trust_write_failure_tears_down_and_surfaces_error() {
+    let identity = KeyPair::generate();
+    let companion_id = KeyPair::generate();
+    let mut session = HostSession::new(
+        identity,
+        Box::new(FailingRemoveTrustStore {
+            inner: InMemoryTrustStore::new(),
+        }),
+        endpoint(),
+        NOW,
+    )
+    .unwrap();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let (_companion, mut encrypted) = pair_host(&mut session, &peer, &companion_id, NOW + 1);
+    let revoke = encrypted
+        .seal(&Frame {
+            kind: FrameKind::TrustRevoke,
+            payload: openmirror_core::wire::encode_trust_revoke(),
+        })
+        .unwrap();
+    peer.send(revoke);
+    session.poll(NOW + 2, Duration::ZERO);
+
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.status, HostStatus::Reconnecting);
+    assert_eq!(snapshot.trusted_peers.len(), 1);
+    assert!(snapshot
+        .error
+        .as_deref()
+        .is_some_and(|err| err.contains("trust store remove failed")));
+    assert!(!session.has_link());
+    assert!(peer.is_dropped());
+    assert!(!session.can_send_control());
 }
 
 #[test]

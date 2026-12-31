@@ -13,6 +13,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
@@ -21,7 +23,7 @@ import java.util.Base64
 // Private local Trust store; only Host public keys, names, endpoints and timestamps are persisted.
 class FileTrustStore(private val file: File) : TrustStore {
     private val json = Json { ignoreUnknownKeys = true }
-    private val peers = HashMap<PublicKey, TrustedPeer>()
+    private var peers = HashMap<PublicKey, TrustedPeer>()
 
     init {
         load()
@@ -29,8 +31,10 @@ class FileTrustStore(private val file: File) : TrustStore {
 
     @Synchronized
     override fun add(peer: TrustedPeer) {
-        peers[peer.publicKey] = peer
-        save()
+        val next = HashMap(peers)
+        next[peer.publicKey] = peer
+        save(next)
+        peers = next
     }
 
     @Synchronized
@@ -42,9 +46,12 @@ class FileTrustStore(private val file: File) : TrustStore {
 
     @Synchronized
     override fun remove(publicKey: PublicKey): Boolean {
-        val removed = peers.remove(publicKey) != null
-        if (removed) save()
-        return removed
+        if (!peers.containsKey(publicKey)) return false
+        val next = HashMap(peers)
+        next.remove(publicKey)
+        save(next)
+        peers = next
+        return true
     }
 
     private fun load() {
@@ -75,9 +82,11 @@ class FileTrustStore(private val file: File) : TrustStore {
         }
     }
 
-    private fun save() {
+    private fun save(peersToSave: Map<PublicKey, TrustedPeer>) {
         val peersJson = buildJsonArray {
-            for (peer in list()) {
+            for (peer in peersToSave.values.sortedWith { a, b ->
+                compareUnsigned(a.publicKey.bytes, b.publicKey.bytes)
+            }) {
                 add(
                     buildJsonObject {
                         put(
@@ -108,34 +117,45 @@ class FileTrustStore(private val file: File) : TrustStore {
         }
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, "${file.name}.tmp")
-        if (tmp.exists()) tmp.delete()
-        val createdPrivate = try {
-            Files.createFile(
-                tmp.toPath(),
-                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")),
-            )
-            true
-        } catch (_: Exception) {
-            false
+        if (tmp.exists() && !tmp.delete()) {
+            throw IOException("Could not remove stale temporary trust file")
         }
-        if (!createdPrivate) {
-            tmp.createNewFile()
-            runCatching {
+        val bytes = root.toString().toByteArray(Charsets.UTF_8)
+        try {
+            val createdPrivate = try {
+                Files.createFile(
+                    tmp.toPath(),
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")),
+                )
+                true
+            } catch (_: Exception) {
+                false
+            }
+            if (!createdPrivate) {
+                if (!tmp.createNewFile()) {
+                    throw IOException("Could not create temporary trust file")
+                }
                 tmp.setReadable(true, true)
                 tmp.setWritable(true, true)
                 tmp.setExecutable(false, false)
             }
-        }
-        tmp.writeText(root.toString())
-        try {
-            Files.move(
-                tmp.toPath(),
-                file.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        } catch (_: Exception) {
-            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            FileOutputStream(tmp, false).use { output ->
+                output.write(bytes)
+                output.fd.sync()
+            }
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    file.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: Exception) {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } catch (e: Exception) {
+            if (tmp.isFile) runCatching { tmp.delete() }
+            throw e
         }
     }
 

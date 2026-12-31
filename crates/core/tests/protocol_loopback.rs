@@ -296,13 +296,13 @@ fn loopback_pair_encrypt_tamper_replay_and_reconnect() {
     ));
 
     // Forgetting the pinned companion revokes reconnect.
-    assert!(host_store.remove(&companion_pub));
+    assert!(host_store.remove(&companion_pub).unwrap());
     let mut responder3 = SessionResponder::new(host_id, Role::Host);
     assert!(matches!(
         responder3.handle_hello(&session_hello, &host_store),
         Err(ProtocolError::UntrustedPeer)
     ));
-    assert!(!host_store.remove(&companion_pub));
+    assert!(!host_store.remove(&companion_pub).unwrap());
 }
 
 #[test]
@@ -343,7 +343,7 @@ fn trust_store_file_persists_and_forgets() {
         assert_eq!(mode, 0o600, "trust store file must be private");
     }
 
-    reopened.forget(&key);
+    reopened.forget(&key).unwrap();
     assert!(reopened.get(&key).is_none());
     drop(reopened);
     let empty = FileTrustStore::open(&path).unwrap();

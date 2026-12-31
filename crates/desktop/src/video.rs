@@ -352,11 +352,12 @@ impl VideoPipeline {
                     self.awaiting_keyframe = true;
                 }
                 if self.awaiting_keyframe {
+                    // Keep the gate closed until a keyframe actually decodes; later deltas are
+                    // ignored and cannot evict the pending keyframe.
                     if !packet.keyframe {
                         self.stale_dropped += 1;
                         return;
                     }
-                    self.awaiting_keyframe = false;
                 }
                 // Drop any stale undecoded frame: newest wins, no unbounded queue.
                 if self.pending.is_some() {
@@ -373,7 +374,16 @@ impl VideoPipeline {
         };
         let was_keyframe = packet.keyframe;
         match self.decoder.decode(&packet) {
-            Ok(Some(frame)) => self.current = Some(Arc::new(frame)),
+            Ok(Some(frame)) => {
+                if was_keyframe {
+                    self.awaiting_keyframe = false;
+                }
+                if self.awaiting_keyframe {
+                    self.stale_dropped += 1;
+                } else {
+                    self.current = Some(Arc::new(frame));
+                }
+            }
             Ok(None) => {
                 if was_keyframe {
                     self.awaiting_keyframe = true;
@@ -658,10 +668,19 @@ mod tests {
         let config = packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1, 0x67]);
         assert!(encode_video_packet(&config).is_ok());
         pipeline.offer(config);
-        for sequence in 1..=5 {
+        // The initial keyframe must decode before newest-delta dropping opens.
+        pipeline.offer(packet(
+            VideoPacketType::Frame,
+            true,
+            1,
+            vec![0, 0, 0, 1, 0x65],
+        ));
+        pipeline.decode_pending();
+        assert_eq!(pipeline.current().unwrap().sequence, 1);
+        for sequence in 2..=5 {
             pipeline.offer(packet(
                 VideoPacketType::Frame,
-                sequence == 1,
+                false,
                 sequence,
                 vec![0, 0, 0, 1, 0x65],
             ));
@@ -671,11 +690,109 @@ mod tests {
         assert_eq!(current.sequence, 5);
         assert_eq!(current.width, 64);
         assert_eq!(pipeline.decode_errors(), 0);
+        assert_eq!(pipeline.stale_dropped(), 3);
 
         pipeline.clear();
         assert!(pipeline.current().is_none());
         pipeline.decode_pending();
         assert!(pipeline.current().is_none());
+    }
+
+    #[test]
+    fn pipeline_blocks_delta_after_config_until_keyframe_decodes() {
+        let mut pipeline = VideoPipeline::new(Box::new(FakeDecoder::new()));
+        pipeline.offer(packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1]));
+        pipeline.offer(packet(VideoPacketType::Frame, true, 1, vec![0, 0, 0, 1]));
+        pipeline.offer(packet(VideoPacketType::Frame, false, 2, vec![0, 0, 0, 1]));
+        pipeline.offer(packet(VideoPacketType::Frame, false, 3, vec![0, 0, 0, 1]));
+        pipeline.decode_pending();
+        let current = pipeline.current().expect("keyframe decoded first");
+        assert_eq!(current.sequence, 1);
+        assert_eq!(pipeline.stale_dropped(), 2);
+        assert_eq!(pipeline.decode_errors(), 0);
+
+        // Once the gate opens, deltas resume flowing.
+        pipeline.offer(packet(VideoPacketType::Frame, false, 4, vec![0, 0, 0, 1]));
+        pipeline.decode_pending();
+        assert_eq!(pipeline.current().unwrap().sequence, 4);
+        assert_eq!(pipeline.stale_dropped(), 2);
+    }
+
+    #[test]
+    fn pipeline_blocks_delta_after_geometry_change_until_keyframe_decodes() {
+        let mut pipeline = VideoPipeline::new(Box::new(FakeDecoder::new()));
+        pipeline.offer(packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1]));
+        pipeline.offer(packet(VideoPacketType::Frame, true, 1, vec![0, 0, 0, 1]));
+        pipeline.decode_pending();
+        assert_eq!(pipeline.current().unwrap().sequence, 1);
+
+        pipeline.offer(VideoPacket {
+            packet_type: VideoPacketType::Frame,
+            keyframe: false,
+            rotation_quarter_turns: 1,
+            width: 1280,
+            height: 720,
+            sequence: 2,
+            timestamp_us: 33_332,
+            data: vec![0, 0, 0, 1],
+        });
+        pipeline.decode_pending();
+        assert!(pipeline.current().is_none());
+        assert_eq!(pipeline.stale_dropped(), 1);
+
+        pipeline.offer(VideoPacket {
+            packet_type: VideoPacketType::Frame,
+            keyframe: true,
+            rotation_quarter_turns: 1,
+            width: 1280,
+            height: 720,
+            sequence: 3,
+            timestamp_us: 50_000,
+            data: vec![0, 0, 0, 1],
+        });
+        pipeline.offer(VideoPacket {
+            packet_type: VideoPacketType::Frame,
+            keyframe: false,
+            rotation_quarter_turns: 1,
+            width: 1280,
+            height: 720,
+            sequence: 4,
+            timestamp_us: 66_666,
+            data: vec![0, 0, 0, 1],
+        });
+        pipeline.decode_pending();
+        let current = pipeline.current().expect("new geometry keyframe first");
+        assert_eq!(current.sequence, 3);
+        assert_eq!(current.rotation_quarter_turns, 1);
+        assert_eq!(pipeline.stale_dropped(), 2);
+    }
+
+    #[test]
+    fn pipeline_rearms_keyframe_gate_after_keyframe_decode_failure() {
+        let mut decoder = FakeDecoder::new();
+        decoder.fail_on = Some(2);
+        let mut pipeline = VideoPipeline::new(Box::new(decoder));
+        pipeline.offer(packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1]));
+        pipeline.offer(packet(VideoPacketType::Frame, true, 1, vec![0, 0, 0, 1]));
+        pipeline.decode_pending();
+        assert_eq!(pipeline.current().unwrap().sequence, 1);
+
+        // A failed later keyframe re-arms the gate without discarding the last good frame.
+        pipeline.offer(packet(VideoPacketType::Frame, true, 2, vec![0, 0, 0, 1]));
+        pipeline.decode_pending();
+        assert_eq!(pipeline.decode_errors(), 1);
+        assert_eq!(pipeline.current().unwrap().sequence, 1);
+        pipeline.offer(packet(VideoPacketType::Frame, false, 3, vec![0, 0, 0, 1]));
+        pipeline.decode_pending();
+        assert_eq!(pipeline.current().unwrap().sequence, 1);
+        assert_eq!(pipeline.stale_dropped(), 1);
+
+        // Pending keyframe survives an interleaved delta until it decodes successfully.
+        pipeline.offer(packet(VideoPacketType::Frame, true, 4, vec![0, 0, 0, 1]));
+        pipeline.offer(packet(VideoPacketType::Frame, false, 5, vec![0, 0, 0, 1]));
+        pipeline.decode_pending();
+        assert_eq!(pipeline.current().unwrap().sequence, 4);
+        assert_eq!(pipeline.stale_dropped(), 2);
     }
 
     #[test]
@@ -843,11 +960,13 @@ mod tests {
         let mut pipeline = VideoPipeline::new(Box::new(FakeDecoder::new()));
         pipeline.offer(packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1]));
         pipeline.offer(packet(VideoPacketType::Frame, true, 1, vec![0, 0, 0, 1]));
+        pipeline.decode_pending();
         pipeline.offer(packet(VideoPacketType::Frame, false, 2, vec![0, 0, 0, 1]));
         pipeline.offer(packet(VideoPacketType::Frame, false, 3, vec![0, 0, 0, 1]));
+        pipeline.offer(packet(VideoPacketType::Frame, false, 4, vec![0, 0, 0, 1]));
         assert_eq!(pipeline.stale_dropped(), 2);
         pipeline.decode_pending();
-        assert_eq!(pipeline.current().unwrap().sequence, 3);
+        assert_eq!(pipeline.current().unwrap().sequence, 4);
         pipeline.clear();
         assert_eq!(pipeline.stale_dropped(), 0);
         assert_eq!(pipeline.decode_errors(), 0);

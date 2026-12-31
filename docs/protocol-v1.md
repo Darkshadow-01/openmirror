@@ -334,21 +334,26 @@ Trust, and lets the user retry.
 
 ### Forget Trust
 
-Forgetting a trusted peer removes its pinned identity key and stored endpoint immediately from
-the local Trust store (atomically `0600` file on desktop/Android), closes the Link, cancels
-retries/capture/control, clears stale video/control, updates the UI, and prevents automatic
-reconnect because the peer key is no longer trusted. Incoming reconnect `hello` from that key is
-rejected.
+Forgetting a trusted peer persists removal of its pinned identity key and stored endpoint from
+the local Trust store first (atomically `0600` file on desktop/Android; memory changes only after
+the write/rename succeeds). Only then does it close the Link, cancel retries/capture/control,
+clear stale video/control, update the UI, and prevent automatic reconnect because the peer key is
+no longer trusted. Incoming reconnect `hello` from that key is rejected. If the local save fails,
+the Trust pin and active session stay intact, the failure is surfaced honestly to the UI, and no
+revoke is sent.
 
-When the peer is a `Connected` trusted session, the forgetting side first sends an encrypted
-`TrustRevoke` frame (`FrameKind::TrustRevoke = 0x09`) whose plaintext payload is the one-byte
-`TRUST_REVOKE_VERSION = 1` (`[0x01]`), then forgets locally. The receiving side validates the
-version, removes the peer's Trust pin and stored endpoint, cancels retries/capture/control, tears
-down the session, updates its UI, and rejects future reconnect attempts from that key. A
-malformed or unsupported `TrustRevoke` payload is rejected as a protocol failure without removing
-Trust. Delivery is best effort: if the Link is down or the peer is offline, the frame cannot be
-sent and local Forget still completes; the other side must Forget locally (or stop retrying) to
-remove its copy of the pin.
+When the peer is a `Connected` trusted session, after local persistence succeeds the forgetting
+side sends an encrypted `TrustRevoke` frame (`FrameKind::TrustRevoke = 0x09`) whose plaintext
+payload is the one-byte `TRUST_REVOKE_VERSION = 1` (`[0x01]`). The receiving side validates the
+version, persists removal of the peer's Trust pin and stored endpoint, cancels
+retries/capture/control, tears down the session, updates its UI, and rejects future reconnect
+attempts from that key. A malformed or unsupported `TrustRevoke` payload is rejected as a
+protocol failure without removing Trust. If persisting the received revoke fails, the receiving
+side still tears down capture/control/session and surfaces an error rather than leaving a stale
+Connected session; the local pin remains until a later local Forget succeeds. Delivery is best
+effort: if the Link is down or the peer is offline, the frame cannot be sent and local Forget
+still completes; the other side must Forget locally (or stop retrying) to remove its copy of the
+pin.
 
 ### Resilience tests and manual smoke steps
 
@@ -565,10 +570,14 @@ Semantics:
 - **Rotate** is clockwise degrees (multiples of 90). Android Accessibility exposes no API to
   force another app's orientation, so the Companion rotates at system level: it writes
   `Settings.System.USER_ROTATION` to the next clockwise quarter turn from the current display
-  rotation and sets `ACCELEROMETER_ROTATION=0` to lock it. This requires the `WRITE_SETTINGS`
-  special access ("Modify system settings"); the Companion onboarding card/status lets the user
-  grant it, and without it Rotate reports the missing permission in the UI and leaves rotation
-  unchanged. Apps locked to a fixed orientation may ignore the system rotation.
+  rotation and sets `ACCELEROMETER_ROTATION=0` to lock it. If auto-rotate was enabled, the
+  Controller remembers the prior auto-rotate and user-rotation settings and restores them when
+  the Mirror Session ends (End session, Forget, disconnect/link loss, shutdown, or Accessibility
+  service teardown); if restore permission/save fails it keeps the pending restore for a later
+  attempt. This requires the `WRITE_SETTINGS` special access ("Modify system settings"); the
+  Companion onboarding card/status lets the user grant it and discloses the temporary
+  pause/restore, and without it Rotate reports the missing permission in the UI and leaves
+  rotation unchanged. Apps locked to a fixed orientation may ignore the system rotation.
 - **VolumeUp/VolumeDown** adjust the Android media stream.
 - Control is accepted only on a trusted, `Connected` encrypted session. Host rejects control in
   Disconnected/Pairing/Connecting/Reconnecting; Companion injects only decrypted `Control` frames

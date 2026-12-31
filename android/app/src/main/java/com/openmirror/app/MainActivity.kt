@@ -185,6 +185,7 @@ class MainActivity : ComponentActivity() {
             deviceName = Build.MODEL,
             videoCapture = videoCapture,
             controlInjector = ControlAccessibilityBridge,
+            onSessionEnded = { ControlAccessibilityBridge.restoreRotation() },
         )
         VideoCaptureBridge.onPacket = { packet -> offerVideoPacket(packet) }
         VideoCaptureBridge.onError = { message ->
@@ -548,7 +549,22 @@ class MainActivity : ComponentActivity() {
             .setTitle("Forget ${host.name}?")
             .setMessage("You will need to pair with this desktop again.")
             .setPositiveButton("Forget") { _, _ ->
-                runOnController { controller.forgetHost(host.publicKey) }
+                runOnController {
+                    controller.forgetHost(host.publicKey).onFailure { error ->
+                        mainHandler.post {
+                            if (!isDestroyed) {
+                                AlertDialog.Builder(this@MainActivity)
+                                    .setTitle("Could not forget desktop")
+                                    .setMessage(
+                                        error.message?.takeIf { it.isNotBlank() }
+                                            ?: "Could not update saved trust.",
+                                    )
+                                    .setPositiveButton("OK", null)
+                                    .show()
+                            }
+                        }
+                    }
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -878,9 +894,11 @@ class MainActivity : ComponentActivity() {
         labels.addView(
             plainText(
                 if (allowed) {
-                    "Modify system settings is allowed. Rotate can switch the orientation."
+                    "Modify system settings is allowed. Rotate switches orientation and pauses " +
+                        "auto-rotate; auto-rotate is restored when the Mirror Session ends."
                 } else {
-                    "Allow Modify system settings so Rotate can turn this phone without root or ADB."
+                    "Allow Modify system settings so Rotate can switch orientation without root " +
+                        "or ADB. Rotate pauses auto-rotate, then restores it when the session ends."
                 },
                 11f,
                 MUTED,
@@ -911,7 +929,8 @@ class MainActivity : ComponentActivity() {
         card.addView(mediumText("Rotation control is off", 12.5f, INK))
         card.addView(
             plainText(
-                "Allow Modify system settings so Rotate can switch orientation. " +
+                "Allow Modify system settings so Rotate can switch orientation. Rotate pauses " +
+                    "auto-rotate during the session and restores it when the session ends. " +
                     "Mirroring works without it.",
                 11f,
                 MUTED,

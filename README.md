@@ -54,7 +54,7 @@ The compact capsule at the bottom of the Mirror View appears only while connecte
 | Back | Android Back |
 | Recents | Android Recents |
 | Lock | Lock screen (Android 9+) |
-| Rotate | Rotate 90° clockwise via Android system rotation settings (requires Modify system settings special access) |
+| Rotate | Rotate 90° clockwise via Android system rotation settings (requires Modify system settings special access); pauses auto-rotate during the session and restores the prior state when it ends |
 | More | Toggles overflow: Notifications, Quick Settings, Volume +, Volume - |
 
 ### Keyboard shortcuts
@@ -115,11 +115,16 @@ Honest Android limitations:
   swipe fallback on older versions.
 - Rotate changes Android's system rotation (`ACCELEROMETER_ROTATION` / `USER_ROTATION`) via the
   `WRITE_SETTINGS` special access; Android Accessibility has no API to force a specific app's
-  orientation, so apps locked to a fixed orientation may ignore the system rotation. Without the
-  grant the Companion shows a status/toast and leaves rotation unchanged.
-- Forget Trust removes the local pin/endpoint and, over an established trusted session, sends an
-  encrypted `TrustRevoke` so the peer forgets too. If the peer is offline the revoke cannot be
-  delivered; the local Forget still completes and the other device must forget locally as well.
+  orientation, so apps locked to a fixed orientation may ignore the system rotation. If
+  auto-rotate was enabled, Rotate pauses it (`ACCELEROMETER_ROTATION=0`) and switches to the next
+  quarter turn; the Companion restores the prior auto-rotate and user-rotation settings when the
+  Mirror Session ends (End session, forget, disconnect/link loss, shutdown, or service teardown).
+  Without the grant the Companion shows a status/toast and leaves rotation unchanged.
+- Forget Trust removes the local pin/endpoint first and, over an established trusted session,
+  then sends an encrypted `TrustRevoke` so the peer forgets too. If the local save fails, the pin
+  and active session stay intact and the Companion/Host reports the error instead of sending a
+  revoke. If the peer is offline the revoke cannot be delivered; the local Forget still completes
+  and the other device must forget locally as well.
 
 ### Manual physical-device smoke check
 

@@ -56,8 +56,9 @@ the Rust and Kotlin suites pass.
 - `Link.kt`: `TcpLink` framed byte stream to the Host LAN listener.
 - `Identity.kt` / `FileTrustStore.kt`: Companion identity private key wrapped by a
   non-exportable Android Keystore AES-GCM key; Host public keys/endpoints stored in
-  app-private `files/trust.json` (no private keys). Saves create the temporary file owner-only
-  (`0600` on POSIX) before writing and atomically rename it, replacing stale temp files.
+  app-private `files/trust.json` (no private keys). Saves stage the next map, create the temporary
+  file owner-only (`0600` on POSIX), write/sync it, and atomically rename it before committing
+  memory, so a failed add/remove leaves both memory and disk on the old state and throws.
 - `NsdDiscovery.kt`: Android `NsdManager` discovery for `_openmirror._tcp.local.`, including the
   Host `identity` TXT property and clearing seen state on `onServiceLost` so rediscovery emits
   again; generic TXT-less ads are only used when one LAN-paired trusted Host exists.
@@ -78,16 +79,22 @@ the Rust and Kotlin suites pass.
 - `CompanionController.kt`: waits for the Host video capability, starts capture on Connected,
   sends encrypted `Video` packets, routes encrypted Host `VideoFeedback` frames to the capture
   controller, sends/receives encrypted `TrustRevoke` frames on Forget (removing the peer's
-  pin/endpoint and stopping capture/control/retries), and stops capture/encoder/service on End
-  session, failure, or link drop. It marks AOA and ADB sessions as USB Links, matches mDNS
-  discoveries by advertised Host identity, lets LAN preempt active USB Links, and allows manual
-  Reconnect from the Failed screen.
+  pin/endpoint only after the local save succeeds, then stopping capture/control/retries), reports
+  a local Forget save failure without tearing down the session, and tears down to an honest Failed
+  state if a received revoke cannot be persisted. It stops capture/encoder/service on End session,
+  failure, or link drop. It marks AOA and ADB sessions as USB Links, matches mDNS discoveries by
+  advertised Host identity, lets LAN preempt active USB Links, and allows manual Reconnect from the
+  Failed screen.
 - `RotationController.kt` / `MainActivity.kt`: pure JVM-testable rotation decision/controller
   behind a fake `RotationSettings` seam; `AndroidRotationSettings` writes
   `Settings.System.USER_ROTATION` and `ACCELEROMETER_ROTATION` through the declared
-  `WRITE_SETTINGS` special access. The Pairing card and connected screen show grant/status/actions
-  for **Modify system settings**, and `ControlAccessibilityService` handles `ControlEvent.Rotate`
-  through this controller with an honest error toast/status when access is missing.
+  `WRITE_SETTINGS` special access. Rotate pauses auto-rotate when it was enabled, remembers the
+  prior auto-rotate/user-rotation state, and restores it when the Mirror Session ends, the
+  Companion shuts down, or the Accessibility service unbinds (retrying on a later restore if
+  permission was revoked). The Pairing card and connected screen disclose this pause/restore and
+  show grant/status/actions for **Modify system settings**; `ControlAccessibilityService` handles
+  `ControlEvent.Rotate` through this controller with an honest error toast/status when access is
+  missing.
 - `ControlAccessibilityService.kt` / `KeyInjectionPlanner.kt`: pure key/selection planning plus
   Accessibility execution for focused-node text edits, selections, Ctrl+A/C/X/V node actions,
   and non-editable scroll actions; Down/Up events never double-apply text, and unsupported
@@ -117,9 +124,11 @@ Requires a desktop Host and an Android phone on the same LAN with a built APK.
    the new keyframe, never stretch or keep showing an old-aspect frame, and taps/drags/scrolls
    must land on the same visual point on the phone after each rotation.
 7. Rotation control: on the Pairing screen grant **Modify system settings** from the Rotation
-   control card (or approve the connected-screen warning). Press Rotate on the Host and confirm
-   the phone rotates 90° clockwise using system rotation. Revoke the permission and press Rotate
-   again: the orientation stays unchanged and the Companion shows the missing-access message.
+   control card (or approve the connected-screen warning). Enable Android auto-rotate, press
+   Rotate on the Host, and confirm the phone rotates 90° clockwise with auto-rotate paused. End
+   the Mirror Session (or forget/disconnect) and confirm auto-rotate and the prior user rotation
+   are restored. Revoke the permission and press Rotate again: the orientation stays unchanged
+   and the Companion shows the missing-access message.
 8. Adaptive bitrate: keep a screen with motion updating (e.g. a video or fling a list) and
    throttle the network or saturate the link so Host frames drop/backpressure occurs. The Host
    emits encrypted `VideoFeedback` with pressure; the Companion lowers the encoder bitrate in

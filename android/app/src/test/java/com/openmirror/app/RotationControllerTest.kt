@@ -1,6 +1,7 @@
 package com.openmirror.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -47,6 +48,53 @@ class RotationControllerTest {
     }
 
     @Test
+    fun rotateCycleWrapsAndPauseRestoresPriorAutoRotateAndUserRotation() {
+        val settings = FakeRotationSettings(
+            RotationSettingsSnapshot(
+                canWrite = true,
+                autoRotate = true,
+                userRotation = 0,
+                displayRotation = 0,
+            ),
+        )
+        val controller = RotationController(settings)
+
+        assertEquals(RotationResult.Applied(1), controller.rotateClockwise(90))
+        assertEquals(RotationResult.Applied(2), controller.rotateClockwise(90))
+        assertEquals(RotationResult.Applied(3), controller.rotateClockwise(90))
+        assertEquals(RotationResult.Applied(0), controller.rotateClockwise(90))
+
+        // Restore returns to the original auto-rotate and user rotation, not the last target.
+        assertTrue(controller.restoreAutoRotate())
+        assertEquals(listOf(false to 1, false to 2, false to 3, false to 0, true to 0), settings.writes)
+        assertTrue(settings.snapshot.autoRotate)
+        assertEquals(0, settings.snapshot.userRotation)
+
+        // Restoring again is a no-op once the prior state is back.
+        assertTrue(controller.restoreAutoRotate())
+        assertEquals(5, settings.writes.size)
+    }
+
+    @Test
+    fun autoRotateAlreadyOffIsNotEnabledOnRestore() {
+        val settings = FakeRotationSettings(
+            RotationSettingsSnapshot(
+                canWrite = true,
+                autoRotate = false,
+                userRotation = 3,
+                displayRotation = 3,
+            ),
+        )
+        val controller = RotationController(settings)
+
+        assertEquals(RotationResult.Applied(0), controller.rotateClockwise(90))
+        assertTrue(controller.restoreAutoRotate())
+        assertEquals(listOf(false to 0), settings.writes)
+        assertFalse(settings.snapshot.autoRotate)
+        assertEquals(0, settings.snapshot.userRotation)
+    }
+
+    @Test
     fun rotateStartsFromCurrentDisplayRotationAndWraps() {
         val settings = FakeRotationSettings(
             RotationSettingsSnapshot(
@@ -76,13 +124,11 @@ class RotationControllerTest {
                 displayRotation = 0,
             ),
         )
-        val results = mutableListOf<RotationResult>()
-        val controller = RotationController(settings) { results.add(it) }
+        val controller = RotationController(settings)
 
-        val result = controller.rotateClockwise(90)
-
-        assertEquals(RotationResult.NotPermitted, result)
-        assertEquals(listOf(RotationResult.NotPermitted), results)
+        assertEquals(RotationResult.NotPermitted, controller.rotateClockwise(90))
+        assertTrue(settings.writes.isEmpty())
+        assertTrue(controller.restoreAutoRotate())
         assertTrue(settings.writes.isEmpty())
     }
 
@@ -103,7 +149,7 @@ class RotationControllerTest {
     }
 
     @Test
-    fun writeFailureIsReportedHonestly() {
+    fun writeFailureIsReportedHonestlyAndDoesNotScheduleRestore() {
         val settings = FakeRotationSettings(
             RotationSettingsSnapshot(
                 canWrite = true,
@@ -117,5 +163,31 @@ class RotationControllerTest {
 
         assertEquals(RotationResult.WriteFailed(1), controller.rotateClockwise(90))
         assertEquals(listOf(false to 1), settings.writes)
+        assertTrue(controller.restoreAutoRotate())
+        assertEquals(1, settings.writes.size)
+        assertTrue(settings.snapshot.autoRotate)
+    }
+
+    @Test
+    fun restoreFailureKeepsPendingRestoreUntilPermissionReturns() {
+        val settings = FakeRotationSettings(
+            RotationSettingsSnapshot(
+                canWrite = true,
+                autoRotate = true,
+                userRotation = 0,
+                displayRotation = 0,
+            ),
+        )
+        val controller = RotationController(settings)
+        assertEquals(RotationResult.Applied(1), controller.rotateClockwise(90))
+
+        settings.snapshot = settings.snapshot.copy(canWrite = false)
+        assertFalse(controller.restoreAutoRotate())
+        assertEquals(1, settings.writes.size)
+
+        settings.snapshot = settings.snapshot.copy(canWrite = true)
+        assertTrue(controller.restoreAutoRotate())
+        assertEquals(listOf(false to 1, true to 0), settings.writes)
+        assertTrue(settings.snapshot.autoRotate)
     }
 }
