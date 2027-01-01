@@ -158,3 +158,6 @@ Honest Android limitations:
    disabled.
 6. Reconnect without re-pairing; confirm control works again only after the trusted encrypted
    session is Connected.
+7. While mirroring a moving screen (video or fling a list), also throttle or briefly interrupt the
+   network: confirm motion stays free of torn/smeared frames, and after loss/rotation the Host
+   clears the stale frame and resumes only on the fresh keyframe requested via `VideoFeedback`.

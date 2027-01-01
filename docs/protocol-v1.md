@@ -421,7 +421,7 @@ offset  size  field
 3       1     rotation         display rotation quarter turns from natural orientation, 0..=3
 4       2     width            encoded luma width, u16 LE, non-zero
 6       2     height           encoded luma height, u16 LE, non-zero
-8       4     sequence         frame sequence, u32 LE (Config uses 0)
+8       4     sequence         frame sequence, u32 LE (increments by 1 per Frame; wraps; informational on Config)
 12      8     timestamp_us     capture timestamp in microseconds, u64 LE
 20      4     payload_len      payload byte length, u32 LE
 24      ...   payload          Annex-B H.264 bytes (SPS/PPS or one access unit)
@@ -461,26 +461,31 @@ dimensions.
   (Windows), or VideoToolbox (macOS), with automatic fallback to the pure-Rust `rusty_h264`
   software decoder on probe/init, configure, or decode failure. Backend selection, logging, and
   platform status are documented in `docs/decoding.md`. Decode supports H.264 baseline/main streams.
-- A Config packet resets the decoder and installs SPS/PPS, clears any pending frame, and requires
+- A Config packet resets the decoder and installs SPS/PPS, clears the current frame, and requires
   a fresh IDR keyframe before any `Frame` packet is decoded. A `Frame` whose geometry
-  (`width`, `height`, or `rotation`) changes also clears stale current/pending frames and
-  re-arms this keyframe requirement. Non-keyframe `Frame` packets arriving before the keyframe are
-  counted as stale dropped frames (not decode errors) and ignored; a failed or empty keyframe
-  decode re-arms the requirement. `clear()` resets this state. The Host only produces frames for
-  complete access units; malformed H.264 packets are counted/ignored without dropping the session
-  or crashing.
-- Newest-frame backpressure: only one undecoded packet and one decoded frame are retained. If
-  frames arrive faster than they can be decoded, stale pending frames are overwritten, counted,
-  and only the newest complete frame is uploaded/rendered.
-- The Mirror View renders the newest decoded RGBA frame edge-to-edge with aspect-fit
+  (`width`, `height`, or `rotation`) changes also clears the current frame/decoder state and
+  re-arms this keyframe requirement. Loss (a gap or rollback in Frame `sequence`, a malformed
+  video packet, or a failed delta decode) clears the current frame/decoder state and re-arms the
+  requirement. Non-keyframe `Frame` packets while the gate is closed are counted as stale dropped
+  frames (not decode errors) and ignored; a failed or empty keyframe decode re-arms the
+  requirement while keeping the last good frame. `clear()` resets this state. The Host only
+  produces frames for complete access units; malformed H.264 packets are counted and ignored
+  without dropping the session or crashing.
+- Reference-safe ordered decoding: `Frame` packets decode one at a time in arrival order as they
+  are received, with only one decoded frame retained. There is no pending-frame overwrite and no
+  unbounded queue. Contiguous motion frames therefore decode in reference order without skipping
+  P-frames, so motion references are not torn or smeared. A loss, config, or geometry reset
+  requests a fresh keyframe through the existing `VideoFeedback` pressure/sync-frame mechanism;
+  the Host resumes rendering only after that fresh IDR keyframe decodes.
+- The Mirror View renders the latest decoded RGBA frame edge-to-edge with aspect-fit
   letterboxing/pillarboxing (never stretched) using the frame's `width`/`height`, and input
   mapping maps through the same centered fitted rect so touch/scroll stay proportional after
   rotation. When the video geometry becomes known or changes on rotation, the Host resizes its
   window toward the phone aspect within `320x560..1000x720` bounds so the Mirror View fills the
   window without letterboxing where practical; extreme aspects stay clamped and aspect-fit
-  inside the bounds. On a Config or Frame geometry change (`width`, `height`, or `rotation`), the
-  Host clears the stale current frame before the new keyframe decodes, so an old-aspect frame is
-  never shown.
+  inside the bounds. On a loss, Config, or Frame geometry reset (`width`, `height`, or
+  `rotation`), the Host clears the stale current frame before the fresh keyframe decodes, so an
+  old-aspect or stale frame is never shown.
   On disconnect, session failure, or reconnect, the last frame and GPU texture are cleared
   immediately and control remains gated.
 - Screen audio is not part of this video path; control input uses the encrypted `Control` frames
@@ -494,9 +499,9 @@ payload is a fixed 12-byte little-endian binary packet:
 ```
 offset  size  field
 0       1     version          = 1
-1       1     pressure         0 = healthy, 1 = backpressure/loss observed
+1       1     pressure         0 = healthy, 1 = backpressure/loss/keyframe recovery observed
 2       2     reserved         must be 0
-4       4     dropped_frames   u32 LE stale undecoded frames overwritten since last feedback
+4       4     dropped_frames   u32 LE stale/gated/missing frame packets dropped since last feedback
 8       4     decode_errors    u32 LE decode/config failures since last feedback
 ```
 
@@ -504,8 +509,9 @@ Unknown version, non-zero reserved bytes, `pressure` outside `0..=1`, or any len
 12 is malformed. It consumes the normal Host->Companion encrypted sequence number and replay
 guard; the Companion opens every session frame so gaps/replays are still detected.
 
-- **Host emission**: feedback is emitted immediately when stale frames were dropped or decode
-  errors occurred since the previous feedback, and otherwise at most once per second while video
+- **Host emission**: feedback is emitted immediately when stale dropped frames, decode errors, or
+  keyframe recovery requests changed since the previous feedback (`pressure=1`; counters may be
+  zero for a config/geometry keyframe request), and otherwise at most once per second while video
   is active (healthy `pressure=0`, zero counters). There is no unbounded queue: feedback is a
   single best-effort frame and stats only track deltas since the last sent feedback.
 - **Companion AIMD**: pressure means `pressure || dropped_frames > 0 || decode_errors > 0`.

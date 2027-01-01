@@ -135,13 +135,16 @@ Requires a desktop Host and an Android phone on the same LAN with a built APK.
    the Mirror Session (or forget/disconnect) and confirm auto-rotate and the prior user rotation
    are restored. Revoke the permission and press Rotate again: the orientation stays unchanged
    and the Companion shows the missing-access message.
-8. Adaptive bitrate: keep a screen with motion updating (e.g. a video or fling a list) and
-   throttle the network or saturate the link so Host frames drop/backpressure occurs. The Host
-   emits encrypted `VideoFeedback` with pressure; the Companion lowers the encoder bitrate in
-   steps toward 400 kbps, then recovers gradually toward 6 Mbps once the link is healthy again.
-   Interaction should stay responsive (newest frame, no corrupt or stale frames); inspect
-   `dumpsys media.metrics`/logcat or temporarily log `AdaptiveBitrateController` decisions to
-   confirm the bitrate changes if needed.
+8. Adaptive bitrate and reference-safe motion: keep a screen with motion updating (e.g. a video
+   or fling a list) and throttle the network or saturate the link so Host frames drop/backpressure
+   occurs. Confirm motion stays free of torn/smeared references (ordered decode, not newest-frame
+   skipping). The Host emits encrypted `VideoFeedback` with pressure; the Companion lowers the
+   encoder bitrate in steps toward 400 kbps, then recovers gradually toward 6 Mbps once the link
+   is healthy again, and requests a fresh sync frame. On frame loss, Config change, or rotation,
+   confirm the Host clears the stale frame, requests that sync frame, and resumes only after the
+   fresh IDR keyframe decodes (no persistent stale/smeared frame). Interaction should stay
+   responsive; inspect `dumpsys media.metrics`/logcat or temporarily log
+   `AdaptiveBitrateController` decisions to confirm the bitrate changes if needed.
 9. Optional failure checks: deny/cancel the MediaProjection consent prompt (the Companion shows
    "Screen capture permission was denied." with Try again), and stop screen sharing from the
    Android status bar during a session (the Companion reports the error and releases capture
