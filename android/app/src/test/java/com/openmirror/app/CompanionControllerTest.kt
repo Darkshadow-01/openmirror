@@ -1203,7 +1203,10 @@ class CompanionControllerTest {
         val events = listOf(
             ControlEvent.Touch(com.openmirror.protocol.TouchEvent(0, com.openmirror.protocol.TouchAction.DOWN, 0.25f, 0.75f)),
             ControlEvent.Scroll(com.openmirror.protocol.ScrollEvent(0.5f, 0.5f, 0.0f, 0.25f)),
+            ControlEvent.Key(com.openmirror.protocol.KeyEvent(29, com.openmirror.protocol.KeyAction.DOWN, "a", 0)),
+            ControlEvent.Key(com.openmirror.protocol.KeyEvent(29, com.openmirror.protocol.KeyAction.UP, "a", 0)),
             ControlEvent.Key(com.openmirror.protocol.KeyEvent(66, com.openmirror.protocol.KeyAction.DOWN, null, 0)),
+            ControlEvent.Key(com.openmirror.protocol.KeyEvent(29, com.openmirror.protocol.KeyAction.DOWN, null, 2)),
             ControlEvent.Nav(com.openmirror.protocol.NavAction.HOME),
             ControlEvent.Rotate(90),
             ControlEvent.VolumeUp,

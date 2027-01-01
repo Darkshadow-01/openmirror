@@ -90,6 +90,7 @@ pub struct HostSession {
     video_active: bool,
     video_stale_reported: u64,
     video_decode_errors_reported: u64,
+    video_keyframe_requests_reported: u64,
     last_video_feedback_at: Option<u64>,
     active_touch: Option<TouchEvent>,
     error: Option<String>,
@@ -132,6 +133,7 @@ impl HostSession {
             video_active: false,
             video_stale_reported: 0,
             video_decode_errors_reported: 0,
+            video_keyframe_requests_reported: 0,
             last_video_feedback_at: None,
             active_touch: None,
             error: None,
@@ -382,8 +384,6 @@ impl HostSession {
             }
         }
         if keep_link {
-            // Decode only the newest frame queued during this poll; stale ones were dropped.
-            self.video.decode_pending();
             self.maybe_send_video_feedback(link.as_mut(), now_ms / 1000);
             self.link = Some(link);
         }
@@ -676,30 +676,33 @@ impl HostSession {
         self.video_active = false;
         self.video_stale_reported = 0;
         self.video_decode_errors_reported = 0;
+        self.video_keyframe_requests_reported = 0;
         self.last_video_feedback_at = None;
     }
 
-    /// Emits encrypted VideoFeedback on stale-frame drops/decode errors and once per second
-    /// while video is flowing, so the Companion AIMD controller can back off and recover.
+    /// Emits encrypted VideoFeedback on drops, decode errors, or keyframe recovery requests,
+    /// and once per second while video flows, so the Companion AIMD controller can recover.
     fn maybe_send_video_feedback(&mut self, link: &mut dyn Link, now_unix: u64) {
         if self.state.state() != SessionState::Connected || !self.video_active {
             return;
         }
         let stale = self.video.stale_dropped();
         let errors = self.video.decode_errors();
+        let requests = self.video.keyframe_requests();
         let dropped_delta = stale.saturating_sub(self.video_stale_reported);
         let error_delta = errors.saturating_sub(self.video_decode_errors_reported);
+        let request_delta = requests.saturating_sub(self.video_keyframe_requests_reported);
         if self.last_video_feedback_at.is_none() {
             self.last_video_feedback_at = Some(now_unix);
         }
-        if dropped_delta == 0 && error_delta == 0 {
+        if dropped_delta == 0 && error_delta == 0 && request_delta == 0 {
             let last = self.last_video_feedback_at.unwrap_or(now_unix);
             if now_unix < last.saturating_add(1) {
                 return;
             }
         }
         let feedback = VideoFeedback {
-            pressure: dropped_delta > 0 || error_delta > 0,
+            pressure: dropped_delta > 0 || error_delta > 0 || request_delta > 0,
             dropped_frames: dropped_delta.min(u64::from(u32::MAX)) as u32,
             decode_errors: error_delta.min(u64::from(u32::MAX)) as u32,
         };
@@ -717,6 +720,7 @@ impl HostSession {
         if link.send_frame(&sealed).is_ok() {
             self.video_stale_reported = stale;
             self.video_decode_errors_reported = errors;
+            self.video_keyframe_requests_reported = requests;
             self.last_video_feedback_at = Some(now_unix);
         }
     }

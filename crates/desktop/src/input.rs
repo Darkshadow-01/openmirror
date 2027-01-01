@@ -166,6 +166,114 @@ pub fn touch_event(action: TouchAction, x: f32, y: f32) -> ControlEvent {
     })
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum KeyboardAction {
+    Control(ControlEvent),
+    ToggleMore,
+}
+
+fn chord_keycode(key: Key, modifiers: &Modifiers) -> Option<u32> {
+    if modifiers.alt || !(modifiers.ctrl || modifiers.command || modifiers.mac_cmd) {
+        return None;
+    }
+    match key {
+        Key::A => Some(29),
+        Key::C => Some(31),
+        Key::X => Some(52),
+        Key::V => Some(50),
+        _ => None,
+    }
+}
+
+/// Translates one Host egui input event into keyboard/mirror-control actions.
+/// Unsupported keys and modifier chords produce no action.
+pub fn keyboard_actions(event: &egui::Event, frame_modifiers: &Modifiers) -> Vec<KeyboardAction> {
+    match event {
+        egui::Event::Key {
+            key,
+            pressed,
+            repeat,
+            modifiers,
+            ..
+        } => {
+            if let Some(shortcut) = shortcut_for(*key, modifiers) {
+                if !*pressed || *repeat {
+                    return Vec::new();
+                }
+                return match shortcut {
+                    Shortcut::ToggleMore => vec![KeyboardAction::ToggleMore],
+                    Shortcut::Control(event) => vec![KeyboardAction::Control(event)],
+                };
+            }
+            if let Some(keycode) = chord_keycode(*key, modifiers) {
+                if !*pressed || *repeat {
+                    return Vec::new();
+                }
+                let bits = modifiers_bits(modifiers);
+                return [KeyAction::Down, KeyAction::Up]
+                    .into_iter()
+                    .map(|action| {
+                        KeyboardAction::Control(ControlEvent::Key(KeyEvent {
+                            keycode,
+                            action,
+                            character: None,
+                            modifiers: bits,
+                        }))
+                    })
+                    .collect();
+            }
+            match special_key_event(*key, *pressed, modifiers) {
+                Some(event) => vec![KeyboardAction::Control(ControlEvent::Key(event))],
+                None => Vec::new(),
+            }
+        }
+        egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) => {
+            let keycode = match event {
+                egui::Event::Copy => 31,
+                egui::Event::Cut => 52,
+                egui::Event::Paste(_) => 50,
+                _ => unreachable!(),
+            };
+            let modifiers = modifiers_bits(frame_modifiers) | MODIFIER_CTRL;
+            [KeyAction::Down, KeyAction::Up]
+                .into_iter()
+                .map(|action| {
+                    KeyboardAction::Control(ControlEvent::Key(KeyEvent {
+                        keycode,
+                        action,
+                        character: None,
+                        modifiers,
+                    }))
+                })
+                .collect()
+        }
+        egui::Event::Text(text) => {
+            if frame_modifiers.ctrl || frame_modifiers.command || frame_modifiers.mac_cmd {
+                return Vec::new();
+            }
+            let modifiers = if frame_modifiers.shift {
+                MODIFIER_SHIFT
+            } else {
+                0
+            };
+            let mut actions = Vec::new();
+            for ch in text.chars() {
+                let keycode = android_keycode_for_char(ch);
+                for action in [KeyAction::Down, KeyAction::Up] {
+                    actions.push(KeyboardAction::Control(ControlEvent::Key(KeyEvent {
+                        keycode,
+                        action,
+                        character: Some(ch),
+                        modifiers,
+                    })));
+                }
+            }
+            actions
+        }
+        _ => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,34 +375,53 @@ mod tests {
     }
 
     #[test]
-    fn input_mapping_matches_rendered_aspect_fit_rect_after_window_fit() {
+    fn input_mapping_matches_rendered_phone_rect_after_window_fit() {
         use crate::video::{
-            aspect_fit_rect, desired_window_size, LAYOUT_CHROME_X, LAYOUT_CHROME_Y,
+            desired_window_size, rendered_phone_rect, LAYOUT_CHROME_X, LAYOUT_CHROME_Y,
         };
-        for frame in [(720u32, 1280u32), (1280, 720), (100, 3000)] {
-            let window = desired_window_size(frame);
+        for (frame, scale) in [
+            ((720u32, 1280u32), 1.0f32),
+            ((1280, 720), 1.0),
+            ((1080, 2400), 2.0),
+            ((100, 3000), 1.0),
+        ] {
+            let window = desired_window_size(frame, scale, Some((1600.0, 1200.0)));
             let screen = (window.0 - LAYOUT_CHROME_X, window.1 - LAYOUT_CHROME_Y);
-            let (left, top, w, h) = aspect_fit_rect(frame, screen);
-            // Center and exact corners of the rendered rect map to 0/1 and the bar outside is ignored.
+            let (left, top, w, h) = rendered_phone_rect(frame, scale, screen);
+            // Main maps pointer positions through the rendered phone rect; bars are outside it.
             approx(
-                map_mirror_point(frame, screen, (left + w / 2.0, top + h / 2.0)).unwrap(),
+                map_mirror_point(frame, (w, h), (w / 2.0, h / 2.0)).unwrap(),
                 (0.5, 0.5),
             );
             approx(
-                map_mirror_point(frame, screen, (left, top)).unwrap(),
+                map_mirror_point(frame, (w, h), (0.0, 0.0)).unwrap(),
                 (0.0, 0.0),
             );
-            approx(
-                map_mirror_point(frame, screen, (left + w, top + h)).unwrap(),
-                (1.0, 1.0),
-            );
+            approx(map_mirror_point(frame, (w, h), (w, h)).unwrap(), (1.0, 1.0));
             if left > 0.0 {
-                assert!(map_mirror_point(frame, screen, (left - 0.5, top + h / 2.0)).is_none());
+                assert!(map_mirror_point(frame, (w, h), (-0.5, h / 2.0)).is_none());
             }
             if top > 0.0 {
-                assert!(map_mirror_point(frame, screen, (left + w / 2.0, top - 0.5)).is_none());
+                assert!(map_mirror_point(frame, (w, h), (w / 2.0, -0.5)).is_none());
             }
         }
+    }
+
+    #[test]
+    fn input_mapping_ignores_bars_when_window_exceeds_native_size() {
+        use crate::video::rendered_phone_rect;
+        let frame = (1080u32, 2400u32);
+        let screen = (800.0f32, 1600.0f32);
+        let (left, top, w, h) = rendered_phone_rect(frame, 2.0, screen);
+        assert!(left > 0.0 && top > 0.0);
+        // Pointer in a bar has negative local coordinates relative to the rendered phone rect.
+        assert!(map_mirror_point(frame, (w, h), (-0.5, h / 2.0)).is_none());
+        assert!(map_mirror_point(frame, (w, h), (w / 2.0, -10.0)).is_none());
+        // Center of the rendered phone maps to normalized device center.
+        approx(
+            map_mirror_point(frame, (w, h), (w / 2.0, h / 2.0)).unwrap(),
+            (0.5, 0.5),
+        );
     }
 
     #[test]
@@ -338,5 +465,282 @@ mod tests {
         assert_eq!(android_keycode_for_char('0'), 7);
         assert_eq!(android_keycode_for_char(' '), 62);
         assert_eq!(android_keycode_for_char('é'), 0);
+    }
+
+    #[test]
+    fn text_event_sends_character_down_and_up_for_each_scalar() {
+        let actions = keyboard_actions(&egui::Event::Text("aé".into()), &Modifiers::NONE);
+        let expected = vec![
+            KeyboardAction::Control(ControlEvent::Key(KeyEvent {
+                keycode: android_keycode_for_char('a'),
+                action: KeyAction::Down,
+                character: Some('a'),
+                modifiers: 0,
+            })),
+            KeyboardAction::Control(ControlEvent::Key(KeyEvent {
+                keycode: android_keycode_for_char('a'),
+                action: KeyAction::Up,
+                character: Some('a'),
+                modifiers: 0,
+            })),
+            KeyboardAction::Control(ControlEvent::Key(KeyEvent {
+                keycode: 0,
+                action: KeyAction::Down,
+                character: Some('é'),
+                modifiers: 0,
+            })),
+            KeyboardAction::Control(ControlEvent::Key(KeyEvent {
+                keycode: 0,
+                action: KeyAction::Up,
+                character: Some('é'),
+                modifiers: 0,
+            })),
+        ];
+        assert_eq!(actions, expected);
+    }
+
+    #[test]
+    fn key_events_translate_shortcuts_special_keys_and_ignore_unsupported_keys() {
+        let combo = Modifiers {
+            ctrl: true,
+            alt: true,
+            ..Modifiers::NONE
+        };
+        assert_eq!(
+            keyboard_actions(
+                &egui::Event::Key {
+                    key: Key::H,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: combo,
+                },
+                &combo,
+            ),
+            vec![KeyboardAction::Control(ControlEvent::Nav(NavAction::Home))]
+        );
+        assert!(keyboard_actions(
+            &egui::Event::Key {
+                key: Key::H,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: combo,
+            },
+            &combo,
+        )
+        .is_empty());
+        assert_eq!(
+            keyboard_actions(
+                &egui::Event::Key {
+                    key: Key::M,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: combo,
+                },
+                &combo,
+            ),
+            vec![KeyboardAction::ToggleMore]
+        );
+        assert_eq!(
+            keyboard_actions(
+                &egui::Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+                &Modifiers::NONE,
+            ),
+            vec![KeyboardAction::Control(ControlEvent::Key(KeyEvent {
+                keycode: 66,
+                action: KeyAction::Down,
+                character: None,
+                modifiers: 0,
+            }))]
+        );
+        assert_eq!(
+            keyboard_actions(
+                &egui::Event::Key {
+                    key: Key::Backspace,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+                &Modifiers::NONE,
+            ),
+            vec![KeyboardAction::Control(ControlEvent::Key(KeyEvent {
+                keycode: 67,
+                action: KeyAction::Up,
+                character: None,
+                modifiers: 0,
+            }))]
+        );
+        assert!(keyboard_actions(
+            &egui::Event::Key {
+                key: Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+            &Modifiers::NONE,
+        )
+        .is_empty());
+        assert!(keyboard_actions(
+            &egui::Event::Key {
+                key: Key::F5,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+            &Modifiers::NONE,
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn supported_control_chords_and_text_selection_events_emit_android_node_actions() {
+        let ctrl = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        let key_chord = |action| KeyEvent {
+            keycode: 29,
+            action,
+            character: None,
+            modifiers: MODIFIER_CTRL,
+        };
+        assert_eq!(
+            keyboard_actions(
+                &egui::Event::Key {
+                    key: Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: ctrl,
+                },
+                &ctrl,
+            ),
+            vec![
+                KeyboardAction::Control(ControlEvent::Key(key_chord(KeyAction::Down))),
+                KeyboardAction::Control(ControlEvent::Key(key_chord(KeyAction::Up))),
+            ]
+        );
+        // Only the press acts; releasing or repeating the chord must not repeat select-all/copy.
+        for (pressed, repeat) in [(false, false), (true, true)] {
+            assert!(keyboard_actions(
+                &egui::Event::Key {
+                    key: Key::A,
+                    physical_key: None,
+                    pressed,
+                    repeat,
+                    modifiers: ctrl,
+                },
+                &ctrl,
+            )
+            .is_empty());
+        }
+        let copy = keyboard_actions(&egui::Event::Copy, &ctrl);
+        assert_eq!(
+            copy,
+            vec![
+                KeyboardAction::Control(ControlEvent::Key(KeyEvent {
+                    keycode: 31,
+                    action: KeyAction::Down,
+                    character: None,
+                    modifiers: MODIFIER_CTRL,
+                })),
+                KeyboardAction::Control(ControlEvent::Key(KeyEvent {
+                    keycode: 31,
+                    action: KeyAction::Up,
+                    character: None,
+                    modifiers: MODIFIER_CTRL,
+                })),
+            ]
+        );
+        assert_eq!(
+            keyboard_actions(&egui::Event::Cut, &ctrl)[0],
+            KeyboardAction::Control(ControlEvent::Key(KeyEvent {
+                keycode: 52,
+                action: KeyAction::Down,
+                character: None,
+                modifiers: MODIFIER_CTRL,
+            }))
+        );
+        // Pasted clipboard text stays on the Host; only the node paste chord is sent.
+        assert_eq!(
+            keyboard_actions(&egui::Event::Paste("secret host clipboard".into()), &ctrl)[0],
+            KeyboardAction::Control(ControlEvent::Key(KeyEvent {
+                keycode: 50,
+                action: KeyAction::Down,
+                character: None,
+                modifiers: MODIFIER_CTRL,
+            }))
+        );
+        // Unsupported chords and plain printable Key events (text arrives via Event::Text) are ignored.
+        assert!(keyboard_actions(
+            &egui::Event::Key {
+                key: Key::B,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: ctrl,
+            },
+            &ctrl,
+        )
+        .is_empty());
+        let alt_letter = Modifiers {
+            alt: true,
+            ..Modifiers::NONE
+        };
+        assert!(keyboard_actions(
+            &egui::Event::Key {
+                key: Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: alt_letter,
+            },
+            &alt_letter,
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn text_with_altgr_or_option_modifier_is_sent_as_plain_text_not_a_chord() {
+        let modifiers = Modifiers {
+            alt: true,
+            shift: true,
+            ..Modifiers::NONE
+        };
+        let actions = keyboard_actions(&egui::Event::Text("@".into()), &modifiers);
+        assert_eq!(
+            actions,
+            vec![
+                KeyboardAction::Control(ControlEvent::Key(KeyEvent {
+                    keycode: 0,
+                    action: KeyAction::Down,
+                    character: Some('@'),
+                    modifiers: MODIFIER_SHIFT,
+                })),
+                KeyboardAction::Control(ControlEvent::Key(KeyEvent {
+                    keycode: 0,
+                    action: KeyAction::Up,
+                    character: Some('@'),
+                    modifiers: MODIFIER_SHIFT,
+                })),
+            ]
+        );
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::NONE
+        };
+        assert!(keyboard_actions(&egui::Event::Text("c".into()), &ctrl).is_empty());
     }
 }

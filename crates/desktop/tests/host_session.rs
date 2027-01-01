@@ -697,7 +697,7 @@ fn drop_clears_frame_shows_reconnecting_and_gates_control_until_trusted_reconnec
     assert_eq!(session.snapshot().status, HostStatus::Connected);
     assert!(session.can_send_control());
 
-    // Live video config + frames decode; newest frame wins and control is accepted.
+    // Live video config + a contiguous frame burst decode in reference order.
     let (config_bytes, frames) = h264_config_and_frames(2);
     peer.send(sealed_video(
         &mut companion_session,
@@ -716,21 +716,16 @@ fn drop_clears_frame_shows_reconnecting_and_gates_control_until_trusted_reconnec
     peer.send(frame1);
     peer.send(frame2);
     session.poll(NOW + 2, Duration::ZERO);
-    let decoded = session.video_frame().expect("newest frame decoded");
+    let decoded = session.video_frame().expect("ordered frame decoded");
     assert_eq!(decoded.sequence, 2);
     assert_eq!((decoded.width, decoded.height), (64, 64));
     assert_eq!(session.video_decode_errors(), 0);
+    assert!(
+        peer.recv().is_none(),
+        "ordered decode drops nothing on a contiguous burst"
+    );
 
-    // Overwriting the pending frame counts as backpressure and emits VideoFeedback.
-    let feedback_frame = peer.recv().expect("feedback after stale frame drop");
-    assert_eq!(feedback_frame.kind, FrameKind::VideoFeedback);
-    let feedback =
-        decode_video_feedback(&companion_session.open(&feedback_frame).unwrap().payload).unwrap();
-    assert!(feedback.pressure);
-    assert_eq!(feedback.dropped_frames, 1);
-    assert_eq!(feedback.decode_errors, 0);
-
-    // A malformed video packet is counted and ignored; the session and last frame stay.
+    // A malformed video packet is counted, clears stale state, and requests a keyframe.
     let malformed = companion_session
         .seal(&Frame {
             kind: FrameKind::Video,
@@ -741,7 +736,7 @@ fn drop_clears_frame_shows_reconnecting_and_gates_control_until_trusted_reconnec
     session.poll(NOW + 2, Duration::ZERO);
     assert_eq!(session.snapshot().status, HostStatus::Connected);
     assert_eq!(session.video_decode_errors(), 1);
-    assert_eq!(session.video_frame().unwrap().sequence, 2);
+    assert!(session.video_frame().is_none());
     let error_feedback_frame = peer.recv().expect("feedback after decode error");
     assert_eq!(error_feedback_frame.kind, FrameKind::VideoFeedback);
     let error_feedback = decode_video_feedback(
@@ -820,12 +815,21 @@ fn rotation_change_clears_stale_frame_and_healthy_feedback_recovers_periodically
         "no feedback on first healthy video poll"
     );
 
-    // Portrait -> landscape config: stale frame disappears before the new keyframe decodes.
+    // Portrait -> landscape config: stale frame disappears and a keyframe is requested.
     let mut rotated_config = config;
     rotated_config.rotation_quarter_turns = 1;
     peer.send(sealed_video(&mut companion_session, &rotated_config));
     session.poll(NOW + 2, Duration::ZERO);
     assert!(session.video_frame().is_none());
+    let request_frame = peer
+        .recv()
+        .expect("feedback requesting keyframe after rotation");
+    assert_eq!(request_frame.kind, FrameKind::VideoFeedback);
+    let request =
+        decode_video_feedback(&companion_session.open(&request_frame).unwrap().payload).unwrap();
+    assert!(request.pressure);
+    assert_eq!(request.dropped_frames, 0);
+    assert_eq!(request.decode_errors, 0);
 
     let mut rotated_frame = video_frame_packet(2, frames[1].clone());
     rotated_frame.rotation_quarter_turns = 1;
@@ -851,6 +855,75 @@ fn rotation_change_clears_stale_frame_and_healthy_feedback_recovers_periodically
         peer.recv().is_none(),
         "feedback is rate limited to once per second"
     );
+}
+
+#[test]
+fn video_loss_clears_stale_frame_requests_keyframe_and_recovers_on_idr() {
+    let (mut session, _identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let (_companion, mut companion_session) =
+        pair_host(&mut session, &peer, &companion_id, NOW + 1);
+    let (config_bytes, frames) = h264_config_and_frames(2);
+
+    peer.send(sealed_video(
+        &mut companion_session,
+        &video_config_packet(config_bytes),
+    ));
+    session.poll(NOW + 2, Duration::ZERO);
+    assert!(session.video_frame().is_none());
+    assert!(
+        peer.recv().is_none(),
+        "initial config does not request a keyframe"
+    );
+
+    peer.send(sealed_video(
+        &mut companion_session,
+        &video_frame_packet(1, frames[0].clone()),
+    ));
+    session.poll(NOW + 2, Duration::ZERO);
+    assert_eq!(session.video_frame().unwrap().sequence, 1);
+    assert!(peer.recv().is_none());
+
+    // Sequence 2 is lost; delta 3 clears the stale frame and requests a fresh keyframe.
+    let mut lost_delta = video_frame_packet(3, frames[0].clone());
+    lost_delta.keyframe = false;
+    peer.send(sealed_video(&mut companion_session, &lost_delta));
+    session.poll(NOW + 2, Duration::ZERO);
+    assert!(session.video_frame().is_none());
+    let feedback_frame = peer
+        .recv()
+        .expect("feedback requesting keyframe after loss");
+    assert_eq!(feedback_frame.kind, FrameKind::VideoFeedback);
+    let feedback =
+        decode_video_feedback(&companion_session.open(&feedback_frame).unwrap().payload).unwrap();
+    assert!(feedback.pressure);
+    assert!(feedback.dropped_frames >= 1);
+    assert_eq!(feedback.decode_errors, 0);
+
+    // A later delta stays gated and never replaces the cleared frame.
+    let mut gated_delta = video_frame_packet(4, frames[0].clone());
+    gated_delta.keyframe = false;
+    peer.send(sealed_video(&mut companion_session, &gated_delta));
+    session.poll(NOW + 2, Duration::ZERO);
+    assert!(session.video_frame().is_none());
+    while let Some(frame) = peer.recv() {
+        assert_eq!(frame.kind, FrameKind::VideoFeedback);
+        let feedback =
+            decode_video_feedback(&companion_session.open(&frame).unwrap().payload).unwrap();
+        assert!(feedback.pressure);
+    }
+
+    // Only a fresh IDR keyframe restores the Mirror View.
+    peer.send(sealed_video(
+        &mut companion_session,
+        &video_frame_packet(5, frames[1].clone()),
+    ));
+    session.poll(NOW + 2, Duration::ZERO);
+    let recovered = session.video_frame().expect("fresh keyframe recovers");
+    assert_eq!(recovered.sequence, 5);
+    assert_eq!((recovered.width, recovered.height), (64, 64));
 }
 
 #[test]
@@ -900,6 +973,24 @@ fn connected_host_round_trips_all_control_events_and_gates_non_connected_states(
             action: KeyAction::Down,
             character: Some('a'),
             modifiers: 0,
+        }),
+        ControlEvent::Key(KeyEvent {
+            keycode: 29,
+            action: KeyAction::Up,
+            character: Some('a'),
+            modifiers: 0,
+        }),
+        ControlEvent::Key(KeyEvent {
+            keycode: 66,
+            action: KeyAction::Down,
+            character: None,
+            modifiers: 0,
+        }),
+        ControlEvent::Key(KeyEvent {
+            keycode: 29,
+            action: KeyAction::Down,
+            character: None,
+            modifiers: 2,
         }),
         ControlEvent::Nav(NavAction::Notifications),
         ControlEvent::Nav(NavAction::QuickSettings),

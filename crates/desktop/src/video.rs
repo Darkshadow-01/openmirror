@@ -1,4 +1,4 @@
-//! H.264 hardware/software decode behind a seam, plus newest-frame video pipeline semantics.
+//! H.264 hardware/software decode behind a seam, plus reference-safe ordered video pipeline.
 
 use std::sync::Arc;
 
@@ -265,52 +265,114 @@ pub fn aspect_fit_rect(frame: (u32, u32), area: (f32, f32)) -> (f32, f32, f32, f
     ((aw - w) / 2.0, (ah - h) / 2.0, w, h)
 }
 
+/// Pre-session startup window size before the phone frame geometry is known.
 pub const DEFAULT_WINDOW_SIZE: (f32, f32) = (400.0, 720.0);
+/// Sensible minimum window inner size in logical points.
 pub const MIN_WINDOW_SIZE: (f32, f32) = (320.0, 560.0);
-/// Sensible viewport bounds for fitting a phone aspect on a desktop screen.
-pub const MAX_WINDOW_SIZE: (f32, f32) = (1000.0, 720.0);
 /// Central panel margins (20px each side) and Host shell header height.
 pub const LAYOUT_CHROME_X: f32 = 40.0;
 pub const LAYOUT_CHROME_Y: f32 = 74.0;
 
-/// Desired window inner size for the current upright frame geometry.
-/// Matches the phone aspect inside window bounds; when an extreme aspect cannot
-/// fit both bounds, the Host keeps the clamped window and aspect-fits inside it.
-pub fn desired_window_size(frame: (u32, u32)) -> (f32, f32) {
-    let (fw, fh) = (frame.0.max(1) as f32, frame.1.max(1) as f32);
-    let max_screen_w = MAX_WINDOW_SIZE.0 - LAYOUT_CHROME_X;
-    let max_screen_h = MAX_WINDOW_SIZE.1 - LAYOUT_CHROME_Y;
-    let scale = (max_screen_w / fw).min(max_screen_h / fh);
-    let screen_w = (fw * scale).max(1.0);
-    let screen_h = (fh * scale).max(1.0);
+/// Phone physical pixel dimensions mapped 1:1 to desktop logical points through
+/// the OS scale factor (`pixels_per_point`).
+pub fn native_phone_size(frame: (u32, u32), pixels_per_point: f32) -> (f32, f32) {
+    let scale = if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
+        pixels_per_point
+    } else {
+        1.0
+    };
+    (frame.0.max(1) as f32 / scale, frame.1.max(1) as f32 / scale)
+}
+
+/// Window inner size that renders the phone at its native pixel size (1:1).
+pub fn native_window_size(frame: (u32, u32), pixels_per_point: f32) -> (f32, f32) {
+    let (screen_w, screen_h) = native_phone_size(frame, pixels_per_point);
+    (screen_w + LAYOUT_CHROME_X, screen_h + LAYOUT_CHROME_Y)
+}
+
+/// Maximum window inner size: phone native 1:1, never upscaling past native.
+pub fn max_window_size(frame: (u32, u32), pixels_per_point: f32) -> (f32, f32) {
+    native_window_size(frame, pixels_per_point)
+}
+
+/// Sensible minimum window inner size, capped by the native maximum for tiny frames.
+pub fn min_window_size(frame: (u32, u32), pixels_per_point: f32) -> (f32, f32) {
+    let (max_w, max_h) = max_window_size(frame, pixels_per_point);
+    (MIN_WINDOW_SIZE.0.min(max_w), MIN_WINDOW_SIZE.1.min(max_h))
+}
+
+/// Default window inner size for the current frame geometry: native 1:1 when it fits
+/// `available_work_area` (logical points), otherwise scaled down uniformly preserving
+/// the phone aspect ratio.
+pub fn desired_window_size(
+    frame: (u32, u32),
+    pixels_per_point: f32,
+    available_work_area: Option<(f32, f32)>,
+) -> (f32, f32) {
+    let (native_w, native_h) = native_phone_size(frame, pixels_per_point);
+    let scale = match available_work_area {
+        Some((area_w, area_h)) if area_w > 0.0 && area_h > 0.0 => {
+            let max_screen_w = (area_w - LAYOUT_CHROME_X).max(1.0);
+            let max_screen_h = (area_h - LAYOUT_CHROME_Y).max(1.0);
+            (max_screen_w / native_w)
+                .min(max_screen_h / native_h)
+                .min(1.0)
+        }
+        _ => 1.0,
+    };
     (
-        (screen_w + LAYOUT_CHROME_X).clamp(MIN_WINDOW_SIZE.0, MAX_WINDOW_SIZE.0),
-        (screen_h + LAYOUT_CHROME_Y).clamp(MIN_WINDOW_SIZE.1, MAX_WINDOW_SIZE.1),
+        native_w * scale + LAYOUT_CHROME_X,
+        native_h * scale + LAYOUT_CHROME_Y,
     )
 }
 
-/// Bounded video path: only one undecoded packet and one decoded frame are kept.
-/// Offering frames overwrites stale pending ones; `decode_pending` decodes the newest.
+/// Aspect-fit phone rect `(left, top, width, height)` centered in `area`, capped at
+/// the phone's native logical size so the image is never upscaled past native.
+pub fn rendered_phone_rect(
+    frame: (u32, u32),
+    pixels_per_point: f32,
+    area: (f32, f32),
+) -> (f32, f32, f32, f32) {
+    let (native_w, native_h) = native_phone_size(frame, pixels_per_point);
+    let (w, h) = aspect_fit_size(frame, (area.0.min(native_w), area.1.min(native_h)));
+    let (area_w, area_h) = (area.0.max(1.0), area.1.max(1.0));
+    ((area_w - w) / 2.0, (area_h - h) / 2.0, w, h)
+}
+
+/// Center of a bottom-anchored Floating Capsule inside the rendered phone rect.
+pub fn capsule_center(rendered: (f32, f32, f32, f32), bottom_inset: f32) -> (f32, f32) {
+    (
+        rendered.0 + rendered.2 / 2.0,
+        rendered.1 + rendered.3 - bottom_inset,
+    )
+}
+
+/// Bounded video path: each packet decodes in arrival order, retaining one decoded frame.
+/// No unbounded queue exists; loss, config, or geometry changes gate decoding until a fresh keyframe.
 pub struct VideoPipeline {
     decoder: Box<dyn VideoDecoder>,
-    pending: Option<VideoPacket>,
+    config: Option<VideoPacket>,
     current: Option<Arc<DecodedFrame>>,
     geometry: Option<(u16, u16, u8)>,
+    last_sequence: Option<u32>,
     awaiting_keyframe: bool,
     stale_dropped: u64,
     decode_errors: u64,
+    keyframe_requests: u64,
 }
 
 impl VideoPipeline {
     pub fn new(decoder: Box<dyn VideoDecoder>) -> Self {
         Self {
             decoder,
-            pending: None,
+            config: None,
             current: None,
             geometry: None,
+            last_sequence: None,
             awaiting_keyframe: true,
             stale_dropped: 0,
             decode_errors: 0,
+            keyframe_requests: 0,
         }
     }
 
@@ -322,6 +384,7 @@ impl VideoPipeline {
             }
             Err(err) => {
                 self.decode_errors += 1;
+                self.lose_stream();
                 Err(err)
             }
         }
@@ -331,13 +394,16 @@ impl VideoPipeline {
         let geometry = (packet.width, packet.height, packet.rotation_quarter_turns);
         match packet.packet_type {
             VideoPacketType::Config => {
-                if self.geometry.is_some_and(|current| current != geometry) {
-                    // Never show the last frame at the old aspect after a rotation/resize.
-                    self.current = None;
-                }
+                let reconfigure = self.geometry.is_some();
+                // Never show the previous frame after a reconfiguration.
+                self.current = None;
                 self.geometry = Some(geometry);
+                self.last_sequence = None;
                 self.awaiting_keyframe = true;
-                self.pending = None;
+                if reconfigure {
+                    self.keyframe_requests += 1;
+                }
+                self.config = Some(packet.clone());
                 if self.decoder.configure(&packet).is_err() {
                     self.decode_errors += 1;
                 }
@@ -345,33 +411,55 @@ impl VideoPipeline {
             VideoPacketType::Frame => {
                 if self.geometry != Some(geometry) {
                     if self.geometry.is_some() {
+                        // Never show the last frame at the old aspect after a rotation/resize.
                         self.current = None;
+                        self.keyframe_requests += 1;
                     }
                     self.geometry = Some(geometry);
-                    self.pending = None;
                     self.awaiting_keyframe = true;
+                    self.last_sequence = None;
+                    self.reset_decoder_with_config();
                 }
-                if self.awaiting_keyframe {
-                    // Keep the gate closed until a keyframe actually decodes; later deltas are
-                    // ignored and cannot evict the pending keyframe.
-                    if !packet.keyframe {
-                        self.stale_dropped += 1;
-                        return;
+                if let Some(last) = self.last_sequence {
+                    let expected = last.wrapping_add(1);
+                    if packet.sequence != expected {
+                        let missing = if packet.sequence >= expected {
+                            u64::from(packet.sequence - expected)
+                        } else {
+                            1
+                        };
+                        self.stale_dropped = self.stale_dropped.saturating_add(missing);
+                        self.lose_stream();
                     }
                 }
-                // Drop any stale undecoded frame: newest wins, no unbounded queue.
-                if self.pending.is_some() {
+                self.last_sequence = Some(packet.sequence);
+                if self.awaiting_keyframe && !packet.keyframe {
                     self.stale_dropped += 1;
+                    return;
                 }
-                self.pending = Some(packet);
+                self.decode_frame(packet);
             }
         }
     }
 
-    pub fn decode_pending(&mut self) {
-        let Some(packet) = self.pending.take() else {
-            return;
-        };
+    fn reset_decoder_with_config(&mut self) {
+        self.decoder.reset();
+        if let Some(config) = self.config.clone() {
+            if self.decoder.configure(&config).is_err() {
+                self.decode_errors += 1;
+            }
+        }
+    }
+
+    fn lose_stream(&mut self) {
+        self.current = None;
+        self.awaiting_keyframe = true;
+        self.last_sequence = None;
+        self.keyframe_requests += 1;
+        self.reset_decoder_with_config();
+    }
+
+    fn decode_frame(&mut self, packet: VideoPacket) {
         let was_keyframe = packet.keyframe;
         match self.decoder.decode(&packet) {
             Ok(Some(frame)) => {
@@ -387,12 +475,18 @@ impl VideoPipeline {
             Ok(None) => {
                 if was_keyframe {
                     self.awaiting_keyframe = true;
+                    self.keyframe_requests += 1;
                 }
             }
             Err(_) => {
                 self.decode_errors += 1;
                 if was_keyframe {
+                    // Keep the last good frame on screen while re-arming the keyframe gate.
                     self.awaiting_keyframe = true;
+                    self.keyframe_requests += 1;
+                    self.reset_decoder_with_config();
+                } else {
+                    self.lose_stream();
                 }
             }
         }
@@ -410,13 +504,19 @@ impl VideoPipeline {
         self.stale_dropped
     }
 
+    pub fn keyframe_requests(&self) -> u64 {
+        self.keyframe_requests
+    }
+
     pub fn clear(&mut self) {
-        self.pending = None;
+        self.config = None;
         self.current = None;
         self.geometry = None;
+        self.last_sequence = None;
         self.awaiting_keyframe = true;
         self.stale_dropped = 0;
         self.decode_errors = 0;
+        self.keyframe_requests = 0;
         self.decoder.reset();
     }
 }
@@ -609,32 +709,116 @@ mod tests {
     }
 
     #[test]
-    fn desired_window_matches_phone_aspect_within_bounds() {
-        // Portrait phone fills the 403x720 window exactly (no letterbox bars).
-        let (pw, ph) = desired_window_size((720, 1280));
-        assert!(pw >= MIN_WINDOW_SIZE.0 && pw <= MAX_WINDOW_SIZE.0);
-        assert!(ph >= MIN_WINDOW_SIZE.1 && ph <= MAX_WINDOW_SIZE.1);
-        let screen = (pw - LAYOUT_CHROME_X, ph - LAYOUT_CHROME_Y);
-        let (fit_w, fit_h) = aspect_fit_size((720, 1280), screen);
-        assert!((fit_w - screen.0).abs() < 0.01);
-        assert!((fit_h - screen.1).abs() < 0.01);
+    fn native_phone_size_maps_phone_pixels_one_to_one_through_scale_factor() {
+        assert_eq!(native_phone_size((1080, 2400), 2.0), (540.0, 1200.0));
+        assert_eq!(
+            max_window_size((1080, 2400), 2.0),
+            (540.0 + LAYOUT_CHROME_X, 1200.0 + LAYOUT_CHROME_Y)
+        );
+        assert_eq!(native_phone_size((720, 1280), 1.0), (720.0, 1280.0));
+    }
 
-        // Landscape phone widens the viewport up to the max width while keeping aspect.
-        let (lw, lh) = desired_window_size((1280, 720));
-        assert!(lw >= MIN_WINDOW_SIZE.0 && lw <= MAX_WINDOW_SIZE.0);
-        assert!(lh >= MIN_WINDOW_SIZE.1 && lh <= MAX_WINDOW_SIZE.1);
-        let screen = (lw - LAYOUT_CHROME_X, lh - LAYOUT_CHROME_Y);
-        let (fit_w, fit_h) = aspect_fit_size((1280, 720), screen);
-        assert!((fit_w - screen.0).abs() < 0.01);
-        assert!((fit_h - screen.1).abs() < 0.01);
+    #[test]
+    fn desired_window_size_opens_at_native_one_to_one_when_it_fits() {
+        // 1080x2400 phone at 2x desktop scale is 540x1200 logical points of screen.
+        let available = Some((1600.0, 1800.0));
+        assert_eq!(
+            desired_window_size((1080, 2400), 2.0, available),
+            (540.0 + LAYOUT_CHROME_X, 1200.0 + LAYOUT_CHROME_Y)
+        );
+    }
 
-        // An extreme aspect is clamped to window bounds and falls back to aspect-fit.
-        let (ew, eh) = desired_window_size((100, 3000));
-        assert_eq!((ew, eh), (MIN_WINDOW_SIZE.0, MAX_WINDOW_SIZE.1));
-        let screen = (ew - LAYOUT_CHROME_X, eh - LAYOUT_CHROME_Y);
-        let (fit_w, fit_h) = aspect_fit_size((100, 3000), screen);
-        assert!(fit_w <= screen.0 + 0.01 && fit_h <= screen.1 + 0.01);
-        assert!((fit_w / fit_h - 100.0 / 3000.0).abs() < 0.001);
+    #[test]
+    fn desired_window_size_scales_down_uniformly_to_fit_available_work_area() {
+        let frame = (1080u32, 2400u32);
+        // Work area too short: height is the limiting dimension.
+        let (w, h) = desired_window_size(frame, 2.0, Some((1600.0, 540.0)));
+        assert!((h - 540.0).abs() < 0.001);
+        assert!(w <= 1600.0);
+        let screen = (w - LAYOUT_CHROME_X, h - LAYOUT_CHROME_Y);
+        assert!((screen.0 / screen.1 - 1080.0 / 2400.0).abs() < 0.0001);
+
+        // Work area too narrow: width is the limiting dimension.
+        let (w, h) = desired_window_size(frame, 2.0, Some((300.0, 2000.0)));
+        assert!((w - 300.0).abs() < 0.001);
+        assert!(h <= 2000.0);
+        let screen = (w - LAYOUT_CHROME_X, h - LAYOUT_CHROME_Y);
+        assert!((screen.0 / screen.1 - 1080.0 / 2400.0).abs() < 0.0001);
+
+        // No monitor information falls back to native 1:1.
+        assert_eq!(
+            desired_window_size(frame, 2.0, None),
+            max_window_size(frame, 2.0)
+        );
+    }
+
+    #[test]
+    fn desired_window_size_re_fits_after_rotation() {
+        let available = Some((1600.0, 1800.0));
+        assert_eq!(
+            desired_window_size((1080, 2400), 2.0, available),
+            (540.0 + LAYOUT_CHROME_X, 1200.0 + LAYOUT_CHROME_Y)
+        );
+        assert_eq!(
+            desired_window_size((2400, 1080), 2.0, available),
+            (1200.0 + LAYOUT_CHROME_X, 540.0 + LAYOUT_CHROME_Y)
+        );
+        assert_eq!(
+            max_window_size((2400, 1080), 2.0),
+            (1200.0 + LAYOUT_CHROME_X, 540.0 + LAYOUT_CHROME_Y)
+        );
+    }
+
+    #[test]
+    fn window_bounds_enforce_sensible_minimum_and_native_one_to_one_maximum() {
+        let frame = (720u32, 1280u32);
+        let max = max_window_size(frame, 1.0);
+        assert_eq!(max, (720.0 + LAYOUT_CHROME_X, 1280.0 + LAYOUT_CHROME_Y));
+        assert_eq!(min_window_size(frame, 1.0), MIN_WINDOW_SIZE);
+        assert!(min_window_size(frame, 1.0).0 <= max.0);
+        assert!(min_window_size(frame, 1.0).1 <= max.1);
+
+        // A tiny frame cannot produce a minimum larger than its native maximum.
+        let tiny_max = max_window_size((100, 100), 1.0);
+        assert_eq!(min_window_size((100, 100), 1.0), tiny_max);
+    }
+
+    #[test]
+    fn rendered_phone_rect_aspect_fits_and_never_upscales_past_native() {
+        let frame = (1080u32, 2400u32);
+        // Exact native area fills edge to edge with no bars.
+        let (left, top, w, h) = rendered_phone_rect(frame, 2.0, (540.0, 1200.0));
+        assert!((left).abs() < 0.001 && (top).abs() < 0.001);
+        assert!((w - 540.0).abs() < 0.001 && (h - 1200.0).abs() < 0.001);
+
+        // A larger window keeps the phone at native 1:1, centered in the bars.
+        let (left, top, w, h) = rendered_phone_rect(frame, 2.0, (800.0, 1600.0));
+        assert!((left - 130.0).abs() < 0.001);
+        assert!((top - 200.0).abs() < 0.001);
+        assert!((w - 540.0).abs() < 0.001 && (h - 1200.0).abs() < 0.001);
+
+        // A smaller window letterboxes/pillarboxes without stretching or cropping.
+        let (left, top, w, h) = rendered_phone_rect((1280, 720), 1.0, (400.0, 700.0));
+        assert!(left.abs() < 0.001);
+        assert!((top - 237.5).abs() < 0.001);
+        assert!((w - 400.0).abs() < 0.001 && (h - 225.0).abs() < 0.001);
+        let (left, top, w, h) = rendered_phone_rect((720, 1280), 1.0, (400.0, 700.0));
+        assert!((left - 3.125).abs() < 0.001);
+        assert!(top.abs() < 0.001);
+        assert!((w - 393.75).abs() < 0.001 && (h - 700.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn floating_capsule_anchor_follows_rendered_phone_rect() {
+        let landscape = rendered_phone_rect((1280, 720), 1.0, (400.0, 700.0));
+        let (cx, cy) = capsule_center(landscape, 30.0);
+        assert!((cx - 200.0).abs() < 0.001);
+        assert!((cy - (237.5 + 225.0 - 30.0)).abs() < 0.001);
+
+        let portrait = rendered_phone_rect((720, 1280), 1.0, (400.0, 700.0));
+        let (cx, cy) = capsule_center(portrait, 30.0);
+        assert!((cx - 200.0).abs() < 0.001);
+        assert!((cy - (700.0 - 30.0)).abs() < 0.001);
     }
 
     #[test]
@@ -662,20 +846,165 @@ mod tests {
         assert!(red[0] > 240 && red[1] < 15 && red[2] < 15 && red[3] == 255);
     }
 
+    struct RecordingDecoder {
+        calls: Arc<std::sync::Mutex<Vec<u32>>>,
+        configured: bool,
+    }
+
+    impl VideoDecoder for RecordingDecoder {
+        fn configure(&mut self, _config: &VideoPacket) -> Result<(), String> {
+            self.configured = true;
+            Ok(())
+        }
+
+        fn decode(&mut self, frame: &VideoPacket) -> Result<Option<DecodedFrame>, String> {
+            assert!(
+                self.configured,
+                "decoder must be configured before decoding"
+            );
+            self.calls.lock().unwrap().push(frame.sequence);
+            Ok(Some(DecodedFrame {
+                width: frame.width as u32,
+                height: frame.height as u32,
+                rotation_quarter_turns: frame.rotation_quarter_turns,
+                sequence: frame.sequence,
+                timestamp_us: frame.timestamp_us,
+                rgba: vec![0; frame.width as usize * frame.height as usize * 4],
+            }))
+        }
+
+        fn reset(&mut self) {
+            self.configured = false;
+        }
+    }
+
     #[test]
-    fn pipeline_drops_stale_frames_and_keeps_newest() {
+    fn pipeline_decodes_contiguous_burst_in_reference_order() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut pipeline = VideoPipeline::new(Box::new(RecordingDecoder {
+            calls: calls.clone(),
+            configured: false,
+        }));
+        pipeline.offer(packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1]));
+        pipeline.offer(packet(VideoPacketType::Frame, true, 1, vec![0, 0, 0, 1]));
+        assert_eq!(pipeline.current().unwrap().sequence, 1);
+
+        // A burst of motion frames must decode in reference order, never skipping a P-frame.
+        for sequence in 2..=5 {
+            pipeline.offer(packet(
+                VideoPacketType::Frame,
+                false,
+                sequence,
+                vec![0, 0, 0, 1],
+            ));
+        }
+        assert_eq!(*calls.lock().unwrap(), vec![1, 2, 3, 4, 5]);
+        assert_eq!(pipeline.current().unwrap().sequence, 5);
+        assert_eq!(pipeline.decode_errors(), 0);
+        assert_eq!(pipeline.stale_dropped(), 0);
+    }
+
+    #[test]
+    fn pipeline_recovers_from_sequence_loss_only_via_fresh_keyframe() {
+        let mut pipeline = VideoPipeline::new(Box::new(FakeDecoder::new()));
+        pipeline.offer(packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1]));
+        pipeline.offer(packet(VideoPacketType::Frame, true, 1, vec![0, 0, 0, 1]));
+        assert_eq!(pipeline.current().unwrap().sequence, 1);
+
+        // Sequence 2 was lost on the wire: the next delta cannot be decoded safely.
+        pipeline.offer(packet(VideoPacketType::Frame, false, 3, vec![0, 0, 0, 1]));
+        assert!(pipeline.current().is_none(), "loss clears the stale frame");
+        assert!(pipeline.stale_dropped() >= 1);
+        assert_eq!(pipeline.keyframe_requests(), 1);
+
+        // Further deltas stay gated until a fresh IDR keyframe decodes.
+        pipeline.offer(packet(VideoPacketType::Frame, false, 4, vec![0, 0, 0, 1]));
+        assert!(pipeline.current().is_none());
+        assert_eq!(pipeline.keyframe_requests(), 1);
+        pipeline.offer(packet(VideoPacketType::Frame, true, 5, vec![0, 0, 0, 1]));
+        let recovered = pipeline.current().expect("fresh keyframe recovers");
+        assert_eq!(recovered.sequence, 5);
+
+        // Reference order resumes from the recovered keyframe.
+        pipeline.offer(packet(VideoPacketType::Frame, false, 6, vec![0, 0, 0, 1]));
+        assert_eq!(pipeline.current().unwrap().sequence, 6);
+        assert_eq!(pipeline.decode_errors(), 0);
+        assert_eq!(pipeline.keyframe_requests(), 1);
+    }
+
+    #[test]
+    fn pipeline_malformed_packet_requests_one_keyframe_without_false_loss() {
+        let mut pipeline = VideoPipeline::new(Box::new(FakeDecoder::new()));
+        pipeline.offer(packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1]));
+        pipeline.offer(packet(VideoPacketType::Frame, true, 1, vec![0, 0, 0, 1]));
+        assert_eq!(pipeline.keyframe_requests(), 0);
+
+        // Malformed packet: its sequence is unknown, so it counts as a decode error,
+        // clears stale state, and requests a keyframe once.
+        assert!(pipeline.offer_bytes(&[0xFF; 8]).is_err());
+        assert!(pipeline.current().is_none());
+        assert_eq!(pipeline.decode_errors(), 1);
+        assert_eq!(pipeline.keyframe_requests(), 1);
+
+        // The next IDR (sequence 2 was the malformed packet) recovers without a false loss.
+        pipeline.offer(packet(VideoPacketType::Frame, true, 3, vec![0, 0, 0, 1]));
+        assert_eq!(pipeline.current().unwrap().sequence, 3);
+        assert_eq!(pipeline.stale_dropped(), 0);
+        assert_eq!(pipeline.keyframe_requests(), 1);
+    }
+
+    #[test]
+    fn pipeline_delta_decode_failure_clears_state_until_keyframe() {
+        let mut decoder = FakeDecoder::new();
+        decoder.fail_on = Some(2);
+        let mut pipeline = VideoPipeline::new(Box::new(decoder));
+        pipeline.offer(packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1]));
+        pipeline.offer(packet(VideoPacketType::Frame, true, 1, vec![0, 0, 0, 1]));
+        assert_eq!(pipeline.current().unwrap().sequence, 1);
+
+        pipeline.offer(packet(VideoPacketType::Frame, false, 2, vec![0, 0, 0, 1]));
+        assert_eq!(pipeline.decode_errors(), 1);
+        assert!(
+            pipeline.current().is_none(),
+            "failed delta clears stale state"
+        );
+
+        pipeline.offer(packet(VideoPacketType::Frame, false, 3, vec![0, 0, 0, 1]));
+        assert!(pipeline.current().is_none());
+        pipeline.offer(packet(VideoPacketType::Frame, true, 4, vec![0, 0, 0, 1]));
+        assert_eq!(pipeline.current().unwrap().sequence, 4);
+    }
+
+    #[test]
+    fn pipeline_config_change_clears_stale_frame_and_requires_keyframe() {
+        let mut pipeline = VideoPipeline::new(Box::new(FakeDecoder::new()));
+        pipeline.offer(packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1]));
+        pipeline.offer(packet(VideoPacketType::Frame, true, 1, vec![0, 0, 0, 1]));
+        assert_eq!(pipeline.current().unwrap().sequence, 1);
+
+        assert_eq!(pipeline.keyframe_requests(), 0);
+        pipeline.offer(packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1]));
+        assert!(pipeline.current().is_none());
+        assert_eq!(pipeline.keyframe_requests(), 1);
+        pipeline.offer(packet(VideoPacketType::Frame, false, 2, vec![0, 0, 0, 1]));
+        assert!(pipeline.current().is_none());
+        assert_eq!(pipeline.keyframe_requests(), 1);
+        pipeline.offer(packet(VideoPacketType::Frame, true, 3, vec![0, 0, 0, 1]));
+        assert_eq!(pipeline.current().unwrap().sequence, 3);
+    }
+
+    #[test]
+    fn pipeline_decodes_burst_frames_and_clears_on_reset() {
         let mut pipeline = VideoPipeline::new(Box::new(FakeDecoder::new()));
         let config = packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1, 0x67]);
         assert!(encode_video_packet(&config).is_ok());
         pipeline.offer(config);
-        // The initial keyframe must decode before newest-delta dropping opens.
         pipeline.offer(packet(
             VideoPacketType::Frame,
             true,
             1,
             vec![0, 0, 0, 1, 0x65],
         ));
-        pipeline.decode_pending();
         assert_eq!(pipeline.current().unwrap().sequence, 1);
         for sequence in 2..=5 {
             pipeline.offer(packet(
@@ -685,16 +1014,14 @@ mod tests {
                 vec![0, 0, 0, 1, 0x65],
             ));
         }
-        pipeline.decode_pending();
-        let current = pipeline.current().expect("newest frame");
+        let current = pipeline.current().expect("latest ordered frame");
         assert_eq!(current.sequence, 5);
         assert_eq!(current.width, 64);
         assert_eq!(pipeline.decode_errors(), 0);
-        assert_eq!(pipeline.stale_dropped(), 3);
+        assert_eq!(pipeline.stale_dropped(), 0);
 
         pipeline.clear();
         assert!(pipeline.current().is_none());
-        pipeline.decode_pending();
         assert!(pipeline.current().is_none());
     }
 
@@ -702,18 +1029,16 @@ mod tests {
     fn pipeline_blocks_delta_after_config_until_keyframe_decodes() {
         let mut pipeline = VideoPipeline::new(Box::new(FakeDecoder::new()));
         pipeline.offer(packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1]));
-        pipeline.offer(packet(VideoPacketType::Frame, true, 1, vec![0, 0, 0, 1]));
+        pipeline.offer(packet(VideoPacketType::Frame, false, 1, vec![0, 0, 0, 1]));
         pipeline.offer(packet(VideoPacketType::Frame, false, 2, vec![0, 0, 0, 1]));
-        pipeline.offer(packet(VideoPacketType::Frame, false, 3, vec![0, 0, 0, 1]));
-        pipeline.decode_pending();
-        let current = pipeline.current().expect("keyframe decoded first");
-        assert_eq!(current.sequence, 1);
+        assert!(pipeline.current().is_none());
         assert_eq!(pipeline.stale_dropped(), 2);
         assert_eq!(pipeline.decode_errors(), 0);
 
-        // Once the gate opens, deltas resume flowing.
+        // Once the keyframe opens the gate, contiguous deltas decode in order.
+        pipeline.offer(packet(VideoPacketType::Frame, true, 3, vec![0, 0, 0, 1]));
+        assert_eq!(pipeline.current().unwrap().sequence, 3);
         pipeline.offer(packet(VideoPacketType::Frame, false, 4, vec![0, 0, 0, 1]));
-        pipeline.decode_pending();
         assert_eq!(pipeline.current().unwrap().sequence, 4);
         assert_eq!(pipeline.stale_dropped(), 2);
     }
@@ -723,7 +1048,6 @@ mod tests {
         let mut pipeline = VideoPipeline::new(Box::new(FakeDecoder::new()));
         pipeline.offer(packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1]));
         pipeline.offer(packet(VideoPacketType::Frame, true, 1, vec![0, 0, 0, 1]));
-        pipeline.decode_pending();
         assert_eq!(pipeline.current().unwrap().sequence, 1);
 
         pipeline.offer(VideoPacket {
@@ -736,9 +1060,9 @@ mod tests {
             timestamp_us: 33_332,
             data: vec![0, 0, 0, 1],
         });
-        pipeline.decode_pending();
         assert!(pipeline.current().is_none());
         assert_eq!(pipeline.stale_dropped(), 1);
+        assert_eq!(pipeline.keyframe_requests(), 1);
 
         pipeline.offer(VideoPacket {
             packet_type: VideoPacketType::Frame,
@@ -750,6 +1074,9 @@ mod tests {
             timestamp_us: 50_000,
             data: vec![0, 0, 0, 1],
         });
+        let current = pipeline.current().expect("new geometry keyframe decoded");
+        assert_eq!(current.sequence, 3);
+        assert_eq!(current.rotation_quarter_turns, 1);
         pipeline.offer(VideoPacket {
             packet_type: VideoPacketType::Frame,
             keyframe: false,
@@ -760,11 +1087,8 @@ mod tests {
             timestamp_us: 66_666,
             data: vec![0, 0, 0, 1],
         });
-        pipeline.decode_pending();
-        let current = pipeline.current().expect("new geometry keyframe first");
-        assert_eq!(current.sequence, 3);
-        assert_eq!(current.rotation_quarter_turns, 1);
-        assert_eq!(pipeline.stale_dropped(), 2);
+        assert_eq!(pipeline.current().unwrap().sequence, 4);
+        assert_eq!(pipeline.stale_dropped(), 1);
     }
 
     #[test]
@@ -774,25 +1098,21 @@ mod tests {
         let mut pipeline = VideoPipeline::new(Box::new(decoder));
         pipeline.offer(packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1]));
         pipeline.offer(packet(VideoPacketType::Frame, true, 1, vec![0, 0, 0, 1]));
-        pipeline.decode_pending();
         assert_eq!(pipeline.current().unwrap().sequence, 1);
 
         // A failed later keyframe re-arms the gate without discarding the last good frame.
         pipeline.offer(packet(VideoPacketType::Frame, true, 2, vec![0, 0, 0, 1]));
-        pipeline.decode_pending();
         assert_eq!(pipeline.decode_errors(), 1);
         assert_eq!(pipeline.current().unwrap().sequence, 1);
         pipeline.offer(packet(VideoPacketType::Frame, false, 3, vec![0, 0, 0, 1]));
-        pipeline.decode_pending();
         assert_eq!(pipeline.current().unwrap().sequence, 1);
         assert_eq!(pipeline.stale_dropped(), 1);
 
-        // Pending keyframe survives an interleaved delta until it decodes successfully.
+        // A burst keyframe plus following delta decodes in reference order.
         pipeline.offer(packet(VideoPacketType::Frame, true, 4, vec![0, 0, 0, 1]));
         pipeline.offer(packet(VideoPacketType::Frame, false, 5, vec![0, 0, 0, 1]));
-        pipeline.decode_pending();
-        assert_eq!(pipeline.current().unwrap().sequence, 4);
-        assert_eq!(pipeline.stale_dropped(), 2);
+        assert_eq!(pipeline.current().unwrap().sequence, 5);
+        assert_eq!(pipeline.stale_dropped(), 1);
     }
 
     #[test]
@@ -802,17 +1122,17 @@ mod tests {
         let mut pipeline = VideoPipeline::new(Box::new(decoder));
         pipeline.offer(packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1]));
         pipeline.offer(packet(VideoPacketType::Frame, true, 1, vec![0, 0, 0, 1]));
-        pipeline.decode_pending();
         assert_eq!(pipeline.current().unwrap().sequence, 1);
 
         pipeline.offer(packet(VideoPacketType::Frame, false, 2, vec![0, 0, 0, 1]));
-        pipeline.decode_pending();
-        assert_eq!(pipeline.current().unwrap().sequence, 1);
+        assert!(pipeline.current().is_none());
         assert_eq!(pipeline.decode_errors(), 1);
 
+        // Deltas stay ignored after a failed reference until a fresh keyframe.
         pipeline.offer(packet(VideoPacketType::Frame, false, 3, vec![0, 0, 0, 1]));
-        pipeline.decode_pending();
-        assert_eq!(pipeline.current().unwrap().sequence, 3);
+        assert!(pipeline.current().is_none());
+        pipeline.offer(packet(VideoPacketType::Frame, true, 4, vec![0, 0, 0, 1]));
+        assert_eq!(pipeline.current().unwrap().sequence, 4);
     }
 
     #[test]
@@ -838,7 +1158,6 @@ mod tests {
             timestamp_us: 16_666,
             data: vec![0, 0, 0, 1, 0x65],
         });
-        pipeline.decode_pending();
         let portrait = pipeline.current().expect("portrait frame");
         assert_eq!((portrait.width, portrait.height), (720, 1280));
         assert_eq!(portrait.rotation_quarter_turns, 0);
@@ -865,7 +1184,6 @@ mod tests {
             timestamp_us: 33_332,
             data: vec![0, 0, 0, 1, 0x65],
         });
-        pipeline.decode_pending();
         let landscape = pipeline.current().expect("landscape frame");
         assert_eq!((landscape.width, landscape.height), (1280, 720));
         assert_eq!(landscape.rotation_quarter_turns, 1);
@@ -873,10 +1191,10 @@ mod tests {
         assert_eq!(pipeline.decode_errors(), 0);
         assert_eq!(pipeline.stale_dropped(), 0);
 
-        // A frame whose geometry changes without a new Config also drops the stale frame.
+        // A non-keyframe geometry change without Config clears the stale frame and gates.
         pipeline.offer(VideoPacket {
             packet_type: VideoPacketType::Frame,
-            keyframe: true,
+            keyframe: false,
             rotation_quarter_turns: 0,
             width: 720,
             height: 1280,
@@ -885,8 +1203,17 @@ mod tests {
             data: vec![0, 0, 0, 1, 0x65],
         });
         assert!(pipeline.current().is_none());
-        pipeline.decode_pending();
-        assert_eq!(pipeline.current().unwrap().sequence, 3);
+        pipeline.offer(VideoPacket {
+            packet_type: VideoPacketType::Frame,
+            keyframe: true,
+            rotation_quarter_turns: 0,
+            width: 720,
+            height: 1280,
+            sequence: 4,
+            timestamp_us: 66_666,
+            data: vec![0, 0, 0, 1, 0x65],
+        });
+        assert_eq!(pipeline.current().unwrap().sequence, 4);
     }
 
     #[test]
@@ -894,13 +1221,11 @@ mod tests {
         let mut pipeline = VideoPipeline::new(Box::new(FakeDecoder::new()));
         pipeline.offer(packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1]));
         pipeline.offer(packet(VideoPacketType::Frame, false, 1, vec![0, 0, 0, 1]));
-        pipeline.decode_pending();
         assert!(pipeline.current().is_none());
         assert_eq!(pipeline.stale_dropped(), 1);
         assert_eq!(pipeline.decode_errors(), 0);
 
         pipeline.offer(packet(VideoPacketType::Frame, true, 2, vec![0, 0, 0, 1]));
-        pipeline.decode_pending();
         assert_eq!(pipeline.current().unwrap().sequence, 2);
         assert_eq!(pipeline.stale_dropped(), 1);
 
@@ -915,7 +1240,6 @@ mod tests {
             timestamp_us: 50_000,
             data: vec![0, 0, 0, 1],
         });
-        pipeline.decode_pending();
         assert!(pipeline.current().is_none());
         assert_eq!(pipeline.stale_dropped(), 2);
         pipeline.offer(VideoPacket {
@@ -928,7 +1252,6 @@ mod tests {
             timestamp_us: 66_666,
             data: vec![0, 0, 0, 1],
         });
-        pipeline.decode_pending();
         let current = pipeline.current().unwrap();
         assert_eq!(current.sequence, 4);
         assert_eq!(current.rotation_quarter_turns, 1);
@@ -941,17 +1264,14 @@ mod tests {
         let mut pipeline = VideoPipeline::new(Box::new(decoder));
         pipeline.offer(packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1]));
         pipeline.offer(packet(VideoPacketType::Frame, true, 1, vec![0, 0, 0, 1]));
-        pipeline.decode_pending();
         assert_eq!(pipeline.decode_errors(), 1);
         assert!(pipeline.current().is_none());
 
         pipeline.offer(packet(VideoPacketType::Frame, false, 2, vec![0, 0, 0, 1]));
-        pipeline.decode_pending();
         assert!(pipeline.current().is_none());
         assert_eq!(pipeline.stale_dropped(), 1);
 
         pipeline.offer(packet(VideoPacketType::Frame, true, 3, vec![0, 0, 0, 1]));
-        pipeline.decode_pending();
         assert_eq!(pipeline.current().unwrap().sequence, 3);
     }
 
@@ -959,13 +1279,11 @@ mod tests {
     fn pipeline_counts_stale_dropped_frames_and_clears_on_reset() {
         let mut pipeline = VideoPipeline::new(Box::new(FakeDecoder::new()));
         pipeline.offer(packet(VideoPacketType::Config, false, 0, vec![0, 0, 0, 1]));
-        pipeline.offer(packet(VideoPacketType::Frame, true, 1, vec![0, 0, 0, 1]));
-        pipeline.decode_pending();
+        pipeline.offer(packet(VideoPacketType::Frame, false, 1, vec![0, 0, 0, 1]));
         pipeline.offer(packet(VideoPacketType::Frame, false, 2, vec![0, 0, 0, 1]));
-        pipeline.offer(packet(VideoPacketType::Frame, false, 3, vec![0, 0, 0, 1]));
-        pipeline.offer(packet(VideoPacketType::Frame, false, 4, vec![0, 0, 0, 1]));
         assert_eq!(pipeline.stale_dropped(), 2);
-        pipeline.decode_pending();
+        pipeline.offer(packet(VideoPacketType::Frame, true, 3, vec![0, 0, 0, 1]));
+        pipeline.offer(packet(VideoPacketType::Frame, false, 4, vec![0, 0, 0, 1]));
         assert_eq!(pipeline.current().unwrap().sequence, 4);
         pipeline.clear();
         assert_eq!(pipeline.stale_dropped(), 0);
