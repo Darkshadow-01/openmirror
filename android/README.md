@@ -94,13 +94,13 @@ the Rust and Kotlin suites pass.
 - `RotationController.kt` / `MainActivity.kt`: pure JVM-testable rotation decision/controller
   behind a fake `RotationSettings` seam; `AndroidRotationSettings` writes
   `Settings.System.USER_ROTATION` and `ACCELEROMETER_ROTATION` through the declared
-  `WRITE_SETTINGS` special access. Rotate pauses auto-rotate when it was enabled, remembers the
-  prior auto-rotate/user-rotation state, and restores it when the Mirror Session ends, the
-  Companion shuts down, or the Accessibility service unbinds (retrying on a later restore if
-  permission was revoked). The Pairing card and connected screen disclose this pause/restore and
-  show grant/status/actions for **Modify system settings**; `ControlAccessibilityService` handles
-  `ControlEvent.Rotate` through this controller with an honest error toast/status when access is
-  missing.
+  `WRITE_SETTINGS` special access. Rotate pauses auto-rotate, remembers the prior
+  auto-rotate/user-rotation state, and restores it when the Mirror Session ends, the Companion
+  shuts down, or the Accessibility service unbinds; a failed restore is kept pending and retried
+  with the shared backoff, on app resume, and on service reconnect. The Pairing card and connected
+  screen disclose this pause/restore and show grant/status/actions for **Modify system settings**;
+  `ControlAccessibilityService` handles `ControlEvent.Rotate` through this controller with an
+  honest error toast/status when access is missing.
 - `ControlAccessibilityService.kt` / `KeyInjectionPlanner.kt`: pure key/selection planning plus
   Accessibility execution for focused-node text edits, selections, Ctrl+A/C/X/V node actions,
   and non-editable scroll actions; Down/Up events never double-apply text, and unsupported
@@ -132,9 +132,11 @@ Requires a desktop Host and an Android phone on the same LAN with a built APK.
 7. Rotation control: on the Pairing screen grant **Modify system settings** from the Rotation
    control card (or approve the connected-screen warning). Enable Android auto-rotate, press
    Rotate on the Host, and confirm the phone rotates 90° clockwise with auto-rotate paused. End
-   the Mirror Session (or forget/disconnect) and confirm auto-rotate and the prior user rotation
-   are restored. Revoke the permission and press Rotate again: the orientation stays unchanged
-   and the Companion shows the missing-access message.
+   the Mirror Session (or forget/disconnect/disable Accessibility) and confirm auto-rotate and the
+   prior user rotation are restored. While rotated, revoke the permission, end the session, and
+   confirm the orientation stays locked; grant the permission again and return to the app to
+   confirm the pending restore completes. Revoke the permission while connected and press Rotate:
+   the orientation stays unchanged and the Companion shows the missing-access message.
 8. Adaptive bitrate: keep a screen with motion updating (e.g. a video or fling a list) and
    throttle the network or saturate the link so Host frames drop/backpressure occurs. The Host
    emits encrypted `VideoFeedback` with pressure; the Companion lowers the encoder bitrate in

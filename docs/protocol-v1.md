@@ -570,11 +570,11 @@ Semantics:
 - **Rotate** is clockwise degrees (multiples of 90). Android Accessibility exposes no API to
   force another app's orientation, so the Companion rotates at system level: it writes
   `Settings.System.USER_ROTATION` to the next clockwise quarter turn from the current display
-  rotation and sets `ACCELEROMETER_ROTATION=0` to lock it. If auto-rotate was enabled, the
-  Controller remembers the prior auto-rotate and user-rotation settings and restores them when
+  rotation and sets `ACCELEROMETER_ROTATION=0` to lock it. The Controller remembers the prior
+  auto-rotate and user-rotation settings before overriding them and restores them when
   the Mirror Session ends (End session, Forget, disconnect/link loss, shutdown, or Accessibility
-  service teardown); if restore permission/save fails it keeps the pending restore for a later
-  attempt. This requires the `WRITE_SETTINGS` special access ("Modify system settings"); the
+  service teardown); if restore permission/save fails it keeps the pending restore and retries it
+  later. This requires the `WRITE_SETTINGS` special access ("Modify system settings"); the
   Companion onboarding card/status lets the user grant it and discloses the temporary
   pause/restore, and without it Rotate reports the missing permission in the UI and leaves
   rotation unchanged. Apps locked to a fixed orientation may ignore the system rotation.
