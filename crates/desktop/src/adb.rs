@@ -207,6 +207,7 @@ pub struct AdbManager {
     runner: Box<dyn AdbRunner>,
     state: AdbLinkState,
     preferred_serial: Option<String>,
+    reverse_serial: Option<String>,
     last_scan: Option<Instant>,
     next_retry: Option<Instant>,
     backoff: Backoff,
@@ -236,6 +237,7 @@ impl AdbManager {
             runner,
             state: AdbLinkState::Idle,
             preferred_serial: None,
+            reverse_serial: None,
             last_scan: None,
             next_retry: None,
             backoff: Backoff::new(LAUNCH_RETRY_INITIAL, LAUNCH_RETRY_MAX),
@@ -251,7 +253,32 @@ impl AdbManager {
     }
 
     pub fn stop(&mut self) {
-        if let Some(serial) = self.preferred_serial.take() {
+        let state_serial = match &self.state {
+            AdbLinkState::Unauthorized { serial }
+            | AdbLinkState::Offline { serial }
+            | AdbLinkState::ReverseFailed { serial, .. }
+            | AdbLinkState::LaunchFailed { serial, .. }
+            | AdbLinkState::WaitingForCompanion { serial }
+            | AdbLinkState::Connected { serial } => Some(serial.clone()),
+            AdbLinkState::Idle
+            | AdbLinkState::NoAdb { .. }
+            | AdbLinkState::NoDevice
+            | AdbLinkState::Disconnected => None,
+        };
+        let mut serials = Vec::new();
+        for serial in [
+            self.reverse_serial.take(),
+            self.preferred_serial.take(),
+            state_serial,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !serials.contains(&serial) {
+                serials.push(serial);
+            }
+        }
+        for serial in serials {
             let _ = self.runner.run(&remove_reverse_args(&serial, self.port));
         }
         self.reset_backoff();
@@ -367,6 +394,11 @@ impl AdbManager {
                 }
                 if self.next_retry.is_some_and(|retry_at| now < retry_at) {
                     return;
+                }
+                if self.reverse_serial.as_deref() != Some(serial.as_str()) {
+                    if let Some(previous) = self.reverse_serial.replace(serial.clone()) {
+                        let _ = self.runner.run(&remove_reverse_args(&previous, self.port));
+                    }
                 }
                 // Re-create reverse on every attempt so a restarted adb server cannot leave a dropped tunnel.
                 let _ = self.runner.run(&remove_reverse_args(&serial, self.port));
@@ -849,6 +881,39 @@ emulator-5554          offline\n\
             AdbLinkState::WaitingForCompanion {
                 serial: "SER123".into()
             }
+        );
+    }
+
+    #[test]
+    fn stop_cleans_reverse_after_state_reset_or_partial_serial_tracking() {
+        let devices = "List of devices attached\nSER123\tdevice model:Pixel\n";
+
+        // Status reset to Idle while reverse mapping tracking still knows the serial.
+        let fake = FakeAdb::new();
+        fake.script_devices(Ok(devices.into()));
+        let mut adb = manager(&fake);
+        adb.poll(Instant::now(), false, None);
+        adb.state = AdbLinkState::Idle;
+        adb.preferred_serial = None;
+        adb.stop();
+        assert_eq!(*adb.state(), AdbLinkState::Idle);
+        assert_eq!(
+            fake.calls().last().unwrap(),
+            &remove_reverse_args("SER123", 47654)
+        );
+
+        // Reverse tracking and preferred serial both missing; only link state knows the serial.
+        let fake = FakeAdb::new();
+        fake.script_devices(Ok(devices.into()));
+        let mut adb = manager(&fake);
+        adb.poll(Instant::now(), false, None);
+        adb.reverse_serial = None;
+        adb.preferred_serial = None;
+        adb.stop();
+        assert_eq!(*adb.state(), AdbLinkState::Idle);
+        assert_eq!(
+            fake.calls().last().unwrap(),
+            &remove_reverse_args("SER123", 47654)
         );
     }
 

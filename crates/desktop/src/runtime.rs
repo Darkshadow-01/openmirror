@@ -50,6 +50,7 @@ pub struct HostRuntime {
     command_tx: Sender<HostCommand>,
     update_rx: Receiver<HostSnapshot>,
     video_rx: Receiver<VideoUpdate>,
+    worker: Option<thread::JoinHandle<()>>,
 }
 
 impl HostRuntime {
@@ -76,7 +77,7 @@ impl HostRuntime {
         let (command_tx, command_rx) = mpsc::channel();
         let (update_tx, update_rx) = mpsc::channel();
         let (video_tx, video_rx) = mpsc::channel();
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("openmirror-host-lan".into())
             .spawn(move || {
                 run_worker(
@@ -98,6 +99,7 @@ impl HostRuntime {
             command_tx,
             update_rx,
             video_rx,
+            worker: Some(worker),
         })
     }
 
@@ -155,6 +157,9 @@ impl HostRuntime {
 impl Drop for HostRuntime {
     fn drop(&mut self) {
         let _ = self.command_tx.send(HostCommand::Shutdown);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -186,11 +191,6 @@ fn run_worker(
     host_public: PublicKey,
     channels: WorkerChannels,
 ) {
-    let WorkerChannels {
-        command_rx,
-        update_tx,
-        video_tx,
-    } = channels;
     let now = now_unix();
     let mut session = match HostSession::new(identity, Box::new(trust), endpoint.clone(), now) {
         Ok(session) => session,
@@ -206,6 +206,22 @@ fn run_worker(
             None
         }
     };
+    let mut adb = adb::AdbManager::new(endpoint.port);
+    run_worker_loop(listener, &mut session, &mut adb, channels);
+    drop(advertisement);
+}
+
+fn run_worker_loop(
+    listener: TcpListener,
+    session: &mut HostSession,
+    adb: &mut adb::AdbManager,
+    channels: WorkerChannels,
+) {
+    let WorkerChannels {
+        command_rx,
+        update_tx,
+        video_tx,
+    } = channels;
     let mut last = session.snapshot();
     let mut last_video: Option<(u32, u64, u32, u32, u8)> = None;
     let mut video_generation = 0u64;
@@ -215,7 +231,6 @@ fn run_worker(
     let mut last_usb_probe = None;
     let mut last_usb_error: Option<String> = None;
     let mut aoa_hold_until: Option<Instant> = None;
-    let mut adb = adb::AdbManager::new(endpoint.port);
     let _ = update_tx.send(last.clone());
 
     loop {
@@ -264,6 +279,7 @@ fn run_worker(
             }
         }
         if shutdown {
+            adb.stop();
             break;
         }
 
@@ -292,7 +308,7 @@ fn run_worker(
         {
             last_usb_scan = Instant::now();
             let probe_before = last_usb_probe;
-            match aoa::scan_usb(&mut session, &mut last_usb_probe) {
+            match aoa::scan_usb(session, &mut last_usb_probe) {
                 Ok(()) => last_usb_error = None,
                 Err(err) => {
                     if last_usb_error.as_deref() != Some(err.as_str()) {
@@ -367,5 +383,99 @@ fn run_worker(
             let _ = video_tx.send(update);
         }
     }
-    drop(advertisement);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openmirror_core::trust::InMemoryTrustStore;
+    use std::sync::Mutex;
+
+    #[derive(Clone, Default)]
+    struct RecordingAdb(Arc<Mutex<Vec<Vec<String>>>>);
+
+    impl adb::AdbRunner for RecordingAdb {
+        fn devices(&self) -> Result<String, String> {
+            Ok("List of devices attached\nSER123\tdevice model:Pixel\n".into())
+        }
+
+        fn run(&self, args: &[String]) -> Result<String, String> {
+            self.0.lock().unwrap().push(args.to_vec());
+            Ok(String::new())
+        }
+    }
+
+    #[test]
+    fn runtime_drop_waits_for_worker_shutdown() {
+        let (command_tx, command_rx) = mpsc::channel();
+        let (update_tx, update_rx) = mpsc::channel();
+        let (video_tx, video_rx) = mpsc::channel();
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_stopped = stopped.clone();
+        let worker = thread::spawn(move || {
+            let _ = command_rx.recv();
+            worker_stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let runtime = HostRuntime {
+            command_tx,
+            update_rx,
+            video_rx,
+            worker: Some(worker),
+        };
+        drop(runtime);
+        assert!(stopped.load(std::sync::atomic::Ordering::SeqCst));
+        drop((update_tx, video_tx));
+    }
+
+    #[test]
+    fn shutdown_stops_adb_and_removes_reverse_mapping() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut session = HostSession::new(
+            KeyPair::generate(),
+            Box::new(InMemoryTrustStore::new()),
+            Endpoint {
+                address: "127.0.0.1".into(),
+                port,
+            },
+            now_unix(),
+        )
+        .unwrap();
+        let fake = RecordingAdb::default();
+        let mut adb = adb::AdbManager::with_runner(port, Box::new(fake.clone()));
+        adb.poll(Instant::now(), false, None);
+        assert_eq!(
+            *adb.state(),
+            adb::AdbLinkState::WaitingForCompanion {
+                serial: "SER123".into()
+            }
+        );
+
+        let (command_tx, command_rx) = mpsc::channel();
+        let (update_tx, _update_rx) = mpsc::channel();
+        let (video_tx, _video_rx) = mpsc::channel();
+        command_tx.send(HostCommand::Shutdown).unwrap();
+        run_worker_loop(
+            listener,
+            &mut session,
+            &mut adb,
+            WorkerChannels {
+                command_rx,
+                update_tx,
+                video_tx,
+            },
+        );
+
+        assert_eq!(*adb.state(), adb::AdbLinkState::Idle);
+        assert!(adb.status().is_none());
+        let calls = fake.0.lock().unwrap();
+        assert!(calls
+            .iter()
+            .any(|args| args == &adb::reverse_args("SER123", port)));
+        assert_eq!(
+            calls.last().unwrap(),
+            &adb::remove_reverse_args("SER123", port)
+        );
+    }
 }
