@@ -98,6 +98,7 @@ fn tcp_loopback_video_decodes_ordered_recovers_loss_and_rotates_geometry() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let host_identity = KeyPair::generate();
+    let host_public = host_identity.public();
     let mut session = HostSession::new(
         host_identity,
         Box::new(InMemoryTrustStore::new()),
@@ -114,6 +115,7 @@ fn tcp_loopback_video_decodes_ordered_recovers_loss_and_rotates_geometry() {
     let mut client_link = TcpLink::new(client).unwrap();
 
     let companion_id = KeyPair::generate();
+    let companion_public = companion_id.public();
     let mut companion =
         PairingCompanion::new(companion_id, session.qr_payload().clone(), NOW).unwrap();
     client_link
@@ -162,6 +164,21 @@ fn tcp_loopback_video_decodes_ordered_recovers_loss_and_rotates_geometry() {
     let mut encrypted = EncryptedSession::new(companion.session_keys().unwrap(), Role::Companion);
     encrypted.open(&capability_frame).unwrap();
     assert_eq!(session.snapshot().status, HostStatus::Connected);
+    let companion_trusted = companion
+        .trusted_peer()
+        .expect("companion pairing complete");
+    assert_eq!(companion_trusted.public_key, host_public);
+    assert_eq!(
+        companion_trusted.endpoint,
+        Some(Endpoint {
+            address: "127.0.0.1".into(),
+            port,
+        })
+    );
+    let host_trusted = session.trusted_peers();
+    assert_eq!(host_trusted.len(), 1);
+    assert_eq!(host_trusted[0].public_key, companion_public);
+    assert_eq!(host_trusted[0].paired_at, NOW);
 
     let (config_bytes, frames) = h264_config_and_frames(4);
     let config = video_packet(VideoPacketType::Config, false, 0, config_bytes.clone());

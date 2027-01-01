@@ -458,6 +458,20 @@ impl HostSession {
         Ok(())
     }
 
+    pub fn reject_sas(&mut self, now_unix: u64) -> Result<(), ProtocolError> {
+        self.reject_sas_ms(now_unix.saturating_mul(1000))
+    }
+
+    pub fn reject_sas_ms(&mut self, now_ms: u64) -> Result<(), ProtocolError> {
+        self.now_ms = now_ms;
+        if self.pairing.is_none() {
+            return Err(ProtocolError::UnexpectedMessage);
+        }
+        self.link = None;
+        self.handle_failure("Pairing rejected. Nothing was saved.".into(), now_ms);
+        Ok(())
+    }
+
     pub fn send_control(
         &mut self,
         event: ControlEvent,
@@ -917,7 +931,8 @@ impl HostSession {
         Ok(())
     }
 
-    /// Pin Trust only after the encrypted Capability frame has been written to the Link.
+    /// Persist Trust before announcing Capability so a Trust write failure cannot leave
+    /// the Companion trusted while the Host rolls back.
     fn complete_pairing(&mut self, link: &mut dyn Link) -> Result<(), ProtocolError> {
         if self.state.state() != SessionState::Pairing {
             return Err(ProtocolError::InvalidStateTransition);
@@ -948,8 +963,20 @@ impl HostSession {
             payload: encode_video_capability(&VideoCapability::host_h264_v1())?,
         };
         let sealed = encrypted.seal(&capability)?;
-        link.send_frame(&sealed)?;
+        let previous_trust = self.trust.get(&peer.public_key);
         self.trust.add(peer.clone())?;
+        if let Err(send_error) = link.send_frame(&sealed) {
+            let rollback = match previous_trust {
+                Some(previous) => self.trust.add(previous),
+                None => self.trust.remove(&peer.public_key).map(|_| ()),
+            };
+            return match rollback {
+                Ok(()) => Err(send_error),
+                Err(rollback_error) => Err(ProtocolError::Io(format!(
+                    "{send_error}; Trust rollback failed: {rollback_error}"
+                ))),
+            };
+        }
         self.pairing = None;
         self.state.pairing_succeeded(peer.public_key)?;
         self.peer = Some(peer);

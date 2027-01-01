@@ -495,6 +495,7 @@ impl App {
     ) {
         ui.add_space(ui.available_height() * 0.2);
         let mut confirm_clicked = false;
+        let mut reject_clicked = false;
         card(ui, |ui| {
             ui.add_space(6.0);
             ui.label(
@@ -543,13 +544,28 @@ impl App {
                 }
                 ui.add_space(8.0);
             }
+            let reject =
+                egui::Button::new(RichText::new("Reject").size(11.0).strong().color(DANGER))
+                    .fill(Color32::WHITE)
+                    .stroke(Stroke::new(1.0_f32, LINE))
+                    .corner_radius(CornerRadius::same(8))
+                    .min_size(Vec2::new(ui.available_width(), 32.0));
+            if ui.add(reject).clicked() {
+                reject_clicked = true;
+            }
             if let Some(err) = &snapshot.error {
+                ui.add_space(6.0);
                 ui.label(RichText::new(err).size(10.5).color(DANGER));
             }
         });
         if confirm_clicked {
             if let Some(runtime) = &self.runtime {
                 runtime.confirm_sas();
+            }
+        }
+        if reject_clicked {
+            if let Some(runtime) = &self.runtime {
+                runtime.reject_sas();
             }
         }
     }
