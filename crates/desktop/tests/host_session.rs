@@ -31,6 +31,7 @@ struct LinkState {
     inbound: VecDeque<Frame>,
     outbound: VecDeque<Frame>,
     closed: bool,
+    fail_capability_send: bool,
     dropped: bool,
 }
 
@@ -57,6 +58,10 @@ impl FakePeer {
         self.0.lock().unwrap().closed = true;
     }
 
+    fn fail_capability_send(&self) {
+        self.0.lock().unwrap().fail_capability_send = true;
+    }
+
     fn is_dropped(&self) -> bool {
         self.0.lock().unwrap().dropped
     }
@@ -73,6 +78,9 @@ impl Link for FakeLink {
         let mut state = self.0.lock().unwrap();
         if state.closed {
             return Err(ProtocolError::Io("link closed".into()));
+        }
+        if state.fail_capability_send && frame.kind == FrameKind::Capability {
+            return Err(ProtocolError::Io("capability write failed".into()));
         }
         state.outbound.push_back(frame.clone());
         Ok(())
@@ -1893,6 +1901,121 @@ fn invalid_trust_revoke_payload_is_rejected_and_keeps_trust() {
         .as_deref()
         .is_some_and(|error| error.contains("unsupported protocol version")));
     assert!(peer.is_dropped());
+}
+
+#[test]
+fn pairing_trust_write_failure_sends_no_capability_and_pins_nothing() {
+    let identity = KeyPair::generate();
+    let companion_id = KeyPair::generate();
+    let mut session = HostSession::new(
+        identity,
+        Box::new(FailingAddTrustStore {
+            inner: InMemoryTrustStore::new(),
+        }),
+        endpoint(),
+        NOW,
+    )
+    .unwrap();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let mut companion = start_pairing(&mut session, &peer, &companion_id, NOW + 1);
+    peer.send(pairing_frame(&PairingMessage::Confirm(
+        companion.confirm_sas().unwrap(),
+    )));
+    session.poll(NOW + 2, Duration::ZERO);
+
+    let error = session.confirm_sas(NOW + 3).unwrap_err();
+    assert!(error.to_string().contains("trust store write failed"));
+    let host_confirm = decode_pairing(&peer.recv().expect("host confirm"));
+    let PairingMessage::Confirm(host_confirm) = host_confirm else {
+        panic!("expected host confirm");
+    };
+    companion.handle_confirm(&host_confirm).unwrap();
+    assert!(
+        companion.is_complete(),
+        "cryptographic pairing completed before Trust persistence failed"
+    );
+    assert!(peer.recv().is_none());
+    assert!(peer.is_dropped());
+    assert!(session.trusted_peers().is_empty());
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.status, HostStatus::Disconnected);
+    assert!(snapshot
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("trust store write failed")));
+    let fresh = PairingPayload::decode(&snapshot.qr_json.expect("fresh QR after failure")).unwrap();
+    assert!(!fresh.is_expired(NOW + 3));
+}
+
+#[test]
+fn pairing_capability_send_failure_restores_previous_trust_and_retries() {
+    let host_identity = KeyPair::generate();
+    let companion_id = KeyPair::generate();
+    let previous = TrustedPeer {
+        public_key: companion_id.public(),
+        name: "Original Phone".into(),
+        endpoint: None,
+        paired_at: NOW - 100,
+    };
+    let mut trust = InMemoryTrustStore::new();
+    trust.add(previous.clone()).unwrap();
+    let mut session = HostSession::new(host_identity, Box::new(trust), endpoint(), NOW).unwrap();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let mut companion = start_pairing(&mut session, &peer, &companion_id, NOW + 1);
+    peer.send(pairing_frame(&PairingMessage::Confirm(
+        companion.confirm_sas().unwrap(),
+    )));
+    session.poll(NOW + 2, Duration::ZERO);
+    peer.fail_capability_send();
+
+    let error = session.confirm_sas(NOW + 3).unwrap_err();
+    assert!(error.to_string().contains("capability write failed"));
+    let _host_confirm = peer.recv().expect("host confirm");
+    assert!(peer.recv().is_none());
+    assert!(peer.is_dropped());
+    assert_eq!(session.trusted_peers(), vec![previous]);
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.status, HostStatus::Disconnected);
+    assert!(snapshot.qr_json.is_some());
+
+    let (peer2, link2) = FakePeer::pair();
+    session.attach_link(Box::new(link2));
+    let _ = pair_host(&mut session, &peer2, &companion_id, NOW + 4);
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    assert_eq!(session.trusted_peers().len(), 1);
+    assert_eq!(session.trusted_peers()[0].name, "Android phone");
+}
+
+#[test]
+fn host_rejects_sas_drops_link_rotates_qr_without_trust_and_retries() {
+    let (mut session, _identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let old_token = session.qr_payload().token;
+    let _companion = start_pairing(&mut session, &peer, &companion_id, NOW + 1);
+
+    session.reject_sas(NOW + 2).unwrap();
+    assert!(peer.is_dropped());
+    assert!(session.trusted_peers().is_empty());
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.status, HostStatus::Disconnected);
+    assert!(snapshot
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("rejected")));
+    let fresh =
+        PairingPayload::decode(&snapshot.qr_json.expect("fresh QR after rejection")).unwrap();
+    assert_ne!(fresh.token, old_token);
+    assert!(!fresh.is_expired(NOW + 2));
+
+    let (peer2, link2) = FakePeer::pair();
+    session.attach_link(Box::new(link2));
+    let _ = pair_host(&mut session, &peer2, &companion_id, NOW + 3);
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    assert_eq!(session.trusted_peers().len(), 1);
 }
 
 #[test]

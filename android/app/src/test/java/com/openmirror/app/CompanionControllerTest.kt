@@ -397,6 +397,10 @@ class CompanionControllerTest {
         assertTrue(controller.state is CompanionState.Failed)
         assertTrue(link.closed)
         assertTrue(trust.list().isEmpty())
+
+        controller.retry()
+        assertTrue(controller.state is CompanionState.Pairing)
+        assertTrue(trust.list().isEmpty())
     }
 
     @Test
