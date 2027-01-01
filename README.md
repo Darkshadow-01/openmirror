@@ -137,11 +137,12 @@ Honest Android limitations:
   swipe fallback on older versions.
 - Rotate changes Android's system rotation (`ACCELEROMETER_ROTATION` / `USER_ROTATION`) via the
   `WRITE_SETTINGS` special access; Android Accessibility has no API to force a specific app's
-  orientation, so apps locked to a fixed orientation may ignore the system rotation. If
-  auto-rotate was enabled, Rotate pauses it (`ACCELEROMETER_ROTATION=0`) and switches to the next
-  quarter turn; the Companion restores the prior auto-rotate and user-rotation settings when the
-  Mirror Session ends (End session, forget, disconnect/link loss, shutdown, or service teardown).
-  Without the grant the Companion shows a status/toast and leaves rotation unchanged.
+  orientation, so apps locked to a fixed orientation may ignore the system rotation. Rotate pauses
+  auto-rotate (`ACCELEROMETER_ROTATION=0`), switches to the next quarter turn, and remembers the
+  prior auto-rotate and user-rotation settings; the Companion restores them when the Mirror
+  Session ends (End session, forget, disconnect/link loss, shutdown, or service teardown) and
+  retries a failed restore later. Without the grant the Companion shows a status/toast and leaves
+  rotation unchanged.
 - Forget Trust removes the local pin/endpoint first and, over an established trusted session,
   then sends an encrypted `TrustRevoke` so the peer forgets too. If the local save fails, the pin
   and active session stay intact and the Companion/Host reports the error instead of sending a
@@ -158,7 +159,11 @@ Honest Android limitations:
    arrows, Home/End/Page keys, and Ctrl+A/C/X/V on the focused field, and that unsupported keys
    (for example F5) do nothing.
 4. Tap each capsule button: Home, Back, Recents, Lock, Rotate, and More -> Notifications, Quick
-   Settings, Volume +, Volume -. Repeat with the keyboard shortcuts above.
+   Settings, Volume +, Volume -. Repeat with the keyboard shortcuts above. For Rotate, grant
+   Modify system settings first and confirm the phone rotates with auto-rotate paused; ending the
+   Mirror Session (or forget/disconnect/shutdown/service teardown) restores the prior auto-rotate
+   and user-rotation settings, and revoking the grant makes Rotate report the missing access and
+   leave rotation unchanged.
 5. Start a drag on the Host and disconnect/end the session (or stop the phone's Wi-Fi) mid-drag;
    confirm the phone is not left with a stuck touch and the Host shows Reconnecting with control
    disabled.

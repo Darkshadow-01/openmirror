@@ -23,6 +23,26 @@ object ControlAccessibilityBridge : ControlInjector {
     @Volatile
     var service: ControlAccessibilityService? = null
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var rotationController: RotationController? = null
+    private var restoreRetryRunnable: Runnable? = null
+    private val restoreRetry = RotationRestoreRetry(
+        restore = { rotationController?.restoreAutoRotate() ?: true },
+        schedule = { delayMs, action ->
+            val runnable = Runnable {
+                restoreRetryRunnable = null
+                action()
+            }
+            restoreRetryRunnable = runnable
+            mainHandler.postDelayed(runnable, delayMs)
+        },
+        cancel = {
+            restoreRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+            restoreRetryRunnable = null
+        },
+    )
+
     override fun inject(event: ControlEvent) {
         service?.inject(event)
     }
@@ -31,8 +51,33 @@ object ControlAccessibilityBridge : ControlInjector {
         service?.cancelActiveGesture()
     }
 
+    fun rotationController(context: Context): RotationController {
+        rotationController?.let { return it }
+        return synchronized(this) {
+            rotationController ?: RotationController(
+                AndroidRotationSettings(context.applicationContext),
+            ).also { rotationController = it }
+        }
+    }
+
+    fun onRotationApplied() {
+        restoreRetry.clearPending()
+    }
+
     fun restoreRotation() {
-        service?.restoreRotation()
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            restoreRetry.attempt()
+        } else {
+            mainHandler.post { restoreRetry.attempt() }
+        }
+    }
+
+    fun retryPendingRestore() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            restoreRetry.retryIfPending()
+        } else {
+            mainHandler.post { restoreRetry.retryIfPending() }
+        }
     }
 }
 
@@ -41,9 +86,6 @@ object ControlAccessibilityBridge : ControlInjector {
 class ControlAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activeTouch: ActiveTouch? = null
-    private val rotationController = lazy {
-        RotationController(AndroidRotationSettings(applicationContext))
-    }
 
     private class ActiveTouch(
         val pointerId: Int,
@@ -59,10 +101,11 @@ class ControlAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         ControlAccessibilityBridge.service = this
+        ControlAccessibilityBridge.retryPendingRestore()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        restoreRotation()
+        ControlAccessibilityBridge.restoreRotation()
         cancelActiveGesture()
         if (ControlAccessibilityBridge.service === this) {
             ControlAccessibilityBridge.service = null
@@ -71,7 +114,7 @@ class ControlAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        restoreRotation()
+        ControlAccessibilityBridge.restoreRotation()
         cancelActiveGesture()
         if (ControlAccessibilityBridge.service === this) {
             ControlAccessibilityBridge.service = null
@@ -95,19 +138,15 @@ class ControlAccessibilityService : AccessibilityService() {
                 ControlEvent.VolumeUp -> adjustVolume(AudioManager.ADJUST_RAISE)
                 ControlEvent.VolumeDown -> adjustVolume(AudioManager.ADJUST_LOWER)
                 is ControlEvent.Rotate -> {
-                    val result = rotationController.value.rotateClockwise(event.degrees)
+                    val result = ControlAccessibilityBridge.rotationController(applicationContext)
+                        .rotateClockwise(event.degrees)
+                    if (result is RotationResult.Applied) {
+                        ControlAccessibilityBridge.onRotationApplied()
+                    }
                     rotationErrorMessage(result)?.let { message ->
                         Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
                     }
                 }
-            }
-        }
-    }
-
-    fun restoreRotation() {
-        mainHandler.post {
-            if (rotationController.isInitialized()) {
-                rotationController.value.restoreAutoRotate()
             }
         }
     }
