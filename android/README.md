@@ -10,10 +10,16 @@ Kotlin app shell with a JVM-testable protocol layer matching the Rust core.
 
 ## Build and test
 
-Set `ANDROID_HOME` to your Android SDK and run from the repository root:
+Run the unified check from the repository root (also runs the Rust checks):
 
 ```bash
-ANDROID_HOME=/var/home/darkshadow/Android/Sdk gradle -p android :app:assembleDebug :app:testDebugUnitTest
+bash scripts/check.sh
+```
+
+Or run only the Android build/unit tests with `ANDROID_HOME` set to your Android SDK:
+
+```bash
+ANDROID_HOME=/var/home/darkshadow/Android/Sdk gradle -p android --no-daemon :app:assembleDebug :app:testDebugUnitTest
 ```
 
 Debug APK: `android/app/build/outputs/apk/debug/app-debug.apk`
@@ -106,8 +112,8 @@ Requires a desktop Host and an Android phone on the same LAN with a built APK.
 
 1. Build the Host and APK:
    ```bash
-   CARGO_TARGET_DIR=/var/tmp/openmirror-target/t127 cargo build -p openmirror-desktop
-   ANDROID_HOME=/var/home/darkshadow/Android/Sdk gradle -p android :app:assembleDebug
+   cargo build -p openmirror-desktop
+   ANDROID_HOME=/var/home/darkshadow/Android/Sdk gradle -p android --no-daemon :app:assembleDebug
    ```
 2. Start the Host (`cargo run -p openmirror-desktop`) and install the debug APK on the phone:
    `adb install -r android/app/build/outputs/apk/debug/app-debug.apk`.

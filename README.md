@@ -25,10 +25,18 @@ GLOSSARY.md      Domain vocabulary
 
 ## Build and test
 
+Run the unified check from the repository root (Rust and Android):
+
 ```bash
-cargo test -p openmirror-core
-cargo check -p openmirror-desktop
+bash scripts/check.sh
 ```
+
+It runs `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+`cargo test --workspace` (including the protocol doc-contract test),
+`cargo build -p openmirror-desktop`, the terminology check, and Android
+`gradle -p android --no-daemon :app:assembleDebug :app:testDebugUnitTest` with `ANDROID_HOME`
+defaulting to `$HOME/Android/Sdk`. Cargo uses `CARGO_TARGET_DIR` if set, otherwise
+`/var/tmp/openmirror-target` when `/var/tmp` is writable (else `.target`).
 
 ## Decisions
 
