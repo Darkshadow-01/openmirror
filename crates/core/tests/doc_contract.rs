@@ -1,4 +1,4 @@
-//! Checks that concrete numeric constants in docs/protocol-v1.md match the Rust core.
+//! Checks that concrete numeric constants in docs/protocol-v1.md match the Rust core and Kotlin protocol code.
 use openmirror_core::pairing::{DEFAULT_PAIRING_TTL_SECS, MAX_PAIRING_TTL_SECS};
 use openmirror_core::video::{
     BITRATE_RECOVERY_STEP, MAX_ENCODE_BIT_RATE, MIN_ENCODE_BIT_RATE, START_ENCODE_BIT_RATE,
@@ -7,42 +7,103 @@ use openmirror_core::video::{
 use openmirror_core::wire::MAX_FRAME_SIZE;
 
 const PROTOCOL_DOC: &str = include_str!("../../../docs/protocol-v1.md");
+const KOTLIN_WIRE: &str =
+    include_str!("../../../android/app/src/main/java/com/openmirror/protocol/Wire.kt");
+const KOTLIN_PAIRING: &str =
+    include_str!("../../../android/app/src/main/java/com/openmirror/protocol/Pairing.kt");
+const KOTLIN_VIDEO: &str =
+    include_str!("../../../android/app/src/main/java/com/openmirror/protocol/Video.kt");
+const KOTLIN_VIDEO_ENCODING: &str =
+    include_str!("../../../android/app/src/main/java/com/openmirror/app/VideoEncoding.kt");
+
+/// Collapse markdown whitespace and drop backticks before asserting prose content.
+fn normalized_doc() -> String {
+    PROTOCOL_DOC
+        .replace('`', "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Read a Kotlin `const val NAME: Type = <int literal product>` value.
+fn kotlin_int_const(src: &str, name: &str) -> i64 {
+    let prefix = format!("const val {name}:");
+    let line = src
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(&prefix))
+        .unwrap_or_else(|| panic!("missing Kotlin constant {name}"));
+    let expr = line
+        .split_once('=')
+        .map(|(_, rhs)| rhs.trim())
+        .unwrap_or_else(|| panic!("Kotlin constant {name} has no initializer"));
+    expr.split('*')
+        .map(|part| {
+            part.trim()
+                .replace('_', "")
+                .parse::<i64>()
+                .unwrap_or_else(|_| {
+                    panic!("unsupported Kotlin constant expression for {name}: {expr}")
+                })
+        })
+        .product()
+}
 
 #[test]
 fn wire_frame_limits_match_protocol_doc() {
+    let doc = normalized_doc();
     assert_eq!(MAX_FRAME_SIZE, 16 * 1024 * 1024);
+    assert_eq!(
+        kotlin_int_const(KOTLIN_WIRE, "MAX_FRAME_SIZE"),
+        MAX_FRAME_SIZE as i64
+    );
     assert!(
-        PROTOCOL_DOC.contains("max payload 16 MiB."),
+        doc.contains("max payload 16 MiB."),
         "protocol doc must document the 16 MiB max frame"
     );
     assert!(
-        PROTOCOL_DOC.contains("`16 MiB - 8 - 16` bytes"),
+        doc.contains("16 MiB - 8 - 16 bytes"),
         "protocol doc must document the encrypted plaintext size limit"
     );
 }
 
 #[test]
 fn pairing_ttls_match_protocol_doc() {
+    let doc = normalized_doc();
     assert_eq!(DEFAULT_PAIRING_TTL_SECS, 120);
     assert_eq!(MAX_PAIRING_TTL_SECS, 300);
+    assert_eq!(
+        kotlin_int_const(KOTLIN_PAIRING, "DEFAULT_PAIRING_TTL_SECS"),
+        DEFAULT_PAIRING_TTL_SECS as i64
+    );
+    assert_eq!(
+        kotlin_int_const(KOTLIN_PAIRING, "MAX_PAIRING_TTL_SECS"),
+        MAX_PAIRING_TTL_SECS as i64
+    );
     assert!(
-        PROTOCOL_DOC.contains("default TTL 120 s, maximum 300 s"),
+        doc.contains("default TTL 120 s, maximum 300 s"),
         "protocol doc must document the 120 s / 300 s pairing TTLs"
     );
 }
 
 #[test]
 fn video_headers_and_abr_bounds_match_protocol_doc() {
+    let doc = normalized_doc();
     assert_eq!(VIDEO_PACKET_HEADER_SIZE, 24);
+    assert_eq!(
+        kotlin_int_const(KOTLIN_VIDEO, "VIDEO_PACKET_HEADER_SIZE"),
+        VIDEO_PACKET_HEADER_SIZE as i64
+    );
     assert!(
-        PROTOCOL_DOC
-            .lines()
-            .any(|line| line.starts_with("24 ") && line.contains("payload")),
+        doc.contains("20 4 payload_len") && doc.contains("24 ... payload"),
         "protocol doc must show the 24-byte H.264 packet header"
     );
     assert_eq!(VIDEO_FEEDBACK_PACKET_SIZE, 12);
+    assert_eq!(
+        kotlin_int_const(KOTLIN_VIDEO, "VIDEO_FEEDBACK_PACKET_SIZE"),
+        VIDEO_FEEDBACK_PACKET_SIZE as i64
+    );
     assert!(
-        PROTOCOL_DOC.contains("fixed 12-byte"),
+        doc.contains("fixed 12-byte"),
         "protocol doc must document the 12-byte video feedback packet"
     );
 
@@ -50,14 +111,28 @@ fn video_headers_and_abr_bounds_match_protocol_doc() {
     assert_eq!(MIN_ENCODE_BIT_RATE, 400_000);
     assert_eq!(MAX_ENCODE_BIT_RATE, 6_000_000);
     assert_eq!(BITRATE_RECOVERY_STEP, 200_000);
+    assert_eq!(
+        kotlin_int_const(KOTLIN_VIDEO_ENCODING, "ENCODE_BIT_RATE"),
+        START_ENCODE_BIT_RATE as i64
+    );
+    assert_eq!(
+        kotlin_int_const(KOTLIN_VIDEO_ENCODING, "MIN_ENCODE_BIT_RATE"),
+        MIN_ENCODE_BIT_RATE as i64
+    );
+    assert_eq!(
+        kotlin_int_const(KOTLIN_VIDEO_ENCODING, "MAX_ENCODE_BIT_RATE"),
+        MAX_ENCODE_BIT_RATE as i64
+    );
+    assert_eq!(
+        kotlin_int_const(KOTLIN_VIDEO_ENCODING, "BITRATE_RECOVERY_STEP"),
+        BITRATE_RECOVERY_STEP as i64
+    );
     assert!(
-        PROTOCOL_DOC.contains(
-            "Bounds are start `2_000_000` bps, minimum `400_000` bps, maximum `6_000_000` bps."
-        ),
+        doc.contains("Bounds are start 2_000_000 bps, minimum 400_000 bps, maximum 6_000_000 bps."),
         "protocol doc must document the AIMD bitrate bounds"
     );
     assert!(
-        PROTOCOL_DOC.contains("`min(max, current + 200_000)`"),
+        doc.contains("min(max, current + 200_000)"),
         "protocol doc must document the bitrate recovery step"
     );
 }
