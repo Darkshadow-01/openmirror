@@ -31,12 +31,12 @@ Run the unified check from the repository root (Rust and Android):
 bash scripts/check.sh
 ```
 
-It runs `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo test --workspace` (including the protocol doc-contract test),
-`cargo build -p openmirror-desktop`, the terminology check, and Android
-`gradle -p android --no-daemon :app:assembleDebug :app:testDebugUnitTest` with `ANDROID_HOME`
-defaulting to `$HOME/Android/Sdk`. Cargo uses `CARGO_TARGET_DIR` if set, otherwise
-`/var/tmp/openmirror-target` when `/var/tmp` is writable (else `.target`).
+It covers Rust formatting, clippy, workspace tests (including the protocol doc-contract test),
+desktop build, terminology check, and Android debug build/unit tests; see the script for the exact
+commands. `ANDROID_HOME` is used if set, otherwise `$HOME/Android/Sdk` when that directory exists.
+`scripts/check.sh` uses `/var/tmp/openmirror-target` when `/var/tmp` is writable (else the repo-local
+ignored `target/`) unless `CARGO_TARGET_DIR` is set. For manual `cargo` commands, export
+`CARGO_TARGET_DIR=/var/tmp/openmirror-target` to share that cache.
 
 ## Decisions
 

@@ -9,7 +9,7 @@ if [[ -z "${CARGO_TARGET_DIR:-}" ]]; then
   if [[ -d /var/tmp && -w /var/tmp ]]; then
     CARGO_TARGET_DIR="/var/tmp/openmirror-target"
   else
-    CARGO_TARGET_DIR="$repo_root/.target"
+    CARGO_TARGET_DIR="$repo_root/target"
   fi
 fi
 export CARGO_TARGET_DIR
