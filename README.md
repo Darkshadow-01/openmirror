@@ -45,6 +45,16 @@ Host video decode backends (VA-API / Media Foundation / VideoToolbox with automa
 fallback) and their platform status are documented in `docs/decoding.md`.
 
 
+## LAN Link troubleshooting
+
+The Host listens on TCP `0.0.0.0` with a random port per run (shown in the QR payload and the
+mDNS `port` TXT record). If the phone cannot connect over the LAN Link, allow that Host TCP port
+through the host firewall, and allow UDP `5353` for mDNS discovery of `_openmirror._tcp.local.`.
+Discovery also needs mDNS available (for example `avahi-daemon` on Linux) and the multicast route
+(for `224.0.0.251`) on the LAN interface rather than a VPN. QR pairing only needs the Host TCP
+listener port to be reachable from the phone; direct Companion reconnect also uses the saved Host
+LAN `address` and `port`.
+
 ## Control
 
 When a trusted phone is connected, the Mirror View sends input to the phone only over the

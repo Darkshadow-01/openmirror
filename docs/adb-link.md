@@ -32,8 +32,9 @@ a fresh LAN handshake exactly like AOA. If the phone unplugs, the link drops, th
 stale frame, schedules bounded backoff, and shows the ADB status; replugging or re-launching
 re-runs reverse and `am start` after the backoff/pause gate allows. AOA is preferred over ADB:
 after an AOA probe attempt the Host briefly holds ADB so AOA can attach first; LAN always preempts
-both. When LAN or AOA preempts an active or waiting ADB Link, the Host stops the ADB manager,
-removes the reverse mapping, and clears its status/retry state. The Host's trusted-phone
+both. When LAN or AOA preempts an active or waiting ADB Link, or when the Host shuts down
+gracefully, the Host stops the ADB manager, removes the reverse mapping, and clears its
+status/retry state. The Host's trusted-phone
 Reconnect action resets backoff and re-attempts ADB/AOA/USB reconnect so the Companion can dial
 in again. If `adb` is missing
 from `PATH`, the Host shows `USB Link (ADB) unavailable: adb not found on PATH` and LAN QR/AOA
