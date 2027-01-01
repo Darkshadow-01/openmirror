@@ -472,15 +472,18 @@ dimensions.
 - Newest-frame backpressure: only one undecoded packet and one decoded frame are retained. If
   frames arrive faster than they can be decoded, stale pending frames are overwritten, counted,
   and only the newest complete frame is uploaded/rendered.
-- The Mirror View renders the newest decoded RGBA frame edge-to-edge with aspect-fit
-  letterboxing/pillarboxing (never stretched) using the frame's `width`/`height`, and input
-  mapping maps through the same centered fitted rect so touch/scroll stay proportional after
-  rotation. When the video geometry becomes known or changes on rotation, the Host resizes its
-  window toward the phone aspect within `320x560..1000x720` bounds so the Mirror View fills the
-  window without letterboxing where practical; extreme aspects stay clamped and aspect-fit
-  inside the bounds. On a Config or Frame geometry change (`width`, `height`, or `rotation`), the
-  Host clears the stale current frame before the new keyframe decodes, so an old-aspect frame is
-  never shown.
+- The Mirror View renders the newest decoded RGBA frame aspect-fit with letterboxing/pillarboxing
+  (never stretched or cropped) using the frame's `width`/`height`, capped at the phone's native
+  pixel dimensions mapped 1:1 to desktop physical pixels through the OS scale factor (never
+  upscaled past native). Input mapping maps through the same centered rendered phone rect,
+  ignoring letterbox/pillarbox bars, so touch/scroll stay proportional after rotation and the
+  Floating Capsule stays anchored to the rendered phone rect. When the video geometry becomes
+  known or changes on rotation, the Host opens the Mirror View at the phone's native pixel size
+  (1:1) when it fits the available work area, otherwise scales the window down uniformly to fit
+  while preserving the phone aspect. The window is freely resizable between a sensible minimum
+  and a maximum equal to the phone's native 1:1 size; the Host never upscales past native. On a
+  Config or Frame geometry change (`width`, `height`, or `rotation`), the Host clears the stale
+  current frame before the new keyframe decodes, so an old-aspect frame is never shown.
   On disconnect, session failure, or reconnect, the last frame and GPU texture are cleared
   immediately and control remains gated.
 - Screen audio is not part of this video path; control input uses the encrypted `Control` frames

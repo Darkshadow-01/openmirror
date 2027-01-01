@@ -375,34 +375,53 @@ mod tests {
     }
 
     #[test]
-    fn input_mapping_matches_rendered_aspect_fit_rect_after_window_fit() {
+    fn input_mapping_matches_rendered_phone_rect_after_window_fit() {
         use crate::video::{
-            aspect_fit_rect, desired_window_size, LAYOUT_CHROME_X, LAYOUT_CHROME_Y,
+            desired_window_size, rendered_phone_rect, LAYOUT_CHROME_X, LAYOUT_CHROME_Y,
         };
-        for frame in [(720u32, 1280u32), (1280, 720), (100, 3000)] {
-            let window = desired_window_size(frame);
+        for (frame, scale) in [
+            ((720u32, 1280u32), 1.0f32),
+            ((1280, 720), 1.0),
+            ((1080, 2400), 2.0),
+            ((100, 3000), 1.0),
+        ] {
+            let window = desired_window_size(frame, scale, Some((1600.0, 1200.0)));
             let screen = (window.0 - LAYOUT_CHROME_X, window.1 - LAYOUT_CHROME_Y);
-            let (left, top, w, h) = aspect_fit_rect(frame, screen);
-            // Center and exact corners of the rendered rect map to 0/1 and the bar outside is ignored.
+            let (left, top, w, h) = rendered_phone_rect(frame, scale, screen);
+            // Main maps pointer positions through the rendered phone rect; bars are outside it.
             approx(
-                map_mirror_point(frame, screen, (left + w / 2.0, top + h / 2.0)).unwrap(),
+                map_mirror_point(frame, (w, h), (w / 2.0, h / 2.0)).unwrap(),
                 (0.5, 0.5),
             );
             approx(
-                map_mirror_point(frame, screen, (left, top)).unwrap(),
+                map_mirror_point(frame, (w, h), (0.0, 0.0)).unwrap(),
                 (0.0, 0.0),
             );
-            approx(
-                map_mirror_point(frame, screen, (left + w, top + h)).unwrap(),
-                (1.0, 1.0),
-            );
+            approx(map_mirror_point(frame, (w, h), (w, h)).unwrap(), (1.0, 1.0));
             if left > 0.0 {
-                assert!(map_mirror_point(frame, screen, (left - 0.5, top + h / 2.0)).is_none());
+                assert!(map_mirror_point(frame, (w, h), (-0.5, h / 2.0)).is_none());
             }
             if top > 0.0 {
-                assert!(map_mirror_point(frame, screen, (left + w / 2.0, top - 0.5)).is_none());
+                assert!(map_mirror_point(frame, (w, h), (w / 2.0, -0.5)).is_none());
             }
         }
+    }
+
+    #[test]
+    fn input_mapping_ignores_bars_when_window_exceeds_native_size() {
+        use crate::video::rendered_phone_rect;
+        let frame = (1080u32, 2400u32);
+        let screen = (800.0f32, 1600.0f32);
+        let (left, top, w, h) = rendered_phone_rect(frame, 2.0, screen);
+        assert!(left > 0.0 && top > 0.0);
+        // Pointer in a bar has negative local coordinates relative to the rendered phone rect.
+        assert!(map_mirror_point(frame, (w, h), (-0.5, h / 2.0)).is_none());
+        assert!(map_mirror_point(frame, (w, h), (w / 2.0, -10.0)).is_none());
+        // Center of the rendered phone maps to normalized device center.
+        approx(
+            map_mirror_point(frame, (w, h), (w / 2.0, h / 2.0)).unwrap(),
+            (0.5, 0.5),
+        );
     }
 
     #[test]

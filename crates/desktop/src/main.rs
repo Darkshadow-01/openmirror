@@ -14,8 +14,8 @@ use openmirror_desktop::input::{
 use openmirror_desktop::qr::QrMatrix;
 use openmirror_desktop::runtime::{HostRuntime, VideoUpdate};
 use openmirror_desktop::video::{
-    aspect_fit_rect, desired_window_size, DecodedFrame, DEFAULT_WINDOW_SIZE, MAX_WINDOW_SIZE,
-    MIN_WINDOW_SIZE,
+    capsule_center, desired_window_size, max_window_size, min_window_size, rendered_phone_rect,
+    DecodedFrame, DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE,
 };
 
 const STAGE: Color32 = Color32::from_rgb(238, 242, 247);
@@ -54,7 +54,7 @@ struct App {
     video_texture_key: Option<u64>,
     capsule_more_open: bool,
     active_touch: Option<(u32, f32, f32)>,
-    fitted_geometry: Option<(u32, u32, u8)>,
+    fitted_geometry: Option<(u32, u32, u8, u32)>,
 }
 
 impl App {
@@ -195,11 +195,25 @@ impl App {
         let Some(frame) = &self.video_frame else {
             return;
         };
-        let geometry = (frame.width, frame.height, frame.rotation_quarter_turns);
+        let scale = ctx.pixels_per_point();
+        let geometry = (
+            frame.width,
+            frame.height,
+            frame.rotation_quarter_turns,
+            scale.to_bits(),
+        );
         if self.fitted_geometry == Some(geometry) {
             return;
         }
-        let (width, height) = desired_window_size((frame.width, frame.height));
+        let frame_size = (frame.width, frame.height);
+        let available = ctx
+            .input(|input| input.viewport().monitor_size)
+            .map(|size| (size.x, size.y));
+        let (width, height) = desired_window_size(frame_size, scale, available);
+        let (max_w, max_h) = max_window_size(frame_size, scale);
+        let (min_w, min_h) = min_window_size(frame_size, scale);
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(min_w, min_h)));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(Vec2::new(max_w, max_h)));
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(width, height)));
         self.fitted_geometry = Some(geometry);
     }
@@ -236,9 +250,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(STAGE).inner_margin(Margin::same(20)))
             .show(ctx, |ui| {
-                let width = ui
-                    .available_width()
-                    .min(MAX_WINDOW_SIZE.0 - openmirror_desktop::video::LAYOUT_CHROME_X);
+                let width = ui.available_width();
                 ui.allocate_ui_with_layout(
                     Vec2::new(width, ui.available_height()),
                     egui::Layout::top_down(egui::Align::Center),
@@ -542,7 +554,7 @@ impl App {
         snapshot: &HostSnapshot,
         mode: ShellMode,
     ) {
-        let host_height = ui.available_height().min(MAX_WINDOW_SIZE.1 - 2.0 * 20.0);
+        let host_height = ui.available_height();
         let host_size = Vec2::new(width, host_height);
         let (host_rect, _) = ui.allocate_exact_size(host_size, egui::Sense::hover());
         let painter = ui.painter().clone();
@@ -664,8 +676,9 @@ impl App {
         let mut video_rect = None;
         let painted_video = match (&self.video_frame, &self.video_texture) {
             (Some(frame), Some(texture)) => {
-                let (left, top, w, h) = aspect_fit_rect(
+                let (left, top, w, h) = rendered_phone_rect(
                     (frame.width, frame.height),
+                    ui.ctx().pixels_per_point(),
                     (screen_rect.width(), screen_rect.height()),
                 );
                 let rect = egui::Rect::from_min_size(
@@ -704,10 +717,18 @@ impl App {
         }
 
         let capsule_size = Vec2::new(292.0, 46.0);
-        let capsule_rect = egui::Rect::from_center_size(
-            egui::pos2(screen_rect.center().x, screen_rect.bottom() - 30.0),
-            capsule_size,
+        let anchor_rect = video_rect.unwrap_or(screen_rect);
+        let (capsule_x, capsule_y) = capsule_center(
+            (
+                anchor_rect.left(),
+                anchor_rect.top(),
+                anchor_rect.width(),
+                anchor_rect.height(),
+            ),
+            30.0,
         );
+        let capsule_rect =
+            egui::Rect::from_center_size(egui::pos2(capsule_x, capsule_y), capsule_size);
         let more_rect = self.capsule_more_open.then(|| {
             egui::Rect::from_center_size(
                 egui::pos2(capsule_rect.center().x, capsule_rect.top() - 30.0),
