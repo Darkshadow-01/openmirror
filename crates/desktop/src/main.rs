@@ -5,11 +5,11 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke, Vec2};
-use openmirror_core::wire::{ControlEvent, KeyAction, KeyEvent, NavAction, TouchAction};
+use openmirror_core::wire::{ControlEvent, NavAction, TouchAction};
 use openmirror_desktop::host::{HostSnapshot, HostStatus};
 use openmirror_desktop::input::{
-    android_keycode_for_char, map_mirror_point, map_mirror_point_clamped, modifiers_bits,
-    scroll_event, shortcut_for, special_key_event, touch_event, Shortcut,
+    keyboard_actions, map_mirror_point, map_mirror_point_clamped, scroll_event, touch_event,
+    KeyboardAction,
 };
 use openmirror_desktop::qr::QrMatrix;
 use openmirror_desktop::runtime::{HostRuntime, VideoUpdate};
@@ -162,57 +162,26 @@ impl App {
         let modifiers = ctx.input(|input| input.modifiers);
         let mut outgoing = Vec::new();
         for event in events {
-            match event {
+            if matches!(
+                &event,
                 egui::Event::Key {
-                    key,
-                    pressed,
-                    repeat,
-                    modifiers,
+                    key: egui::Key::Escape,
                     ..
-                } => {
-                    if key == egui::Key::Escape && self.capsule_more_open {
-                        if pressed {
-                            self.capsule_more_open = false;
-                        }
-                        continue;
-                    }
-                    if let Some(shortcut) = shortcut_for(key, &modifiers) {
-                        if pressed && !repeat {
-                            match shortcut {
-                                Shortcut::ToggleMore => {
-                                    self.capsule_more_open = !self.capsule_more_open;
-                                }
-                                Shortcut::Control(event) => outgoing.push(event),
-                            }
-                        }
-                        continue;
-                    }
-                    if let Some(key_event) = special_key_event(key, pressed, &modifiers) {
-                        outgoing.push(ControlEvent::Key(key_event));
+                }
+            ) && self.capsule_more_open
+            {
+                if matches!(&event, egui::Event::Key { pressed: true, .. }) {
+                    self.capsule_more_open = false;
+                }
+                continue;
+            }
+            for action in keyboard_actions(&event, &modifiers) {
+                match action {
+                    KeyboardAction::Control(event) => outgoing.push(event),
+                    KeyboardAction::ToggleMore => {
+                        self.capsule_more_open = !self.capsule_more_open;
                     }
                 }
-                egui::Event::Text(text) => {
-                    if modifiers.ctrl || modifiers.alt {
-                        continue;
-                    }
-                    let mods = modifiers_bits(&modifiers);
-                    for ch in text.chars() {
-                        let keycode = android_keycode_for_char(ch);
-                        outgoing.push(ControlEvent::Key(KeyEvent {
-                            keycode,
-                            action: KeyAction::Down,
-                            character: Some(ch),
-                            modifiers: mods,
-                        }));
-                        outgoing.push(ControlEvent::Key(KeyEvent {
-                            keycode,
-                            action: KeyAction::Up,
-                            character: Some(ch),
-                            modifiers: mods,
-                        }));
-                    }
-                }
-                _ => {}
             }
         }
         if let Some(runtime) = &self.runtime {

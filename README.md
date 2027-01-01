@@ -154,7 +154,9 @@ Honest Android limitations:
 2. On the phone open Settings > Accessibility > OpenMirror and enable Control access. Confirm the
    Companion card/connected screen shows Accessibility enabled.
 3. In the Host Mirror View tap an app icon, drag a list, scroll with the mouse wheel, and type
-   into a text field; confirm the phone responds.
+   into a text field; confirm the phone responds. Also verify Enter, Backspace/Delete, Tab,
+   arrows, Home/End/Page keys, and Ctrl+A/C/X/V on the focused field, and that unsupported keys
+   (for example F5) do nothing.
 4. Tap each capsule button: Home, Back, Recents, Lock, Rotate, and More -> Notifications, Quick
    Settings, Volume +, Volume -. Repeat with the keyboard shortcuts above.
 5. Start a drag on the Host and disconnect/end the session (or stop the phone's Wi-Fi) mid-drag;
