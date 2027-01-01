@@ -168,3 +168,6 @@ Honest Android limitations:
    it fits (otherwise scaled down preserving aspect), cannot resize larger than native 1:1,
    letterboxes on mismatched window shapes, ignores input in the bars, keeps the Floating Capsule
    anchored to the rendered phone rect, and re-fits cleanly on Rotate.
+8. While mirroring a moving screen (video or fling a list), also throttle or briefly interrupt the
+   network: confirm motion stays free of torn/smeared frames, and after loss/rotation the Host
+   clears the stale frame and resumes only on the fresh keyframe requested via `VideoFeedback`.

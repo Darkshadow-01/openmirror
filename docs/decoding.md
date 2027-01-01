@@ -32,11 +32,15 @@ a fallback line and switches permanently to `rusty_h264` for the session.
   leaked worker per timed-out hardware decoder, after which the session stays on software).
 - Hardware decoders receive the cached SPS/PPS prepended to keyframes where
   their OS API expects in-band parameter sets.
-- Newest-frame backpressure (one pending packet, one current frame) and
-  clearing the frame/decoder on disconnect or failure are unchanged. Software
-  decode handles any remaining stream the hardware refuses. After a Config or
-  a geometry/rotation change the pipeline ignores and counts delta frames until
-  an IDR keyframe; a failed keyframe decode re-arms that wait.
+- Reference-safe ordered decoding decodes each packet in arrival order as it
+  arrives and retains one current frame, with no pending-frame overwrite or
+  unbounded queue. Software decode handles any remaining stream the hardware
+  refuses. Disconnect clears the frame/decoder. After a Config,
+  geometry/rotation change, sequence loss, malformed packet, or delta decode
+  failure the pipeline clears stale state and ignores/counts delta frames until
+  a fresh IDR keyframe, requesting that keyframe through `VideoFeedback`
+  pressure; a failed keyframe decode keeps the last good frame and re-arms that
+  wait.
 
 ## Status and limitations
 
