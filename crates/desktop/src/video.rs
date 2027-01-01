@@ -265,27 +265,85 @@ pub fn aspect_fit_rect(frame: (u32, u32), area: (f32, f32)) -> (f32, f32, f32, f
     ((aw - w) / 2.0, (ah - h) / 2.0, w, h)
 }
 
+/// Pre-session startup window size before the phone frame geometry is known.
 pub const DEFAULT_WINDOW_SIZE: (f32, f32) = (400.0, 720.0);
+/// Sensible minimum window inner size in logical points.
 pub const MIN_WINDOW_SIZE: (f32, f32) = (320.0, 560.0);
-/// Sensible viewport bounds for fitting a phone aspect on a desktop screen.
-pub const MAX_WINDOW_SIZE: (f32, f32) = (1000.0, 720.0);
 /// Central panel margins (20px each side) and Host shell header height.
 pub const LAYOUT_CHROME_X: f32 = 40.0;
 pub const LAYOUT_CHROME_Y: f32 = 74.0;
 
-/// Desired window inner size for the current upright frame geometry.
-/// Matches the phone aspect inside window bounds; when an extreme aspect cannot
-/// fit both bounds, the Host keeps the clamped window and aspect-fits inside it.
-pub fn desired_window_size(frame: (u32, u32)) -> (f32, f32) {
-    let (fw, fh) = (frame.0.max(1) as f32, frame.1.max(1) as f32);
-    let max_screen_w = MAX_WINDOW_SIZE.0 - LAYOUT_CHROME_X;
-    let max_screen_h = MAX_WINDOW_SIZE.1 - LAYOUT_CHROME_Y;
-    let scale = (max_screen_w / fw).min(max_screen_h / fh);
-    let screen_w = (fw * scale).max(1.0);
-    let screen_h = (fh * scale).max(1.0);
+/// Phone physical pixel dimensions mapped 1:1 to desktop logical points through
+/// the OS scale factor (`pixels_per_point`).
+pub fn native_phone_size(frame: (u32, u32), pixels_per_point: f32) -> (f32, f32) {
+    let scale = if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
+        pixels_per_point
+    } else {
+        1.0
+    };
+    (frame.0.max(1) as f32 / scale, frame.1.max(1) as f32 / scale)
+}
+
+/// Window inner size that renders the phone at its native pixel size (1:1).
+pub fn native_window_size(frame: (u32, u32), pixels_per_point: f32) -> (f32, f32) {
+    let (screen_w, screen_h) = native_phone_size(frame, pixels_per_point);
+    (screen_w + LAYOUT_CHROME_X, screen_h + LAYOUT_CHROME_Y)
+}
+
+/// Maximum window inner size: phone native 1:1, never upscaling past native.
+pub fn max_window_size(frame: (u32, u32), pixels_per_point: f32) -> (f32, f32) {
+    native_window_size(frame, pixels_per_point)
+}
+
+/// Sensible minimum window inner size, capped by the native maximum for tiny frames.
+pub fn min_window_size(frame: (u32, u32), pixels_per_point: f32) -> (f32, f32) {
+    let (max_w, max_h) = max_window_size(frame, pixels_per_point);
+    (MIN_WINDOW_SIZE.0.min(max_w), MIN_WINDOW_SIZE.1.min(max_h))
+}
+
+/// Default window inner size for the current frame geometry: native 1:1 when it fits
+/// `available_work_area` (logical points), otherwise scaled down uniformly preserving
+/// the phone aspect ratio.
+pub fn desired_window_size(
+    frame: (u32, u32),
+    pixels_per_point: f32,
+    available_work_area: Option<(f32, f32)>,
+) -> (f32, f32) {
+    let (native_w, native_h) = native_phone_size(frame, pixels_per_point);
+    let scale = match available_work_area {
+        Some((area_w, area_h)) if area_w > 0.0 && area_h > 0.0 => {
+            let max_screen_w = (area_w - LAYOUT_CHROME_X).max(1.0);
+            let max_screen_h = (area_h - LAYOUT_CHROME_Y).max(1.0);
+            (max_screen_w / native_w)
+                .min(max_screen_h / native_h)
+                .min(1.0)
+        }
+        _ => 1.0,
+    };
     (
-        (screen_w + LAYOUT_CHROME_X).clamp(MIN_WINDOW_SIZE.0, MAX_WINDOW_SIZE.0),
-        (screen_h + LAYOUT_CHROME_Y).clamp(MIN_WINDOW_SIZE.1, MAX_WINDOW_SIZE.1),
+        native_w * scale + LAYOUT_CHROME_X,
+        native_h * scale + LAYOUT_CHROME_Y,
+    )
+}
+
+/// Aspect-fit phone rect `(left, top, width, height)` centered in `area`, capped at
+/// the phone's native logical size so the image is never upscaled past native.
+pub fn rendered_phone_rect(
+    frame: (u32, u32),
+    pixels_per_point: f32,
+    area: (f32, f32),
+) -> (f32, f32, f32, f32) {
+    let (native_w, native_h) = native_phone_size(frame, pixels_per_point);
+    let (w, h) = aspect_fit_size(frame, (area.0.min(native_w), area.1.min(native_h)));
+    let (area_w, area_h) = (area.0.max(1.0), area.1.max(1.0));
+    ((area_w - w) / 2.0, (area_h - h) / 2.0, w, h)
+}
+
+/// Center of a bottom-anchored Floating Capsule inside the rendered phone rect.
+pub fn capsule_center(rendered: (f32, f32, f32, f32), bottom_inset: f32) -> (f32, f32) {
+    (
+        rendered.0 + rendered.2 / 2.0,
+        rendered.1 + rendered.3 - bottom_inset,
     )
 }
 
@@ -609,32 +667,116 @@ mod tests {
     }
 
     #[test]
-    fn desired_window_matches_phone_aspect_within_bounds() {
-        // Portrait phone fills the 403x720 window exactly (no letterbox bars).
-        let (pw, ph) = desired_window_size((720, 1280));
-        assert!(pw >= MIN_WINDOW_SIZE.0 && pw <= MAX_WINDOW_SIZE.0);
-        assert!(ph >= MIN_WINDOW_SIZE.1 && ph <= MAX_WINDOW_SIZE.1);
-        let screen = (pw - LAYOUT_CHROME_X, ph - LAYOUT_CHROME_Y);
-        let (fit_w, fit_h) = aspect_fit_size((720, 1280), screen);
-        assert!((fit_w - screen.0).abs() < 0.01);
-        assert!((fit_h - screen.1).abs() < 0.01);
+    fn native_phone_size_maps_phone_pixels_one_to_one_through_scale_factor() {
+        assert_eq!(native_phone_size((1080, 2400), 2.0), (540.0, 1200.0));
+        assert_eq!(
+            max_window_size((1080, 2400), 2.0),
+            (540.0 + LAYOUT_CHROME_X, 1200.0 + LAYOUT_CHROME_Y)
+        );
+        assert_eq!(native_phone_size((720, 1280), 1.0), (720.0, 1280.0));
+    }
 
-        // Landscape phone widens the viewport up to the max width while keeping aspect.
-        let (lw, lh) = desired_window_size((1280, 720));
-        assert!(lw >= MIN_WINDOW_SIZE.0 && lw <= MAX_WINDOW_SIZE.0);
-        assert!(lh >= MIN_WINDOW_SIZE.1 && lh <= MAX_WINDOW_SIZE.1);
-        let screen = (lw - LAYOUT_CHROME_X, lh - LAYOUT_CHROME_Y);
-        let (fit_w, fit_h) = aspect_fit_size((1280, 720), screen);
-        assert!((fit_w - screen.0).abs() < 0.01);
-        assert!((fit_h - screen.1).abs() < 0.01);
+    #[test]
+    fn desired_window_size_opens_at_native_one_to_one_when_it_fits() {
+        // 1080x2400 phone at 2x desktop scale is 540x1200 logical points of screen.
+        let available = Some((1600.0, 1800.0));
+        assert_eq!(
+            desired_window_size((1080, 2400), 2.0, available),
+            (540.0 + LAYOUT_CHROME_X, 1200.0 + LAYOUT_CHROME_Y)
+        );
+    }
 
-        // An extreme aspect is clamped to window bounds and falls back to aspect-fit.
-        let (ew, eh) = desired_window_size((100, 3000));
-        assert_eq!((ew, eh), (MIN_WINDOW_SIZE.0, MAX_WINDOW_SIZE.1));
-        let screen = (ew - LAYOUT_CHROME_X, eh - LAYOUT_CHROME_Y);
-        let (fit_w, fit_h) = aspect_fit_size((100, 3000), screen);
-        assert!(fit_w <= screen.0 + 0.01 && fit_h <= screen.1 + 0.01);
-        assert!((fit_w / fit_h - 100.0 / 3000.0).abs() < 0.001);
+    #[test]
+    fn desired_window_size_scales_down_uniformly_to_fit_available_work_area() {
+        let frame = (1080u32, 2400u32);
+        // Work area too short: height is the limiting dimension.
+        let (w, h) = desired_window_size(frame, 2.0, Some((1600.0, 540.0)));
+        assert!((h - 540.0).abs() < 0.001);
+        assert!(w <= 1600.0);
+        let screen = (w - LAYOUT_CHROME_X, h - LAYOUT_CHROME_Y);
+        assert!((screen.0 / screen.1 - 1080.0 / 2400.0).abs() < 0.0001);
+
+        // Work area too narrow: width is the limiting dimension.
+        let (w, h) = desired_window_size(frame, 2.0, Some((300.0, 2000.0)));
+        assert!((w - 300.0).abs() < 0.001);
+        assert!(h <= 2000.0);
+        let screen = (w - LAYOUT_CHROME_X, h - LAYOUT_CHROME_Y);
+        assert!((screen.0 / screen.1 - 1080.0 / 2400.0).abs() < 0.0001);
+
+        // No monitor information falls back to native 1:1.
+        assert_eq!(
+            desired_window_size(frame, 2.0, None),
+            max_window_size(frame, 2.0)
+        );
+    }
+
+    #[test]
+    fn desired_window_size_re_fits_after_rotation() {
+        let available = Some((1600.0, 1800.0));
+        assert_eq!(
+            desired_window_size((1080, 2400), 2.0, available),
+            (540.0 + LAYOUT_CHROME_X, 1200.0 + LAYOUT_CHROME_Y)
+        );
+        assert_eq!(
+            desired_window_size((2400, 1080), 2.0, available),
+            (1200.0 + LAYOUT_CHROME_X, 540.0 + LAYOUT_CHROME_Y)
+        );
+        assert_eq!(
+            max_window_size((2400, 1080), 2.0),
+            (1200.0 + LAYOUT_CHROME_X, 540.0 + LAYOUT_CHROME_Y)
+        );
+    }
+
+    #[test]
+    fn window_bounds_enforce_sensible_minimum_and_native_one_to_one_maximum() {
+        let frame = (720u32, 1280u32);
+        let max = max_window_size(frame, 1.0);
+        assert_eq!(max, (720.0 + LAYOUT_CHROME_X, 1280.0 + LAYOUT_CHROME_Y));
+        assert_eq!(min_window_size(frame, 1.0), MIN_WINDOW_SIZE);
+        assert!(min_window_size(frame, 1.0).0 <= max.0);
+        assert!(min_window_size(frame, 1.0).1 <= max.1);
+
+        // A tiny frame cannot produce a minimum larger than its native maximum.
+        let tiny_max = max_window_size((100, 100), 1.0);
+        assert_eq!(min_window_size((100, 100), 1.0), tiny_max);
+    }
+
+    #[test]
+    fn rendered_phone_rect_aspect_fits_and_never_upscales_past_native() {
+        let frame = (1080u32, 2400u32);
+        // Exact native area fills edge to edge with no bars.
+        let (left, top, w, h) = rendered_phone_rect(frame, 2.0, (540.0, 1200.0));
+        assert!((left).abs() < 0.001 && (top).abs() < 0.001);
+        assert!((w - 540.0).abs() < 0.001 && (h - 1200.0).abs() < 0.001);
+
+        // A larger window keeps the phone at native 1:1, centered in the bars.
+        let (left, top, w, h) = rendered_phone_rect(frame, 2.0, (800.0, 1600.0));
+        assert!((left - 130.0).abs() < 0.001);
+        assert!((top - 200.0).abs() < 0.001);
+        assert!((w - 540.0).abs() < 0.001 && (h - 1200.0).abs() < 0.001);
+
+        // A smaller window letterboxes/pillarboxes without stretching or cropping.
+        let (left, top, w, h) = rendered_phone_rect((1280, 720), 1.0, (400.0, 700.0));
+        assert!(left.abs() < 0.001);
+        assert!((top - 237.5).abs() < 0.001);
+        assert!((w - 400.0).abs() < 0.001 && (h - 225.0).abs() < 0.001);
+        let (left, top, w, h) = rendered_phone_rect((720, 1280), 1.0, (400.0, 700.0));
+        assert!((left - 3.125).abs() < 0.001);
+        assert!(top.abs() < 0.001);
+        assert!((w - 393.75).abs() < 0.001 && (h - 700.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn floating_capsule_anchor_follows_rendered_phone_rect() {
+        let landscape = rendered_phone_rect((1280, 720), 1.0, (400.0, 700.0));
+        let (cx, cy) = capsule_center(landscape, 30.0);
+        assert!((cx - 200.0).abs() < 0.001);
+        assert!((cy - (237.5 + 225.0 - 30.0)).abs() < 0.001);
+
+        let portrait = rendered_phone_rect((720, 1280), 1.0, (400.0, 700.0));
+        let (cx, cy) = capsule_center(portrait, 30.0);
+        assert!((cx - 200.0).abs() < 0.001);
+        assert!((cy - (700.0 - 30.0)).abs() < 0.001);
     }
 
     #[test]

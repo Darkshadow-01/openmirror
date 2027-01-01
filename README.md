@@ -121,10 +121,14 @@ Honest Android limitations:
   Page Up/Down request node scrolling. Arbitrary keycodes, shortcuts, modifier chords, IME
   composition and games remain unsupported; some apps/password fields may reject edits or mask
   existing text.
-- The Host window fits the current decoded video geometry on connect/rotation within
-  `320x560..1000x720` bounds so the Mirror View fills the window without letterboxing where
-  practical; extreme aspects stay clamped and fall back to centered aspect-fit (never stretched).
-  Input mapping always uses the same rendered frame rect.
+- The Mirror View opens at the phone's native pixel size (1:1 mapped to desktop physical pixels
+  through the OS scale factor) when it fits the available work area, otherwise it scales down
+  uniformly to fit while preserving Android's aspect ratio. It can be freely resized between a
+  sensible minimum and the phone's native 1:1 size (never upscaled past native); the frame is
+  always aspect-fit with letterbox/pillarbox bars (never stretched or cropped), input mapping
+  ignores the bars and uses the rendered phone rect, and the Floating Capsule follows the rendered
+  phone rect. Rotation or stream-geometry changes clear the stale frame, require a keyframe, and
+  re-fit the window.
 - A Failed Companion screen can reconnect a trusted Host directly (in addition to Try again and
   Forget desktop). On the Host, each trusted phone has a Reconnect action that clears backoff,
   resumes USB/ADB attempts and shows an honest reconnecting/waiting state because the Host cannot
@@ -158,3 +162,7 @@ Honest Android limitations:
    disabled.
 6. Reconnect without re-pairing; confirm control works again only after the trusted encrypted
    session is Connected.
+7. On a monitor with OS scaling, confirm the Mirror View opens at the phone's native 1:1 size when
+   it fits (otherwise scaled down preserving aspect), cannot resize larger than native 1:1,
+   letterboxes on mismatched window shapes, ignores input in the bars, keeps the Floating Capsule
+   anchored to the rendered phone rect, and re-fits cleanly on Rotate.
