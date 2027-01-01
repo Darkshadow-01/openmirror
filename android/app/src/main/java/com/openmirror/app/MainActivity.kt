@@ -302,6 +302,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        ControlAccessibilityBridge.retryPendingRestore()
         if (!scannerVisible) render(controller.state)
     }
 
@@ -895,10 +896,12 @@ class MainActivity : ComponentActivity() {
             plainText(
                 if (allowed) {
                     "Modify system settings is allowed. Rotate switches orientation and pauses " +
-                        "auto-rotate; auto-rotate is restored when the Mirror Session ends."
+                        "auto-rotate; prior auto-rotate and rotation are restored when the Mirror " +
+                        "Session ends."
                 } else {
                     "Allow Modify system settings so Rotate can switch orientation without root " +
-                        "or ADB. Rotate pauses auto-rotate, then restores it when the session ends."
+                        "or ADB. Rotate pauses auto-rotate, then restores prior rotation when the " +
+                        "session ends."
                 },
                 11f,
                 MUTED,
@@ -930,8 +933,8 @@ class MainActivity : ComponentActivity() {
         card.addView(
             plainText(
                 "Allow Modify system settings so Rotate can switch orientation. Rotate pauses " +
-                    "auto-rotate during the session and restores it when the session ends. " +
-                    "Mirroring works without it.",
+                    "auto-rotate during the session and restores prior rotation when the " +
+                    "session ends. Mirroring works without it.",
                 11f,
                 MUTED,
             ).apply {

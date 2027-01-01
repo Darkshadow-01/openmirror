@@ -746,6 +746,142 @@ class CompanionControllerTest {
     }
 
     @Test
+    fun sessionLossAndUsbDetachRestoreRotation() {
+        var cleanups = 0
+        val lossLink = FakePairingHostLink(hostId, payload, now, failVideoSend = true)
+        val lossController = controller(
+            connector = FakeConnector { _, _ -> lossLink },
+            onSessionEnded = { cleanups++ },
+        )
+        lossController.pairFromQr(payload.encode())
+        lossController.confirmSas()
+        assertTrue(lossController.state is CompanionState.Connected)
+        lossController.sendVideoPacket(sampleVideoPacket(1))
+        assertTrue(lossController.state is CompanionState.Failed)
+        assertEquals(1, cleanups)
+
+        val usbLink = FakePairingHostLink(hostId, null, now)
+        val usbController = controller(
+            connector = FakeConnector { _, _ -> throw AssertionError("USB must not open TCP") },
+            onSessionEnded = { cleanups++ },
+        )
+        usbController.onUsbAttached(usbLink)
+        usbController.confirmSas()
+        assertTrue(usbController.state is CompanionState.Connected)
+        usbController.onUsbDetached()
+        assertTrue(usbController.state is CompanionState.Pairing)
+        assertEquals(2, cleanups)
+    }
+
+    @Test
+    fun rotateControlRotatesDeviceAndSessionEndRestoresPriorSettings() {
+        var canWrite = true
+        var autoRotateSetting = true
+        var userRotationSetting = 0
+        var displayRotationSetting = 0
+        val writes = mutableListOf<Pair<Boolean, Int>>()
+        val settings = object : RotationSettings {
+            override fun current() = RotationSettingsSnapshot(
+                canWrite = canWrite,
+                autoRotate = autoRotateSetting,
+                userRotation = userRotationSetting,
+                displayRotation = displayRotationSetting,
+            )
+
+            override fun write(autoRotate: Boolean, userRotation: Int): Boolean {
+                writes.add(autoRotate to userRotation)
+                if (!canWrite) return false
+                autoRotateSetting = autoRotate
+                userRotationSetting = userRotation
+                displayRotationSetting = userRotation
+                return true
+            }
+        }
+        val rotation = RotationController(settings)
+        val injector = object : ControlInjector {
+            override fun inject(event: ControlEvent) {
+                if (event is ControlEvent.Rotate) rotation.rotateClockwise(event.degrees)
+            }
+
+            override fun cancel() = Unit
+        }
+        lateinit var link: FakePairingHostLink
+        val controller = controller(
+            connector = FakeConnector { _, _ ->
+                FakePairingHostLink(hostId, payload, now).also { link = it }
+            },
+            controlInjector = injector,
+            onSessionEnded = { rotation.restoreAutoRotate() },
+        )
+        controller.pairFromQr(payload.encode())
+        controller.confirmSas()
+        assertTrue(controller.state is CompanionState.Connected)
+
+        link.sendHostControl(ControlEvent.Rotate(90))
+        awaitUntil { writes.size == 1 }
+        assertEquals(listOf(false to 1), writes)
+        assertEquals(1, userRotationSetting)
+        assertFalse(autoRotateSetting)
+
+        canWrite = false
+        controller.endSession()
+        assertEquals(1, userRotationSetting)
+        assertFalse(autoRotateSetting)
+
+        canWrite = true
+        controller.shutdown()
+        assertEquals(listOf(false to 1, true to 0), writes)
+        assertTrue(autoRotateSetting)
+        assertEquals(0, userRotationSetting)
+    }
+
+    @Test
+    fun rotateControlWithoutWriteSettingsPermissionLeavesRotationUnchanged() {
+        var writes = 0
+        val settings = object : RotationSettings {
+            override fun current() = RotationSettingsSnapshot(
+                canWrite = false,
+                autoRotate = true,
+                userRotation = 0,
+                displayRotation = 0,
+            )
+
+            override fun write(autoRotate: Boolean, userRotation: Int): Boolean {
+                writes++
+                return true
+            }
+        }
+        val rotation = RotationController(settings)
+        var result: RotationResult? = null
+        val injector = object : ControlInjector {
+            override fun inject(event: ControlEvent) {
+                if (event is ControlEvent.Rotate) result = rotation.rotateClockwise(event.degrees)
+            }
+
+            override fun cancel() = Unit
+        }
+        lateinit var link: FakePairingHostLink
+        val controller = controller(
+            connector = FakeConnector { _, _ ->
+                FakePairingHostLink(hostId, payload, now).also { link = it }
+            },
+            controlInjector = injector,
+            onSessionEnded = { rotation.restoreAutoRotate() },
+        )
+        controller.pairFromQr(payload.encode())
+        controller.confirmSas()
+        assertTrue(controller.state is CompanionState.Connected)
+
+        link.sendHostControl(ControlEvent.Rotate(90))
+        awaitUntil { result != null }
+        assertEquals(RotationResult.NotPermitted, result)
+        assertEquals(0, writes)
+
+        controller.endSession()
+        assertEquals(0, writes)
+    }
+
+    @Test
     fun pairingRejectsWrongHostIdentityInResponse() {
         val otherHost = KeyPair.generate()
         val trust = InMemoryTrustStore()
