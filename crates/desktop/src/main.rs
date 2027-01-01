@@ -37,7 +37,7 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "OpenMirror",
         options,
-        Box::new(|_cc| Ok(Box::new(App::new()))),
+        Box::new(|cc| Ok(Box::new(App::new(cc)))),
     )
 }
 
@@ -58,8 +58,9 @@ struct App {
 }
 
 impl App {
-    fn new() -> Self {
-        match HostRuntime::start() {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let repaint_ctx = cc.egui_ctx.clone();
+        match HostRuntime::start(move || repaint_ctx.request_repaint()) {
             Ok(runtime) => Self {
                 runtime: Some(runtime),
                 startup_error: None,
@@ -287,7 +288,13 @@ impl eframe::App for App {
                     },
                 );
             });
-        ctx.request_repaint_after(Duration::from_millis(100));
+        // Frame and state changes wake the UI from the worker; only the QR expiry
+        // countdown needs a slow idle tick while disconnected.
+        if self.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.status == HostStatus::Disconnected && snapshot.qr_expires_at.is_some()
+        }) {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
     }
 }
 

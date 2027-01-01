@@ -32,10 +32,13 @@ enum HostCommand {
     Shutdown,
 }
 
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
 struct WorkerChannels {
     command_rx: Receiver<HostCommand>,
     update_tx: Sender<HostSnapshot>,
     video_tx: Sender<VideoUpdate>,
+    wake: Wake,
 }
 
 pub enum VideoUpdate {
@@ -54,7 +57,7 @@ pub struct HostRuntime {
 }
 
 impl HostRuntime {
-    pub fn start() -> Result<Self, String> {
+    pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
         let config_dir = config_dir();
         let identity =
             HostIdentity::load_or_generate(&config_dir).map_err(|e| format!("identity: {e}"))?;
@@ -77,6 +80,7 @@ impl HostRuntime {
         let (command_tx, command_rx) = mpsc::channel();
         let (update_tx, update_rx) = mpsc::channel();
         let (video_tx, video_rx) = mpsc::channel();
+        let wake: Wake = Arc::new(wake);
         let worker = thread::Builder::new()
             .name("openmirror-host-lan".into())
             .spawn(move || {
@@ -90,6 +94,7 @@ impl HostRuntime {
                         command_rx,
                         update_tx,
                         video_tx,
+                        wake,
                     },
                 );
             })
@@ -221,9 +226,11 @@ fn run_worker_loop(
         command_rx,
         update_tx,
         video_tx,
+        wake,
     } = channels;
-    let mut last = session.snapshot();
-    let mut last_video: Option<(u32, u64, u32, u32, u8)> = None;
+    let initial = session.snapshot();
+    let mut last = Some(initial.clone());
+    let mut last_video: Option<VideoKey> = None;
     let mut video_generation = 0u64;
     let mut last_usb_scan = Instant::now()
         .checked_sub(Duration::from_secs(2))
@@ -231,7 +238,9 @@ fn run_worker_loop(
     let mut last_usb_probe = None;
     let mut last_usb_error: Option<String> = None;
     let mut aoa_hold_until: Option<Instant> = None;
-    let _ = update_tx.send(last.clone());
+    if update_tx.send(initial).is_ok() {
+        wake();
+    }
 
     loop {
         let now = now_ms();
@@ -352,42 +361,73 @@ fn run_worker_loop(
             session.set_adb_status(adb.status());
         }
 
-        let snapshot = session.snapshot();
-        if snapshot != last {
-            last = snapshot.clone();
-            let _ = update_tx.send(snapshot);
-        }
+        publish_snapshot(session.snapshot(), &mut last, &update_tx, wake.as_ref());
+        publish_video(
+            session.video_frame(),
+            &mut last_video,
+            &mut video_generation,
+            &video_tx,
+            wake.as_ref(),
+        );
+    }
+}
 
-        let current_video = session.video_frame();
-        let video_key = current_video.as_ref().map(|frame| {
-            (
-                frame.sequence,
-                frame.timestamp_us,
-                frame.width,
-                frame.height,
-                frame.rotation_quarter_turns,
-            )
-        });
-        if video_key != last_video {
-            last_video = video_key;
-            let update = match current_video {
-                Some(frame) => {
-                    video_generation = video_generation.wrapping_add(1);
-                    VideoUpdate::Frame {
-                        frame,
-                        generation: video_generation,
-                    }
-                }
-                None => VideoUpdate::Cleared,
-            };
-            let _ = video_tx.send(update);
+type VideoKey = (u32, u64, u32, u32, u8);
+
+fn publish_snapshot(
+    snapshot: HostSnapshot,
+    last: &mut Option<HostSnapshot>,
+    update_tx: &Sender<HostSnapshot>,
+    wake: &(dyn Fn() + Send + Sync),
+) {
+    if last.as_ref() == Some(&snapshot) {
+        return;
+    }
+    *last = Some(snapshot.clone());
+    if update_tx.send(snapshot).is_ok() {
+        wake();
+    }
+}
+
+fn publish_video(
+    current: Option<Arc<DecodedFrame>>,
+    last: &mut Option<VideoKey>,
+    generation: &mut u64,
+    video_tx: &Sender<VideoUpdate>,
+    wake: &(dyn Fn() + Send + Sync),
+) {
+    let key = current.as_ref().map(|frame| {
+        (
+            frame.sequence,
+            frame.timestamp_us,
+            frame.width,
+            frame.height,
+            frame.rotation_quarter_turns,
+        )
+    });
+    if key == *last {
+        return;
+    }
+    *last = key;
+    let update = match current {
+        Some(frame) => {
+            *generation = generation.wrapping_add(1);
+            VideoUpdate::Frame {
+                frame,
+                generation: *generation,
+            }
         }
+        None => VideoUpdate::Cleared,
+    };
+    if video_tx.send(update).is_ok() {
+        wake();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::HostStatus;
     use openmirror_core::trust::InMemoryTrustStore;
     use std::sync::Mutex;
 
@@ -403,6 +443,107 @@ mod tests {
             self.0.lock().unwrap().push(args.to_vec());
             Ok(String::new())
         }
+    }
+
+    fn wake_counter() -> (
+        Arc<std::sync::atomic::AtomicUsize>,
+        impl Fn() + Send + Sync + 'static,
+    ) {
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sink = wakes.clone();
+        (wakes, move || {
+            sink.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })
+    }
+
+    #[test]
+    fn video_update_wakes_ui_on_frame_arrival_and_clear_but_not_when_idle() {
+        let (video_tx, video_rx) = mpsc::channel();
+        let (wakes, wake) = wake_counter();
+        let mut last_video = None;
+        let mut generation = 0u64;
+        let frame = Arc::new(DecodedFrame {
+            width: 64,
+            height: 64,
+            rotation_quarter_turns: 0,
+            sequence: 1,
+            timestamp_us: 16_666,
+            rgba: vec![0; 64 * 64 * 4],
+        });
+
+        publish_video(
+            Some(frame.clone()),
+            &mut last_video,
+            &mut generation,
+            &video_tx,
+            &wake,
+        );
+        assert_eq!(wakes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        match video_rx.try_recv().unwrap() {
+            VideoUpdate::Frame {
+                frame: delivered,
+                generation: delivered_generation,
+            } => {
+                assert_eq!(delivered.sequence, frame.sequence);
+                assert_eq!(delivered_generation, 1);
+            }
+            VideoUpdate::Cleared => panic!("expected frame update"),
+        }
+
+        // Same frame while idle: no duplicate delivery and no extra wake.
+        publish_video(
+            Some(frame.clone()),
+            &mut last_video,
+            &mut generation,
+            &video_tx,
+            &wake,
+        );
+        assert_eq!(wakes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(video_rx.try_recv().is_err());
+
+        // Clearing video wakes the UI promptly.
+        publish_video(None, &mut last_video, &mut generation, &video_tx, &wake);
+        assert_eq!(wakes.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(matches!(video_rx.try_recv().unwrap(), VideoUpdate::Cleared));
+
+        publish_video(None, &mut last_video, &mut generation, &video_tx, &wake);
+        assert_eq!(wakes.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(video_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn snapshot_update_wakes_ui_only_on_state_change() {
+        let (update_tx, update_rx) = mpsc::channel();
+        let (wakes, wake) = wake_counter();
+        let snapshot = HostSnapshot {
+            status: HostStatus::Disconnected,
+            qr_json: None,
+            qr_expires_at: None,
+            peer_name: None,
+            error: None,
+            adb_status: None,
+            can_send_control: false,
+            link_kind: None,
+            retry_in_ms: None,
+            trusted_peers: Vec::new(),
+        };
+        let mut last = None;
+
+        publish_snapshot(snapshot.clone(), &mut last, &update_tx, &wake);
+        assert_eq!(wakes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(update_rx.try_recv().unwrap(), snapshot);
+
+        publish_snapshot(snapshot.clone(), &mut last, &update_tx, &wake);
+        assert_eq!(wakes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(update_rx.try_recv().is_err());
+
+        let changed = HostSnapshot {
+            status: HostStatus::Connecting,
+            ..snapshot
+        };
+        publish_snapshot(changed, &mut last, &update_tx, &wake);
+        assert_eq!(wakes.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(update_rx.try_recv().unwrap().status, HostStatus::Connecting);
     }
 
     #[test]
@@ -464,6 +605,7 @@ mod tests {
                 command_rx,
                 update_tx,
                 video_tx,
+                wake: Arc::new(|| {}),
             },
         );
 
