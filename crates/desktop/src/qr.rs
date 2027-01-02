@@ -44,34 +44,25 @@ pub enum QrExpiryState {
         remaining_secs: u64,
         expiring_soon: bool,
     },
-    Expired,
 }
 
 impl QrExpiryState {
     pub fn from(expires_at: u64, now_unix: u64) -> Self {
         let remaining_secs = expires_at.saturating_sub(now_unix);
-        if remaining_secs == 0 {
-            Self::Expired
-        } else {
-            Self::Active {
-                remaining_secs,
-                expiring_soon: remaining_secs <= QR_EXPIRING_SOON_SECS,
-            }
+        Self::Active {
+            remaining_secs,
+            expiring_soon: remaining_secs <= QR_EXPIRING_SOON_SECS,
         }
     }
 }
 
 pub fn format_qr_countdown(state: QrExpiryState) -> String {
-    match state {
-        QrExpiryState::Active { remaining_secs, .. } => {
-            format!(
-                "Refreshes in {}:{:02}",
-                remaining_secs / 60,
-                remaining_secs % 60
-            )
-        }
-        QrExpiryState::Expired => "QR expired - tap Refresh".into(),
-    }
+    let QrExpiryState::Active { remaining_secs, .. } = state;
+    format!(
+        "Refreshes in {}:{:02}",
+        remaining_secs / 60,
+        remaining_secs % 60
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,10 +161,17 @@ mod tests {
                 expiring_soon: true
             }
         );
-        assert_eq!(QrExpiryState::from(1_000, 1_000), QrExpiryState::Expired);
+        // The Host auto-rotates at expiry; clamp a stale snapshot to the final countdown tick.
+        assert_eq!(
+            QrExpiryState::from(1_000, 1_000),
+            QrExpiryState::Active {
+                remaining_secs: 0,
+                expiring_soon: true
+            }
+        );
         assert_eq!(
             format_qr_countdown(QrExpiryState::from(1_000, 1_001)),
-            "QR expired - tap Refresh"
+            "Refreshes in 0:00"
         );
     }
 }

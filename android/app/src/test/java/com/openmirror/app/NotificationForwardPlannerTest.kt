@@ -77,6 +77,21 @@ class NotificationForwardPlannerTest {
     }
 
     @Test
+    fun seenKeysStayBoundedWhenRemovalCallbacksAreMissed() {
+        for (i in 0 until 512) {
+            assertNull(planner.onPosted(candidate(key = "key-$i"), sessionReady = false))
+        }
+        assertNull(planner.onPosted(candidate(key = "key-0", text = "Updated"), sessionReady = true))
+
+        assertNull(planner.onPosted(candidate(key = "overflow"), sessionReady = false))
+        assertNull(planner.onPosted(candidate(key = "key-511", text = "Updated"), sessionReady = true))
+        assertEquals(
+            "Reused",
+            planner.onPosted(candidate(key = "key-0", text = "Reused"), sessionReady = true)?.text,
+        )
+    }
+
+    @Test
     fun notificationsPostedBeforeConnectAreNotBackfilled() {
         assertNull(planner.onPosted(candidate(key = "old"), sessionReady = false))
         assertNull(planner.onPosted(candidate(key = "old", text = "Updated"), sessionReady = true))

@@ -109,16 +109,19 @@ the Rust and Kotlin suites pass.
   `ControlAccessibilityService` handles `ControlEvent.Rotate` through this controller with an
   honest error toast/status when access is missing.
 - `ControlAccessibilityService.kt` / `KeyInjectionPlanner.kt`: pure key/selection planning plus
-  Accessibility execution for focused-node text edits, selections, Ctrl+A/C/X/V node actions,
-  and non-editable scroll actions; Down/Up events never double-apply text, and unsupported
-  arbitrary key injection is ignored and documented.
+  Accessibility execution for focused-node text edits (including Up/Down and Page Up/Down
+  caret/selection movement by line), selections, Ctrl+A/C/X/V node actions, and non-editable
+  scroll actions; Down/Up events never double-apply text, and unsupported arbitrary key
+  injection is ignored and documented.
 - `MirrorNotificationListenerService.kt` / `NotificationForwardPlanner.kt`:
   `NotificationListenerService` declared with `BIND_NOTIFICATION_LISTENER_SERVICE` maps posted
   notifications to pure candidate fields (app label, title, text) and forwards them as encrypted
   `Notification` frames through `CompanionController` only while a trusted Mirror Session is
-  Connected. The pure planner skips the Companion's own package, ongoing/foreground-service
-  notifications, group-summary duplicates, updates/removals, and notifications posted while
-  disconnected (no backfill on connect), covered by JVM tests. Notification content is never
+  Connected. The process-wide planner seeds `activeNotifications` on listener connect without
+  forwarding, skips the Companion's own package (using the runtime package name), ongoing/
+  foreground-service notifications, group-summary duplicates, updates/removals, and
+  notifications posted while disconnected (no backfill on connect), and bounds its seen-key set;
+  covered by JVM tests. Notification content is never
   logged or written to disk. `MainActivity` includes the optional **Notification access** card in
   **Permissions & setup** with honest enabled/disabled status and a link to system
   notification-listener settings; Pairing, mirroring, and control work without the grant.

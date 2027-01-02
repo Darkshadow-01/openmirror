@@ -131,12 +131,13 @@ Honest Android limitations:
   general key-injection API. Printable text edits the focused editable node with
   `ACTION_SET_TEXT` (replacing the current selection; only Down applies text, Up is ignored so
   text is not doubled). Enter uses the IME action when offered or inserts a newline, Backspace and
-  Forward Delete edit around the selection, Tab inserts a tab, Left/Right and Home/End move the
-  caret/selection (`ACTION_SET_SELECTION`, Shift extends), Ctrl+A selects all, and
-  Ctrl+C/X/V request copy/cut/paste node actions. On non-editable focused content arrows and
-  Page Up/Down request node scrolling. Arbitrary keycodes, shortcuts, modifier chords, IME
-  composition and games remain unsupported; some apps/password fields may reject edits or mask
-  existing text.
+  Forward Delete edit around the selection, Tab inserts a tab, Left/Right, Up/Down (by line),
+  Home/End, and Page Up/Down (by a line-page step) move the caret/selection
+  (`ACTION_SET_SELECTION`, Shift extends), Ctrl+A selects all, and Ctrl+C/X/V request
+  copy/cut/paste node actions (Ctrl+V sends the paste chord even when the Host clipboard is
+  empty). On non-editable focused content arrows and Page Up/Down request node scrolling.
+  Arbitrary keycodes, shortcuts, modifier chords, IME composition and games remain unsupported;
+  some apps/password fields may reject edits or mask existing text.
 - The Mirror View opens at the phone's native pixel size (1:1 mapped to desktop physical pixels
   through the OS scale factor) when it fits the available work area, otherwise it scales down
   uniformly to fit while preserving Android's aspect ratio. It can be freely resized between a
@@ -206,8 +207,9 @@ Honest Android limitations:
    confirm its app label/title/text appear as an encrypted Mirror Notification banner on the
    Host; confirm its update/removal, the Companion's own foreground notification, ongoing
    notifications, and group summaries are skipped, and no existing notifications appear on
-   connect. Confirm banners appear stacked in the top-right of the Mirror View, remain clear of
-   the Floating Capsule, auto-dismiss after about five seconds, and can be clicked Dismiss without
+   connect. Confirm banners appear stacked in the top-right of the Mirror View (at most the three
+   most recent), remain clear of the Floating Capsule (the capsule hides if no clear placement
+   fits), auto-dismiss after about five seconds, and can be clicked Dismiss without
    sending a touch to the phone. Confirm the existing More -> Notifications control (or Ctrl+Alt+N)
    still opens the phone's notification shade, banners are display-only with no OS-native
    notification, and notification text never appears in Host logs, Trust files, or the OS

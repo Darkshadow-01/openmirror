@@ -119,6 +119,53 @@ class KeyInjectionPlannerTest {
     }
 
     @Test
+    fun editableUpDownAndPageKeysMoveCaretAndExtendSelectionByLine() {
+        val text = "first\nsecond\nthird"
+        // Caret at offset 3 of line 2 ("second": 6 + 3 = 9) moves one line up to offset 3.
+        assertEquals(
+            KeyInjectionPlan.SetSelection(3, 3),
+            KeyInjectionPlanner.plan(key(19), editable(text, 9, 9), false),
+        )
+        assertEquals(
+            KeyInjectionPlan.SetSelection(16, 16),
+            KeyInjectionPlanner.plan(key(20), editable(text, 9, 9), false),
+        )
+        assertEquals(
+            KeyInjectionPlan.SetSelection(3, 9),
+            KeyInjectionPlanner.plan(
+                key(19, modifiers = KeyInjectionPlanner.MODIFIER_SHIFT),
+                editable(text, 9, 9),
+                false,
+            ),
+        )
+        assertEquals(
+            KeyInjectionPlan.SetSelection(9, 16),
+            KeyInjectionPlanner.plan(
+                key(20, modifiers = KeyInjectionPlanner.MODIFIER_SHIFT),
+                editable(text, 9, 9),
+                false,
+            ),
+        )
+        assertEquals(
+            KeyInjectionPlan.SetSelection(2, 2),
+            KeyInjectionPlanner.plan(key(92), editable(text, 15, 15), false),
+        )
+        assertEquals(
+            KeyInjectionPlan.SetSelection(15, 15),
+            KeyInjectionPlanner.plan(key(93), editable(text, 8, 8), false),
+        )
+        // PageUp/PageDown clamp to the first/last line even when the document is short.
+        assertEquals(
+            KeyInjectionPlan.SetSelection(4, 4),
+            KeyInjectionPlanner.plan(key(92), editable(text, 17, 17), false),
+        )
+        assertEquals(
+            KeyInjectionPlan.SetSelection(14, 14),
+            KeyInjectionPlanner.plan(key(93), editable(text, 1, 1), false),
+        )
+    }
+
+    @Test
     fun modifiersSelectAllAndRequestClipboardNodeActions() {
         assertEquals(
             KeyInjectionPlan.SetSelection(0, 5),

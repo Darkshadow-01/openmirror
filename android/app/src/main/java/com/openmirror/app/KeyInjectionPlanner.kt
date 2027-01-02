@@ -59,6 +59,8 @@ object KeyInjectionPlanner {
     private const val KEYCODE_MOVE_HOME = 122
     private const val KEYCODE_MOVE_END = 123
 
+    private const val PAGE_LINE_COUNT = 10
+
     fun plan(
         key: KeyEvent,
         editable: EditableTextState?,
@@ -119,6 +121,10 @@ object KeyInjectionPlanner {
             KEYCODE_TAB -> replaceRange(text, start, end, "\t")
             KEYCODE_DPAD_LEFT -> moveCaret(text, start, end, shift, left = true)
             KEYCODE_DPAD_RIGHT -> moveCaret(text, start, end, shift, left = false)
+            KEYCODE_DPAD_UP -> moveByLines(text, start, end, shift, -1)
+            KEYCODE_DPAD_DOWN -> moveByLines(text, start, end, shift, 1)
+            KEYCODE_PAGE_UP -> moveByLines(text, start, end, shift, -PAGE_LINE_COUNT)
+            KEYCODE_PAGE_DOWN -> moveByLines(text, start, end, shift, PAGE_LINE_COUNT)
             KEYCODE_MOVE_HOME -> lineEdge(text, start, end, shift, home = true)
             KEYCODE_MOVE_END -> lineEdge(text, start, end, shift, home = false)
             else -> KeyInjectionPlan.Ignore
@@ -176,6 +182,46 @@ object KeyInjectionPlanner {
             val target = if (end >= text.length) text.length else text.offsetByCodePoints(end, 1)
             KeyInjectionPlan.SetSelection(minOf(start, target), target)
         }
+    }
+
+    private fun moveByLines(
+        text: String,
+        start: Int,
+        end: Int,
+        shift: Boolean,
+        deltaLines: Int,
+    ): KeyInjectionPlan {
+        val up = deltaLines < 0
+        val cursor = if (start == end) start else if (up) start else end
+        val anchor = if (start == end) cursor else if (up) end else start
+        val target = moveByLines(text, cursor, deltaLines)
+        if (!shift) return KeyInjectionPlan.SetSelection(target, target)
+        return KeyInjectionPlan.SetSelection(minOf(anchor, target), maxOf(anchor, target))
+    }
+
+    private fun moveByLines(text: String, cursor: Int, deltaLines: Int): Int {
+        val lineStarts = mutableListOf(0)
+        for (i in text.indices) {
+            if (text[i] == '\n') lineStarts.add(i + 1)
+        }
+        var line = 0
+        while (line + 1 < lineStarts.size && lineStarts[line + 1] <= cursor) line++
+        val lineStart = lineStarts[line]
+        val column = text.codePointCount(lineStart, cursor)
+        val targetLine = (line + deltaLines).coerceIn(0, lineStarts.lastIndex)
+        if (targetLine == line && lineStarts.size == 1) {
+            // Single-line fields have no other line; page keys jump to start/end.
+            val target = if (deltaLines < 0) lineStart else text.length
+            return target
+        }
+        val targetStart = lineStarts[targetLine]
+        val targetEnd = if (targetLine < lineStarts.lastIndex) {
+            lineStarts[targetLine + 1] - 1
+        } else {
+            text.length
+        }
+        val targetColumn = minOf(column, text.codePointCount(targetStart, targetEnd))
+        return text.offsetByCodePoints(targetStart, targetColumn)
     }
 
     private fun lineEdge(

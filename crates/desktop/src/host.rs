@@ -31,6 +31,7 @@ use crate::video::{select_h264_decoder, DecodedFrame, VideoPipeline};
 
 const DEFAULT_PEER_NAME: &str = "Android phone";
 pub const NOTIFICATION_BANNER_DURATION_MS: u64 = 5_000;
+pub const MAX_NOTIFICATION_BANNERS: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostNotification {
@@ -328,8 +329,9 @@ impl HostSession {
         }
         if self.state.state() == SessionState::Disconnected && self.qr_payload.is_expired(now_unix)
         {
-            if let Ok(payload) = self.new_qr(now_unix) {
-                self.qr_payload = payload;
+            match self.new_qr(now_unix) {
+                Ok(payload) => self.qr_payload = payload,
+                Err(err) => self.error = Some(format!("Could not refresh QR: {err}")),
             }
         }
     }
@@ -1156,6 +1158,9 @@ impl HostSession {
             FrameKind::Notification => {
                 // Malformed/unknown-version payloads are rejected without dropping the session.
                 if let Ok(payload) = decode_notification(&opened.payload) {
+                    if self.notifications.len() >= MAX_NOTIFICATION_BANNERS {
+                        self.notifications.pop_front();
+                    }
                     self.notifications.push_back(HostNotification {
                         id: self.next_notification_id,
                         app_label: payload.app_label,

@@ -12,6 +12,27 @@ pub const MODIFIER_CTRL: u32 = 1 << 1;
 pub const MODIFIER_ALT: u32 = 1 << 2;
 pub const MODIFIER_META: u32 = 1 << 3;
 
+const KEYCODE_A: u32 = 29;
+const KEYCODE_C: u32 = 31;
+const KEYCODE_COPY: u32 = KEYCODE_C;
+const KEYCODE_V: u32 = 50;
+const KEYCODE_PASTE: u32 = KEYCODE_V;
+const KEYCODE_X: u32 = 52;
+const KEYCODE_CUT: u32 = KEYCODE_X;
+const KEYCODE_ENTER: u32 = 66;
+const KEYCODE_BACKSPACE: u32 = 67;
+const KEYCODE_TAB: u32 = 61;
+const KEYCODE_DEL: u32 = 112;
+const KEYCODE_DPAD_UP: u32 = 19;
+const KEYCODE_DPAD_DOWN: u32 = 20;
+const KEYCODE_DPAD_LEFT: u32 = 21;
+const KEYCODE_DPAD_RIGHT: u32 = 22;
+const KEYCODE_MOVE_HOME: u32 = 122;
+const KEYCODE_MOVE_END: u32 = 123;
+const KEYCODE_PAGE_UP: u32 = 92;
+const KEYCODE_PAGE_DOWN: u32 = 93;
+const KEYCODE_INSERT: u32 = 124;
+
 /// Maps a point in the Mirror View area to normalized device coordinates.
 /// Returns `None` for points in aspect-fit letterbox/pillarbox bars.
 pub fn map_mirror_point(
@@ -100,19 +121,19 @@ pub fn android_keycode_for_char(c: char) -> u32 {
 
 pub fn special_key_event(key: Key, pressed: bool, modifiers: &Modifiers) -> Option<KeyEvent> {
     let keycode = match key {
-        Key::Enter => 66,
-        Key::Backspace => 67,
-        Key::Tab => 61,
-        Key::Delete => 112,
-        Key::ArrowUp => 19,
-        Key::ArrowDown => 20,
-        Key::ArrowLeft => 21,
-        Key::ArrowRight => 22,
-        Key::Home => 122,
-        Key::End => 123,
-        Key::PageUp => 92,
-        Key::PageDown => 93,
-        Key::Insert => 124,
+        Key::Enter => KEYCODE_ENTER,
+        Key::Backspace => KEYCODE_BACKSPACE,
+        Key::Tab => KEYCODE_TAB,
+        Key::Delete => KEYCODE_DEL,
+        Key::ArrowUp => KEYCODE_DPAD_UP,
+        Key::ArrowDown => KEYCODE_DPAD_DOWN,
+        Key::ArrowLeft => KEYCODE_DPAD_LEFT,
+        Key::ArrowRight => KEYCODE_DPAD_RIGHT,
+        Key::Home => KEYCODE_MOVE_HOME,
+        Key::End => KEYCODE_MOVE_END,
+        Key::PageUp => KEYCODE_PAGE_UP,
+        Key::PageDown => KEYCODE_PAGE_DOWN,
+        Key::Insert => KEYCODE_INSERT,
         _ => return None,
     };
     Some(KeyEvent {
@@ -177,12 +198,26 @@ fn chord_keycode(key: Key, modifiers: &Modifiers) -> Option<u32> {
         return None;
     }
     match key {
-        Key::A => Some(29),
-        Key::C => Some(31),
-        Key::X => Some(52),
-        Key::V => Some(50),
+        Key::A => Some(KEYCODE_A),
+        Key::C => Some(KEYCODE_COPY),
+        Key::X => Some(KEYCODE_CUT),
+        Key::V => Some(KEYCODE_PASTE),
         _ => None,
     }
+}
+
+fn key_stroke(keycode: u32, character: Option<char>, modifiers: u32) -> Vec<KeyboardAction> {
+    [KeyAction::Down, KeyAction::Up]
+        .into_iter()
+        .map(|action| {
+            KeyboardAction::Control(ControlEvent::Key(KeyEvent {
+                keycode,
+                action,
+                character,
+                modifiers,
+            }))
+        })
+        .collect()
 }
 
 /// Translates one Host egui input event into keyboard/mirror-control actions.
@@ -209,18 +244,7 @@ pub fn keyboard_actions(event: &egui::Event, frame_modifiers: &Modifiers) -> Vec
                 if !*pressed || *repeat {
                     return Vec::new();
                 }
-                let bits = modifiers_bits(modifiers);
-                return [KeyAction::Down, KeyAction::Up]
-                    .into_iter()
-                    .map(|action| {
-                        KeyboardAction::Control(ControlEvent::Key(KeyEvent {
-                            keycode,
-                            action,
-                            character: None,
-                            modifiers: bits,
-                        }))
-                    })
-                    .collect();
+                return key_stroke(keycode, None, modifiers_bits(modifiers));
             }
             match special_key_event(*key, *pressed, modifiers) {
                 Some(event) => vec![KeyboardAction::Control(ControlEvent::Key(event))],
@@ -229,23 +253,13 @@ pub fn keyboard_actions(event: &egui::Event, frame_modifiers: &Modifiers) -> Vec
         }
         egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) => {
             let keycode = match event {
-                egui::Event::Copy => 31,
-                egui::Event::Cut => 52,
-                egui::Event::Paste(_) => 50,
+                egui::Event::Copy => KEYCODE_COPY,
+                egui::Event::Cut => KEYCODE_CUT,
+                egui::Event::Paste(_) => KEYCODE_PASTE,
                 _ => unreachable!(),
             };
             let modifiers = modifiers_bits(frame_modifiers) | MODIFIER_CTRL;
-            [KeyAction::Down, KeyAction::Up]
-                .into_iter()
-                .map(|action| {
-                    KeyboardAction::Control(ControlEvent::Key(KeyEvent {
-                        keycode,
-                        action,
-                        character: None,
-                        modifiers,
-                    }))
-                })
-                .collect()
+            key_stroke(keycode, None, modifiers)
         }
         egui::Event::Text(text) => {
             if frame_modifiers.ctrl || frame_modifiers.command || frame_modifiers.mac_cmd {
@@ -258,15 +272,11 @@ pub fn keyboard_actions(event: &egui::Event, frame_modifiers: &Modifiers) -> Vec
             };
             let mut actions = Vec::new();
             for ch in text.chars() {
-                let keycode = android_keycode_for_char(ch);
-                for action in [KeyAction::Down, KeyAction::Up] {
-                    actions.push(KeyboardAction::Control(ControlEvent::Key(KeyEvent {
-                        keycode,
-                        action,
-                        character: Some(ch),
-                        modifiers,
-                    })));
-                }
+                actions.extend(key_stroke(
+                    android_keycode_for_char(ch),
+                    Some(ch),
+                    modifiers,
+                ));
             }
             actions
         }
@@ -646,6 +656,26 @@ mod tests {
             )
             .is_empty());
         }
+        // With native clipboard shortcuts disabled, Ctrl+V arrives as an ordinary Key event
+        // even when the Host clipboard is empty, and still reaches the phone paste chord.
+        assert_eq!(
+            keyboard_actions(
+                &egui::Event::Key {
+                    key: Key::V,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: ctrl,
+                },
+                &ctrl,
+            )[0],
+            KeyboardAction::Control(ControlEvent::Key(KeyEvent {
+                keycode: KEYCODE_PASTE,
+                action: KeyAction::Down,
+                character: None,
+                modifiers: MODIFIER_CTRL,
+            }))
+        );
         let copy = keyboard_actions(&egui::Event::Copy, &ctrl);
         assert_eq!(
             copy,

@@ -40,6 +40,7 @@ fn main() -> eframe::Result<()> {
             .with_inner_size([DEFAULT_WINDOW_SIZE.0, DEFAULT_WINDOW_SIZE.1])
             .with_min_inner_size([MIN_WINDOW_SIZE.0, MIN_WINDOW_SIZE.1])
             .with_title("OpenMirror"),
+        clipboard_shortcuts: false,
         ..Default::default()
     };
     eframe::run_native(
@@ -272,7 +273,8 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         self.pump();
         let now_ms = (ctx.input(|input| input.time) * 1000.0) as u64;
         let focused = ctx.input(|input| input.focused);
@@ -280,12 +282,12 @@ impl eframe::App for App {
             self.capsule_reveal.poke(now_ms);
         }
         self.window_focused = focused;
-        self.handle_keyboard(ctx);
-        self.fit_window_to_video(ctx);
-        self.sync_video_texture(ctx);
+        self.handle_keyboard(&ctx);
+        self.fit_window_to_video(&ctx);
+        self.sync_video_texture(&ctx);
         egui::CentralPanel::default()
             .frame(Frame::new().fill(STAGE).inner_margin(Margin::same(20)))
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 let width = ui.available_width();
                 ui.allocate_ui_with_layout(
                     Vec2::new(width, ui.available_height()),
@@ -410,7 +412,6 @@ impl App {
                         expiring_soon: true,
                         ..
                     } => WARN,
-                    QrExpiryState::Expired => DANGER,
                 };
                 ui.add_space(12.0);
                 ui.allocate_ui_with_layout(
@@ -657,10 +658,14 @@ impl App {
             egui::pos2(host_rect.right() - 30.0, top_y),
             Vec2::new(46.0, 22.0),
         );
-        let end_response = ui.interact(end_rect, ui.id().with("host-end"), egui::Sense::click());
+        let end_response = ui.interact(
+            end_rect,
+            ui.scope_id().with("host-end"),
+            egui::Sense::click(),
+        );
         let forget_response = ui.interact(
             forget_rect,
-            ui.id().with("host-forget"),
+            ui.scope_id().with("host-forget"),
             egui::Sense::click(),
         );
         painter.text(
@@ -787,22 +792,32 @@ impl App {
         let avoid =
             notifications_rect.map(|rect| (rect.left(), rect.top(), rect.width(), rect.height()));
         let placed = capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, avoid);
-        let capsule_rect = egui::Rect::from_min_size(
-            egui::pos2(placed.0, placed.1),
-            Vec2::new(placed.2, placed.3),
-        );
+        if placed.is_none() {
+            self.capsule_more_open = false;
+        }
+        let capsule_rect =
+            placed.map(|(x, y, w, h)| egui::Rect::from_min_size(egui::pos2(x, y), Vec2::new(w, h)));
         let bounds = (
             screen_rect.left(),
             screen_rect.top(),
             screen_rect.width(),
             screen_rect.height(),
         );
-        let more_rect = self.capsule_more_open.then(|| {
-            let overflow = overflow_rect(placed, OVERFLOW_SIZE, bounds, 10.0);
-            egui::Rect::from_min_size(
+        let more_rect = capsule_rect.and_then(|capsule| {
+            if !self.capsule_more_open {
+                return None;
+            }
+            let capsule_tuple = (
+                capsule.left(),
+                capsule.top(),
+                capsule.width(),
+                capsule.height(),
+            );
+            let overflow = overflow_rect(capsule_tuple, OVERFLOW_SIZE, bounds, 10.0);
+            Some(egui::Rect::from_min_size(
                 egui::pos2(overflow.0, overflow.1),
                 Vec2::new(overflow.2, overflow.3),
-            )
+            ))
         });
 
         let now_ms = (ui.input(|input| input.time) * 1000.0) as u64;
@@ -813,7 +828,8 @@ impl App {
                 || input.pointer.any_click()
         });
         let over_capsule = pointer_pos.is_some_and(|pos| {
-            capsule_rect.contains(pos) || more_rect.is_some_and(|rect| rect.contains(pos))
+            capsule_rect.is_some_and(|rect| rect.contains(pos))
+                || more_rect.is_some_and(|rect| rect.contains(pos))
         });
         let activity = over_capsule
             || (pointer_moved && pointer_pos.is_some_and(|pos| screen_rect.contains(pos)));
@@ -826,7 +842,7 @@ impl App {
         self.handle_mirror_input(
             ui,
             video_rect,
-            revealed.then_some(capsule_rect),
+            if revealed { capsule_rect } else { None },
             if self.capsule_more_open {
                 more_rect
             } else {
@@ -837,62 +853,65 @@ impl App {
 
         let reveal_t =
             ui.ctx()
-                .animate_bool_with_time(ui.id().with("capsule-reveal"), revealed, 0.16);
+                .animate_bool_with_time(ui.scope_id().with("capsule-reveal"), revealed, 0.16);
         let mut clicked_action = None;
-        if reveal_t > 0.001 {
-            let offset = (1.0 - reveal_t) * 10.0;
-            let visual = capsule_rect.translate(Vec2::new(0.0, offset));
-            let radius = (visual.height() / 2.0).round().clamp(1.0, 24.0) as u8;
-            let mut capsule_painter = painter.clone();
-            capsule_painter.set_opacity(reveal_t);
-            capsule_painter.rect_filled(
-                visual.translate(Vec2::new(0.0, 4.0)).expand(1.0),
-                CornerRadius::same(radius.saturating_add(1).min(25)),
-                Color32::from_rgba_unmultiplied(0, 0, 0, 30),
-            );
-            capsule_painter.rect_filled(
-                visual.translate(Vec2::new(0.0, 2.0)),
-                CornerRadius::same(radius),
-                Color32::from_rgba_unmultiplied(0, 0, 0, 24),
-            );
-            capsule_painter.rect_filled(visual, CornerRadius::same(radius), CAPSULE);
-            capsule_painter.rect_stroke(
-                visual,
-                CornerRadius::same(radius),
-                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 38)),
-                egui::StrokeKind::Inside,
-            );
-
-            let labels = ["Home", "Back", "Recents", "Lock", "Rotate", "More"];
-            let actions: [Option<ControlEvent>; 6] = [
-                Some(ControlEvent::Nav(NavAction::Home)),
-                Some(ControlEvent::Nav(NavAction::Back)),
-                Some(ControlEvent::Nav(NavAction::Recents)),
-                Some(ControlEvent::Nav(NavAction::Lock)),
-                Some(ControlEvent::Rotate(90)),
-                None,
-            ];
-            let inner = visual.shrink2(Vec2::new(CAPSULE_SIDE_MARGIN - 2.0, 6.0));
-            let step = inner.width() / labels.len() as f32;
-            for (i, label) in labels.iter().enumerate() {
-                let center = egui::pos2(inner.left() + step * (i as f32 + 0.5), inner.center().y);
-                let button_rect = egui::Rect::from_center_size(
-                    center,
-                    Vec2::new((step - 4.0).min(40.0), inner.height()),
+        if let Some(capsule_rect) = capsule_rect {
+            if reveal_t > 0.001 {
+                let offset = (1.0 - reveal_t) * 10.0;
+                let visual = capsule_rect.translate(Vec2::new(0.0, offset));
+                let radius = (visual.height() / 2.0).round().clamp(1.0, 24.0) as u8;
+                let mut capsule_painter = painter.clone();
+                capsule_painter.set_opacity(reveal_t);
+                capsule_painter.rect_filled(
+                    visual.translate(Vec2::new(0.0, 4.0)).expand(1.0),
+                    CornerRadius::same(radius.saturating_add(1).min(25)),
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 30),
                 );
-                let mut hovered = false;
-                let mut pressed = false;
-                let active = *label == "More" && self.capsule_more_open;
-                if revealed {
-                    let response = ui.interact(
-                        button_rect,
-                        ui.id().with(("capsule", i)),
-                        egui::Sense::click(),
+                capsule_painter.rect_filled(
+                    visual.translate(Vec2::new(0.0, 2.0)),
+                    CornerRadius::same(radius),
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 24),
+                );
+                capsule_painter.rect_filled(visual, CornerRadius::same(radius), CAPSULE);
+                capsule_painter.rect_stroke(
+                    visual,
+                    CornerRadius::same(radius),
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 38)),
+                    egui::StrokeKind::Inside,
+                );
+
+                let labels = ["Home", "Back", "Recents", "Lock", "Rotate", "More"];
+                let actions: [Option<ControlEvent>; 6] = [
+                    Some(ControlEvent::Nav(NavAction::Home)),
+                    Some(ControlEvent::Nav(NavAction::Back)),
+                    Some(ControlEvent::Nav(NavAction::Recents)),
+                    Some(ControlEvent::Nav(NavAction::Lock)),
+                    Some(ControlEvent::Rotate(90)),
+                    None,
+                ];
+                let more_index = labels.len() - 1;
+                let inner = visual.shrink2(Vec2::new(CAPSULE_SIDE_MARGIN - 2.0, 6.0));
+                let step = inner.width() / labels.len() as f32;
+                for (i, label) in labels.iter().enumerate() {
+                    let center =
+                        egui::pos2(inner.left() + step * (i as f32 + 0.5), inner.center().y);
+                    let button_rect = egui::Rect::from_center_size(
+                        center,
+                        Vec2::new((step - 4.0).min(40.0), inner.height()),
                     );
-                    hovered = response.hovered();
-                    pressed = response.is_pointer_button_down_on();
-                    if response.clicked() {
-                        if *label == "More" {
+                    let is_more = i == more_index;
+                    let active = is_more && self.capsule_more_open;
+                    let (_, _, clicked) = paint_capsule_button(
+                        ui,
+                        &capsule_painter,
+                        revealed,
+                        ui.scope_id().with(("capsule", i)),
+                        button_rect,
+                        label,
+                        active,
+                    );
+                    if clicked {
+                        if is_more {
                             self.capsule_more_open = !self.capsule_more_open;
                         } else {
                             clicked_action = actions[i].clone();
@@ -900,100 +919,65 @@ impl App {
                         }
                     }
                 }
-                if hovered || active {
-                    capsule_painter.rect_filled(
-                        button_rect,
-                        CornerRadius::same((button_rect.height() / 2.0).round() as u8),
-                        if pressed || active {
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 56)
-                        } else {
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 34)
-                        },
-                    );
-                }
-                capsule_painter.text(
-                    center,
-                    egui::Align2::CENTER_CENTER,
-                    *label,
-                    egui::FontId::proportional(8.8),
-                    if hovered || active {
-                        CAPSULE_TEXT_BRIGHT
-                    } else {
-                        CAPSULE_TEXT
-                    },
-                );
-            }
 
-            if let Some(rect) = more_rect {
-                let more_t = ui.ctx().animate_bool_with_time(
-                    ui.id().with("capsule-more"),
-                    self.capsule_more_open,
-                    0.12,
-                );
-                if more_t > 0.001 {
-                    let visual = rect.translate(Vec2::new(0.0, (1.0 - more_t) * 6.0));
-                    let radius = (visual.height() / 2.0).round().clamp(1.0, 22.0) as u8;
-                    let mut overflow_painter = painter.clone();
-                    overflow_painter.set_opacity(reveal_t * more_t);
-                    overflow_painter.rect_filled(
-                        visual.translate(Vec2::new(0.0, 3.0)),
-                        CornerRadius::same(radius),
-                        Color32::from_rgba_unmultiplied(0, 0, 0, 24),
+                if let Some(rect) = more_rect {
+                    let more_t = ui.ctx().animate_bool_with_time(
+                        ui.scope_id().with("capsule-more"),
+                        self.capsule_more_open,
+                        0.12,
                     );
-                    overflow_painter.rect_filled(visual, CornerRadius::same(radius), CAPSULE);
-                    overflow_painter.rect_stroke(
-                        visual,
-                        CornerRadius::same(radius),
-                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 38)),
-                        egui::StrokeKind::Inside,
-                    );
-                    let labels = ["Notifications", "Quick Settings", "Volume +", "Volume -"];
-                    let actions = [
-                        ControlEvent::Nav(NavAction::Notifications),
-                        ControlEvent::Nav(NavAction::QuickSettings),
-                        ControlEvent::VolumeUp,
-                        ControlEvent::VolumeDown,
-                    ];
-                    let inner = visual.shrink2(Vec2::new(4.0, 4.0));
-                    let step = inner.width() / labels.len() as f32;
-                    for (i, label) in labels.iter().enumerate() {
-                        let center =
-                            egui::pos2(inner.left() + step * (i as f32 + 0.5), inner.center().y);
-                        let button_rect = egui::Rect::from_center_size(
-                            center,
-                            Vec2::new(step - 2.0, inner.height()),
+                    if more_t > 0.001 {
+                        let visual = rect.translate(Vec2::new(0.0, (1.0 - more_t) * 6.0));
+                        let radius = (visual.height() / 2.0).round().clamp(1.0, 22.0) as u8;
+                        let mut overflow_painter = painter.clone();
+                        overflow_painter.set_opacity(reveal_t * more_t);
+                        overflow_painter.rect_filled(
+                            visual.translate(Vec2::new(0.0, 3.0)),
+                            CornerRadius::same(radius),
+                            Color32::from_rgba_unmultiplied(0, 0, 0, 24),
                         );
-                        let mut hovered = false;
-                        if self.capsule_more_open {
-                            let response = ui.interact(
-                                button_rect,
-                                ui.id().with(("capsule-more", i)),
-                                egui::Sense::click(),
+                        overflow_painter.rect_filled(visual, CornerRadius::same(radius), CAPSULE);
+                        overflow_painter.rect_stroke(
+                            visual,
+                            CornerRadius::same(radius),
+                            Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 38),
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                        let labels = ["Notifications", "Quick Settings", "Volume +", "Volume -"];
+                        let actions = [
+                            ControlEvent::Nav(NavAction::Notifications),
+                            ControlEvent::Nav(NavAction::QuickSettings),
+                            ControlEvent::VolumeUp,
+                            ControlEvent::VolumeDown,
+                        ];
+                        let inner = visual.shrink2(Vec2::new(4.0, 4.0));
+                        let step = inner.width() / labels.len() as f32;
+                        for (i, label) in labels.iter().enumerate() {
+                            let center = egui::pos2(
+                                inner.left() + step * (i as f32 + 0.5),
+                                inner.center().y,
                             );
-                            hovered = response.hovered();
-                            if response.clicked() {
+                            let button_rect = egui::Rect::from_center_size(
+                                center,
+                                Vec2::new(step - 2.0, inner.height()),
+                            );
+                            let (_, _, clicked) = paint_capsule_button(
+                                ui,
+                                &overflow_painter,
+                                self.capsule_more_open,
+                                ui.scope_id().with(("capsule-more", i)),
+                                button_rect,
+                                label,
+                                false,
+                            );
+                            if clicked {
                                 clicked_action = Some(actions[i].clone());
                                 self.capsule_more_open = false;
                             }
                         }
-                        if hovered {
-                            overflow_painter.rect_filled(
-                                button_rect,
-                                CornerRadius::same((button_rect.height() / 2.0).round() as u8),
-                                Color32::from_rgba_unmultiplied(255, 255, 255, 56),
-                            );
-                        }
-                        overflow_painter.text(
-                            center,
-                            egui::Align2::CENTER_CENTER,
-                            *label,
-                            egui::FontId::proportional(8.8),
-                            if hovered {
-                                CAPSULE_TEXT_BRIGHT
-                            } else {
-                                CAPSULE_TEXT
-                            },
-                        );
                     }
                 }
             }
@@ -1018,7 +1002,7 @@ impl App {
         let width = (screen_rect.width() - 24.0).clamp(120.0, 280.0);
         let position = egui::pos2(screen_rect.right() - width - 12.0, screen_rect.top() + 12.0);
         let mut dismiss_id = None;
-        let area = egui::Area::new(egui::Id::new("mirror-notifications"))
+        let area = egui::Area::new(egui::Id::unique("mirror-notifications"))
             .order(egui::Order::Foreground)
             .fixed_pos(position)
             .show(ui.ctx(), |ui| {
@@ -1175,6 +1159,49 @@ enum ShellMode {
     Connecting,
     Connected,
     Reconnecting,
+}
+
+fn paint_capsule_button(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    enabled: bool,
+    id: egui::Id,
+    rect: egui::Rect,
+    label: &str,
+    active: bool,
+) -> (bool, bool, bool) {
+    let mut hovered = false;
+    let mut pressed = false;
+    let mut clicked = false;
+    if enabled {
+        let response = ui.interact(rect, id, egui::Sense::click());
+        hovered = response.hovered();
+        pressed = response.is_pointer_button_down_on();
+        clicked = response.clicked();
+    }
+    if hovered || active {
+        painter.rect_filled(
+            rect,
+            CornerRadius::same((rect.height() / 2.0).round() as u8),
+            if pressed || active {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 56)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 34)
+            },
+        );
+    }
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(8.8),
+        if hovered || active {
+            CAPSULE_TEXT_BRIGHT
+        } else {
+            CAPSULE_TEXT
+        },
+    );
+    (hovered, pressed, clicked)
 }
 
 fn paint_status(painter: &egui::Painter, rect: egui::Rect, title: &str, detail: &str) {

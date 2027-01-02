@@ -213,11 +213,9 @@ class MainActivity : ComponentActivity() {
         VideoCaptureBridge.onEndSession = {
             runOnController { controller.endSession() }
         }
-        MirrorNotificationBridge.onPosted = { candidate ->
-            runOnController { controller.onNotificationPosted(candidate) }
-        }
-        MirrorNotificationBridge.onRemoved = { key ->
-            runOnController { controller.onNotificationRemoved(key) }
+        MirrorNotificationBridge.initialize(packageName)
+        MirrorNotificationBridge.onNotification = { payload ->
+            runOnController { controller.sendNotification(payload) }
         }
         discovery = NsdDiscovery(this)
         connectivity = getSystemService(ConnectivityManager::class.java)
@@ -360,8 +358,7 @@ class MainActivity : ComponentActivity() {
         VideoCaptureBridge.onPacket = null
         VideoCaptureBridge.onError = null
         VideoCaptureBridge.onEndSession = null
-        MirrorNotificationBridge.onPosted = null
-        MirrorNotificationBridge.onRemoved = null
+        MirrorNotificationBridge.onNotification = null
         executor.shutdownNow()
         discovery.stop()
     }

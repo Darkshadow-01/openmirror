@@ -19,13 +19,18 @@ data class NotificationCandidate(
  * Decides which newly posted notifications become Mirror Notifications.
  * Seen keys are remembered even while disconnected so updates to notifications that existed
  * before the session connected are never mistaken for new posts.
+ * The seen set is bounded so missed removal callbacks cannot grow memory without limit.
  */
-class NotificationForwardPlanner(private val ownPackageName: String = "com.openmirror.app") {
-    private val seenKeys = mutableSetOf<String>()
+class NotificationForwardPlanner(private val ownPackageName: String) {
+    private val seenKeys = LinkedHashSet<String>()
 
     @Synchronized
     fun onPosted(candidate: NotificationCandidate, sessionReady: Boolean): NotificationPayload? {
-        if (!seenKeys.add(candidate.key)) return null
+        if (candidate.key in seenKeys) return null
+        if (seenKeys.size >= MAX_SEEN_KEYS) {
+            seenKeys.remove(seenKeys.first())
+        }
+        seenKeys.add(candidate.key)
         if (!sessionReady) return null
         if (candidate.packageName == ownPackageName) return null
         if (candidate.ongoing || candidate.foregroundService || candidate.groupSummary) return null
@@ -42,8 +47,7 @@ class NotificationForwardPlanner(private val ownPackageName: String = "com.openm
         seenKeys.remove(key)
     }
 
-    @Synchronized
-    fun clear() {
-        seenKeys.clear()
+    companion object {
+        const val MAX_SEEN_KEYS = 512
     }
 }
