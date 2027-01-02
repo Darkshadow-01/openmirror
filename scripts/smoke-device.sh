@@ -4,7 +4,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-pointer="Manual physical-device smoke checklists: $repo_root/README.md and $repo_root/android/README.md"
+pointer="Manual physical-device smoke checklists and latency verification: $repo_root/README.md and $repo_root/android/README.md"
 
 if ! command -v adb >/dev/null 2>&1; then
   echo "skipped: no device (adb not found)"
