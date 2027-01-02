@@ -449,6 +449,158 @@ pub fn capsule_center(rendered: (f32, f32, f32, f32), bottom_inset: f32) -> (f32
     )
 }
 
+/// Idle delay before the Floating Capsule hides at rest.
+pub const CAPSULE_IDLE_HIDE_MS: u64 = 1_600;
+pub const CAPSULE_SIZE: (f32, f32) = (300.0, 48.0);
+pub const CAPSULE_BOTTOM_MARGIN: f32 = 10.0;
+pub const CAPSULE_SIDE_MARGIN: f32 = 10.0;
+pub const CAPSULE_AVOID_GAP: f32 = 8.0;
+pub const OVERFLOW_SIZE: (f32, f32) = (320.0, 44.0);
+
+/// Hover/focus reveal state for the Floating Capsule. Hidden at rest, revealed by
+/// pointer/keyboard activity, held while hovered or while overflow is open.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CapsuleReveal {
+    visible: bool,
+    last_activity_ms: u64,
+}
+
+impl CapsuleReveal {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn poke(&mut self, now_ms: u64) {
+        self.visible = true;
+        self.last_activity_ms = now_ms;
+    }
+
+    pub fn update(&mut self, now_ms: u64, activity: bool, keep_visible: bool) -> bool {
+        if activity || keep_visible {
+            self.poke(now_ms);
+        } else if self.visible
+            && now_ms.saturating_sub(self.last_activity_ms) >= CAPSULE_IDLE_HIDE_MS
+        {
+            self.visible = false;
+        }
+        self.visible
+    }
+
+    pub fn ms_until_hide(&self, now_ms: u64) -> u64 {
+        if self.visible {
+            CAPSULE_IDLE_HIDE_MS.saturating_sub(now_ms.saturating_sub(self.last_activity_ms))
+        } else {
+            0
+        }
+    }
+}
+
+fn rects_intersect(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
+    a.0 < b.0 + b.2 && a.0 + a.2 > b.0 && a.1 < b.1 + b.3 && a.1 + a.3 > b.1
+}
+
+/// Floating Capsule rect `(x, y, w, h)` anchored bottom-center inside the rendered
+/// phone rect. Shrinks to narrow phone rects and moves clear of `avoid` (Mirror
+/// Notification banners) when possible.
+pub fn capsule_rect(
+    rendered: (f32, f32, f32, f32),
+    desired_size: (f32, f32),
+    bottom_margin: f32,
+    avoid: Option<(f32, f32, f32, f32)>,
+) -> (f32, f32, f32, f32) {
+    let max_w = (rendered.2 - CAPSULE_SIDE_MARGIN * 2.0).max(1.0);
+    let max_h = (rendered.3 - bottom_margin * 2.0).max(1.0);
+    let w = desired_size.0.min(max_w).max(1.0);
+    let h = desired_size.1.min(max_h).max(1.0);
+    let x = rendered.0 + (rendered.2 - w) / 2.0;
+    let top_limit = rendered.1 + bottom_margin;
+    let bottom_limit = rendered.1 + rendered.3 - bottom_margin;
+    let preferred_y = (rendered.1 + rendered.3 - bottom_margin - h).max(top_limit);
+    let mut best = (x, preferred_y, w, h);
+    let Some(avoid_rect) = avoid else {
+        return best;
+    };
+    if !rects_intersect(best, avoid_rect) {
+        return best;
+    }
+    let above = avoid_rect.1 - CAPSULE_AVOID_GAP - h;
+    let below = avoid_rect.1 + avoid_rect.3 + CAPSULE_AVOID_GAP;
+    let left = avoid_rect.0 - CAPSULE_AVOID_GAP - w;
+    let right = avoid_rect.0 + avoid_rect.2 + CAPSULE_AVOID_GAP;
+    let fits = |y: f32| y >= top_limit && y + h <= bottom_limit;
+    let fits_x = |x: f32| {
+        x >= rendered.0 + CAPSULE_SIDE_MARGIN
+            && x + w <= rendered.0 + rendered.2 - CAPSULE_SIDE_MARGIN
+    };
+    let candidate = match (fits(above), fits(below)) {
+        (true, true) => Some(
+            if (above - preferred_y).abs() <= (below - preferred_y).abs() {
+                (x, above)
+            } else {
+                (x, below)
+            },
+        ),
+        (true, false) => Some((x, above)),
+        (false, true) => Some((x, below)),
+        (false, false)
+            if fits_x(left) && !rects_intersect((left, preferred_y, w, h), avoid_rect) =>
+        {
+            Some((left, preferred_y))
+        }
+        (false, false)
+            if fits_x(right) && !rects_intersect((right, preferred_y, w, h), avoid_rect) =>
+        {
+            Some((right, preferred_y))
+        }
+        _ => None,
+    };
+    if let Some((cx, cy)) = candidate {
+        best = (cx, cy, w, h);
+    }
+    best
+}
+
+/// Overflow panel rect `(x, y, w, h)` centered above the Floating Capsule when it
+/// fits inside `bounds`, otherwise below, clamped horizontally into `bounds`.
+pub fn overflow_rect(
+    capsule: (f32, f32, f32, f32),
+    desired_size: (f32, f32),
+    bounds: (f32, f32, f32, f32),
+    gap: f32,
+) -> (f32, f32, f32, f32) {
+    let w = desired_size
+        .0
+        .min((bounds.2 - CAPSULE_SIDE_MARGIN * 2.0).max(1.0))
+        .max(1.0);
+    let h = desired_size
+        .1
+        .min((bounds.3 - CAPSULE_SIDE_MARGIN * 2.0).max(1.0))
+        .max(1.0);
+    let min_x = bounds.0 + CAPSULE_SIDE_MARGIN;
+    let max_x = (bounds.0 + bounds.2 - CAPSULE_SIDE_MARGIN - w).max(min_x);
+    let x = (capsule.0 + (capsule.2 - w) / 2.0).clamp(min_x, max_x);
+    let above = capsule.1 - gap - h;
+    let below = capsule.1 + capsule.3 + gap;
+    let min_y = bounds.1 + CAPSULE_SIDE_MARGIN;
+    let max_y = (bounds.1 + bounds.3 - CAPSULE_SIDE_MARGIN - h).max(min_y);
+    let y = if above >= min_y {
+        above.min(max_y)
+    } else if below <= bounds.1 + bounds.3 - CAPSULE_SIDE_MARGIN {
+        below
+    } else {
+        min_y
+    };
+    (x, y, w, h)
+}
+
 /// Bounded video path: each packet decodes in arrival order, retaining one decoded frame.
 /// No unbounded queue exists; loss, config, or geometry changes gate decoding until a fresh keyframe.
 pub struct VideoPipeline {
@@ -921,6 +1073,104 @@ mod tests {
         let (cx, cy) = capsule_center(portrait, 30.0);
         assert!((cx - 200.0).abs() < 0.001);
         assert!((cy - (700.0 - 30.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn floating_capsule_hidden_at_rest_and_reveals_on_activity_then_hides() {
+        let mut reveal = CapsuleReveal::new();
+        assert!(!reveal.is_visible());
+        assert!(!reveal.update(0, false, false));
+        assert_eq!(reveal.ms_until_hide(0), 0);
+
+        // Pointer movement, hover, focus, or a keyboard shortcut reveals it.
+        assert!(reveal.update(100, true, false));
+        assert!(reveal.is_visible());
+        assert_eq!(reveal.ms_until_hide(100), CAPSULE_IDLE_HIDE_MS);
+        assert!(reveal.update(100 + CAPSULE_IDLE_HIDE_MS - 1, false, false));
+        assert!(!reveal.update(100 + CAPSULE_IDLE_HIDE_MS, false, false));
+
+        // Hovering the capsule or keeping overflow open holds it past the idle timeout.
+        let held = 5_000 + CAPSULE_IDLE_HIDE_MS - 1;
+        assert!(reveal.update(held, false, true));
+        assert!(reveal.update(held + 100, false, false));
+        assert!(!reveal.update(held + CAPSULE_IDLE_HIDE_MS, false, false));
+
+        // Disconnect/reset returns to hidden at rest.
+        reveal.reset();
+        assert!(!reveal.is_visible());
+        assert!(!reveal.update(held + CAPSULE_IDLE_HIDE_MS + 1, false, false));
+    }
+
+    #[test]
+    fn floating_capsule_follows_rendered_phone_rect_across_geometries() {
+        for (frame, scale, area) in [
+            ((720u32, 1280u32), 1.0f32, (400.0f32, 700.0f32)),
+            ((1280, 720), 1.0, (400.0, 700.0)),
+            ((1080, 2400), 2.0, (540.0, 1200.0)),
+            ((720, 1280), 2.0, (300.0, 600.0)),
+            ((2400, 1080), 2.0, (700.0, 360.0)),
+        ] {
+            let rendered = rendered_phone_rect(frame, scale, area);
+            let rect = capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, None);
+            assert!(rect.0 >= rendered.0 - 0.001);
+            assert!(rect.1 >= rendered.1 - 0.001);
+            assert!(rect.0 + rect.2 <= rendered.0 + rendered.2 + 0.001);
+            assert!(rect.1 + rect.3 <= rendered.1 + rendered.3 + 0.001);
+            assert!((rect.0 + rect.2 / 2.0 - (rendered.0 + rendered.2 / 2.0)).abs() < 0.001);
+            assert!(
+                (rect.1 + rect.3 - (rendered.1 + rendered.3 - CAPSULE_BOTTOM_MARGIN)).abs() < 0.001
+            );
+        }
+    }
+
+    #[test]
+    fn floating_capsule_shrinks_for_narrow_rendered_phone_rect() {
+        let rendered = (10.0, 20.0, 160.0, 220.0);
+        let rect = capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, None);
+        assert!(rect.2 <= rendered.2 - CAPSULE_SIDE_MARGIN * 2.0 + 0.001);
+        assert!(rect.0 >= rendered.0 && rect.0 + rect.2 <= rendered.0 + rendered.2);
+        assert!(rect.1 + rect.3 <= rendered.1 + rendered.3);
+        assert!((rect.0 + rect.2 / 2.0 - (rendered.0 + rendered.2 / 2.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn floating_capsule_never_overlaps_mirror_notification_banners() {
+        let screen = (0.0, 0.0, 400.0, 300.0);
+        let rendered = rendered_phone_rect((720, 1280), 1.0, (screen.2, screen.3));
+        let preferred = capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, None);
+        let banners = (120.0, 180.0, 270.0, 170.0);
+        assert!(rects_intersect(preferred, banners));
+
+        let placed = capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, Some(banners));
+        assert!(!rects_intersect(placed, banners));
+        assert!(placed.1 >= rendered.1);
+        assert!(placed.1 + placed.3 <= rendered.1 + rendered.3 + 0.001);
+
+        // Typical top-right banners clear a bottom-anchored capsule without moving it.
+        let banners = (108.0, 12.0, 280.0, 120.0);
+        let unchanged = capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, Some(banners));
+        let bottom = capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, None);
+        assert_eq!(unchanged, bottom);
+        assert!(!rects_intersect(unchanged, banners));
+    }
+
+    #[test]
+    fn floating_capsule_overflow_sits_above_and_flips_below_near_top() {
+        let bounds = (0.0, 0.0, 400.0, 700.0);
+        let bottom_capsule = capsule_rect((0.0, 0.0, 400.0, 700.0), CAPSULE_SIZE, 10.0, None);
+        let overflow = overflow_rect(bottom_capsule, OVERFLOW_SIZE, bounds, 10.0);
+        assert!(overflow.1 + overflow.3 <= bottom_capsule.1 - 10.0 + 0.001);
+        assert!(overflow.0 >= bounds.0 && overflow.0 + overflow.2 <= bounds.0 + bounds.2);
+        assert!(
+            (overflow.0 + overflow.2 / 2.0 - (bottom_capsule.0 + bottom_capsule.2 / 2.0)).abs()
+                < 0.001
+        );
+
+        let top_capsule = (50.0, 10.0, 300.0, 48.0);
+        let flipped = overflow_rect(top_capsule, OVERFLOW_SIZE, bounds, 10.0);
+        assert!(flipped.1 >= top_capsule.1 + top_capsule.3 + 10.0 - 0.001);
+        assert!(flipped.1 + flipped.3 <= bounds.1 + bounds.3);
+        assert!(flipped.0 >= bounds.0 && flipped.0 + flipped.2 <= bounds.0 + bounds.2);
     }
 
     #[test]
