@@ -138,10 +138,58 @@
       "kind": 9,
       "name": "trust_revoke",
       "payload_hex": "01"
+    },
+    {
+      "frame_hex": "490000000a7b2276657273696f6e223a312c226170705f6c6162656c223a224d65737361676573222c227469746c65223a22416c6578222c2274657874223a2244696e6e657220617420373f227d",
+      "kind": 10,
+      "name": "notification",
+      "payload_hex": "7b2276657273696f6e223a312c226170705f6c6162656c223a224d65737361676573222c227469746c65223a22416c6578222c2274657874223a2244696e6e657220617420373f227d"
     }
   ],
   "max_frame_size": 16777216,
   "max_pairing_ttl_secs": 300,
+  "notifications": {
+    "version": 1,
+    "valid": {
+      "app_label": "Messages",
+      "title": "Alex",
+      "text": "Dinner at 7?",
+      "json": "{\"version\":1,\"app_label\":\"Messages\",\"title\":\"Alex\",\"text\":\"Dinner at 7?\"}",
+      "payload_hex": "7b2276657273696f6e223a312c226170705f6c6162656c223a224d65737361676573222c227469746c65223a22416c6578222c2274657874223a2244696e6e657220617420373f227d"
+    },
+    "malformed": [
+      {
+        "name": "invalid_json",
+        "payload_hex": "7b"
+      },
+      {
+        "name": "non_object_json",
+        "payload_hex": "5b5d"
+      },
+      {
+        "name": "missing_text",
+        "payload_hex": "7b2276657273696f6e223a312c226170705f6c6162656c223a224d65737361676573222c227469746c65223a22416c6578227d"
+      },
+      {
+        "name": "wrong_field_type",
+        "payload_hex": "7b2276657273696f6e223a312c226170705f6c6162656c223a224d65737361676573222c227469746c65223a22416c6578222c2274657874223a377d"
+      },
+      {
+        "name": "extra_field",
+        "payload_hex": "7b2276657273696f6e223a312c226170705f6c6162656c223a224d65737361676573222c227469746c65223a22416c6578222c2274657874223a2244696e6e657220617420373f222c2269636f6e223a2278227d"
+      }
+    ],
+    "unsupported_versions": [
+      {
+        "version": 2,
+        "payload_hex": "7b2276657273696f6e223a322c226170705f6c6162656c223a224d65737361676573222c227469746c65223a22416c6578222c2274657874223a2244696e6e657220617420373f227d"
+      },
+      {
+        "version": 0,
+        "payload_hex": "7b2276657273696f6e223a302c226170705f6c6162656c223a224d65737361676573222c227469746c65223a22416c6578222c2274657874223a2244696e6e657220617420373f227d"
+      }
+    ]
+  },
   "pairing": {
     "companion_d2s_key_hex": "4fc905d91617abfb22b589352fc176365fa692d2e22b34ede0d051c23dcaf55e",
     "companion_ephemeral_private_hex": "0404040404040404040404040404040404040404040404040404040404040404",

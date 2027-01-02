@@ -1,10 +1,11 @@
 //! Checks that concrete numeric constants in docs/protocol-v1.md match the Rust core and Kotlin protocol code.
+use openmirror_core::notification::NOTIFICATION_VERSION;
 use openmirror_core::pairing::{DEFAULT_PAIRING_TTL_SECS, MAX_PAIRING_TTL_SECS};
 use openmirror_core::video::{
     BITRATE_RECOVERY_STEP, MAX_ENCODE_BIT_RATE, MIN_ENCODE_BIT_RATE, START_ENCODE_BIT_RATE,
     VIDEO_FEEDBACK_PACKET_SIZE, VIDEO_PACKET_HEADER_SIZE,
 };
-use openmirror_core::wire::MAX_FRAME_SIZE;
+use openmirror_core::wire::{FrameKind, MAX_FRAME_SIZE};
 
 const PROTOCOL_DOC: &str = include_str!("../../../docs/protocol-v1.md");
 const KOTLIN_WIRE: &str =
@@ -13,6 +14,8 @@ const KOTLIN_PAIRING: &str =
     include_str!("../../../android/app/src/main/java/com/openmirror/protocol/Pairing.kt");
 const KOTLIN_VIDEO: &str =
     include_str!("../../../android/app/src/main/java/com/openmirror/protocol/Video.kt");
+const KOTLIN_NOTIFICATION: &str =
+    include_str!("../../../android/app/src/main/java/com/openmirror/protocol/Notification.kt");
 const KOTLIN_VIDEO_ENCODING: &str =
     include_str!("../../../android/app/src/main/java/com/openmirror/app/VideoEncoding.kt");
 
@@ -63,6 +66,29 @@ fn wire_frame_limits_match_protocol_doc() {
     assert!(
         doc.contains("16 MiB - 8 - 16 bytes"),
         "protocol doc must document the encrypted plaintext size limit"
+    );
+}
+
+#[test]
+fn notification_contract_matches_protocol_doc() {
+    let doc = normalized_doc();
+    assert_eq!(NOTIFICATION_VERSION, 1);
+    assert_eq!(
+        kotlin_int_const(KOTLIN_NOTIFICATION, "NOTIFICATION_VERSION"),
+        NOTIFICATION_VERSION as i64
+    );
+    assert_eq!(FrameKind::try_from(0x0A).unwrap(), FrameKind::Notification);
+    assert!(
+        doc.contains("FrameKind::Notification (0x0A)"),
+        "protocol doc must document the Notification frame kind"
+    );
+    assert!(
+        doc.contains("NOTIFICATION_VERSION = 1"),
+        "protocol doc must document the Notification payload version"
+    );
+    assert!(
+        doc.contains("auto-dismissing after about 5 seconds (5000 ms)"),
+        "protocol doc must document the Host banner auto-dismiss duration"
     );
 }
 

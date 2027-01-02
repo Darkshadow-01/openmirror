@@ -30,6 +30,7 @@ enum HostCommand {
     ForgetCurrent,
     ForgetTrust(PublicKey),
     ReconnectTrusted(PublicKey),
+    DismissNotification(u64),
     Shutdown,
 }
 
@@ -145,6 +146,10 @@ impl HostRuntime {
         let _ = self
             .command_tx
             .send(HostCommand::ReconnectTrusted(public_key));
+    }
+
+    pub fn dismiss_notification(&self, id: u64) {
+        let _ = self.command_tx.send(HostCommand::DismissNotification(id));
     }
 
     pub fn drain_updates(&self) -> Option<HostSnapshot> {
@@ -291,6 +296,9 @@ fn run_worker_loop(
                             .unwrap_or_else(Instant::now);
                         aoa_hold_until = None;
                     }
+                }
+                HostCommand::DismissNotification(id) => {
+                    session.dismiss_notification(id);
                 }
                 HostCommand::Shutdown => shutdown = true,
             }
@@ -534,6 +542,7 @@ mod tests {
             link_kind: None,
             retry_in_ms: None,
             trusted_peers: Vec::new(),
+            notifications: Vec::new(),
         };
         let mut last = None;
 

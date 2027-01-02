@@ -1,10 +1,12 @@
 //! Host Pairing, Trust, reconnect, and session state over an injected Link seam.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
 use openmirror_core::crypto::keypair::{KeyPair, PublicKey};
 use openmirror_core::error::ProtocolError;
+use openmirror_core::notification::decode_notification;
 use openmirror_core::pairing::{
     decode_pairing_message, encode_pairing_message, PairingConfirm, PairingHello, PairingHost,
     PairingMessage, PairingPayload, Role,
@@ -28,6 +30,16 @@ pub use crate::link::{Link, LinkKind};
 use crate::video::{select_h264_decoder, DecodedFrame, VideoPipeline};
 
 const DEFAULT_PEER_NAME: &str = "Android phone";
+pub const NOTIFICATION_BANNER_DURATION_MS: u64 = 5_000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostNotification {
+    pub id: u64,
+    pub app_label: String,
+    pub title: String,
+    pub text: String,
+    pub expires_at_ms: u64,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostStatus {
@@ -54,6 +66,7 @@ pub struct HostSnapshot {
     pub link_kind: Option<LinkKind>,
     pub retry_in_ms: Option<u64>,
     pub trusted_peers: Vec<TrustedPeer>,
+    pub notifications: Vec<HostNotification>,
 }
 
 struct PendingPairing {
@@ -95,6 +108,8 @@ pub struct HostSession {
     active_touch: Option<TouchEvent>,
     error: Option<String>,
     adb_status: Option<String>,
+    notifications: VecDeque<HostNotification>,
+    next_notification_id: u64,
 }
 
 impl HostSession {
@@ -138,6 +153,8 @@ impl HostSession {
             active_touch: None,
             error: None,
             adb_status: None,
+            notifications: VecDeque::new(),
+            next_notification_id: 1,
         })
     }
 
@@ -291,6 +308,8 @@ impl HostSession {
 
     pub fn tick_ms(&mut self, now_ms: u64) {
         self.now_ms = now_ms;
+        self.notifications
+            .retain(|notification| now_ms < notification.expires_at_ms);
         let now_unix = now_ms / 1000;
         let pairing_expired = self
             .pairing
@@ -349,7 +368,15 @@ impl HostSession {
                 .reconnect_not_before_ms
                 .map(|at| at.saturating_sub(self.now_ms)),
             trusted_peers: self.trust.list(),
+            notifications: self.notifications.iter().cloned().collect(),
         }
+    }
+
+    pub fn dismiss_notification(&mut self, id: u64) -> bool {
+        let before = self.notifications.len();
+        self.notifications
+            .retain(|notification| notification.id != id);
+        self.notifications.len() != before
     }
 
     pub fn poll(&mut self, now_unix: u64, timeout: Duration) {
@@ -624,6 +651,7 @@ impl HostSession {
         self.active_touch = None;
         self.encrypted = None;
         self.session_handshake = None;
+        self.notifications.clear();
         self.clear_video_state();
     }
 
@@ -759,7 +787,7 @@ impl HostSession {
             FrameKind::Handshake => self
                 .handle_handshake_frame(link, frame.payload)
                 .map(|_| true),
-            _ => self.handle_encrypted_frame(frame),
+            _ => self.handle_encrypted_frame(frame, now_ms),
         };
         match result {
             Ok(keep_link) => keep_link,
@@ -787,6 +815,7 @@ impl HostSession {
 
     fn handle_failure(&mut self, message: String, now_ms: u64) {
         self.active_touch = None;
+        self.notifications.clear();
         self.link_kind = None;
         if self.state.state() == SessionState::Pairing || self.pairing.is_some() {
             self.pairing = None;
@@ -982,6 +1011,7 @@ impl HostSession {
         self.peer = Some(peer);
         self.encrypted = Some(encrypted);
         self.clear_video_state();
+        self.notifications.clear();
         self.error = None;
         self.reset_reconnect_backoff();
         self.reconnect_paused = false;
@@ -1078,6 +1108,7 @@ impl HostSession {
             self.state.connected()?;
             self.encrypted = Some(EncryptedSession::new(keys, Role::Host));
             self.clear_video_state();
+            self.notifications.clear();
             self.error = None;
             let sealed = self.seal_capability()?;
             link.send_frame(&sealed)?;
@@ -1099,7 +1130,7 @@ impl HostSession {
         session.seal(&frame)
     }
 
-    fn handle_encrypted_frame(&mut self, frame: Frame) -> Result<bool, ProtocolError> {
+    fn handle_encrypted_frame(&mut self, frame: Frame, now_ms: u64) -> Result<bool, ProtocolError> {
         if self.state.state() != SessionState::Connected {
             return Err(ProtocolError::InvalidStateTransition);
         }
@@ -1114,6 +1145,19 @@ impl HostSession {
                 let _ = self.video.offer_bytes(&opened.payload);
             }
             FrameKind::Heartbeat | FrameKind::Control | FrameKind::ControlAck => {}
+            FrameKind::Notification => {
+                // Malformed/unknown-version payloads are rejected without dropping the session.
+                if let Ok(payload) = decode_notification(&opened.payload) {
+                    self.notifications.push_back(HostNotification {
+                        id: self.next_notification_id,
+                        app_label: payload.app_label,
+                        title: payload.title,
+                        text: payload.text,
+                        expires_at_ms: now_ms.saturating_add(NOTIFICATION_BANNER_DURATION_MS),
+                    });
+                    self.next_notification_id = self.next_notification_id.wrapping_add(1);
+                }
+            }
             FrameKind::TrustRevoke => {
                 decode_trust_revoke(&opened.payload)?;
                 let peer = self

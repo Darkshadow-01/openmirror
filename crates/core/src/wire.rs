@@ -37,6 +37,7 @@ pub enum FrameKind {
     Capability = 0x07,
     VideoFeedback = 0x08,
     TrustRevoke = 0x09,
+    Notification = 0x0A,
 }
 
 impl TryFrom<u8> for FrameKind {
@@ -53,6 +54,7 @@ impl TryFrom<u8> for FrameKind {
             0x07 => Ok(Self::Capability),
             0x08 => Ok(Self::VideoFeedback),
             0x09 => Ok(Self::TrustRevoke),
+            0x0A => Ok(Self::Notification),
             other => Err(WireError::InvalidFrameType(other)),
         }
     }

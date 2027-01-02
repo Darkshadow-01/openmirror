@@ -654,7 +654,7 @@ impl App {
 
         match mode {
             ShellMode::Connected => {
-                self.paint_connected_screen(ui, &painter, screen_rect);
+                self.paint_connected_screen(ui, &painter, screen_rect, snapshot);
             }
             ShellMode::Connecting => {
                 paint_status(
@@ -695,6 +695,7 @@ impl App {
         ui: &mut egui::Ui,
         painter: &egui::Painter,
         screen_rect: egui::Rect,
+        snapshot: &HostSnapshot,
     ) {
         let mut video_rect = None;
         let painted_video = match (&self.video_frame, &self.video_texture) {
@@ -739,6 +740,7 @@ impl App {
             );
         }
 
+        let notifications_rect = self.show_notifications(ui, screen_rect, snapshot);
         let capsule_size = Vec2::new(292.0, 46.0);
         let anchor_rect = video_rect.unwrap_or(screen_rect);
         let (capsule_x, capsule_y) = capsule_center(
@@ -758,7 +760,7 @@ impl App {
                 Vec2::new(300.0, 40.0),
             )
         });
-        self.handle_mirror_input(ui, video_rect, capsule_rect, more_rect);
+        self.handle_mirror_input(ui, video_rect, capsule_rect, more_rect, notifications_rect);
 
         painter.rect_filled(capsule_rect, CornerRadius::same(23), CAPSULE);
         painter.rect_stroke(
@@ -879,12 +881,81 @@ impl App {
         }
     }
 
+    fn show_notifications(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen_rect: egui::Rect,
+        snapshot: &HostSnapshot,
+    ) -> Option<egui::Rect> {
+        if snapshot.notifications.is_empty() {
+            return None;
+        }
+        let width = (screen_rect.width() - 24.0).clamp(120.0, 280.0);
+        let position = egui::pos2(screen_rect.right() - width - 12.0, screen_rect.top() + 12.0);
+        let mut dismiss_id = None;
+        let area = egui::Area::new(egui::Id::new("mirror-notifications"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(position)
+            .show(ui.ctx(), |ui| {
+                ui.set_width(width);
+                for notification in &snapshot.notifications {
+                    let frame = Frame::new()
+                        .fill(CARD)
+                        .corner_radius(CornerRadius::same(12))
+                        .stroke(Stroke::new(1.0_f32, LINE))
+                        .inner_margin(Margin::same(10));
+                    frame.show(ui, |ui| {
+                        ui.set_width(width - 20.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(&notification.app_label)
+                                    .size(9.5)
+                                    .strong()
+                                    .color(MUTED),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let dismiss = egui::Button::new(
+                                        RichText::new("Dismiss").size(9.0).color(MUTED),
+                                    )
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(CornerRadius::same(4));
+                                    if ui.add(dismiss).clicked() {
+                                        dismiss_id = Some(notification.id);
+                                    }
+                                },
+                            );
+                        });
+                        ui.label(
+                            RichText::new(&notification.title)
+                                .size(11.5)
+                                .strong()
+                                .color(INK),
+                        );
+                        if !notification.text.is_empty() {
+                            ui.label(RichText::new(&notification.text).size(10.5).color(MUTED));
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
+            });
+        if let Some(id) = dismiss_id {
+            if let Some(runtime) = &self.runtime {
+                runtime.dismiss_notification(id);
+            }
+        }
+        Some(area.response.rect)
+    }
+
     fn handle_mirror_input(
         &mut self,
         ui: &egui::Ui,
         video_rect: Option<egui::Rect>,
         capsule_rect: egui::Rect,
         more_rect: Option<egui::Rect>,
+        notifications_rect: Option<egui::Rect>,
     ) {
         let can_send = self
             .snapshot
@@ -916,7 +987,9 @@ impl App {
             )
         });
         let blocked = |pos: egui::Pos2| {
-            capsule_rect.contains(pos) || more_rect.is_some_and(|rect| rect.contains(pos))
+            capsule_rect.contains(pos)
+                || more_rect.is_some_and(|rect| rect.contains(pos))
+                || notifications_rect.is_some_and(|rect| rect.contains(pos))
         };
         let local = |pos: egui::Pos2| (pos.x - rect.left(), pos.y - rect.top());
         let mut outgoing = Vec::new();
