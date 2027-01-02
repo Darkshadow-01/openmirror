@@ -190,6 +190,183 @@ class ProtocolFixturesTest {
     }
 
     @Test
+    fun pairingFixtureRejectsTamperExpiryAndFailedFlowsPinNoTrust() {
+        val pp = fixture.obj("pairing_payload")
+        val p = fixture.obj("pairing")
+        val hostId = keyPair(pp.str("host_identity_private_hex"))
+        val companionId = keyPair(p.str("companion_identity_private_hex"))
+        val payload = PairingPayload.decode(pp.str("json"))
+        val now = p.long("now_unix")
+
+        expectFailure { PairingCompanion(companionId, payload, payload.expiresAt) }
+        val host = PairingHost(hostId, payload)
+        val companion = PairingCompanion(companionId, payload, now)
+        val hello = companion.hello()
+        expectFailure { host.handleHello(hello, payload.expiresAt) }
+        assertNull(host.trustedPeer())
+
+        val badProof = hello.tokenProof!!.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() }
+        val badHello = PairingMessage.Hello(
+            hello.version,
+            hello.role,
+            hello.identityPublicKey,
+            hello.ephemeralPublicKey,
+            badProof,
+            hello.deviceName,
+        )
+        expectFailure { host.handleHello(badHello, now) }
+        val store = InMemoryTrustStore()
+        assertTrue(store.list().isEmpty())
+        assertNull(host.trustedPeer())
+        assertNull(companion.trustedPeer())
+
+        val response = host.handleHello(hello, now)
+        companion.handleResponse(response)
+        val confirm = companion.confirmSas()
+        val badConfirm = PairingMessage.Confirm(
+            confirm.version,
+            confirm.role,
+            confirm.sasConfirmed,
+            confirm.confirmMac.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() },
+        )
+        expectFailure { host.handleConfirm(badConfirm) }
+        assertFalse(host.isComplete())
+        assertNull(host.trustedPeer())
+    }
+
+    @Test
+    fun deviceNameIsBoundToConfirmMacInPairingAndReconnect() {
+        val pp = fixture.obj("pairing_payload")
+        val p = fixture.obj("pairing")
+        val s = fixture.obj("session")
+        val d = fixture.obj("device_name_binding")
+        val name = d.str("device_name")
+        val hostId = keyPair(pp.str("host_identity_private_hex"))
+        val companionId = keyPair(p.str("companion_identity_private_hex"))
+        val payload = PairingPayload.decode(pp.str("json"))
+        val now = p.long("now_unix")
+
+        val pairingCompanion = PairingCompanion(
+            companionId,
+            payload,
+            now,
+            keyPair(p.str("companion_ephemeral_private_hex")),
+            name,
+        )
+        val pairingHost = PairingHost(
+            hostId,
+            payload,
+            keyPair(p.str("host_ephemeral_private_hex")),
+        )
+        val pairingHello = pairingCompanion.hello()
+        assertEquals(
+            d.str("pairing_hello_json"),
+            String(encodePairingMessage(pairingHello), Charsets.UTF_8),
+        )
+        val pairingResponse = pairingHost.handleHello(pairingHello, now)
+        pairingCompanion.handleResponse(pairingResponse)
+        val companionConfirm = pairingCompanion.confirmSas()
+        assertEquals(
+            d.str("pairing_confirm_mac_companion_hex"),
+            Fixtures.bytesToHex(companionConfirm.confirmMac),
+        )
+        pairingHost.handleConfirm(companionConfirm)
+        val hostConfirm = pairingHost.confirmSas()
+        assertEquals(
+            d.str("pairing_confirm_mac_host_hex"),
+            Fixtures.bytesToHex(hostConfirm.confirmMac),
+        )
+        pairingCompanion.handleConfirm(hostConfirm)
+        assertTrue(pairingHost.isComplete())
+        assertTrue(pairingCompanion.isComplete())
+
+        // Changing the name in transit fails confirm MAC verification.
+        val tamperedCompanion = PairingCompanion(
+            companionId,
+            payload,
+            now,
+            keyPair(p.str("companion_ephemeral_private_hex")),
+            name,
+        )
+        val tamperedPairingHello = tamperedCompanion.hello().let {
+            PairingMessage.Hello(
+                it.version,
+                it.role,
+                it.identityPublicKey,
+                it.ephemeralPublicKey,
+                it.tokenProof,
+                "Spoofed Phone",
+            )
+        }
+        val tamperedHost = PairingHost(
+            hostId,
+            payload,
+            keyPair(p.str("host_ephemeral_private_hex")),
+        )
+        tamperedCompanion.handleResponse(tamperedHost.handleHello(tamperedPairingHello, now))
+        expectFailure { tamperedHost.handleConfirm(tamperedCompanion.confirmSas()) }
+        assertFalse(tamperedHost.isComplete())
+        assertNull(tamperedHost.trustedPeer())
+
+        val hostStore = InMemoryTrustStore().apply {
+            add(TrustedPeer(companionId.public, name, null, now))
+        }
+        val initiator = SessionInitiator(
+            companionId,
+            Role.COMPANION,
+            hostId.public,
+            keyPair(s.str("companion_ephemeral_private_hex")),
+            name,
+        )
+        val responder = SessionResponder(
+            hostId,
+            Role.HOST,
+            keyPair(s.str("host_ephemeral_private_hex")),
+        )
+        val sessionHello = initiator.hello()
+        assertEquals(
+            d.str("session_hello_json"),
+            String(encodeSessionHandshake(sessionHello), Charsets.UTF_8),
+        )
+        initiator.handleResponse(responder.handleHello(sessionHello, hostStore))
+        val initiatorConfirm = initiator.confirm()
+        assertEquals(
+            d.str("session_confirm_mac_companion_hex"),
+            Fixtures.bytesToHex(initiatorConfirm.keyConfirmation),
+        )
+        responder.handleConfirm(initiatorConfirm)
+        val responderConfirm = responder.confirm()
+        assertEquals(
+            d.str("session_confirm_mac_host_hex"),
+            Fixtures.bytesToHex(responderConfirm.keyConfirmation),
+        )
+        initiator.handleConfirm(responderConfirm)
+        assertTrue(initiator.isComplete())
+        assertTrue(responder.isComplete())
+
+        val tamperedInitiator = SessionInitiator(
+            companionId,
+            Role.COMPANION,
+            hostId.public,
+            deviceName = name,
+        )
+        val tamperedSessionHello = tamperedInitiator.hello().let {
+            SessionHandshakeMessage.Hello(
+                it.version,
+                it.role,
+                it.identityPublicKey,
+                it.ephemeralPublicKey,
+                "Spoofed Phone",
+            )
+        }
+        val tamperedResponder = SessionResponder(hostId, Role.HOST)
+        tamperedInitiator.handleResponse(tamperedResponder.handleHello(tamperedSessionHello, hostStore))
+        tamperedResponder.confirm()
+        expectFailure { tamperedResponder.handleConfirm(tamperedInitiator.confirm()) }
+        assertFalse(tamperedResponder.isComplete())
+    }
+
+    @Test
     fun deterministicSessionReconnectAndEncryptedEnvelopesMatchRustFixture() {
         val p = fixture.obj("pairing")
         val s = fixture.obj("session")
@@ -308,6 +485,11 @@ class ProtocolFixturesTest {
 
         // Replay, rollback, tamper, wrong kind, and wrong direction are rejected.
         expectFailure { companionSession.open(sealedControl) }
+        val tamperedSecond = Frame(
+            sealedSecond.kind,
+            sealedSecond.payload.copyOf().also { it[8] = (it[8].toInt() xor 1).toByte() },
+        )
+        expectFailure { companionSession.open(tamperedSecond) }
         assertArrayEquals(
             Fixtures.hexToBytes(envelopes[2].jsonObject.str("plaintext_hex")),
             companionSession.open(sealedSecond).payload,

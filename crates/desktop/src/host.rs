@@ -67,6 +67,7 @@ struct PendingPairing {
 
 struct PendingSession {
     responder: SessionResponder,
+    device_name: Option<String>,
 }
 
 pub struct HostSession {
@@ -1023,20 +1024,14 @@ impl HostSession {
         }
         let mut responder = SessionResponder::new(self.identity.clone(), Role::Host);
         let response = responder.handle_hello(&hello, self.trust.as_ref())?;
-        let mut peer = responder
+        let peer = responder
             .peer()
             .cloned()
             .ok_or(ProtocolError::HandshakeIncomplete)?;
-        if let Some(name) = hello
+        let device_name = hello
             .device_name
             .map(|name| name.trim().to_string())
-            .filter(|name| !name.is_empty())
-        {
-            if peer.name != name {
-                peer.name = name;
-                self.trust.add(peer.clone())?;
-            }
-        }
+            .filter(|name| !name.is_empty());
         self.state
             .begin_connect(peer.public_key, self.trust.as_ref())?;
         self.peer = Some(peer);
@@ -1051,7 +1046,10 @@ impl HostSession {
         };
         link.send_frame(&response_frame)?;
         link.send_frame(&confirm_frame)?;
-        self.session_handshake = Some(PendingSession { responder });
+        self.session_handshake = Some(PendingSession {
+            responder,
+            device_name,
+        });
         self.error = None;
         Ok(())
     }
@@ -1074,6 +1072,16 @@ impl HostSession {
                 .session_handshake
                 .take()
                 .ok_or(ProtocolError::HandshakeIncomplete)?;
+            if let Some(name) = pending.device_name {
+                if let Some(peer) = self.peer.as_ref() {
+                    if peer.name != name {
+                        let mut updated = peer.clone();
+                        updated.name = name;
+                        self.trust.add(updated.clone())?;
+                        self.peer = Some(updated);
+                    }
+                }
+            }
             let keys = pending.responder.session_keys()?;
             self.state.connected()?;
             self.encrypted = Some(EncryptedSession::new(keys, Role::Host));

@@ -233,13 +233,16 @@ pub(crate) fn transcript_hash(
     host_ephemeral: &PublicKey,
     companion_identity: &PublicKey,
     companion_ephemeral: &PublicKey,
+    device_name: Option<&str>,
 ) -> [u8; AUTH_LEN] {
-    let mut data = Vec::with_capacity(domain.len() + 4 * 32);
+    let device_name = device_name.unwrap_or("");
+    let mut data = Vec::with_capacity(domain.len() + 4 * 32 + device_name.len());
     data.extend_from_slice(domain);
     data.extend_from_slice(host_identity.as_bytes());
     data.extend_from_slice(host_ephemeral.as_bytes());
     data.extend_from_slice(companion_identity.as_bytes());
     data.extend_from_slice(companion_ephemeral.as_bytes());
+    data.extend_from_slice(device_name.as_bytes());
     sha256(&data)
 }
 
@@ -439,6 +442,7 @@ impl PairingHost {
             &host_ephemeral,
             &hello.identity_public_key,
             &hello.ephemeral_public_key,
+            hello.device_name.as_deref(),
         );
         let fingerprint = compute_combined_fingerprint(&host_public, &hello.identity_public_key);
         let proof = self
@@ -555,6 +559,7 @@ pub struct PairingCompanion {
     ephemeral: KeyPair,
     /// `Some` for QR pairing, `None` for USB pairing.
     payload: Option<PairingPayload>,
+    device_name: Option<String>,
     host_identity: Option<PublicKey>,
     host_ephemeral: Option<PublicKey>,
     static_shared: Option<SharedSecret>,
@@ -587,6 +592,7 @@ impl PairingCompanion {
             identity,
             ephemeral,
             payload: Some(payload),
+            device_name: None,
             host_identity,
             host_ephemeral: None,
             static_shared: None,
@@ -614,6 +620,7 @@ impl PairingCompanion {
             identity,
             ephemeral,
             payload: None,
+            device_name: None,
             host_identity: None,
             host_ephemeral: None,
             static_shared: None,
@@ -624,6 +631,11 @@ impl PairingCompanion {
             local_confirmed: false,
             peer_confirmed: false,
         })
+    }
+
+    pub fn with_device_name(mut self, device_name: impl Into<String>) -> Self {
+        self.device_name = Some(device_name.into());
+        self
     }
 
     pub fn payload(&self) -> Option<&PairingPayload> {
@@ -650,7 +662,7 @@ impl PairingCompanion {
                     &ephemeral_public_key,
                 )
             }),
-            device_name: None,
+            device_name: self.device_name.clone(),
         }
     }
 
@@ -702,6 +714,7 @@ impl PairingCompanion {
             &response.ephemeral_public_key,
             &companion_public,
             &companion_ephemeral,
+            self.device_name.as_deref(),
         );
         let fingerprint =
             compute_combined_fingerprint(&response.identity_public_key, &companion_public);

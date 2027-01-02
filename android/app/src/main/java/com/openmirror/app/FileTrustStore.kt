@@ -5,6 +5,8 @@ import com.openmirror.protocol.PublicKey
 import com.openmirror.protocol.TrustStore
 import com.openmirror.protocol.TrustedPeer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -56,30 +58,69 @@ class FileTrustStore(private val file: File) : TrustStore {
 
     private fun load() {
         if (!file.isFile) return
+        val root = try {
+            json.parseToJsonElement(file.readText()).jsonObject
+        } catch (e: Exception) {
+            throw IOException("Could not read trust file: ${e.message}", e)
+        }
+        val version = requireLong(root, "version", "trust file")
+        if (version != 1L) {
+            throw IOException("Unsupported trust file version: $version")
+        }
         val array = try {
-            json.parseToJsonElement(file.readText()).jsonObject["peers"]?.jsonArray
-        } catch (_: Exception) {
-            null
-        } ?: return
+            root.getValue("peers").jsonArray
+        } catch (e: Exception) {
+            throw IOException("Malformed trust file: missing peers", e)
+        }
         for (element in array) {
             try {
                 val obj = element.jsonObject
-                val keyBytes = Base64.getUrlDecoder()
-                    .decode(obj.getValue("public_key").jsonPrimitive.content)
-                val publicKey = PublicKey(keyBytes)
-                val name = obj["name"]?.jsonPrimitive?.content ?: ""
-                val endpoint = (obj["endpoint"] as? JsonObject)?.let { ep ->
-                    Endpoint(
-                        ep.getValue("address").jsonPrimitive.content,
-                        ep.getValue("port").jsonPrimitive.content.toInt(),
-                    )
+                val publicKey = PublicKey(
+                    Base64.getUrlDecoder()
+                        .decode(requireString(obj, "public_key", "trust file entry")),
+                )
+                val name = requireString(obj, "name", "trust file entry")
+                val endpoint = parseEndpoint(obj["endpoint"])
+                val pairedAt = requireLong(obj, "paired_at", "trust file entry")
+                if (pairedAt < 0) {
+                    throw IOException("Malformed trust file: negative paired_at")
                 }
-                val pairedAt = obj["paired_at"]?.jsonPrimitive?.content?.toLong() ?: 0L
                 peers[publicKey] = TrustedPeer(publicKey, name, endpoint, pairedAt)
-            } catch (_: Exception) {
-                // Skip malformed entries; never invent trust from partial data.
+            } catch (e: IOException) {
+                throw e
+            } catch (e: Exception) {
+                throw IOException("Malformed trust file entry", e)
             }
         }
+    }
+
+    private fun requireString(obj: JsonObject, key: String, context: String): String {
+        val value = obj[key] as? JsonPrimitive
+        if (value == null || !value.isString) {
+            throw IOException("Malformed $context: missing $key")
+        }
+        return value.content
+    }
+
+    private fun requireLong(obj: JsonObject, key: String, context: String): Long {
+        val value = obj[key] as? JsonPrimitive
+        if (value == null || value.isString) {
+            throw IOException("Malformed $context: missing $key")
+        }
+        return value.content.toLongOrNull()
+            ?: throw IOException("Malformed $context: invalid $key")
+    }
+
+    private fun parseEndpoint(value: JsonElement?): Endpoint? {
+        if (value == null || value is JsonNull) return null
+        val obj = value as? JsonObject
+            ?: throw IOException("Malformed trust file: invalid endpoint")
+        val address = requireString(obj, "address", "trust file endpoint")
+        val port = requireLong(obj, "port", "trust file endpoint")
+        if (port !in 1L..65535L) {
+            throw IOException("Malformed trust file: invalid endpoint port")
+        }
+        return Endpoint(address, port.toInt())
     }
 
     private fun save(peersToSave: Map<PublicKey, TrustedPeer>) {

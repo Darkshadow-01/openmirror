@@ -233,6 +233,7 @@ fn session_transcript(
     local_ephemeral: &PublicKey,
     peer_identity: &PublicKey,
     peer_ephemeral: &PublicKey,
+    device_name: Option<&str>,
 ) -> [u8; AUTH_LEN] {
     match local_role {
         Role::Host => transcript_hash(
@@ -241,6 +242,7 @@ fn session_transcript(
             local_ephemeral,
             peer_identity,
             peer_ephemeral,
+            device_name,
         ),
         Role::Companion => transcript_hash(
             SESSION_TRANSCRIPT_DOMAIN,
@@ -248,6 +250,7 @@ fn session_transcript(
             peer_ephemeral,
             local_identity,
             local_ephemeral,
+            device_name,
         ),
     }
 }
@@ -257,6 +260,7 @@ pub struct SessionInitiator {
     ephemeral: KeyPair,
     local_role: Role,
     peer_identity: PublicKey,
+    device_name: Option<String>,
     peer_ephemeral: Option<PublicKey>,
     static_shared: Option<SharedSecret>,
     session_keys: Option<SessionKeys>,
@@ -281,6 +285,7 @@ impl SessionInitiator {
             ephemeral,
             local_role,
             peer_identity,
+            device_name: None,
             peer_ephemeral: None,
             static_shared: None,
             session_keys: None,
@@ -288,6 +293,11 @@ impl SessionInitiator {
             local_confirmed: false,
             peer_confirmed: false,
         }
+    }
+
+    pub fn with_device_name(mut self, device_name: impl Into<String>) -> Self {
+        self.device_name = Some(device_name.into());
+        self
     }
 
     pub fn peer_identity(&self) -> PublicKey {
@@ -300,7 +310,7 @@ impl SessionInitiator {
             role: self.local_role,
             identity_public_key: self.identity.public(),
             ephemeral_public_key: self.ephemeral.public(),
-            device_name: None,
+            device_name: self.device_name.clone(),
         }
     }
 
@@ -329,6 +339,7 @@ impl SessionInitiator {
             &self.ephemeral.public(),
             &response.identity_public_key,
             &response.ephemeral_public_key,
+            self.device_name.as_deref(),
         );
 
         self.peer_ephemeral = Some(response.ephemeral_public_key);
@@ -462,6 +473,7 @@ impl SessionResponder {
             &self.ephemeral.public(),
             &hello.identity_public_key,
             &hello.ephemeral_public_key,
+            hello.device_name.as_deref(),
         );
 
         self.peer = Some(record);
