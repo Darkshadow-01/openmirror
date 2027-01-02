@@ -2497,6 +2497,53 @@ fn malformed_and_unknown_version_notifications_are_rejected_without_dropping_ses
 }
 
 #[test]
+fn replayed_or_tampered_notifications_are_rejected_without_showing_banners() {
+    // Replaying a previously accepted Notification envelope fails closed.
+    let (mut session, _identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let (_companion, mut encrypted) = pair_host(&mut session, &peer, &companion_id, NOW + 1);
+    let valid = NotificationPayload {
+        version: 1,
+        app_label: "Messages".into(),
+        title: "Alex".into(),
+        text: "Hi".into(),
+    };
+    let sealed = encrypted
+        .seal(&Frame {
+            kind: FrameKind::Notification,
+            payload: encode_notification(&valid).unwrap(),
+        })
+        .unwrap();
+    peer.send(sealed.clone());
+    session.poll_ms((NOW + 2) * 1000, Duration::ZERO);
+    assert_eq!(session.snapshot().notifications.len(), 1);
+    peer.send(sealed);
+    session.poll_ms((NOW + 3) * 1000, Duration::ZERO);
+    assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+    assert!(session.snapshot().notifications.is_empty());
+
+    // Tampering with the encrypted Notification payload never reaches a banner.
+    let (mut session, _identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let (_companion, mut encrypted) = pair_host(&mut session, &peer, &companion_id, NOW + 1);
+    let mut tampered = encrypted
+        .seal(&Frame {
+            kind: FrameKind::Notification,
+            payload: encode_notification(&valid).unwrap(),
+        })
+        .unwrap();
+    tampered.payload[10] ^= 0x80;
+    peer.send(tampered);
+    session.poll_ms((NOW + 2) * 1000, Duration::ZERO);
+    assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+    assert!(session.snapshot().notifications.is_empty());
+}
+
+#[test]
 fn failed_pairing_offers_retry_and_pin_trust_only_after_a_valid_retry() {
     let (mut session, _identity) = session_with_memory(NOW);
     let companion_id = KeyPair::generate();

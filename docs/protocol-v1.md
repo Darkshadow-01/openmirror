@@ -403,11 +403,11 @@ Transport security audit coverage (protocol-v1 and ADR 0002):
   `seq = 0` envelope rejected on a fresh session, and an all-zero X25519 shared secret rejected.
 - Session and loopback tests cover pairing and reconnect handshake boundaries, low-order X25519
   peer keys, full encrypted Video/Control/VideoFeedback/TrustRevoke/Notification round trips,
-  Notification validation/expiry/dismissal, fresh keys on reconnect, and rejection of tampered or
-  replayed frames.
+  Notification validation/replay/tamper/expiry/dismissal, fresh keys on reconnect, and rejection
+  of tampered or replayed frames.
 - Host Link tests record encoded wire bytes across LAN, AOA, and ADB paths and assert that
   Control, Video, and Capability plaintext never appears; real TCP loopback covers pairing plus
-  encrypted Control, Video, and VideoFeedback traffic.
+  encrypted Control, Video, VideoFeedback, and Notification traffic.
 - Physical LAN/AOA/ADB transport behavior remains a manual smoke check on hardware; CI exercises
   loopback and in-memory Link seams only.
 
