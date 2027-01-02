@@ -183,3 +183,57 @@ Honest Android limitations:
    Confirm the existing More -> Notifications control (or Ctrl+Alt+N) still opens the phone's
    notification shade, banners are display-only with no OS-native notification, and notification
    text never appears in Host logs, Trust files, or the OS notification center.
+
+### Latency and hardware verification (measured status)
+
+No physical Android phone, USB Link, or LAN Link has been available with this work, so
+glass-to-glass latency on hardware is **not measured**. Neither target is claimed as met or
+missed; both remain unverified until the manual procedure below is run on real devices.
+
+| Link | Target (glass-to-glass) | Measured on physical hardware | Status |
+| --- | --- | --- | --- |
+| USB Link (AOA/ADB) | 30–50 ms | Not measured | Unverified; target not claimed met |
+| LAN Link | 60–120 ms | Not measured | Unverified; target not claimed met |
+
+Hardware H.264 status:
+
+- Android Companion hardware MediaCodec encoder: compiled and JVM-tested only; not run on a phone
+  here (uses CBR when the encoder advertises support, realtime priority 0, and requests a sync
+  frame on encoder start/reconfigure).
+- Host Linux VA-API decoder: probe and fallback are tested on this development host (AMD Ryzen 5
+  3550H, Fedora Linux 45); its radeonsi driver exposes no H.264 decode profile, so the Host probes
+  VA-API, logs the reason, and selects the `rusty_h264` fallback. Actual VA-API H.264 decode was
+  not verified here.
+- Host Windows Media Foundation and macOS VideoToolbox decoders: cross-target type-checked only;
+  not run on Windows or macOS hardware.
+
+Measured Host software fallback cost (release build on the same AMD Ryzen 5 3550H laptop, 30
+frames of 720x1600 H.264, median of 5 runs): **8.55 ms/frame** software decode + YUV→RGBA
+conversion (raw `rusty_h264` decode 3.36 ms/frame; YUV→RGBA conversion 3.91 ms/frame). This covers
+only one Host-side stage, not Android capture/encoding, the Link, Host UI texture upload, or display
+scan-out, so it is not glass-to-glass latency. Reproduce with:
+
+```bash
+CARGO_TARGET_DIR=/var/tmp/openmirror-target cargo test --release -p openmirror-desktop \
+  software_decode_and_convert_cost_measurement -- --ignored --nocapture
+```
+
+Pacing/bitrate work stayed inside the existing protocol (no wire-format change): ordered decode
+with one retained frame and no extra queue on the Host, a single pending slot per frame/waiting
+keyframe on the Companion, realtime encoder priority and CBR when advertised, and the existing
+`VideoFeedback` AIMD bounds (400 kbps–6 Mbps). Software YUV→RGBA conversion now shares each chroma
+sample across its 2x2 luma block and recycles decoded YUV planes in `rusty_h264`.
+
+Glass-to-glass measurement procedure (requires a physical phone and Host display):
+
+1. Build the release Host (`cargo build --release -p openmirror-desktop`) and debug APK, pair, and
+   connect over the Link under test (USB Link or LAN Link). Confirm the Host stderr line reports
+   either the hardware decoder selected or `software (rusty_h264)` with the fallback reason.
+2. Display a millisecond clock/stopwatch or moving timestamp on the phone, and record the physical
+   phone screen and the Host Mirror View together with a second camera at 120–240 fps.
+3. For at least 10 timestamp changes per Link, count camera frames between the change on the
+   physical phone screen and the same change on the Host display. Latency is
+   `frames / camera_fps * 1000 ms`; record median and range, plus Host/phone hardware, resolution,
+   frame rate, and selected decoder.
+4. Publish the measured numbers per Link in this section; report any target missed rather than
+   omitting or rounding it toward the target.
