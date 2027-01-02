@@ -7,6 +7,7 @@ import com.openmirror.protocol.Frame
 import com.openmirror.protocol.FrameKind
 import com.openmirror.protocol.InMemoryTrustStore
 import com.openmirror.protocol.KeyPair
+import com.openmirror.protocol.NotificationPayload
 import com.openmirror.protocol.PairingHost
 import com.openmirror.protocol.PairingMessage
 import com.openmirror.protocol.PairingPayload
@@ -21,6 +22,7 @@ import com.openmirror.protocol.VideoCapability
 import com.openmirror.protocol.VideoPacket
 import com.openmirror.protocol.VideoFeedback
 import com.openmirror.protocol.VideoPacketType
+import com.openmirror.protocol.decodeNotification
 import com.openmirror.protocol.decodePairingMessage
 import com.openmirror.protocol.decodeSessionHandshake
 import com.openmirror.protocol.decodeVideoCapability
@@ -102,6 +104,7 @@ private class FakePairingHostLink(
         private set
     val receivedVideoFrames = mutableListOf<Frame>()
     val receivedRevokes = mutableListOf<ByteArray>()
+    val receivedNotifications = mutableListOf<NotificationPayload>()
     private var hostSession: EncryptedSession? = null
     private val inbox = ArrayDeque<Frame>()
 
@@ -119,6 +122,12 @@ private class FakePairingHostLink(
             val opened = openFromCompanion(frame)
             assertEquals(FrameKind.TRUST_REVOKE, opened.kind)
             receivedRevokes.add(opened.payload)
+            return
+        }
+        if (frame.kind == FrameKind.NOTIFICATION) {
+            val opened = openFromCompanion(frame)
+            assertEquals(FrameKind.NOTIFICATION, opened.kind)
+            receivedNotifications.add(decodeNotification(opened.payload))
             return
         }
         val message = decodePairingMessage(frame.payload)
@@ -215,6 +224,7 @@ private class FakeSessionHostLink(
         private set
     val receivedVideoFrames = mutableListOf<Frame>()
     val receivedRevokes = mutableListOf<ByteArray>()
+    val receivedNotifications = mutableListOf<NotificationPayload>()
     private val responder = SessionResponder(hostId, Role.HOST)
     private var hostSession: EncryptedSession? = null
     private val inbox = ArrayDeque<Frame>()
@@ -233,6 +243,12 @@ private class FakeSessionHostLink(
             val opened = openFromCompanion(frame)
             assertEquals(FrameKind.TRUST_REVOKE, opened.kind)
             receivedRevokes.add(opened.payload)
+            return
+        }
+        if (frame.kind == FrameKind.NOTIFICATION) {
+            val opened = openFromCompanion(frame)
+            assertEquals(FrameKind.NOTIFICATION, opened.kind)
+            receivedNotifications.add(decodeNotification(opened.payload))
             return
         }
         when (val message = decodeSessionHandshake(frame.payload)) {
@@ -2094,6 +2110,85 @@ class CompanionControllerTest {
         assertEquals(
             Endpoint("192.168.1.5", 5000),
             trust.get(hostId.public)?.endpoint,
+        )
+    }
+
+    private fun notificationCandidate(
+        key: String,
+        packageName: String = "com.example.chat",
+        text: String = "Dinner at 7?",
+        ongoing: Boolean = false,
+        foregroundService: Boolean = false,
+        groupSummary: Boolean = false,
+    ) = NotificationCandidate(
+        packageName = packageName,
+        key = key,
+        appLabel = "Messages",
+        title = "Alex",
+        text = text,
+        ongoing = ongoing,
+        foregroundService = foregroundService,
+        groupSummary = groupSummary,
+    )
+
+    @Test
+    fun forwardsMirrorNotificationOnlyWhileTrustedSessionIsConnected() {
+        lateinit var link: FakePairingHostLink
+        val controller = controller(
+            connector = FakeConnector { _, _ ->
+                FakePairingHostLink(hostId, payload, now).also { link = it }
+            },
+        )
+
+        assertFalse(controller.onNotificationPosted(notificationCandidate("before-trust")))
+        controller.pairFromQr(payload.encode())
+        assertFalse(controller.onNotificationPosted(notificationCandidate("awaiting-sas")))
+
+        controller.confirmSas()
+        assertTrue(controller.state is CompanionState.Connected)
+        assertTrue(controller.onNotificationPosted(notificationCandidate("connected")))
+        assertEquals(
+            listOf(NotificationPayload(1, "Messages", "Alex", "Dinner at 7?")),
+            link.receivedNotifications,
+        )
+
+        controller.endSession()
+        assertFalse(controller.onNotificationPosted(notificationCandidate("after-end")))
+        assertEquals(1, link.receivedNotifications.size)
+    }
+
+    @Test
+    fun connectedControllerSkipsOwnOngoingSummaryUpdatesAndNoBackfill() {
+        lateinit var link: FakePairingHostLink
+        val controller = controller(
+            connector = FakeConnector { _, _ ->
+                FakePairingHostLink(hostId, payload, now).also { link = it }
+            },
+        )
+        assertFalse(controller.onNotificationPosted(notificationCandidate("pre-connect")))
+        controller.pairFromQr(payload.encode())
+        controller.confirmSas()
+        assertTrue(controller.state is CompanionState.Connected)
+
+        assertFalse(controller.onNotificationPosted(notificationCandidate("pre-connect", text = "Updated")))
+        assertFalse(
+            controller.onNotificationPosted(
+                notificationCandidate("own", packageName = "com.openmirror.app"),
+            ),
+        )
+        assertFalse(controller.onNotificationPosted(notificationCandidate("ongoing", ongoing = true)))
+        assertFalse(
+            controller.onNotificationPosted(notificationCandidate("fg", foregroundService = true)),
+        )
+        assertFalse(controller.onNotificationPosted(notificationCandidate("summary", groupSummary = true)))
+        assertTrue(controller.onNotificationPosted(notificationCandidate("fresh")))
+        assertFalse(controller.onNotificationPosted(notificationCandidate("fresh", text = "Edit")))
+
+        controller.onNotificationRemoved("fresh")
+        assertTrue(controller.onNotificationPosted(notificationCandidate("fresh", text = "Again")))
+        assertEquals(
+            listOf("Dinner at 7?", "Again"),
+            link.receivedNotifications.map { it.text },
         )
     }
 

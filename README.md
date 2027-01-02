@@ -99,10 +99,11 @@ Shortcuts use **Ctrl+Alt** (Cmd+Option on macOS) so normal typing is not interce
 | Ctrl+Alt+Up / Ctrl+Alt+Down | Volume up / down |
 | Esc | Back |
 
-### Accessibility and rotation onboarding (Companion)
+### Accessibility, rotation, and notification onboarding (Companion)
 
 Control injection uses Android Accessibility; rotation uses the `WRITE_SETTINGS` special access.
-No ADB, shell, or root is used.
+Mirror Notification forwarding uses optional Android notification-listener access. No ADB, shell,
+or root is used.
 
 1. Install/open the Companion app and complete QR Pairing.
 2. On the Pairing screen tap **Enable** on the **Control access** card (or on the connected screen
@@ -113,6 +114,13 @@ No ADB, shell, or root is used.
 5. On the Pairing screen tap **Allow** on the **Rotation control** card (or on the connected
    screen tap **Allow rotation control**) and grant **Modify system settings**. Without this grant
    Rotate leaves the orientation unchanged and the Companion reports the missing access.
+6. Optional Mirror Notifications: on the Pairing screen tap **Allow** on the **Notification
+   access** card, enable OpenMirror in Android's notification-listener access settings, and return
+   to the app. The card shows enabled/disabled status honestly; Pairing, mirroring, and control
+   still work without it. While Connected with a trusted Host, the Companion forwards only newly
+   posted eligible notifications and skips its own notifications, ongoing/foreground-service
+   notifications, group-summary duplicates, updates/removals, and existing notifications on
+   connect. Notification content is never logged or written to disk by the Companion.
 
 Honest Android limitations:
 
@@ -182,13 +190,19 @@ Honest Android limitations:
 8. While mirroring a moving screen (video or fling a list), also throttle or briefly interrupt the
    network: confirm motion stays free of torn/smeared frames, and after loss/rotation the Host
    clears the stale frame and resumes only on the fresh keyframe requested via `VideoFeedback`.
-9. Mirror Notification banners: while connected, send two Mirror Notifications from a protocol
-   test Companion (Android notification forwarding is tracked separately). Confirm both appear
-   stacked in the top-right of the Mirror View, remain clear of the Floating Capsule, auto-dismiss
-   after about five seconds, and can be clicked Dismiss without sending a touch to the phone.
-   Confirm the existing More -> Notifications control (or Ctrl+Alt+N) still opens the phone's
-   notification shade, banners are display-only with no OS-native notification, and notification
-   text never appears in Host logs, Trust files, or the OS notification center.
+9. Mirror Notification banners: on the Companion Pairing screen verify the **Notification
+   access** card shows disabled until granted and links to system notification-listener settings;
+   confirm Pairing, mirroring, and control still work while it is disabled. With access granted
+   and a trusted Mirror Session Connected, post a new Android notification on the phone and
+   confirm its app label/title/text appear as an encrypted Mirror Notification banner on the
+   Host; confirm its update/removal, the Companion's own foreground notification, ongoing
+   notifications, and group summaries are skipped, and no existing notifications appear on
+   connect. Confirm banners appear stacked in the top-right of the Mirror View, remain clear of
+   the Floating Capsule, auto-dismiss after about five seconds, and can be clicked Dismiss without
+   sending a touch to the phone. Confirm the existing More -> Notifications control (or Ctrl+Alt+N)
+   still opens the phone's notification shade, banners are display-only with no OS-native
+   notification, and notification text never appears in Host logs, Trust files, or the OS
+   notification center.
 10. Floating Capsule motion and states: leave the Mirror View idle and confirm the Floating
     Capsule is hidden at rest; move the pointer over the Mirror View, hover the capsule, focus the
     window, or use a shortcut and confirm it fades/slides in with distinct hover/active/pressed
