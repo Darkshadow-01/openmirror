@@ -20,7 +20,9 @@ use openmirror_core::video::{
     decode_video_capability, decode_video_feedback, encode_video_packet, VideoPacket,
     VideoPacketType,
 };
-use openmirror_core::wire::{ControlEvent, Frame, FrameKind, NavAction};
+use openmirror_core::wire::{
+    decode_control, encode_control, encode_frame, ControlEvent, Frame, FrameKind, NavAction,
+};
 use openmirror_desktop::host::{HostSession, HostStatus, Link, LinkKind};
 use rusty_h264::{Encoder, EncoderConfig, YuvFrame};
 
@@ -31,6 +33,7 @@ struct LinkState {
     inbound: VecDeque<Frame>,
     outbound: VecDeque<Frame>,
     closed: bool,
+    fail_capability_send: bool,
     dropped: bool,
 }
 
@@ -57,6 +60,10 @@ impl FakePeer {
         self.0.lock().unwrap().closed = true;
     }
 
+    fn fail_capability_send(&self) {
+        self.0.lock().unwrap().fail_capability_send = true;
+    }
+
     fn is_dropped(&self) -> bool {
         self.0.lock().unwrap().dropped
     }
@@ -74,6 +81,9 @@ impl Link for FakeLink {
         if state.closed {
             return Err(ProtocolError::Io("link closed".into()));
         }
+        if state.fail_capability_send && frame.kind == FrameKind::Capability {
+            return Err(ProtocolError::Io("capability write failed".into()));
+        }
         state.outbound.push_back(frame.clone());
         Ok(())
     }
@@ -87,6 +97,49 @@ impl Link for FakeLink {
             return Err(ProtocolError::Io("peer closed link".into()));
         }
         Ok(None)
+    }
+}
+
+#[derive(Clone, Default)]
+struct WireRecord(Arc<Mutex<Vec<Vec<u8>>>>);
+
+impl WireRecord {
+    fn record(&self, frame: &Frame) {
+        self.0.lock().unwrap().push(encode_frame(frame).unwrap());
+    }
+
+    fn contains(&self, needle: &[u8]) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|bytes| bytes.windows(needle.len()).any(|window| window == needle))
+    }
+
+    fn frames(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+}
+
+/// Records the encoded wire bytes of every frame crossing a Host Link in either direction.
+struct RecordingLink {
+    inner: FakeLink,
+    record: WireRecord,
+}
+
+impl Link for RecordingLink {
+    fn send_frame(&mut self, frame: &Frame) -> Result<(), ProtocolError> {
+        self.inner.send_frame(frame)?;
+        self.record.record(frame);
+        Ok(())
+    }
+
+    fn recv_frame(&mut self, timeout: Duration) -> Result<Option<Frame>, ProtocolError> {
+        let frame = self.inner.recv_frame(timeout)?;
+        if let Some(frame) = &frame {
+            self.record.record(frame);
+        }
+        Ok(frame)
     }
 }
 
@@ -1532,6 +1585,134 @@ fn host_manual_reconnect_accepts_only_selected_trusted_peer() {
 }
 
 #[test]
+fn lan_aoa_and_adb_links_carry_only_encrypted_control_and_video_and_reject_tamper_replay() {
+    for kind in [LinkKind::Lan, LinkKind::UsbAoa, LinkKind::UsbAdb] {
+        let host_identity = KeyPair::generate();
+        let companion_id = KeyPair::generate();
+        let mut store = InMemoryTrustStore::new();
+        store
+            .add(TrustedPeer {
+                public_key: companion_id.public(),
+                name: "Phone".into(),
+                endpoint: Some(endpoint()),
+                paired_at: NOW,
+            })
+            .unwrap();
+        let mut session =
+            HostSession::new(host_identity.clone(), Box::new(store), endpoint(), NOW).unwrap();
+        let (peer, link) = FakePeer::pair();
+        let record = WireRecord::default();
+        let wrapped = RecordingLink {
+            inner: link,
+            record: record.clone(),
+        };
+        match kind {
+            LinkKind::Lan => session.attach_link(Box::new(wrapped)),
+            LinkKind::UsbAoa => session.attach_usb_link(Box::new(wrapped)),
+            LinkKind::UsbAdb => session.attach_adb_link(Box::new(wrapped)),
+        }
+        assert_eq!(session.snapshot().link_kind, Some(kind));
+
+        let mut companion_session = run_session_handshake(
+            &mut session,
+            &peer,
+            &companion_id,
+            host_identity.public(),
+            NOW + 1,
+            true,
+        );
+        assert_eq!(session.snapshot().status, HostStatus::Connected);
+
+        // Host -> Companion: encrypted Control.
+        let control_event = ControlEvent::Nav(NavAction::Home);
+        session
+            .send_control(control_event.clone(), NOW + 2)
+            .unwrap();
+        let control_frame = peer.recv().expect("host control frame");
+        assert_eq!(control_frame.kind, FrameKind::Control);
+        assert_eq!(
+            decode_control(&companion_session.open(&control_frame).unwrap().payload).unwrap(),
+            control_event
+        );
+
+        // Companion -> Host: encrypted Video packet.
+        let (config_bytes, frames) = h264_config_and_frames(1);
+        peer.send(sealed_video(
+            &mut companion_session,
+            &video_config_packet(config_bytes),
+        ));
+        session.poll(NOW + 2, Duration::ZERO);
+        let frame_packet = video_frame_packet(1, frames[0].clone());
+        let sealed_frame = sealed_video(&mut companion_session, &frame_packet);
+        peer.send(sealed_frame.clone());
+        session.poll(NOW + 2, Duration::ZERO);
+        assert!(session.video_frame().is_some());
+
+        // No plaintext control, video packet, or capability JSON appears in raw wire bytes.
+        assert!(
+            !record.contains(&encode_control(&control_event).unwrap()),
+            "control plaintext leaked on {kind:?}"
+        );
+        assert!(
+            !record.contains(&encode_video_packet(&frame_packet).unwrap()),
+            "video plaintext leaked on {kind:?}"
+        );
+        assert!(
+            !record.contains(b"video_capability"),
+            "capability plaintext leaked on {kind:?}"
+        );
+        assert!(record.frames() >= 5, "expected recorded wire frames");
+
+        // Tampered ciphertext tears down the encrypted session on every Link path.
+        let mut tampered = sealed_video(
+            &mut companion_session,
+            &video_frame_packet(2, frames[0].clone()),
+        );
+        tampered.payload[10] ^= 0x80;
+        peer.send(tampered);
+        session.poll(NOW + 3, Duration::ZERO);
+        assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+        assert_eq!(session.snapshot().link_kind, None);
+
+        // Fresh handshake on the same Link kind: a replayed frame is rejected.
+        let (peer2, link2) = FakePeer::pair();
+        let record2 = WireRecord::default();
+        let wrapped2 = RecordingLink {
+            inner: link2,
+            record: record2.clone(),
+        };
+        match kind {
+            LinkKind::Lan => session.attach_link(Box::new(wrapped2)),
+            LinkKind::UsbAoa => session.attach_usb_link(Box::new(wrapped2)),
+            LinkKind::UsbAdb => session.attach_adb_link(Box::new(wrapped2)),
+        }
+        let mut companion_session2 = run_session_handshake(
+            &mut session,
+            &peer2,
+            &companion_id,
+            host_identity.public(),
+            NOW + 4,
+            false,
+        );
+        assert_eq!(session.snapshot().status, HostStatus::Connected);
+        let replay_frame = sealed_video(
+            &mut companion_session2,
+            &video_frame_packet(3, frames[0].clone()),
+        );
+        peer2.send(replay_frame.clone());
+        session.poll(NOW + 4, Duration::ZERO);
+        assert_eq!(session.snapshot().status, HostStatus::Connected);
+        peer2.send(replay_frame);
+        session.poll(NOW + 5, Duration::ZERO);
+        assert_eq!(
+            session.snapshot().status,
+            HostStatus::Reconnecting,
+            "replayed frame must be rejected on {kind:?}"
+        );
+    }
+}
+
+#[test]
 fn link_manager_prefers_lan_then_aoa_and_switches_with_stream_isolation() {
     use openmirror_core::wire::{TouchAction, TouchEvent};
 
@@ -1893,6 +2074,121 @@ fn invalid_trust_revoke_payload_is_rejected_and_keeps_trust() {
         .as_deref()
         .is_some_and(|error| error.contains("unsupported protocol version")));
     assert!(peer.is_dropped());
+}
+
+#[test]
+fn pairing_trust_write_failure_sends_no_capability_and_pins_nothing() {
+    let identity = KeyPair::generate();
+    let companion_id = KeyPair::generate();
+    let mut session = HostSession::new(
+        identity,
+        Box::new(FailingAddTrustStore {
+            inner: InMemoryTrustStore::new(),
+        }),
+        endpoint(),
+        NOW,
+    )
+    .unwrap();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let mut companion = start_pairing(&mut session, &peer, &companion_id, NOW + 1);
+    peer.send(pairing_frame(&PairingMessage::Confirm(
+        companion.confirm_sas().unwrap(),
+    )));
+    session.poll(NOW + 2, Duration::ZERO);
+
+    let error = session.confirm_sas(NOW + 3).unwrap_err();
+    assert!(error.to_string().contains("trust store write failed"));
+    let host_confirm = decode_pairing(&peer.recv().expect("host confirm"));
+    let PairingMessage::Confirm(host_confirm) = host_confirm else {
+        panic!("expected host confirm");
+    };
+    companion.handle_confirm(&host_confirm).unwrap();
+    assert!(
+        companion.is_complete(),
+        "cryptographic pairing completed before Trust persistence failed"
+    );
+    assert!(peer.recv().is_none());
+    assert!(peer.is_dropped());
+    assert!(session.trusted_peers().is_empty());
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.status, HostStatus::Disconnected);
+    assert!(snapshot
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("trust store write failed")));
+    let fresh = PairingPayload::decode(&snapshot.qr_json.expect("fresh QR after failure")).unwrap();
+    assert!(!fresh.is_expired(NOW + 3));
+}
+
+#[test]
+fn pairing_capability_send_failure_restores_previous_trust_and_retries() {
+    let host_identity = KeyPair::generate();
+    let companion_id = KeyPair::generate();
+    let previous = TrustedPeer {
+        public_key: companion_id.public(),
+        name: "Original Phone".into(),
+        endpoint: None,
+        paired_at: NOW - 100,
+    };
+    let mut trust = InMemoryTrustStore::new();
+    trust.add(previous.clone()).unwrap();
+    let mut session = HostSession::new(host_identity, Box::new(trust), endpoint(), NOW).unwrap();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let mut companion = start_pairing(&mut session, &peer, &companion_id, NOW + 1);
+    peer.send(pairing_frame(&PairingMessage::Confirm(
+        companion.confirm_sas().unwrap(),
+    )));
+    session.poll(NOW + 2, Duration::ZERO);
+    peer.fail_capability_send();
+
+    let error = session.confirm_sas(NOW + 3).unwrap_err();
+    assert!(error.to_string().contains("capability write failed"));
+    let _host_confirm = peer.recv().expect("host confirm");
+    assert!(peer.recv().is_none());
+    assert!(peer.is_dropped());
+    assert_eq!(session.trusted_peers(), vec![previous]);
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.status, HostStatus::Disconnected);
+    assert!(snapshot.qr_json.is_some());
+
+    let (peer2, link2) = FakePeer::pair();
+    session.attach_link(Box::new(link2));
+    let _ = pair_host(&mut session, &peer2, &companion_id, NOW + 4);
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    assert_eq!(session.trusted_peers().len(), 1);
+    assert_eq!(session.trusted_peers()[0].name, "Android phone");
+}
+
+#[test]
+fn host_rejects_sas_drops_link_rotates_qr_without_trust_and_retries() {
+    let (mut session, _identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let old_token = session.qr_payload().token;
+    let _companion = start_pairing(&mut session, &peer, &companion_id, NOW + 1);
+
+    session.reject_sas(NOW + 2).unwrap();
+    assert!(peer.is_dropped());
+    assert!(session.trusted_peers().is_empty());
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.status, HostStatus::Disconnected);
+    assert!(snapshot
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("rejected")));
+    let fresh =
+        PairingPayload::decode(&snapshot.qr_json.expect("fresh QR after rejection")).unwrap();
+    assert_ne!(fresh.token, old_token);
+    assert!(!fresh.is_expired(NOW + 2));
+
+    let (peer2, link2) = FakePeer::pair();
+    session.attach_link(Box::new(link2));
+    let _ = pair_host(&mut session, &peer2, &companion_id, NOW + 3);
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+    assert_eq!(session.trusted_peers().len(), 1);
 }
 
 #[test]

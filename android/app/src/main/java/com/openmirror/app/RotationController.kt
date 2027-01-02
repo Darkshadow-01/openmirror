@@ -25,7 +25,7 @@ sealed class RotationResult {
 }
 
 // Rotates the device by writing the system rotation settings; no root, ADB, or shell.
-// Pauses auto-rotate only when it was enabled and restores that prior state on session end.
+// Remembers the prior auto-rotate and user-rotation settings and restores them on session end.
 class RotationController(private val settings: RotationSettings) {
     private var savedAutoRotate: Boolean? = null
     private var savedUserRotation: Int? = null
@@ -44,7 +44,7 @@ class RotationController(private val settings: RotationSettings) {
         if (!settings.write(autoRotate = false, userRotation = target)) {
             return RotationResult.WriteFailed(target)
         }
-        if (snapshot.autoRotate && savedAutoRotate == null) {
+        if (savedAutoRotate == null) {
             savedAutoRotate = snapshot.autoRotate
             savedUserRotation = snapshot.userRotation
         }
@@ -63,6 +63,59 @@ class RotationController(private val settings: RotationSettings) {
         savedAutoRotate = null
         savedUserRotation = null
         return true
+    }
+}
+
+/** Retries a failed rotation restore with the shared bounded backoff, on the main thread. */
+class RotationRestoreRetry(
+    private val restore: () -> Boolean,
+    private val schedule: (Long, () -> Unit) -> Unit,
+    private val cancel: () -> Unit,
+    private val backoff: ReconnectBackoff = ReconnectBackoff(),
+) {
+    @Volatile
+    var hasPending: Boolean = false
+        private set
+    private var scheduled = false
+    private var scheduledToken = 0L
+
+    fun attempt() {
+        if (restore()) {
+            hasPending = false
+            backoff.reset()
+            cancelScheduled()
+        } else {
+            hasPending = true
+            scheduleNext()
+        }
+    }
+
+    fun retryIfPending() {
+        if (hasPending) attempt()
+    }
+
+    fun clearPending() {
+        hasPending = false
+        backoff.reset()
+        cancelScheduled()
+    }
+
+    private fun scheduleNext() {
+        if (scheduled) return
+        scheduled = true
+        val token = ++scheduledToken
+        schedule(backoff.nextDelayMs()) {
+            if (!scheduled || token != scheduledToken) return@schedule
+            scheduled = false
+            attempt()
+        }
+    }
+
+    private fun cancelScheduled() {
+        if (!scheduled) return
+        scheduled = false
+        scheduledToken++
+        cancel()
     }
 }
 

@@ -70,6 +70,9 @@ fun computeSharedSecret(ourPrivate: ByteArray, theirPublic: PublicKey): ByteArra
         agreement.init(X25519PrivateKeyParameters(ourPrivate.copyOf(), 0))
         val out = ByteArray(PUBLIC_KEY_LEN)
         agreement.calculateAgreement(X25519PublicKeyParameters(theirPublic.bytes, 0), out, 0)
+        if (out.all { it == 0.toByte() }) {
+            throw ProtocolException("key agreement failed")
+        }
         out
     } catch (e: ProtocolException) {
         throw e

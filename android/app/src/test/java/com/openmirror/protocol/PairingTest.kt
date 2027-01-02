@@ -94,6 +94,28 @@ class PairingTest {
     }
 
     @Test
+    fun usbPairingHandshakesRejectLowOrderX25519PeerKeys() {
+        val hostId = KeyPair.generate()
+        val companionId = KeyPair.generate()
+        val lowOrder = PublicKey(ByteArray(32))
+
+        val host = PairingHost(hostId)
+        expectProtocolFailure {
+            host.handleHello(
+                PairingMessage.Hello(1, Role.COMPANION, companionId.public, lowOrder, null),
+                1_000,
+            )
+        }
+
+        val companion = PairingCompanion.forUsb(companionId, 1_000)
+        expectProtocolFailure {
+            companion.handleResponse(
+                PairingMessage.Response(1, Role.HOST, hostId.public, lowOrder, null),
+            )
+        }
+    }
+
+    @Test
     fun bothSidesMustConfirmMatchingSasAndMacs() {
         val hostId = KeyPair.generate()
         val companionId = KeyPair.generate()

@@ -22,6 +22,7 @@ use crate::video::DecodedFrame;
 
 enum HostCommand {
     ConfirmSas,
+    RejectSas,
     RefreshQr,
     SendControl(ControlEvent),
     EndSession,
@@ -110,6 +111,10 @@ impl HostRuntime {
 
     pub fn confirm_sas(&self) {
         let _ = self.command_tx.send(HostCommand::ConfirmSas);
+    }
+
+    pub fn reject_sas(&self) {
+        let _ = self.command_tx.send(HostCommand::RejectSas);
     }
 
     pub fn refresh_qr(&self) {
@@ -250,6 +255,9 @@ fn run_worker_loop(
             match command {
                 HostCommand::ConfirmSas => {
                     let _ = session.confirm_sas_ms(now);
+                }
+                HostCommand::RejectSas => {
+                    let _ = session.reject_sas_ms(now);
                 }
                 HostCommand::RefreshQr => {
                     let _ = session.refresh_qr_ms(now);
