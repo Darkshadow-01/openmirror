@@ -117,6 +117,7 @@ class MainActivity : ComponentActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val mainExecutor = Executor { command -> mainHandler.post(command) }
 
+    private val uiState = CompanionUiState()
     private var startupBlocked = false
     private var scannerVisible = false
     private var scannerHandled = false
@@ -540,17 +541,83 @@ class MainActivity : ComponentActivity() {
             actionButton("Connect with USB", R.drawable.ic_usb, primary = false) { showUsbHelp() },
             matchTop(10),
         )
-        content.addView(accessibilityCard(), matchTop(18))
-        content.addView(rotationSettingsCard(), matchTop(10))
-        content.addView(notificationAccessCard(), matchTop(10))
+        content.addView(permissionsSection(), matchTop(24))
         val hosts = controller.trustedHosts().sortedByDescending { it.pairedAt }
         if (hosts.isNotEmpty()) {
-            content.addView(sectionLabel("TRUSTED DESKTOPS"), matchTop(30))
-            hosts.forEach { host ->
-                content.addView(trustedHostRow(host), matchTop(10))
-            }
+            content.addView(
+                collapsibleSection(
+                    titleText = "Trusted desktops",
+                    subtitle = "${hosts.size} saved",
+                    section = CompanionSection.TRUSTED_HOSTS,
+                ) { hosts.map { trustedHostRow(it) } },
+                matchTop(10),
+            )
         }
         return root
+    }
+
+    private fun permissionsSection(): View = collapsibleSection(
+        titleText = "Permissions & setup",
+        subtitle = permissionsSummary(),
+        section = CompanionSection.PERMISSIONS,
+    ) {
+        listOf(accessibilityCard(), rotationSettingsCard(), notificationAccessCard())
+    }
+
+    private fun permissionsSummary(): String {
+        fun status(enabled: Boolean) = if (enabled) "on" else "off"
+        return listOf(
+            "Control ${status(isControlAccessibilityEnabled())}",
+            "Rotation ${status(isWriteSettingsAllowed())}",
+            "Notifications ${status(isNotificationAccessEnabled())}",
+        ).joinToString(" · ")
+    }
+
+    private fun collapsibleSection(
+        titleText: String,
+        subtitle: String,
+        section: CompanionSection,
+        contentBuilder: () -> List<View>,
+    ): LinearLayout {
+        val expanded = uiState.isExpanded(section)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(Color.WHITE, 14, LINE)
+            setPadding(dp(14), dp(12), dp(12), dp(12))
+            isClickable = true
+            isFocusable = true
+            contentDescription = "$titleText, $subtitle, ${if (expanded) "expanded" else "collapsed"}"
+            setOnClickListener {
+                uiState.toggle(section)
+                render(controller.state)
+            }
+        }
+        val labels = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        labels.addView(mediumText(titleText, 13f, INK))
+        labels.addView(plainText(subtitle, 11f, MUTED), matchTop(2))
+        header.addView(labels)
+        header.addView(
+            plainText(if (expanded) "▾" else "▸", 18f, SUBTLE).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { marginStart = dp(10) }
+            },
+        )
+        container.addView(header)
+        if (expanded) {
+            contentBuilder().forEach { view ->
+                container.addView(view, matchTop(10))
+            }
+        }
+        return container
     }
 
     private fun trustedHostRow(host: TrustedPeer): View {
@@ -733,19 +800,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun buildConnectedView(state: CompanionState.Connected): View {
-        val root = pageRoot()
-        val column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(24), dp(24), dp(24), dp(24))
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-        }
+        val (root, content) = pageWithContent(paddingTop = 56)
+        content.addView(brandRow())
         val ring = FrameLayout(this).apply {
             background = circleBg(GREEN_SOFT)
-            layoutParams = LinearLayout.LayoutParams(dp(68), dp(68))
+            layoutParams = LinearLayout.LayoutParams(dp(68), dp(68)).apply {
+                topMargin = dp(32)
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
         }
         ring.addView(
             ImageView(this).apply {
@@ -754,38 +816,28 @@ class MainActivity : ComponentActivity() {
                 layoutParams = FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER)
             },
         )
-        column.addView(ring)
-        column.addView(
+        content.addView(ring)
+        content.addView(
             title("Mirroring to ${state.host.name}").apply {
                 gravity = Gravity.CENTER
                 layoutParams = matchTop(22)
             },
         )
-        column.addView(
+        content.addView(
             description("Your phone screen is being mirrored to ${state.host.name}.").apply {
                 gravity = Gravity.CENTER
                 layoutParams = matchTop(8)
             },
         )
-        if (isControlAccessibilityEnabled()) {
-            column.addView(
-                mediumText("Control ready · Accessibility enabled", 11.5f, GREEN_STRONG).apply {
-                    gravity = Gravity.CENTER
-                    layoutParams = matchTop(14)
-                },
-            )
-        } else {
-            column.addView(accessibilityWarning(), matchTop(18))
-        }
-        if (!isWriteSettingsAllowed()) {
-            column.addView(rotationWarning(), matchTop(14))
-        }
         val end = actionButton("End session", null, primary = false) {
             runOnController { controller.endSession() }
         }
-        end.layoutParams = LinearLayout.LayoutParams(dp(190), dp(52)).apply { topMargin = dp(24) }
-        column.addView(end)
-        root.addView(column)
+        end.layoutParams = LinearLayout.LayoutParams(dp(190), dp(52)).apply {
+            topMargin = dp(24)
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        content.addView(end)
+        content.addView(permissionsSection(), matchTop(24))
         return root
     }
 
@@ -856,35 +908,6 @@ class MainActivity : ComponentActivity() {
         return row
     }
 
-    private fun accessibilityWarning(): View {
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            background = roundedBg(BLUE_SOFT, 14, LINE)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            layoutParams = matchTop(0)
-        }
-        card.addView(mediumText("Control input is off", 12.5f, INK))
-        card.addView(
-            plainText(
-                "Screen mirroring works, but touch and keyboard control need Accessibility. " +
-                    "Enable it in Settings to control this phone.",
-                11f,
-                MUTED,
-            ).apply {
-                gravity = Gravity.CENTER
-                setLineSpacing(0f, 1.15f)
-                layoutParams = matchTop(4)
-            },
-        )
-        card.addView(
-            pillText("Enable Accessibility", BLUE_STRONG, Color.WHITE) {
-                openAccessibilitySettings()
-            }.apply { layoutParams = matchTop(8) },
-        )
-        return card
-    }
-
     // ---- Rotation system-settings special access ----
 
     private fun isWriteSettingsAllowed(): Boolean = Settings.System.canWrite(this)
@@ -953,36 +976,6 @@ class MainActivity : ComponentActivity() {
             )
         }
         return row
-    }
-
-    private fun rotationWarning(): View {
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            background = roundedBg(BLUE_SOFT, 14, LINE)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            layoutParams = matchTop(0)
-        }
-        card.addView(mediumText("Rotation control is off", 12.5f, INK))
-        card.addView(
-            plainText(
-                "Allow Modify system settings so Rotate can switch orientation. Rotate pauses " +
-                    "auto-rotate during the session and restores prior rotation when the " +
-                    "session ends. Mirroring works without it.",
-                11f,
-                MUTED,
-            ).apply {
-                gravity = Gravity.CENTER
-                setLineSpacing(0f, 1.15f)
-                layoutParams = matchTop(4)
-            },
-        )
-        card.addView(
-            pillText("Allow rotation control", BLUE_STRONG, Color.WHITE) {
-                openWriteSettings()
-            }.apply { layoutParams = matchTop(8) },
-        )
-        return card
     }
 
     // ---- Notification access (optional Mirror Notifications) ----
@@ -1376,14 +1369,6 @@ class MainActivity : ComponentActivity() {
         setTextColor(MUTED)
         setLineSpacing(0f, 1.25f)
         layoutParams = matchTop(0)
-    }
-
-    private fun sectionLabel(text: String): TextView = TextView(this).apply {
-        this.text = text
-        textSize = 11f
-        setTextColor(SUBTLE)
-        letterSpacing = 0.12f
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
     private fun mediumText(text: String, sizeSp: Float, color: Int): TextView = TextView(this).apply {

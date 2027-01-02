@@ -105,22 +105,24 @@ Control injection uses Android Accessibility; rotation uses the `WRITE_SETTINGS`
 Mirror Notification forwarding uses optional Android notification-listener access. No ADB, shell,
 or root is used.
 
-1. Install/open the Companion app and complete QR Pairing.
-2. On the Pairing screen tap **Enable** on the **Control access** card (or on the connected screen
-   tap **Enable Accessibility** if the warning is shown).
+1. Install/open the Companion app. The Pairing screen shows the Pairing actions (QR scan and USB)
+   with secondary sections collapsed; complete QR Pairing.
+2. Expand **Permissions & setup** on the Pairing screen (or on the connected screen) and tap
+   **Enable** on the **Control access** card.
 3. In Android Settings > Accessibility > OpenMirror, enable the service, then return to the app.
-4. The Pairing card should read "Accessibility is enabled"; the connected screen shows
-   "Control ready" instead of the warning.
-5. On the Pairing screen tap **Allow** on the **Rotation control** card (or on the connected
-   screen tap **Allow rotation control**) and grant **Modify system settings**. Without this grant
-   Rotate leaves the orientation unchanged and the Companion reports the missing access.
-6. Optional Mirror Notifications: on the Pairing screen tap **Allow** on the **Notification
+4. The **Permissions & setup** summary and card show Control on / "Accessibility is enabled";
+   expand it again on the connected screen to confirm.
+5. In **Permissions & setup**, tap **Allow** on the **Rotation control** card and grant
+   **Modify system settings**. Without this grant Rotate leaves the orientation unchanged and the
+   Companion reports the missing access.
+6. Optional Mirror Notifications: in **Permissions & setup**, tap **Allow** on the **Notification
    access** card, enable OpenMirror in Android's notification-listener access settings, and return
-   to the app. The card shows enabled/disabled status honestly; Pairing, mirroring, and control
-   still work without it. While Connected with a trusted Host, the Companion forwards only newly
-   posted eligible notifications and skips its own notifications, ongoing/foreground-service
-   notifications, group-summary duplicates, updates/removals, and existing notifications on
-   connect. Notification content is never logged or written to disk by the Companion.
+   to the app. The summary and card show enabled/disabled status honestly; Pairing, mirroring, and
+   control still work without it. While Connected with a trusted Host, the Companion forwards only
+   newly posted eligible notifications and skips its own notifications,
+   ongoing/foreground-service notifications, group-summary duplicates, updates/removals, and
+   existing notifications on connect. Notification content is never logged or written to disk by
+   the Companion.
 
 Honest Android limitations:
 
@@ -165,9 +167,15 @@ Honest Android limitations:
 
 ### Manual physical-device smoke check
 
-1. Pair Host and Companion over LAN; confirm SAS on both; allow screen capture on the phone.
-2. On the phone open Settings > Accessibility > OpenMirror and enable Control access. Confirm the
-   Companion card/connected screen shows Accessibility enabled.
+1. Open the Companion: confirm the Pairing screen shows **Scan QR code** and **Connect with USB**
+   prominently, with **Permissions & setup** and **Trusted desktops** collapsed by default. Pair
+   Host and Companion over LAN; confirm SAS on both; allow screen capture on the phone.
+2. Expand **Permissions & setup** on the Companion Pairing/Connected screen and confirm **Control
+   access**, **Rotation control**, and **Notification access** cards are reachable with honest
+   enabled/disabled status and actions. On the phone open Settings > Accessibility > OpenMirror
+   and enable Control access; return and confirm the summary and card show Control on /
+   Accessibility enabled. Confirm the Connected screen shows the connected state and **End
+   session** prominently with secondary sections collapsed by default.
 3. In the Host Mirror View tap an app icon, drag a list, scroll with the mouse wheel, and type
    into a text field; confirm the phone responds. Also verify Enter, Backspace/Delete, Tab,
    arrows, Home/End/Page keys, and Ctrl+A/C/X/V on the focused field, and that unsupported keys
@@ -190,9 +198,10 @@ Honest Android limitations:
 8. While mirroring a moving screen (video or fling a list), also throttle or briefly interrupt the
    network: confirm motion stays free of torn/smeared frames, and after loss/rotation the Host
    clears the stale frame and resumes only on the fresh keyframe requested via `VideoFeedback`.
-9. Mirror Notification banners: on the Companion Pairing screen verify the **Notification
-   access** card shows disabled until granted and links to system notification-listener settings;
-   confirm Pairing, mirroring, and control still work while it is disabled. With access granted
+9. Mirror Notification banners: expand **Permissions & setup** on the Companion and verify the
+   **Notification access** card shows disabled until granted and links to system
+   notification-listener settings; confirm Pairing, mirroring, and control still work while it is
+   disabled. With access granted
    and a trusted Mirror Session Connected, post a new Android notification on the phone and
    confirm its app label/title/text appear as an encrypted Mirror Notification banner on the
    Host; confirm its update/removal, the Companion's own foreground notification, ongoing
