@@ -105,6 +105,16 @@ the Rust and Kotlin suites pass.
   Accessibility execution for focused-node text edits, selections, Ctrl+A/C/X/V node actions,
   and non-editable scroll actions; Down/Up events never double-apply text, and unsupported
   arbitrary key injection is ignored and documented.
+- `MirrorNotificationListenerService.kt` / `NotificationForwardPlanner.kt`:
+  `NotificationListenerService` declared with `BIND_NOTIFICATION_LISTENER_SERVICE` maps posted
+  notifications to pure candidate fields (app label, title, text) and forwards them as encrypted
+  `Notification` frames through `CompanionController` only while a trusted Mirror Session is
+  Connected. The pure planner skips the Companion's own package, ongoing/foreground-service
+  notifications, group-summary duplicates, updates/removals, and notifications posted while
+  disconnected (no backfill on connect), covered by JVM tests. Notification content is never
+  logged or written to disk. `MainActivity` adds the optional **Notification access** card with
+  honest enabled/disabled status and a link to system notification-listener settings; Pairing,
+  mirroring, and control work without the grant.
 
 ## Manual physical-device smoke test (LAN live video)
 
@@ -151,6 +161,14 @@ Requires a desktop Host and an Android phone on the same LAN with a built APK.
    "Screen capture permission was denied." with Try again), and stop screen sharing from the
    Android status bar during a session (the Companion reports the error and releases capture
    while the Host clears the stale frame).
+10. Optional Mirror Notifications: on the Pairing screen confirm the **Notification access** card
+    shows disabled and links to system notification-listener settings, and that Pairing,
+    mirroring, and control still work without the grant. Grant access, return and confirm the
+    card shows enabled. While Connected to a trusted Host, post a new notification (for example
+    from another app) and confirm the Host shows a Mirror Notification banner with app label,
+    title, and text. Confirm updates/removals, the Companion's own foreground notification,
+    ongoing notifications, group-summary duplicates, and pre-existing notifications on connect
+    are not forwarded; disconnect and post another notification and confirm nothing is sent.
 
 ### Latency and hardware verification (measured status)
 
@@ -176,5 +194,7 @@ development environment), so both targets are unverified and not claimed met or 
 ## Manifest
 
 The manifest declares internet/network/multicast/camera access, foreground media-projection
-service support, the accessibility service used for input injection, and the `WRITE_SETTINGS`
-special access used for system rotation control. No Google Play services are required.
+service support, the accessibility service used for input injection, the notification listener
+service (guarded by `BIND_NOTIFICATION_LISTENER_SERVICE`) used for optional Mirror Notification
+forwarding, and the `WRITE_SETTINGS` special access used for system rotation control. No Google
+Play services are required.

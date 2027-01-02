@@ -23,6 +23,7 @@ import com.openmirror.protocol.decodeSessionHandshake
 import com.openmirror.protocol.decodeVideoCapability
 import com.openmirror.protocol.decodeTrustRevoke
 import com.openmirror.protocol.decodeVideoFeedback
+import com.openmirror.protocol.encodeNotification
 import com.openmirror.protocol.encodePairingMessage
 import com.openmirror.protocol.encodeSessionHandshake
 import com.openmirror.protocol.encodeTrustRevoke
@@ -128,6 +129,7 @@ class CompanionController(
     private var videoReady: Boolean = false
     @Volatile
     private var captureActive: Boolean = false
+    private val notificationPlanner = NotificationForwardPlanner()
     private val reconnectBackoff = ReconnectBackoff(
         reconnectInitialMs,
         reconnectMaxMs,
@@ -641,6 +643,26 @@ class CompanionController(
         } catch (e: Exception) {
             sessionLost("Mirror Session lost: ${reason(e)}")
         }
+    }
+
+    /** Forward a newly posted notification only on a connected trusted session. */
+    fun onNotificationPosted(candidate: NotificationCandidate): Boolean {
+        val connected = state is CompanionState.Connected
+        val payload = notificationPlanner.onPosted(candidate, connected) ?: return false
+        if (!connected) return false
+        val connection = link ?: return false
+        val session = encrypted ?: return false
+        return try {
+            connection.send(session.seal(Frame(FrameKind.NOTIFICATION, encodeNotification(payload))))
+            true
+        } catch (e: Exception) {
+            sessionLost("Mirror Session lost: ${reason(e)}")
+            false
+        }
+    }
+
+    fun onNotificationRemoved(key: String) {
+        notificationPlanner.onRemoved(key)
     }
 
     fun captureFailed(message: String) {

@@ -4,8 +4,10 @@ import android.Manifest
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -209,6 +211,12 @@ class MainActivity : ComponentActivity() {
         VideoCaptureBridge.onEndSession = {
             runOnController { controller.endSession() }
         }
+        MirrorNotificationBridge.onPosted = { candidate ->
+            runOnController { controller.onNotificationPosted(candidate) }
+        }
+        MirrorNotificationBridge.onRemoved = { key ->
+            runOnController { controller.onNotificationRemoved(key) }
+        }
         discovery = NsdDiscovery(this)
         connectivity = getSystemService(ConnectivityManager::class.java)
         usbManager = getSystemService(UsbManager::class.java)
@@ -350,6 +358,8 @@ class MainActivity : ComponentActivity() {
         VideoCaptureBridge.onPacket = null
         VideoCaptureBridge.onError = null
         VideoCaptureBridge.onEndSession = null
+        MirrorNotificationBridge.onPosted = null
+        MirrorNotificationBridge.onRemoved = null
         executor.shutdownNow()
         discovery.stop()
     }
@@ -532,6 +542,7 @@ class MainActivity : ComponentActivity() {
         )
         content.addView(accessibilityCard(), matchTop(18))
         content.addView(rotationSettingsCard(), matchTop(10))
+        content.addView(notificationAccessCard(), matchTop(10))
         val hosts = controller.trustedHosts().sortedByDescending { it.pairedAt }
         if (hosts.isNotEmpty()) {
             content.addView(sectionLabel("TRUSTED DESKTOPS"), matchTop(30))
@@ -972,6 +983,79 @@ class MainActivity : ComponentActivity() {
             }.apply { layoutParams = matchTop(8) },
         )
         return card
+    }
+
+    // ---- Notification access (optional Mirror Notifications) ----
+
+    private fun isNotificationAccessEnabled(): Boolean {
+        val manager = getSystemService(NotificationManager::class.java) ?: return false
+        val component = ComponentName(this, MirrorNotificationListenerService::class.java)
+        if (Build.VERSION.SDK_INT >= 27) {
+            return manager.isNotificationListenerAccessGranted(component)
+        }
+        @Suppress("DEPRECATION")
+        val enabled = Settings.Secure.getString(
+            contentResolver,
+            "enabled_notification_listeners",
+        ) ?: return false
+        return enabled.split(':')
+            .mapNotNull { ComponentName.unflattenFromString(it) }
+            .contains(component)
+    }
+
+    private fun openNotificationAccessSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        } catch (e: Exception) {
+            AlertDialog.Builder(this)
+                .setTitle("Notification access settings unavailable")
+                .setMessage(
+                    "Open Android Settings > Notifications > Device & app notifications and " +
+                        "allow OpenMirror.",
+                )
+                .setPositiveButton("OK", null)
+                .show()
+        }
+    }
+
+    private fun notificationAccessCard(): View {
+        val enabled = isNotificationAccessEnabled()
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(if (enabled) GREEN_SOFT else BLUE_SOFT, 14, LINE)
+            setPadding(dp(14), dp(12), dp(10), dp(12))
+        }
+        val labels = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        labels.addView(mediumText("Notification access", 13f, INK))
+        labels.addView(
+            plainText(
+                if (enabled) {
+                    "Notification access is enabled. New phone alerts appear as Mirror " +
+                        "Notifications on your desktop while mirroring."
+                } else {
+                    "Allow notification access to show new phone alerts as Mirror Notifications " +
+                        "while mirroring. Pairing, mirroring and control work without it."
+                },
+                11f,
+                MUTED,
+            ).apply { setLineSpacing(0f, 1.15f) },
+            matchTop(3),
+        )
+        row.addView(labels)
+        if (!enabled) {
+            row.addView(
+                pillText("Allow", BLUE_STRONG, Color.WHITE) { openNotificationAccessSettings() },
+            )
+        } else {
+            row.addView(
+                pillText("Settings", MUTED, Color.TRANSPARENT) { openNotificationAccessSettings() },
+            )
+        }
+        return row
     }
 
     // ---- Error / failed ----
