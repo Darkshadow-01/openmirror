@@ -64,7 +64,10 @@ and keyboard typing goes to the phone's focused text field (best effort, see lim
 
 ### Floating Capsule
 
-The compact capsule at the bottom of the Mirror View appears only while connected:
+The compact Floating Capsule at the bottom of the Mirror View appears only while connected. It
+stays hidden at rest and fades/slides in on pointer movement or hover over the Mirror View,
+window focus, or a keyboard shortcut; it stays visible while hovered or while its overflow is
+open, then hides again after a short idle delay.
 
 | Button | Action |
 | --- | --- |
@@ -74,6 +77,9 @@ The compact capsule at the bottom of the Mirror View appears only while connecte
 | Lock | Lock screen (Android 9+) |
 | Rotate | Rotate 90° clockwise via Android system rotation settings (requires Modify system settings special access); pauses auto-rotate during the session and restores the prior state when it ends |
 | More | Toggles overflow: Notifications, Quick Settings, Volume +, Volume - |
+
+The More -> Notifications control opens the phone's notification shade; it is separate from
+transient Mirror Notification banners shown in the top-right of the Mirror View.
 
 ### Keyboard shortcuts
 
@@ -183,6 +189,15 @@ Honest Android limitations:
    Confirm the existing More -> Notifications control (or Ctrl+Alt+N) still opens the phone's
    notification shade, banners are display-only with no OS-native notification, and notification
    text never appears in Host logs, Trust files, or the OS notification center.
+10. Floating Capsule motion and states: leave the Mirror View idle and confirm the Floating
+    Capsule is hidden at rest; move the pointer over the Mirror View, hover the capsule, focus the
+    window, or use a shortcut and confirm it fades/slides in with distinct hover/active/pressed
+    states; confirm it stays visible while hovering or while More is open and fades out after
+    idle. Confirm Home, Back, Recents, Lock, Rotate, More -> Notifications/Quick Settings/Volume
+    +/Volume - and every keyboard shortcut still work, including Esc closing More before acting
+    as Back. Resize the window through portrait and landscape and confirm the capsule stays
+    anchored to the rendered phone rect and never overlaps top-right Mirror Notification banners
+    (even with several banners stacked).
 
 ### Latency and hardware verification (measured status)
 
