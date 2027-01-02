@@ -92,6 +92,7 @@ transcript = SHA256(
   "openmirror-v1-pairing-transcript"
   || host_identity(32B) || host_ephemeral(32B)
   || companion_identity(32B) || companion_ephemeral(32B)
+  || companion_device_name(UTF-8 bytes, empty if omitted)
 )
 ```
 
@@ -109,7 +110,10 @@ msg = "openmirror-v1-confirm"
 ```
 
 Both sides must explicitly confirm the matching SAS (`confirm` frame with `sas_confirmed=true`)
-before Trust is pinned. Failed, cancelled, or expired pairing pins no Trust.
+before Trust is pinned. Failed, cancelled, or expired pairing pins no Trust. The Host rejects
+expired Pairing `hello`/`confirm` messages and `confirm_sas` after the payload expiry; the
+Companion also re-validates payload expiry before sending its SAS confirm, so an offer that
+expires while the SAS screen is open fails without pinning Trust.
 
 ## USB Link (AOA)
 
@@ -211,8 +215,10 @@ AOA and LAN. See `docs/adb-link.md` for manual verification and limitations.
 Writes are atomic (temp file + rename) with mode `0600` on Unix. Both the Rust Host and Android
 Companion create/restrict the temporary file to the owner before writing any trust data, so a
 stale temp file with broad permissions cannot expose new Trust records or make the final file
-world-readable. Host propagates Trust write failures (including device-name updates during
-reconnect) instead of diverging in-memory state from the persisted Trust file.
+world-readable. Both stores reject malformed or unsupported-version Trust files instead of
+treating them as empty, so a corrupt file is never silently overwritten with fewer pins. Host
+propagates Trust write failures (including device-name updates during reconnect) instead of
+diverging in-memory state from the persisted Trust file.
 
 ## Host discovery (mDNS)
 
@@ -248,7 +254,8 @@ The outer payload is:
 ## Reconnect handshake (JSON in `Handshake` frames)
 
 No QR/token is used; both identity keys must already be pinned. Same fresh ephemeral exchange,
-but transcript domain is `"openmirror-v1-session-transcript"` and confirm MAC message is the same
+but transcript domain is `"openmirror-v1-session-transcript"` and the transcript also appends the
+`hello` `device_name` (UTF-8 bytes, empty if omitted); confirm MAC message is the same
 `"openmirror-v1-confirm"` construction with that transcript. Messages:
 
 ```json
@@ -259,7 +266,12 @@ but transcript domain is `"openmirror-v1-session-transcript"` and confirm MAC me
 
 `device_name` is optional in both pairing and reconnect `hello` messages. When present and
 non-empty, the Host uses it as the peer name in the Mirror View title and Trust record; older
-peers that omit it fall back to the saved/default name.
+peers that omit it fall back to the saved/default name. It is bound into the handshake transcript
+(and therefore both confirm MACs), so modifying or dropping it in transit fails SAS/key
+confirmation instead of relabeling the peer. For reconnect, the Host persists the updated name
+only after verifying the peer's `confirm` MAC: an unauthenticated or tampered handshake leaves
+the previously saved Trust record and name unchanged, and a Trust write failure reports an error,
+keeps the old record, and does not connect.
 
 Responder rejects a `hello` whose identity key is not in its Trust store. Initiator rejects a
 `response` whose identity key differs from the pinned peer. Both exchange confirm MACs; only
@@ -364,10 +376,21 @@ pin.
 Headless Rust tests cover bounded backoff/reset/stop, LAN/AOA/ADB preference with Host/Link
 switchover and stream isolation, stale replay rejection, reconnect video/control clearing,
 keyframe enforcement and reverse-setup backoff, Host Forget Trust persistence/encrypted
-revocation/invalid-payload rejection, and Pairing retry. Kotlin JVM tests cover Companion
-backoff/reset/stop, link-loss capture/injection teardown, fresh-key/replay reset on reconnect,
-LAN-over-USB policy and USB->LAN fallback, Forget revoke/receipt/no auto-reconnect, rotation
-decisions, and Pairing retry.
+revocation/invalid-payload rejection, and Pairing retry. Shared Rust/Kotlin fixture tests cover
+pairing/session agreement plus tampered token/confirm/MAC, device-name and ciphertext rejection,
+replay and rollback rejection, expiry boundaries, and failed Pairing/confirm flows pinning no
+Trust. Kotlin JVM tests cover Companion backoff/reset/stop, link-loss capture/injection teardown,
+fresh-key/replay reset on reconnect, LAN-over-USB policy and USB->LAN fallback, Forget
+revoke/receipt/no auto-reconnect, rotation decisions, Trust file corruption failure, and Pairing
+retry including expiry before SAS confirm.
+
+Audit limitations: Host persists pairing Trust before sending encrypted `Capability` and rolls
+back if that send fails, but if delivery is ambiguous the Host can retain a pin while the
+Companion fails before pinning; either side can Forget locally to clear the other. `TrustRevoke`
+delivery remains best effort while offline. Trust writes fsync the temp file before atomic rename
+but do not fsync the parent directory, so a sudden power loss after a successful return is not
+covered by hardware crash testing. Manual physical-device smoke (scan QR, cancel/expire, reconnect,
+forget/revoke, LAN/USB switch) still requires hardware not available in CI.
 
 Transport security audit coverage (protocol-v1 and ADR 0002):
 

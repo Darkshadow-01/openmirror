@@ -76,6 +76,35 @@ class FileTrustStoreTest {
     }
 
     @Test
+    fun malformedOrUnsupportedTrustFileFailsLoudlyWithoutOverwriting() {
+        val dir = Files.createTempDirectory("openmirror-trust-corrupt").toFile()
+        val key = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(KeyPair.generate().public.bytes)
+        val cases = listOf(
+            "{not json}",
+            """{"version":2,"peers":[]}""",
+            """{"version":"1","peers":[]}""",
+            """{"version":1,"peers":null}""",
+            """{"peers":[]}""",
+            """{"version":1,"peers":[{"public_key":"bad"}]}""",
+            """{"version":1,"peers":[{"public_key":"$key","name":"Phone"}]}""",
+            """{"version":1,"peers":[{"public_key":"$key","paired_at":1}]}""",
+            """{"version":1,"peers":[{"public_key":"$key","name":"Phone","paired_at":-1}]}""",
+            """{"version":1,"peers":[{"public_key":"$key","name":"Phone","paired_at":"1"}]}""",
+            """{"version":1,"peers":[{"public_key":"$key","name":"Phone","endpoint":{"address":"host","port":"1"},"paired_at":1}]}""",
+            """{"version":1,"peers":[{"public_key":"$key","name":"Phone","endpoint":{"address":"host","port":70000},"paired_at":1}]}""",
+            """{"version":1,"peers":[{"public_key":"$key","name":"Phone","endpoint":"bad","paired_at":1}]}""",
+        )
+        for (content in cases) {
+            val file = java.io.File(dir, "trust.json")
+            file.writeText(content)
+            assertThrows(IOException::class.java) { FileTrustStore(file) }
+            assertEquals(content, file.readText())
+        }
+        dir.deleteRecursively()
+    }
+
+    @Test
     fun createsPrivateTempBeforeAtomicRenameAndRestrictsStaleTemp() {
         val dir = Files.createTempDirectory("openmirror-trust-perms").toFile()
         val file = java.io.File(dir, "trust.json")

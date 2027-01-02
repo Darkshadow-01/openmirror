@@ -213,6 +213,7 @@ private fun sessionTranscript(
     localEphemeral: PublicKey,
     peerIdentity: PublicKey,
     peerEphemeral: PublicKey,
+    deviceName: String?,
 ): ByteArray =
     when (localRole) {
         Role.HOST -> transcriptHash(
@@ -221,6 +222,7 @@ private fun sessionTranscript(
             localEphemeral,
             peerIdentity,
             peerEphemeral,
+            deviceName,
         )
         Role.COMPANION -> transcriptHash(
             SESSION_TRANSCRIPT_DOMAIN,
@@ -228,6 +230,7 @@ private fun sessionTranscript(
             peerEphemeral,
             localIdentity,
             localEphemeral,
+            deviceName,
         )
     }
 
@@ -280,6 +283,7 @@ class SessionInitiator(
             ephemeral.public,
             response.identityPublicKey,
             response.ephemeralPublicKey,
+            deviceName,
         )
         peerEphemeral = response.ephemeralPublicKey
         staticShared = static
@@ -360,6 +364,7 @@ class SessionResponder(
             ephemeral.public,
             hello.identityPublicKey,
             hello.ephemeralPublicKey,
+            hello.deviceName,
         )
         peer = record
         staticShared = static

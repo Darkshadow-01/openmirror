@@ -602,6 +602,52 @@ fn failed_tampered_and_expired_pairings_store_no_trust() {
 }
 
 #[test]
+fn pairing_expiry_between_hello_and_confirm_rejects_and_pins_no_trust() {
+    // Peer confirm arrives at expiry: the host drops the pairing offer and pins nothing.
+    let (mut session, _identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let mut companion = start_pairing(&mut session, &peer, &companion_id, NOW + 1);
+    let expires_at = session.qr_payload().expires_at;
+    peer.send(pairing_frame(&PairingMessage::Confirm(
+        companion.confirm_sas().unwrap(),
+    )));
+    session.poll(expires_at, Duration::ZERO);
+    assert!(peer.is_dropped());
+    assert!(session.trusted_peers().is_empty());
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.status, HostStatus::Disconnected);
+    assert!(snapshot
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("expired")));
+    let fresh = PairingPayload::decode(&snapshot.qr_json.expect("fresh QR after expiry")).unwrap();
+    assert!(!fresh.is_expired(expires_at));
+
+    // Host-side SAS confirm after expiry fails honestly and pins nothing.
+    let (mut session, _identity) = session_with_memory(NOW);
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let _companion = start_pairing(&mut session, &peer, &companion_id, NOW + 1);
+    let expires_at = session.qr_payload().expires_at;
+    assert!(matches!(
+        session.confirm_sas(expires_at),
+        Err(ProtocolError::PairingExpired)
+    ));
+    assert!(peer.is_dropped());
+    assert!(session.trusted_peers().is_empty());
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.status, HostStatus::Disconnected);
+    assert!(snapshot
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("expired")));
+    let fresh = PairingPayload::decode(&snapshot.qr_json.expect("fresh QR after expiry")).unwrap();
+    assert!(!fresh.is_expired(expires_at));
+}
+
+#[test]
 fn trusted_phone_persists_and_reconnects_without_qr_while_untrusted_is_rejected() {
     let dir = temp_dir("reconnect");
     let trust_path = dir.join("trust.json");
@@ -692,9 +738,10 @@ fn companion_device_name_labels_peer_and_reconnect_updates_it() {
     session.attach_link(Box::new(link));
 
     let payload = session.qr_payload().clone();
-    let mut companion = PairingCompanion::new(companion_id.clone(), payload, NOW + 1).unwrap();
-    let mut hello = companion.hello();
-    hello.device_name = Some("Pixel 9".into());
+    let mut companion = PairingCompanion::new(companion_id.clone(), payload, NOW + 1)
+        .unwrap()
+        .with_device_name("Pixel 9");
+    let hello = companion.hello();
     peer.send(pairing_frame(&PairingMessage::Hello(hello)));
     session.poll(NOW + 1, Duration::ZERO);
     let PairingMessage::Response(response) = decode_pairing(&peer.recv().unwrap()) else {
@@ -712,14 +759,14 @@ fn companion_device_name_labels_peer_and_reconnect_updates_it() {
     let (peer2, link2) = FakePeer::pair();
     session.attach_link(Box::new(link2));
     let mut initiator =
-        SessionInitiator::new(companion_id.clone(), Role::Companion, identity.public());
-    let mut hello = initiator.hello();
-    hello.device_name = Some("Pixel 9 Pro".into());
+        SessionInitiator::new(companion_id.clone(), Role::Companion, identity.public())
+            .with_device_name("Pixel 9 Pro");
+    let hello = initiator.hello();
     peer2.send(handshake_frame(&SessionHandshakeMessage::Hello(hello)));
     session.poll(NOW + 4, Duration::ZERO);
     assert_eq!(session.snapshot().status, HostStatus::Connecting);
-    assert_eq!(session.snapshot().peer_name.as_deref(), Some("Pixel 9 Pro"));
-    assert_eq!(session.trusted_peers()[0].name, "Pixel 9 Pro");
+    assert_eq!(session.snapshot().peer_name.as_deref(), Some("Pixel 9"));
+    assert_eq!(session.trusted_peers()[0].name, "Pixel 9");
     let SessionHandshakeMessage::Response(response) = decode_handshake(&peer2.recv().unwrap())
     else {
         panic!("expected session response");
@@ -737,6 +784,66 @@ fn companion_device_name_labels_peer_and_reconnect_updates_it() {
     session.poll(NOW + 5, Duration::ZERO);
     assert_eq!(session.snapshot().status, HostStatus::Connected);
     assert_eq!(session.snapshot().peer_name.as_deref(), Some("Pixel 9 Pro"));
+    assert_eq!(session.trusted_peers()[0].name, "Pixel 9 Pro");
+}
+
+#[test]
+fn tampered_session_hello_name_is_rejected_and_keeps_persisted_trust_name() {
+    let identity = KeyPair::generate();
+    let companion_id = KeyPair::generate();
+    let original = TrustedPeer {
+        public_key: companion_id.public(),
+        name: "Original Phone".into(),
+        endpoint: None,
+        paired_at: NOW,
+    };
+    let mut store = InMemoryTrustStore::new();
+    store.add(original.clone()).unwrap();
+    let mut session = HostSession::new(identity.clone(), Box::new(store), endpoint(), NOW).unwrap();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+
+    let mut initiator =
+        SessionInitiator::new(companion_id.clone(), Role::Companion, identity.public());
+    let mut hello = initiator.hello();
+    hello.device_name = Some("Spoofed Phone".into());
+    peer.send(handshake_frame(&SessionHandshakeMessage::Hello(hello)));
+    session.poll(NOW + 1, Duration::ZERO);
+
+    assert_eq!(session.snapshot().status, HostStatus::Connecting);
+    assert_eq!(
+        session.snapshot().peer_name.as_deref(),
+        Some("Original Phone")
+    );
+    assert_eq!(session.trusted_peers(), vec![original.clone()]);
+
+    let SessionHandshakeMessage::Response(response) = decode_handshake(&peer.recv().unwrap())
+    else {
+        panic!("expected session response");
+    };
+    initiator.handle_response(&response).unwrap();
+    let confirm = initiator.confirm().unwrap();
+    let SessionHandshakeMessage::Confirm(host_confirm) = decode_handshake(&peer.recv().unwrap())
+    else {
+        panic!("expected host session confirm");
+    };
+    assert!(initiator.handle_confirm(&host_confirm).is_err());
+    peer.send(handshake_frame(&SessionHandshakeMessage::Confirm(confirm)));
+    session.poll(NOW + 2, Duration::ZERO);
+
+    assert_ne!(session.snapshot().status, HostStatus::Connected);
+    assert_eq!(
+        session.snapshot().peer_name.as_deref(),
+        Some("Original Phone")
+    );
+    assert_eq!(session.trusted_peers(), vec![original]);
+    assert!(session
+        .snapshot()
+        .error
+        .as_deref()
+        .is_some_and(|err| err.contains("key confirmation")));
+    assert!(peer.is_dropped());
+    assert!(peer.recv().is_none());
 }
 
 #[test]
@@ -1480,21 +1587,38 @@ fn device_name_update_fails_honestly_when_trust_write_fails() {
     let (peer, link) = FakePeer::pair();
     session.attach_link(Box::new(link));
 
-    let initiator = SessionInitiator::new(companion_id.clone(), Role::Companion, identity.public());
-    let mut hello = initiator.hello();
-    hello.device_name = Some("Renamed Phone".into());
+    let mut initiator =
+        SessionInitiator::new(companion_id.clone(), Role::Companion, identity.public())
+            .with_device_name("Renamed Phone");
+    let hello = initiator.hello();
     peer.send(handshake_frame(&SessionHandshakeMessage::Hello(hello)));
     session.poll(NOW + 1, Duration::ZERO);
+    let SessionHandshakeMessage::Response(response) = decode_handshake(&peer.recv().unwrap())
+    else {
+        panic!("expected session response");
+    };
+    initiator.handle_response(&response).unwrap();
+    let confirm = initiator.confirm().unwrap();
+    let SessionHandshakeMessage::Confirm(host_confirm) = decode_handshake(&peer.recv().unwrap())
+    else {
+        panic!("expected host session confirm");
+    };
+    initiator.handle_confirm(&host_confirm).unwrap();
+    peer.send(handshake_frame(&SessionHandshakeMessage::Confirm(confirm)));
+    session.poll(NOW + 2, Duration::ZERO);
 
-    assert!(peer.recv().is_none());
+    assert!(
+        peer.recv().is_none(),
+        "failed trust update must not connect"
+    );
     assert!(peer.is_dropped());
     let snapshot = session.snapshot();
-    assert_eq!(snapshot.status, HostStatus::Disconnected);
+    assert_eq!(snapshot.status, HostStatus::Reconnecting);
     assert!(snapshot
         .error
         .as_deref()
         .is_some_and(|err| err.contains("trust store write failed")));
-    assert_eq!(snapshot.peer_name, None);
+    assert_eq!(snapshot.peer_name.as_deref(), Some("Original Phone"));
     assert_eq!(session.trusted_peers(), vec![original]);
 }
 
@@ -1531,11 +1655,10 @@ fn host_manual_reconnect_accepts_only_selected_trusted_peer() {
     // An unrelated trusted phone's Hello is rejected and dropped without disturbing selected state.
     let (other_peer, other_link) = FakePeer::pair();
     session.attach_link(Box::new(other_link));
-    let other_initiator = SessionInitiator::new(other_id.clone(), Role::Companion, host_pub);
-    let mut other_hello = other_initiator.hello();
-    other_hello.device_name = Some("Renamed Other".into());
+    let other_initiator = SessionInitiator::new(other_id.clone(), Role::Companion, host_pub)
+        .with_device_name("Renamed Other");
     other_peer.send(handshake_frame(&SessionHandshakeMessage::Hello(
-        other_hello,
+        other_initiator.hello(),
     )));
     session.poll(NOW + 1, Duration::ZERO);
     assert!(other_peer.is_dropped());
