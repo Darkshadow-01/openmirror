@@ -49,5 +49,13 @@ Locally pinned keys for a paired Host/Companion pair. A trusted pair reconnects 
 _Avoid_: account, device registration
 
 **Mirror View**:
-The single Host window showing only the phone screen, with a hover-revealed control bar.
+The single Host window showing only the phone screen, with a hover-revealed **Floating Capsule**.
 _Avoid_: canvas, stage
+
+**Floating Capsule**:
+The hover-revealed pill of mirror controls inside a Mirror View.
+_Avoid_: control bar, toolbar, overlay
+
+**Mirror Notification**:
+A phone notification forwarded over a **Mirror Session** and shown transiently on the **Host**.
+_Avoid_: push notification, popup, toast

@@ -7,7 +7,7 @@ use zeroize::Zeroize;
 pub const PUBLIC_KEY_LEN: usize = 32;
 pub const PRIVATE_KEY_LEN: usize = 32;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct PublicKey(pub [u8; PUBLIC_KEY_LEN]);
 
 impl PublicKey {
@@ -22,6 +22,20 @@ impl PublicKey {
 
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
+    }
+
+    /// Base64url without padding, used in QR payloads and mDNS identity TXT.
+    pub fn to_base64url(&self) -> String {
+        use base64::Engine;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(self.0)
+    }
+
+    pub fn from_base64url(text: &str) -> Result<Self, CryptoError> {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(text)
+            .map_err(|_| CryptoError::InvalidKeyLength)?;
+        Self::from_slice(&bytes)
     }
 }
 
