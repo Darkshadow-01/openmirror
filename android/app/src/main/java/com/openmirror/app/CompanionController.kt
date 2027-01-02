@@ -669,12 +669,6 @@ class CompanionController(
                     }
                     continue
                 }
-                if (frame.kind != FrameKind.CONTROL &&
-                    frame.kind != FrameKind.VIDEO_FEEDBACK &&
-                    frame.kind != FrameKind.TRUST_REVOKE
-                ) {
-                    continue
-                }
                 var revokedKey: PublicKey? = null
                 try {
                     synchronized(sessionLock) {

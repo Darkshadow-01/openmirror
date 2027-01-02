@@ -263,6 +263,11 @@ private class FakeSessionHostLink(
         return session.seal(Frame(FrameKind.CONTROL, encodeControl(event)))
     }
 
+    fun sealHostFrame(kind: FrameKind, payload: ByteArray = byteArrayOf()): Frame {
+        val session = hostSession ?: error("no host session")
+        return session.seal(Frame(kind, payload))
+    }
+
     fun sendHostFeedback(feedback: VideoFeedback) {
         val session = hostSession ?: error("no host session")
         inbox.add(
@@ -1628,6 +1633,52 @@ class CompanionControllerTest {
         Thread.sleep(80)
         assertEquals(1, injector.events.size)
         assertFalse(controller.state is CompanionState.Connected)
+    }
+
+    @Test
+    fun nonControlSessionFramesAreOpenedAndRejectedIncludingTamperedOnes() {
+        val identityStore = MemoryIdentityStore()
+        val companionId = IdentityManager(identityStore).loadOrCreate()
+        val hostTrust = InMemoryTrustStore().apply {
+            add(TrustedPeer(companionId.public, "Phone", null, now))
+        }
+        val trust = InMemoryTrustStore().apply {
+            add(TrustedPeer(hostId.public, "Office Desktop", Endpoint("127.0.0.1", 5000), now))
+        }
+        val links = mutableListOf<FakeSessionHostLink>()
+        val connector = FakeConnector { _, _ ->
+            FakeSessionHostLink(hostId, hostTrust).also { links.add(it) }
+        }
+        val controller = controller(
+            trust = trust,
+            identityStore = identityStore,
+            connector = connector,
+        )
+
+        controller.reconnect(trust.list().single())
+        assertTrue(controller.state is CompanionState.Connected)
+        val tamperedLink = links.single()
+        val sealedHeartbeat = tamperedLink.sealHostFrame(FrameKind.HEARTBEAT, byteArrayOf(1))
+        tamperedLink.injectRawFrame(
+            Frame(
+                sealedHeartbeat.kind,
+                sealedHeartbeat.payload.copyOf().also { it[10] = (it[10].toInt() xor 0x80).toByte() },
+            ),
+        )
+        awaitUntil { controller.state is CompanionState.Failed }
+        Thread.sleep(60)
+        assertTrue((controller.state as CompanionState.Failed).message.contains("Mirror Session lost"))
+        assertTrue(tamperedLink.closed)
+
+        controller.reconnect(trust.list().single())
+        assertTrue(controller.state is CompanionState.Connected)
+        val unexpectedLink = links[1]
+        unexpectedLink.injectRawFrame(unexpectedLink.sealHostFrame(FrameKind.HEARTBEAT, byteArrayOf(2)))
+        awaitUntil { controller.state is CompanionState.Failed }
+        Thread.sleep(60)
+        val failed = controller.state as CompanionState.Failed
+        assertTrue(failed.message.contains("unexpected session frame"))
+        assertTrue(unexpectedLink.closed)
     }
 
     @Test

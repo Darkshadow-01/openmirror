@@ -426,6 +426,74 @@ fn fixture_deterministic_session_reconnect_and_encrypted_envelopes() {
         companion_session.open(&sealed_control).unwrap().payload,
         encode_control(&expected_control).unwrap()
     );
+
+    // Envelopes never carry their plaintext payload verbatim.
+    for (sealed, entry) in [&sealed_control, &sealed_heartbeat, &sealed_second]
+        .into_iter()
+        .zip(envelopes.iter())
+    {
+        let plaintext = hex_decode(entry["plaintext_hex"].as_str().unwrap());
+        assert!(
+            !sealed
+                .payload
+                .windows(plaintext.len())
+                .any(|window| window == plaintext.as_slice()),
+            "plaintext leaked into encrypted envelope {}",
+            entry["name"].as_str().unwrap()
+        );
+    }
+
+    // Replay, rollback, tamper, wrong kind, and wrong direction are rejected.
+    assert!(companion_session.open(&sealed_control).is_err());
+    assert_eq!(
+        companion_session.open(&sealed_second).unwrap().payload,
+        hex_decode(envelopes[2]["plaintext_hex"].as_str().unwrap())
+    );
+    assert!(companion_session.open(&sealed_second).is_err());
+    assert!(companion_session.open(&sealed_control).is_err());
+
+    let mut fresh_companion = EncryptedSession::new(companion_keys.clone(), Role::Companion);
+    let mut tampered = sealed_control.clone();
+    tampered.payload[10] ^= 0x01;
+    assert!(fresh_companion.open(&tampered).is_err());
+    let mut wrong_kind = sealed_control.clone();
+    wrong_kind.kind = FrameKind::Video;
+    assert!(fresh_companion.open(&wrong_kind).is_err());
+    assert!(fresh_companion.open(&sealed_heartbeat).is_err());
+
+    let mut fresh_host = EncryptedSession::new(host_keys.clone(), Role::Host);
+    assert!(fresh_host.open(&sealed_control).is_err());
+
+    // A validly encrypted seq=0 envelope is rejected even on a fresh session.
+    for rejection in v["encrypted_frame_rejections"].as_array().unwrap() {
+        let plaintext = hex_decode(rejection["plaintext_hex"].as_str().unwrap());
+        let envelope = hex_decode(rejection["envelope_hex"].as_str().unwrap());
+        assert!(
+            !envelope
+                .windows(plaintext.len())
+                .any(|window| window == plaintext.as_slice()),
+            "plaintext leaked into rejected envelope {}",
+            rejection["name"].as_str().unwrap()
+        );
+        let frame = Frame {
+            kind: FrameKind::try_from(rejection["kind"].as_u64().unwrap() as u8).unwrap(),
+            payload: envelope,
+        };
+        let result = match rejection["direction"].as_str().unwrap() {
+            "host_to_companion" => {
+                EncryptedSession::new(companion_keys.clone(), Role::Companion).open(&frame)
+            }
+            "companion_to_host" => {
+                EncryptedSession::new(host_keys.clone(), Role::Host).open(&frame)
+            }
+            other => panic!("unknown fixture direction: {other}"),
+        };
+        assert!(
+            result.is_err(),
+            "expected rejection for {}",
+            rejection["name"].as_str().unwrap()
+        );
+    }
 }
 
 #[test]

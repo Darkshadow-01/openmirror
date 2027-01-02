@@ -1,13 +1,15 @@
-use openmirror_core::crypto::keypair::KeyPair;
+use openmirror_core::crypto::keypair::{KeyPair, PublicKey};
 use openmirror_core::error::ProtocolError;
 use openmirror_core::pairing::Role;
 use openmirror_core::pairing::{
-    decode_pairing_message, encode_pairing_message, PairingCompanion, PairingHost, PairingMessage,
-    PairingPayload, DEFAULT_PAIRING_TTL_SECS, MAX_PAIRING_TTL_SECS,
+    decode_pairing_message, encode_pairing_message, PairingCompanion, PairingHello, PairingHost,
+    PairingMessage, PairingPayload, PairingResponse, DEFAULT_PAIRING_TTL_SECS,
+    MAX_PAIRING_TTL_SECS,
 };
 use openmirror_core::session::{
     decode_session_handshake, encode_session_handshake, EncryptedSession, SessionHandshakeMessage,
-    SessionInitiator, SessionResponder, SessionState, SessionStateMachine,
+    SessionHello, SessionInitiator, SessionResponder, SessionResponse, SessionState,
+    SessionStateMachine,
 };
 use openmirror_core::trust::{
     Endpoint, FileTrustStore, InMemoryTrustStore, TrustStore, TrustedPeer,
@@ -192,6 +194,13 @@ fn loopback_pair_encrypt_tamper_replay_and_reconnect() {
     let sealed_video = host_session.seal(&video).unwrap();
     assert_eq!(sealed_video.kind, FrameKind::Video);
     assert_ne!(sealed_video.payload, video.payload);
+    assert!(
+        !sealed_video
+            .payload
+            .windows(video.payload.len())
+            .any(|window| window == video.payload.as_slice()),
+        "video plaintext must not appear in encrypted envelope"
+    );
     assert_eq!(companion_session.open(&sealed_video).unwrap(), video);
 
     let control = Frame {
@@ -199,6 +208,13 @@ fn loopback_pair_encrypt_tamper_replay_and_reconnect() {
         payload: encode_control(&ControlEvent::Nav(NavAction::Home)).unwrap(),
     };
     let sealed_control = companion_session.seal(&control).unwrap();
+    assert!(
+        !sealed_control
+            .payload
+            .windows(control.payload.len())
+            .any(|window| window == control.payload.as_slice()),
+        "control plaintext must not appear in encrypted envelope"
+    );
     assert_eq!(host_session.open(&sealed_control).unwrap(), control);
 
     // Tampering ciphertext, tag, sequence, or outer frame kind is rejected.
@@ -303,6 +319,68 @@ fn loopback_pair_encrypt_tamper_replay_and_reconnect() {
         Err(ProtocolError::UntrustedPeer)
     ));
     assert!(!host_store.remove(&companion_pub).unwrap());
+}
+
+#[test]
+fn handshakes_reject_low_order_x25519_peer_keys() {
+    let low_order = PublicKey::from_slice(&[0u8; 32]).unwrap();
+    let host_id = KeyPair::generate();
+    let host_pub = host_id.public();
+    let companion_id = KeyPair::generate();
+    let companion_pub = companion_id.public();
+
+    // USB pairing Host rejects a low-order ephemeral key in a tokenless Hello.
+    let mut host = PairingHost::new_usb(host_id.clone()).unwrap();
+    let hello = PairingHello {
+        version: 1,
+        role: Role::Companion,
+        identity_public_key: companion_pub,
+        ephemeral_public_key: low_order,
+        token_proof: None,
+        device_name: None,
+    };
+    assert!(host.handle_hello(&hello, 1_000).is_err());
+
+    // USB pairing Companion rejects a low-order ephemeral key in Response.
+    let mut companion = PairingCompanion::new_usb(companion_id.clone(), 1_000).unwrap();
+    let response = PairingResponse {
+        version: 1,
+        role: Role::Host,
+        identity_public_key: host_pub,
+        ephemeral_public_key: low_order,
+        token_proof: None,
+    };
+    assert!(companion.handle_response(&response).is_err());
+
+    // Reconnect Responder rejects a low-order ephemeral key from a trusted peer.
+    let mut store = InMemoryTrustStore::new();
+    store
+        .add(TrustedPeer {
+            public_key: companion_pub,
+            name: String::new(),
+            endpoint: None,
+            paired_at: 1,
+        })
+        .unwrap();
+    let mut responder = SessionResponder::new(host_id, Role::Host);
+    let hello = SessionHello {
+        version: 1,
+        role: Role::Companion,
+        identity_public_key: companion_pub,
+        ephemeral_public_key: low_order,
+        device_name: None,
+    };
+    assert!(responder.handle_hello(&hello, &store).is_err());
+
+    // Reconnect Initiator rejects a low-order ephemeral key in Response.
+    let mut initiator = SessionInitiator::new(companion_id, Role::Companion, host_pub);
+    let response = SessionResponse {
+        version: 1,
+        role: Role::Host,
+        identity_public_key: host_pub,
+        ephemeral_public_key: low_order,
+    };
+    assert!(initiator.handle_response(&response).is_err());
 }
 
 #[test]

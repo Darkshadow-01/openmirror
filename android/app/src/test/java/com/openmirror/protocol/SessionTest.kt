@@ -59,6 +59,8 @@ class SessionTest {
     @Test
     fun replayGuardTracksEpochAndStreamIndependently() {
         val guard = ReplayGuard()
+        assertFalse(guard.check(0uL, 1, 0))
+        assertEquals(0uL, guard.lastSeq(1, 0))
         assertTrue(guard.check(1uL, 1, 0))
         assertFalse(guard.check(1uL, 1, 0))
         assertFalse(guard.check(0uL, 1, 0))
@@ -68,7 +70,38 @@ class SessionTest {
         assertEquals(1uL, guard.lastSeq(2, 0))
         assertEquals(0uL, guard.lastSeq(1, 1))
         guard.reset()
+        assertFalse(guard.check(0uL, 1, 0))
         assertTrue(guard.check(1uL, 1, 0))
+    }
+
+    @Test
+    fun handshakesRejectLowOrderX25519PeerKeys() {
+        val hostId = KeyPair.generate()
+        val companionId = KeyPair.generate()
+        val lowOrder = PublicKey(ByteArray(32))
+
+        val responder = SessionResponder(hostId, Role.HOST)
+        val store = InMemoryTrustStore().apply {
+            add(TrustedPeer(companionId.public, "Pixel", null, 100))
+        }
+        expectSessionFailure {
+            responder.handleHello(
+                SessionHandshakeMessage.Hello(
+                    1,
+                    Role.COMPANION,
+                    companionId.public,
+                    lowOrder,
+                ),
+                store,
+            )
+        }
+
+        val initiator = SessionInitiator(companionId, Role.COMPANION, hostId.public)
+        expectSessionFailure {
+            initiator.handleResponse(
+                SessionHandshakeMessage.Response(1, Role.HOST, hostId.public, lowOrder),
+            )
+        }
     }
 
     @Test

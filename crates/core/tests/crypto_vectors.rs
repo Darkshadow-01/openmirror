@@ -5,7 +5,7 @@ use openmirror_core::crypto::fingerprint::{
 };
 use openmirror_core::crypto::kdf::derive_session_keys;
 use openmirror_core::crypto::kex::compute_shared_secret;
-use openmirror_core::crypto::keypair::KeyPair;
+use openmirror_core::crypto::keypair::{KeyPair, PublicKey};
 
 fn b64(s: &str) -> Vec<u8> {
     base64::engine::general_purpose::STANDARD.decode(s).unwrap()
@@ -47,6 +47,15 @@ fn shared_secret_and_session_keys_match_cross_language_vector() {
         s2d.as_bytes(),
         b64(v["s2d_key_base64"].as_str().unwrap()).as_slice()
     );
+}
+
+#[test]
+fn low_order_x25519_public_key_is_rejected() {
+    let v: serde_json::Value = serde_json::from_str(include_str!("crypto-vectors.json")).unwrap();
+    let alice = fixed_keypair(v["alice_private_hex"].as_str().unwrap());
+    let low_order =
+        PublicKey::from_slice(&b64(v["low_order_public_key_base64"].as_str().unwrap())).unwrap();
+    assert!(compute_shared_secret(alice.private(), &low_order).is_err());
 }
 
 #[test]
