@@ -220,6 +220,12 @@ class MirrorForegroundService : Service() {
     private fun startEncoderLocked(geometry: CaptureGeometry) {
         val width = geometry.encodeWidth
         val height = geometry.encodeHeight
+        val handler = encoderHandler ?: error("encoder handler missing")
+        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val encoderCaps = runCatching {
+            codec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                .encoderCapabilities
+        }.getOrNull()
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(
                 MediaFormat.KEY_COLOR_FORMAT,
@@ -229,9 +235,17 @@ class MirrorForegroundService : Service() {
             setInteger(MediaFormat.KEY_FRAME_RATE, ENCODE_FRAME_RATE)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, ENCODE_I_FRAME_INTERVAL_SECONDS)
             setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+            setInteger(MediaFormat.KEY_PRIORITY, 0)
+            if (encoderCaps?.isBitrateModeSupported(
+                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
+                ) == true
+            ) {
+                setInteger(
+                    MediaFormat.KEY_BITRATE_MODE,
+                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
+                )
+            }
         }
-        val handler = encoderHandler ?: error("encoder handler missing")
-        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         codec.setCallback(encoderCallback, handler)
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         val surface = codec.createInputSurface()

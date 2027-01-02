@@ -84,14 +84,21 @@ impl VideoDecoder for SoftwareH264Decoder {
             .decoder
             .decode(&frame.data)
             .map_err(|err| format!("H.264 decode failed: {err}"))?;
-        Ok(decoded.map(|yuv| DecodedFrame {
+        let Some(yuv) = decoded else {
+            return Ok(None);
+        };
+        let rgba = yuv_to_rgba(&yuv);
+        let decoded = DecodedFrame {
             width: yuv.width as u32,
             height: yuv.height as u32,
             rotation_quarter_turns: frame.rotation_quarter_turns,
             sequence: frame.sequence,
             timestamp_us: frame.timestamp_us,
-            rgba: yuv_to_rgba(&yuv),
-        }))
+            rgba,
+        };
+        // Let rusty_h264 reuse the three YUV plane allocations for the next picture.
+        self.decoder.recycle_frame(yuv);
+        Ok(Some(decoded))
     }
 
     fn reset(&mut self) {
@@ -114,22 +121,117 @@ fn yuv_to_rgba_pixel(luma: u8, u: u8, v: u8) -> [u8; 4] {
     [clamp_u8(r), clamp_u8(g), clamp_u8(b), 255]
 }
 
+const fn luma_terms() -> [i32; 256] {
+    let mut table = [0i32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let luma = i as i32 - 16;
+        let c = if luma > 0 { luma } else { 0 };
+        table[i] = 298 * c + 128;
+        i += 1;
+    }
+    table
+}
+
+const fn chroma_terms(scale: i32) -> [i32; 256] {
+    let mut table = [0i32; 256];
+    let mut i = 0;
+    while i < 256 {
+        table[i] = scale * (i as i32 - 128);
+        i += 1;
+    }
+    table
+}
+
+static LUMA_TERMS: [i32; 256] = luma_terms();
+static R_CHROMA: [i32; 256] = chroma_terms(409);
+static G_U_CHROMA: [i32; 256] = chroma_terms(-100);
+static G_V_CHROMA: [i32; 256] = chroma_terms(-208);
+static B_CHROMA: [i32; 256] = chroma_terms(516);
+
+#[inline(always)]
+pub(super) fn chroma_offsets(u: u8, v: u8) -> (i32, i32, i32) {
+    (
+        R_CHROMA[v as usize],
+        G_U_CHROMA[u as usize] + G_V_CHROMA[v as usize],
+        B_CHROMA[u as usize],
+    )
+}
+
+#[inline(always)]
+pub(super) fn write_rgb_pair(pair: &mut [u8; 8], luma: [u8; 2], chroma: (i32, i32, i32)) {
+    for (pixel, luma) in pair.as_chunks_mut::<4>().0.iter_mut().zip(luma) {
+        let base = LUMA_TERMS[luma as usize];
+        *pixel = [
+            clamp_u8((base + chroma.0) >> 8),
+            clamp_u8((base + chroma.1) >> 8),
+            clamp_u8((base + chroma.2) >> 8),
+            255,
+        ];
+    }
+}
+
 /// BT.601 limited-range YUV 4:2:0 to RGBA8888.
 fn yuv_to_rgba(frame: &YuvFrame) -> Vec<u8> {
     let width = frame.width;
     let height = frame.height;
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
     let chroma_width = width / 2;
+    if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        let chroma_height = height / 2;
+        let mut rgba = vec![0u8; width * height * 4];
+        for y in 0..height {
+            for x in 0..width {
+                // Clamp odd trailing rows/columns to the last chroma sample, and
+                // fall back to neutral chroma when a sub-2px frame has no chroma plane.
+                let (u, v) = if chroma_width == 0 || chroma_height == 0 {
+                    (128, 128)
+                } else {
+                    let chroma_index = (y / 2).min(chroma_height - 1) * chroma_width
+                        + (x / 2).min(chroma_width - 1);
+                    (
+                        frame.u.get(chroma_index).copied().unwrap_or(128),
+                        frame.v.get(chroma_index).copied().unwrap_or(128),
+                    )
+                };
+                let pixel = yuv_to_rgba_pixel(frame.y[y * width + x], u, v);
+                let out = (y * width + x) * 4;
+                rgba[out..out + 4].copy_from_slice(&pixel);
+            }
+        }
+        return rgba;
+    }
+
+    // Share each chroma sample across its 2x2 luma block and write whole RGBA pixels.
     let mut rgba = vec![0u8; width * height * 4];
-    for y in 0..height {
-        for x in 0..width {
-            let chroma_index = (y / 2) * chroma_width + (x / 2);
-            let pixel = yuv_to_rgba_pixel(
-                frame.y[y * width + x],
-                frame.u[chroma_index],
-                frame.v[chroma_index],
-            );
-            let out = (y * width + x) * 4;
-            rgba[out..out + 4].copy_from_slice(&pixel);
+    let row_bytes = width * 4;
+    let mut rows = rgba.chunks_exact_mut(row_bytes);
+    for chroma_y in 0..height / 2 {
+        let top = rows.next().expect("top row exists");
+        let bottom = rows.next().expect("bottom row exists");
+        let luma_top = &frame.y[chroma_y * 2 * width..][..width];
+        let luma_bottom = &frame.y[(chroma_y * 2 + 1) * width..][..width];
+        let u_row = &frame.u[chroma_y * chroma_width..][..chroma_width];
+        let v_row = &frame.v[chroma_y * chroma_width..][..chroma_width];
+        for (((top_pair, bottom_pair), (top_luma, bottom_luma)), (&u, &v)) in top
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip(bottom.as_chunks_mut::<8>().0.iter_mut())
+            .zip(
+                luma_top
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .zip(luma_bottom.as_chunks::<2>().0),
+            )
+            .zip(u_row.iter().zip(v_row))
+        {
+            let chroma = chroma_offsets(u, v);
+            write_rgb_pair(top_pair, *top_luma, chroma);
+            write_rgb_pair(bottom_pair, *bottom_luma, chroma);
         }
     }
     rgba
@@ -846,6 +948,80 @@ mod tests {
         assert!(red[0] > 240 && red[1] < 15 && red[2] < 15 && red[3] == 255);
     }
 
+    #[test]
+    fn yuv_to_rgba_matches_scalar_reference() {
+        let width = 8;
+        let height = 4;
+        let mut y = Vec::with_capacity(width * height);
+        for row in 0..height {
+            for col in 0..width {
+                y.push(((row * 53 + col * 29 + 16) % 256) as u8);
+            }
+        }
+        let u: Vec<u8> = (0..8).map(|i| (40 + i * 61) as u8).collect();
+        let v: Vec<u8> = (0..8).map(|i| (220 - i * 47) as u8).collect();
+        let frame = YuvFrame {
+            width,
+            height,
+            y,
+            u,
+            v,
+        };
+        let mut expected = Vec::new();
+        for row in 0..height {
+            for col in 0..width {
+                let chroma = (row / 2) * (width / 2) + col / 2;
+                expected.extend_from_slice(&yuv_to_rgba_pixel(
+                    frame.y[row * width + col],
+                    frame.u[chroma],
+                    frame.v[chroma],
+                ));
+            }
+        }
+        assert_eq!(yuv_to_rgba(&frame), expected);
+        assert!(yuv_to_rgba(&YuvFrame::black(0, 0)).is_empty());
+    }
+
+    #[test]
+    fn yuv_to_rgba_handles_odd_and_tiny_dimensions_without_panicking() {
+        let width = 5;
+        let height = 3;
+        let y: Vec<u8> = (0..width * height)
+            .map(|i| ((i * 41 + 23) % 256) as u8)
+            .collect();
+        let u = vec![73, 191];
+        let v = vec![201, 37];
+        let frame = YuvFrame {
+            width,
+            height,
+            y,
+            u,
+            v,
+        };
+        let mut expected = Vec::new();
+        for row in 0..height {
+            for col in 0..width {
+                let chroma =
+                    (row / 2).min(height / 2 - 1) * (width / 2) + (col / 2).min(width / 2 - 1);
+                expected.extend_from_slice(&yuv_to_rgba_pixel(
+                    frame.y[row * width + col],
+                    frame.u[chroma],
+                    frame.v[chroma],
+                ));
+            }
+        }
+        assert_eq!(yuv_to_rgba(&frame), expected);
+
+        let tiny = YuvFrame {
+            width: 1,
+            height: 1,
+            y: vec![81],
+            u: Vec::new(),
+            v: Vec::new(),
+        };
+        assert_eq!(yuv_to_rgba(&tiny), yuv_to_rgba_pixel(81, 128, 128));
+    }
+
     struct RecordingDecoder {
         calls: Arc<std::sync::Mutex<Vec<u32>>>,
         configured: bool,
@@ -1350,6 +1526,148 @@ mod tests {
         assert!(logs.contains("FakeHW hardware failed"), "{logs}");
         assert!(logs.contains("fake hardware decode failed"), "{logs}");
         assert!(logs.contains("falling back to software"), "{logs}");
+    }
+
+    #[test]
+    #[ignore = "manual host decode/perf measurement; run with --release --ignored --nocapture"]
+    fn software_decode_and_convert_cost_measurement() {
+        use std::time::Instant;
+
+        // 720x1600 is a typical 20:9 phone encoded at the 720 short-side contract.
+        let width = 720u32;
+        let height = 1600u32;
+        let frame_count = 30u32;
+        let mut config = EncoderConfig::new(width as usize, height as usize);
+        config.lookahead = 0;
+        config.scenecut = 0;
+        config.gop_size = frame_count;
+        let mut encoder = Encoder::new(config).unwrap();
+        let mut config_bytes = Vec::new();
+        let mut frames = Vec::new();
+        for frame_index in 0..frame_count {
+            let mut y = vec![0u8; (width * height) as usize];
+            for row in 0..height {
+                for col in 0..width {
+                    let block = ((col / 16 + row / 16 + frame_index) % 8) * 28 + 16;
+                    y[(row * width + col) as usize] = block as u8;
+                }
+            }
+            let yuv = YuvFrame {
+                width: width as usize,
+                height: height as usize,
+                y,
+                u: vec![128; ((width / 2) * (height / 2)) as usize],
+                v: vec![128; ((width / 2) * (height / 2)) as usize],
+            };
+            let bitstream = encoder.encode(&yuv);
+            let mut frame_bytes = Vec::new();
+            for nal in split_nals(&bitstream) {
+                match nal[4] & 0x1f {
+                    7 | 8 => config_bytes.extend_from_slice(&nal),
+                    5 | 1 => frame_bytes.extend_from_slice(&nal),
+                    _ => {}
+                }
+            }
+            if frame_bytes.is_empty() {
+                frame_bytes.extend_from_slice(&bitstream);
+            }
+            frames.push(frame_bytes);
+        }
+        let tail = encoder.flush();
+        if !tail.is_empty() {
+            let mut frame_bytes = Vec::new();
+            for nal in split_nals(&tail) {
+                match nal[4] & 0x1f {
+                    7 | 8 => config_bytes.extend_from_slice(&nal),
+                    5 | 1 => frame_bytes.extend_from_slice(&nal),
+                    _ => {}
+                }
+            }
+            if !frame_bytes.is_empty() {
+                frames.push(frame_bytes);
+            }
+        }
+        assert!(!config_bytes.is_empty(), "encoder produced SPS/PPS");
+
+        let config_packet = packet(VideoPacketType::Config, false, 0, config_bytes.clone());
+        let frame_packets: Vec<VideoPacket> = frames
+            .iter()
+            .enumerate()
+            .map(|(index, data)| {
+                packet(
+                    VideoPacketType::Frame,
+                    index == 0,
+                    index as u32 + 1,
+                    data.clone(),
+                )
+            })
+            .collect();
+
+        const RUNS: usize = 5;
+        fn median_ms(samples: &mut [f64]) -> f64 {
+            samples.sort_by(f64::total_cmp);
+            samples[samples.len() / 2]
+        }
+
+        // Host software decoder path including YUV -> RGBA conversion.
+        let mut software_samples = Vec::with_capacity(RUNS);
+        let mut decoded_frames = 0usize;
+        for _ in 0..RUNS {
+            let mut software = SoftwareH264Decoder::new();
+            software.configure(&config_packet).unwrap();
+            let started = Instant::now();
+            let mut frame_count = 0usize;
+            for frame in &frame_packets {
+                if software.decode(frame).unwrap().is_some() {
+                    frame_count += 1;
+                }
+            }
+            let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+            software_samples.push(elapsed / frame_count.max(1) as f64);
+            decoded_frames = frame_count;
+        }
+
+        // Raw rusty_h264 decode cost, and YUV -> RGBA conversion cost separately.
+        let mut decode_samples = Vec::with_capacity(RUNS);
+        let mut yuv_frames = Vec::new();
+        for _ in 0..RUNS {
+            let mut raw = Decoder::new();
+            raw.decode(&config_bytes).unwrap();
+            let started = Instant::now();
+            let mut frames = Vec::new();
+            for frame in &frame_packets {
+                if let Some(yuv) = raw.decode(&frame.data).unwrap() {
+                    frames.push(yuv);
+                }
+            }
+            let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+            decode_samples.push(elapsed / frames.len().max(1) as f64);
+            yuv_frames = frames;
+        }
+
+        let convert_iterations = 10;
+        let mut convert_samples = Vec::with_capacity(RUNS);
+        for _ in 0..RUNS {
+            let started = Instant::now();
+            let mut converted_bytes = 0usize;
+            for _ in 0..convert_iterations {
+                for yuv in &yuv_frames {
+                    converted_bytes += yuv_to_rgba(yuv).len();
+                }
+            }
+            assert!(converted_bytes > 0);
+            let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+            convert_samples.push(elapsed / (yuv_frames.len() * convert_iterations) as f64);
+        }
+
+        assert!(decoded_frames > 0);
+        let software_ms = median_ms(&mut software_samples);
+        let decode_ms = median_ms(&mut decode_samples);
+        let convert_ms = median_ms(&mut convert_samples);
+        println!("median of {RUNS} runs on {width}x{height} ({decoded_frames} frames):");
+        println!("software decode+convert: {software_ms:.2} ms/frame");
+        println!("raw rusty_h264 decode: {decode_ms:.2} ms/frame");
+        println!("yuv_to_rgba convert: {convert_ms:.2} ms/frame");
     }
 
     #[test]

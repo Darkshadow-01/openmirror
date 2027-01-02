@@ -150,6 +150,27 @@ Requires a desktop Host and an Android phone on the same LAN with a built APK.
    Android status bar during a session (the Companion reports the error and releases capture
    while the Host clears the stale frame).
 
+### Latency and hardware verification (measured status)
+
+Glass-to-glass latency on physical hardware is **not measured** (no phone/Link available in the
+development environment), so both targets are unverified and not claimed met or missed:
+
+| Link | Target (glass-to-glass) | Measured on physical hardware | Status |
+| --- | --- | --- | --- |
+| USB Link (AOA/ADB) | 30–50 ms | Not measured | Unverified; target not claimed met |
+| LAN Link | 60–120 ms | Not measured | Unverified; target not claimed met |
+
+- Android hardware MediaCodec H.264 encoding is compile/JVM-test only here; it was not run on a
+  phone. The encoder uses Baseline, ~720p short side, 30 fps, 2 Mbps start, 1 s I-frame interval,
+  CBR when the encoder reports support, realtime priority 0, a sync frame on start/reconfigure, and
+  the existing AIMD bitrate range (400 kbps–6 Mbps) driven by Host `VideoFeedback`.
+- Host hardware decoder status (`VA-API`, Media Foundation, VideoToolbox) and the measured
+  software-decode fallback cost are recorded in `README.md` ("Latency and hardware verification
+  (measured status)").
+- The repository records the reproducible Host decode measurement and the camera-based
+  glass-to-glass procedure in `README.md`; publish measured USB Link and LAN Link numbers there
+  honestly, including any miss.
+
 ## Manifest
 
 The manifest declares internet/network/multicast/camera access, foreground media-projection

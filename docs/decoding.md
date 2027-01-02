@@ -57,5 +57,13 @@ a fallback line and switches permanently to `rusty_h264` for the session.
   The platform wrapper was cross-target type-checked in isolation against
   `x86_64-apple-darwin`, not run on macOS hardware here (same `ring` C build
   limitation for a full desktop cross-build).
-- No wire-format change; the Companion still sends Annex-B H.264 Config and
-  Frame packets. The Host workspace stays free of `unsafe`.
+- Performance: software YUV→RGBA conversion shares each chroma sample across its 2x2 luma block,
+  and the software decoder recycles YUV planes through `rusty_h264::Decoder::recycle_frame`.
+  Measured release cost on the development host (AMD Ryzen 5 3550H, 720x1600, median of 5 runs,
+  with the command in `README.md`): 8.55 ms/frame software decode + conversion (raw decode
+  3.36 ms/frame; conversion 3.91 ms/frame). This is a Host-side stage measurement, not
+  glass-to-glass latency; physical hardware latency remains unmeasured as recorded in `README.md`.
+- Pacing stays bounded: one decoded frame is retained per Host pipeline with ordered decode, no
+  extra queue, and the Companion keeps only one pending frame/Config/waiting keyframe and uses
+  MediaCodec CBR when advertised with realtime priority 0. No wire-format change; the Companion
+  still sends Annex-B H.264 Config and Frame packets. The Host workspace stays free of `unsafe`.

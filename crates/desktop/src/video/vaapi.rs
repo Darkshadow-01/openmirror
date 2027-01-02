@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
-use super::{yuv_to_rgba_pixel, DecodedFrame, VideoDecoder};
+use super::{chroma_offsets, write_rgb_pair, DecodedFrame, VideoDecoder};
 use openmirror_core::video::VideoPacket;
 
 pub const HARDWARE_NAME: &str = "VA-API";
@@ -226,13 +226,31 @@ fn nv12_to_rgba(width: u32, height: u32, data: &[u8]) -> Result<Vec<u8>, String>
     }
     let chroma_base = w * h;
     let mut rgba = vec![0u8; w * h * 4];
-    for y in 0..h {
-        for x in 0..w {
-            let luma = data[y * w + x];
-            let uv = chroma_base + (y / 2) * w + (x / 2) * 2;
-            let pixel = yuv_to_rgba_pixel(luma, data[uv], data[uv + 1]);
-            let out = (y * w + x) * 4;
-            rgba[out..out + 4].copy_from_slice(&pixel);
+    let row_bytes = w * 4;
+    let mut rows = rgba.chunks_exact_mut(row_bytes);
+    for chroma_y in 0..h / 2 {
+        let top = rows.next().expect("top row exists");
+        let bottom = rows.next().expect("bottom row exists");
+        let luma_top = &data[chroma_y * 2 * w..][..w];
+        let luma_bottom = &data[(chroma_y * 2 + 1) * w..][..w];
+        let uv_row = &data[chroma_base + chroma_y * w..][..w];
+        for (((top_pair, bottom_pair), (top_luma, bottom_luma)), uv) in top
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip(bottom.as_chunks_mut::<8>().0.iter_mut())
+            .zip(
+                luma_top
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .zip(luma_bottom.as_chunks::<2>().0),
+            )
+            .zip(uv_row.as_chunks::<2>().0)
+        {
+            let chroma = chroma_offsets(uv[0], uv[1]);
+            write_rgb_pair(top_pair, *top_luma, chroma);
+            write_rgb_pair(bottom_pair, *bottom_luma, chroma);
         }
     }
     Ok(rgba)
@@ -295,5 +313,33 @@ mod tests {
     fn nv12_to_rgba_rejects_bad_dimensions_or_length() {
         assert!(nv12_to_rgba(3, 2, &[0; 9]).is_err());
         assert!(nv12_to_rgba(4, 2, &[0; 8]).is_err());
+    }
+
+    #[test]
+    fn nv12_to_rgba_matches_scalar_reference() {
+        use super::super::yuv_to_rgba_pixel;
+
+        let width = 6;
+        let height = 4;
+        let mut data: Vec<u8> = (0..width * height)
+            .map(|i| ((i * 37 + 11) % 256) as u8)
+            .collect();
+        for i in 0..width * height / 4 {
+            data.push(((35 + i * 23) % 256) as u8);
+            data.push(((225 + i * 29) % 256) as u8);
+        }
+        let rgba = nv12_to_rgba(width as u32, height as u32, &data).unwrap();
+        let mut expected = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let uv = width * height + (y / 2) * width + (x / 2) * 2;
+                expected.extend_from_slice(&yuv_to_rgba_pixel(
+                    data[y * width + x],
+                    data[uv],
+                    data[uv + 1],
+                ));
+            }
+        }
+        assert_eq!(rgba, expected);
     }
 }
