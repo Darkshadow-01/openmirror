@@ -599,10 +599,12 @@ UTF-8 object carrying only the app label, title, and text:
   the invalid Notification without tearing down an otherwise healthy Mirror Session: later frames
   and control continue on the same encrypted session.
 - The Host displays valid Notifications as transient in-window banners in the top-right of the
-  Mirror View, in a stack, auto-dismissing after about 5 seconds (`5000` ms) and manually
-  dismissible. Banners are display-only, never use OS notifications, and keep content only in
-  memory: never written to disk, logs, or crash reports. The separate existing
-  `Nav.Notifications` control that opens the phone notification shade is unchanged.
+  Mirror View, in a stack of at most the three most recent banners, auto-dismissing after about 5
+  seconds (`5000` ms) and manually dismissible. Banners are display-only, never use OS
+  notifications, and keep content only in memory: never written to disk, logs, or crash reports.
+  The Floating Capsule avoids the banner stack and hides if no clear placement fits. The
+  separate existing `Nav.Notifications` control that opens the phone notification shade is
+  unchanged.
 - Shared fixtures for the valid payload, malformed payloads, and unsupported versions live in
   `crates/core/tests/protocol-fixtures.json` under `notifications`, checked byte-for-byte by both
   `crates/core/tests/protocol_fixtures.rs` and Kotlin `ProtocolFixturesTest`.
@@ -644,11 +646,13 @@ Semantics:
   use their Android keycode. The Companion applies text/actions on `Down` only and ignores `Up`
   so text is not doubled. Through Accessibility it edits the focused editable node's text and
   selection (`ACTION_SET_TEXT`, `ACTION_SET_SELECTION`), uses the IME Enter action when offered
-  (else inserts a newline), handles Backspace/Forward Delete/Tab/shift-extended arrows and
-  Home/End over caret/selection, maps Ctrl+A to select-all and Ctrl+C/X/V to node copy/cut/paste
-  actions, and requests node scrolling for arrows/Page Up/Down on non-editable content. Android
-  Accessibility cannot inject arbitrary keycodes, modifier chords, IME composition or game input;
-  unsupported keys are ignored rather than claimed.
+  (else inserts a newline), handles Backspace/Forward Delete/Tab, shift-extended Left/Right,
+  Up/Down line movement, Home/End, and Page Up/Down line-page movement over caret/selection,
+  maps Ctrl+A to select-all and Ctrl+C/X/V to node copy/cut/paste actions (Ctrl+V works even when
+  the Host clipboard is empty because the chord is sent), and requests node scrolling for
+  arrows/Page Up/Down on non-editable content. Android Accessibility cannot inject arbitrary
+  keycodes, modifier chords, IME composition or game input; unsupported keys are ignored rather
+  than claimed.
 - **Nav** maps to Android global actions (Home, Back, Recents, Notifications, Quick Settings,
   Lock). `Lock` requires Android 9+; `QuickSettings` uses the global action on Android 12+ and
   falls back to a top-edge shade swipe on older versions.

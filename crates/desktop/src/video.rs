@@ -509,13 +509,13 @@ fn rects_intersect(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
 
 /// Floating Capsule rect `(x, y, w, h)` anchored bottom-center inside the rendered
 /// phone rect. Shrinks to narrow phone rects and moves clear of `avoid` (Mirror
-/// Notification banners) when possible.
+/// Notification banners). Returns `None` when no full-size placement clears `avoid`.
 pub fn capsule_rect(
     rendered: (f32, f32, f32, f32),
     desired_size: (f32, f32),
     bottom_margin: f32,
     avoid: Option<(f32, f32, f32, f32)>,
-) -> (f32, f32, f32, f32) {
+) -> Option<(f32, f32, f32, f32)> {
     let max_w = (rendered.2 - CAPSULE_SIDE_MARGIN * 2.0).max(1.0);
     let max_h = (rendered.3 - bottom_margin * 2.0).max(1.0);
     let w = desired_size.0.min(max_w).max(1.0);
@@ -524,12 +524,12 @@ pub fn capsule_rect(
     let top_limit = rendered.1 + bottom_margin;
     let bottom_limit = rendered.1 + rendered.3 - bottom_margin;
     let preferred_y = (rendered.1 + rendered.3 - bottom_margin - h).max(top_limit);
-    let mut best = (x, preferred_y, w, h);
+    let best = (x, preferred_y, w, h);
     let Some(avoid_rect) = avoid else {
-        return best;
+        return Some(best);
     };
     if !rects_intersect(best, avoid_rect) {
-        return best;
+        return Some(best);
     }
     let above = avoid_rect.1 - CAPSULE_AVOID_GAP - h;
     let below = avoid_rect.1 + avoid_rect.3 + CAPSULE_AVOID_GAP;
@@ -562,10 +562,7 @@ pub fn capsule_rect(
         }
         _ => None,
     };
-    if let Some((cx, cy)) = candidate {
-        best = (cx, cy, w, h);
-    }
-    best
+    candidate.map(|(cx, cy)| (cx, cy, w, h))
 }
 
 /// Overflow panel rect `(x, y, w, h)` centered above the Floating Capsule when it
@@ -1111,7 +1108,7 @@ mod tests {
             ((2400, 1080), 2.0, (700.0, 360.0)),
         ] {
             let rendered = rendered_phone_rect(frame, scale, area);
-            let rect = capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, None);
+            let rect = capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, None).unwrap();
             assert!(rect.0 >= rendered.0 - 0.001);
             assert!(rect.1 >= rendered.1 - 0.001);
             assert!(rect.0 + rect.2 <= rendered.0 + rendered.2 + 0.001);
@@ -1126,7 +1123,7 @@ mod tests {
     #[test]
     fn floating_capsule_shrinks_for_narrow_rendered_phone_rect() {
         let rendered = (10.0, 20.0, 160.0, 220.0);
-        let rect = capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, None);
+        let rect = capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, None).unwrap();
         assert!(rect.2 <= rendered.2 - CAPSULE_SIDE_MARGIN * 2.0 + 0.001);
         assert!(rect.0 >= rendered.0 && rect.0 + rect.2 <= rendered.0 + rendered.2);
         assert!(rect.1 + rect.3 <= rendered.1 + rendered.3);
@@ -1137,27 +1134,38 @@ mod tests {
     fn floating_capsule_never_overlaps_mirror_notification_banners() {
         let screen = (0.0, 0.0, 400.0, 300.0);
         let rendered = rendered_phone_rect((720, 1280), 1.0, (screen.2, screen.3));
-        let preferred = capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, None);
+        let preferred = capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, None).unwrap();
         let banners = (120.0, 180.0, 270.0, 170.0);
         assert!(rects_intersect(preferred, banners));
 
-        let placed = capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, Some(banners));
+        let placed =
+            capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, Some(banners)).unwrap();
         assert!(!rects_intersect(placed, banners));
         assert!(placed.1 >= rendered.1);
         assert!(placed.1 + placed.3 <= rendered.1 + rendered.3 + 0.001);
 
         // Typical top-right banners clear a bottom-anchored capsule without moving it.
         let banners = (108.0, 12.0, 280.0, 120.0);
-        let unchanged = capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, Some(banners));
-        let bottom = capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, None);
+        let unchanged =
+            capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, Some(banners)).unwrap();
+        let bottom = capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, None).unwrap();
         assert_eq!(unchanged, bottom);
         assert!(!rects_intersect(unchanged, banners));
     }
 
     #[test]
+    fn floating_capsule_hides_when_no_avoid_clear_placement_fits() {
+        let rendered = (0.0, 0.0, 400.0, 300.0);
+        let banners = (0.0, 0.0, 400.0, 300.0);
+        let placed = capsule_rect(rendered, CAPSULE_SIZE, CAPSULE_BOTTOM_MARGIN, Some(banners));
+        assert!(placed.is_none());
+    }
+
+    #[test]
     fn floating_capsule_overflow_sits_above_and_flips_below_near_top() {
         let bounds = (0.0, 0.0, 400.0, 700.0);
-        let bottom_capsule = capsule_rect((0.0, 0.0, 400.0, 700.0), CAPSULE_SIZE, 10.0, None);
+        let bottom_capsule =
+            capsule_rect((0.0, 0.0, 400.0, 700.0), CAPSULE_SIZE, 10.0, None).unwrap();
         let overflow = overflow_rect(bottom_capsule, OVERFLOW_SIZE, bounds, 10.0);
         assert!(overflow.1 + overflow.3 <= bottom_capsule.1 - 10.0 + 0.001);
         assert!(overflow.0 >= bounds.0 && overflow.0 + overflow.2 <= bounds.0 + bounds.2);

@@ -25,7 +25,8 @@ use openmirror_core::wire::{
     decode_control, encode_control, encode_frame, ControlEvent, Frame, FrameKind, NavAction,
 };
 use openmirror_desktop::host::{
-    HostSession, HostStatus, Link, LinkKind, NOTIFICATION_BANNER_DURATION_MS,
+    HostSession, HostStatus, Link, LinkKind, MAX_NOTIFICATION_BANNERS,
+    NOTIFICATION_BANNER_DURATION_MS,
 };
 use rusty_h264::{Encoder, EncoderConfig, YuvFrame};
 
@@ -2418,6 +2419,40 @@ fn valid_notifications_stack_expire_and_dismiss_while_session_stays_healthy() {
     session.end_session_ms(expires_at_ms + 2);
     assert!(session.snapshot().notifications.is_empty());
     assert_eq!(session.trusted_peers().len(), 1);
+}
+
+#[test]
+fn notification_banner_stack_is_bounded_to_recent_entries() {
+    let (mut session, _identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let (_companion, mut encrypted) = pair_host(&mut session, &peer, &companion_id, NOW + 1);
+
+    for index in 0..(MAX_NOTIFICATION_BANNERS + 2) {
+        let payload = NotificationPayload {
+            version: 1,
+            app_label: "Messages".into(),
+            title: "Alex".into(),
+            text: format!("Alert {index}"),
+        };
+        peer.send(
+            encrypted
+                .seal(&Frame {
+                    kind: FrameKind::Notification,
+                    payload: encode_notification(&payload).unwrap(),
+                })
+                .unwrap(),
+        );
+        session.poll_ms((NOW + 2 + index as u64) * 1000, Duration::ZERO);
+    }
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.notifications.len(), MAX_NOTIFICATION_BANNERS);
+    assert_eq!(snapshot.notifications.first().unwrap().text, "Alert 2");
+    assert_eq!(
+        snapshot.notifications.last().unwrap().text,
+        format!("Alert {}", MAX_NOTIFICATION_BANNERS + 1)
+    );
 }
 
 #[test]

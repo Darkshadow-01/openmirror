@@ -388,7 +388,14 @@ fn run_worker_loop(
     }
 }
 
-type VideoKey = (u32, u64, u32, u32, u8);
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct VideoKey {
+    sequence: u32,
+    timestamp_us: u64,
+    width: u32,
+    height: u32,
+    rotation_quarter_turns: u8,
+}
 
 fn publish_snapshot(
     snapshot: HostSnapshot,
@@ -412,14 +419,12 @@ fn publish_video(
     video_tx: &Sender<VideoUpdate>,
     wake: &(dyn Fn() + Send + Sync),
 ) {
-    let key = current.as_ref().map(|frame| {
-        (
-            frame.sequence,
-            frame.timestamp_us,
-            frame.width,
-            frame.height,
-            frame.rotation_quarter_turns,
-        )
+    let key = current.as_ref().map(|frame| VideoKey {
+        sequence: frame.sequence,
+        timestamp_us: frame.timestamp_us,
+        width: frame.width,
+        height: frame.height,
+        rotation_quarter_turns: frame.rotation_quarter_turns,
     });
     if key == *last {
         return;

@@ -2113,26 +2113,11 @@ class CompanionControllerTest {
         )
     }
 
-    private fun notificationCandidate(
-        key: String,
-        packageName: String = "com.example.chat",
-        text: String = "Dinner at 7?",
-        ongoing: Boolean = false,
-        foregroundService: Boolean = false,
-        groupSummary: Boolean = false,
-    ) = NotificationCandidate(
-        packageName = packageName,
-        key = key,
-        appLabel = "Messages",
-        title = "Alex",
-        text = text,
-        ongoing = ongoing,
-        foregroundService = foregroundService,
-        groupSummary = groupSummary,
-    )
+    private val notificationPayload =
+        NotificationPayload(1, "Messages", "Alex", "Dinner at 7?")
 
     @Test
-    fun forwardsMirrorNotificationOnlyWhileTrustedSessionIsConnected() {
+    fun sendsMirrorNotificationOnlyWhileTrustedSessionIsConnected() {
         lateinit var link: FakePairingHostLink
         val controller = controller(
             connector = FakeConnector { _, _ ->
@@ -2140,56 +2125,18 @@ class CompanionControllerTest {
             },
         )
 
-        assertFalse(controller.onNotificationPosted(notificationCandidate("before-trust")))
+        assertFalse(controller.sendNotification(notificationPayload))
         controller.pairFromQr(payload.encode())
-        assertFalse(controller.onNotificationPosted(notificationCandidate("awaiting-sas")))
+        assertFalse(controller.sendNotification(notificationPayload))
 
         controller.confirmSas()
         assertTrue(controller.state is CompanionState.Connected)
-        assertTrue(controller.onNotificationPosted(notificationCandidate("connected")))
-        assertEquals(
-            listOf(NotificationPayload(1, "Messages", "Alex", "Dinner at 7?")),
-            link.receivedNotifications,
-        )
+        assertTrue(controller.sendNotification(notificationPayload))
+        assertEquals(listOf(notificationPayload), link.receivedNotifications)
 
         controller.endSession()
-        assertFalse(controller.onNotificationPosted(notificationCandidate("after-end")))
+        assertFalse(controller.sendNotification(notificationPayload))
         assertEquals(1, link.receivedNotifications.size)
-    }
-
-    @Test
-    fun connectedControllerSkipsOwnOngoingSummaryUpdatesAndNoBackfill() {
-        lateinit var link: FakePairingHostLink
-        val controller = controller(
-            connector = FakeConnector { _, _ ->
-                FakePairingHostLink(hostId, payload, now).also { link = it }
-            },
-        )
-        assertFalse(controller.onNotificationPosted(notificationCandidate("pre-connect")))
-        controller.pairFromQr(payload.encode())
-        controller.confirmSas()
-        assertTrue(controller.state is CompanionState.Connected)
-
-        assertFalse(controller.onNotificationPosted(notificationCandidate("pre-connect", text = "Updated")))
-        assertFalse(
-            controller.onNotificationPosted(
-                notificationCandidate("own", packageName = "com.openmirror.app"),
-            ),
-        )
-        assertFalse(controller.onNotificationPosted(notificationCandidate("ongoing", ongoing = true)))
-        assertFalse(
-            controller.onNotificationPosted(notificationCandidate("fg", foregroundService = true)),
-        )
-        assertFalse(controller.onNotificationPosted(notificationCandidate("summary", groupSummary = true)))
-        assertTrue(controller.onNotificationPosted(notificationCandidate("fresh")))
-        assertFalse(controller.onNotificationPosted(notificationCandidate("fresh", text = "Edit")))
-
-        controller.onNotificationRemoved("fresh")
-        assertTrue(controller.onNotificationPosted(notificationCandidate("fresh", text = "Again")))
-        assertEquals(
-            listOf("Dinner at 7?", "Again"),
-            link.receivedNotifications.map { it.text },
-        )
     }
 
     @Test
