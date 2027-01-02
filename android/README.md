@@ -69,9 +69,12 @@ the Rust and Kotlin suites pass.
   Host `identity` TXT property and clearing seen state on `onServiceLost` so rediscovery emits
   again; generic TXT-less ads are only used when one LAN-paired trusted Host exists.
 - `QrAnalyzer.kt` / `LuminanceRotation.kt`: CameraX analysis + ZXing core QR decoding.
-- `MainActivity.kt`: card-based Pairing UI, SAS confirmation, Connected session shell,
-  runtime CAMERA permission, camera error/retry, trusted desktop Reconnect/Forget, and the
+- `MainActivity.kt`: minimal single-screen Companion with prominent Pairing actions (QR scan/USB)
+  or Connected state, collapsible secondary sections collapsed by default (**Permissions & setup**
+  for Control access, Rotation control, and Notification access; **Trusted desktops** with
+  Reconnect/Forget), SAS confirmation, runtime CAMERA permission, camera error/retry, and the
   MediaProjection consent launcher (including notifications permission and denial/retry UI).
+  `CompanionUiState.kt` holds the pure JVM-tested collapsed/expanded section state.
 - `MirrorForegroundService.kt` / `VideoEncoding.kt`: foreground notification with an **End
   session** action (PendingIntent to the service using `FLAG_UPDATE_CURRENT or
   FLAG_IMMUTABLE`; stops capture/MediaProjection/service and ends the active Mirror Session
@@ -97,8 +100,9 @@ the Rust and Kotlin suites pass.
   `WRITE_SETTINGS` special access. Rotate pauses auto-rotate, remembers the prior
   auto-rotate/user-rotation state, and restores it when the Mirror Session ends, the Companion
   shuts down, or the Accessibility service unbinds; a failed restore is kept pending and retried
-  with the shared backoff, on app resume, and on service reconnect. The Pairing card and connected
-  screen disclose this pause/restore and show grant/status/actions for **Modify system settings**;
+  with the shared backoff, on app resume, and on service reconnect. The **Permissions & setup**
+  section and connected state disclose this pause/restore and show grant/status/actions for
+  **Modify system settings**;
   `ControlAccessibilityService` handles `ControlEvent.Rotate` through this controller with an
   honest error toast/status when access is missing.
 - `ControlAccessibilityService.kt` / `KeyInjectionPlanner.kt`: pure key/selection planning plus
@@ -112,9 +116,9 @@ the Rust and Kotlin suites pass.
   Connected. The pure planner skips the Companion's own package, ongoing/foreground-service
   notifications, group-summary duplicates, updates/removals, and notifications posted while
   disconnected (no backfill on connect), covered by JVM tests. Notification content is never
-  logged or written to disk. `MainActivity` adds the optional **Notification access** card with
-  honest enabled/disabled status and a link to system notification-listener settings; Pairing,
-  mirroring, and control work without the grant.
+  logged or written to disk. `MainActivity` includes the optional **Notification access** card in
+  **Permissions & setup** with honest enabled/disabled status and a link to system
+  notification-listener settings; Pairing, mirroring, and control work without the grant.
 
 ## Manual physical-device smoke test (LAN live video)
 
@@ -127,8 +131,12 @@ Requires a desktop Host and an Android phone on the same LAN with a built APK.
    ```
 2. Start the Host (`cargo run -p openmirror-desktop`) and install the debug APK on the phone:
    `adb install -r android/app/build/outputs/apk/debug/app-debug.apk`.
-3. In the Companion, scan the Host QR code and confirm the matching SAS on both devices.
-   Allow notifications if prompted.
+3. Confirm the Companion's default Pairing view surfaces **Scan QR code** and **Connect with USB**
+   prominently, with **Permissions & setup** (Control access, Rotation control, Notification
+   access) and **Trusted desktops** (when hosts are saved) collapsed. Expand each section and
+   confirm every card, trusted host Reconnect/Forget action, and honest enabled/disabled status is
+   reachable; collapse them again. In the Pairing view scan the Host QR code and confirm the
+   matching SAS on both devices. Allow notifications if prompted.
 4. When the Android MediaProjection consent dialog appears, approve "Start now". The foreground
    notification "Mirroring screen" stays visible; the Host Mirror View should show the live phone
    screen with correct aspect (letterboxed/pillarboxed, never stretched).
@@ -139,8 +147,8 @@ Requires a desktop Host and an Android phone on the same LAN with a built APK.
    -> portrait; also try 180°). The Host Mirror View must re-fit to the new aspect promptly after
    the new keyframe, never stretch or keep showing an old-aspect frame, and taps/drags/scrolls
    must land on the same visual point on the phone after each rotation.
-7. Rotation control: on the Pairing screen grant **Modify system settings** from the Rotation
-   control card (or approve the connected-screen warning). Enable Android auto-rotate, press
+7. Rotation control: expand **Permissions & setup** on the Pairing or Connected screen and grant
+   **Modify system settings** from the Rotation control card. Enable Android auto-rotate, press
    Rotate on the Host, and confirm the phone rotates 90° clockwise with auto-rotate paused. End
    the Mirror Session (or forget/disconnect/disable Accessibility) and confirm auto-rotate and the
    prior user rotation are restored. While rotated, revoke the permission, end the session, and
@@ -161,10 +169,11 @@ Requires a desktop Host and an Android phone on the same LAN with a built APK.
    "Screen capture permission was denied." with Try again), and stop screen sharing from the
    Android status bar during a session (the Companion reports the error and releases capture
    while the Host clears the stale frame).
-10. Optional Mirror Notifications: on the Pairing screen confirm the **Notification access** card
-    shows disabled and links to system notification-listener settings, and that Pairing,
-    mirroring, and control still work without the grant. Grant access, return and confirm the
-    card shows enabled. While Connected to a trusted Host, post a new notification (for example
+10. Optional Mirror Notifications: expand **Permissions & setup** on the Pairing or Connected
+    screen, confirm the **Notification access** card shows disabled and links to system
+    notification-listener settings, and that Pairing, mirroring, and control still work without
+    the grant. Grant access, return and confirm the summary and card show notifications on. While
+    Connected to a trusted Host, post a new notification (for example
     from another app) and confirm the Host shows a Mirror Notification banner with app label,
     title, and text. Confirm updates/removals, the Companion's own foreground notification,
     ongoing notifications, group-summary duplicates, and pre-existing notifications on connect
