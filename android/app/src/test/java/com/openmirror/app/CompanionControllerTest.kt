@@ -57,6 +57,14 @@ private class FailingRemoveTrustStore(
     }
 }
 
+private class FailingAddTrustStore(
+    private val delegate: TrustStore = InMemoryTrustStore(),
+) : TrustStore by delegate {
+    override fun add(peer: TrustedPeer) {
+        throw IOException("trust store write failed")
+    }
+}
+
 private class FakeConnector(
     private val factory: (String, Int) -> Link,
 ) : LinkConnector {
@@ -423,6 +431,53 @@ class CompanionControllerTest {
     }
 
     @Test
+    fun payloadExpiringBeforeSasConfirmFailsHonestlyAndStoresNothing() {
+        val trust = InMemoryTrustStore()
+        var clock = now
+        lateinit var link: FakePairingHostLink
+        val connector = FakeConnector { _, _ ->
+            FakePairingHostLink(hostId, payload, now).also { link = it }
+        }
+        val controller = controller(trust = trust, connector = connector, clock = { clock })
+
+        controller.pairFromQr(payload.encode())
+        assertTrue(controller.state is CompanionState.AwaitingSas)
+        clock = payload.expiresAt
+        controller.confirmSas()
+
+        val failed = controller.state as CompanionState.Failed
+        assertTrue(failed.message.contains("expired", ignoreCase = true))
+        assertTrue(link.closed)
+        assertTrue(trust.list().isEmpty())
+    }
+
+    @Test
+    fun pairingTrustWriteFailureFailsHonestlyWithoutConnectedStateOrCapture() {
+        val trust = FailingAddTrustStore()
+        val capture = RecordingCapture()
+        val states = mutableListOf<CompanionState>()
+        lateinit var link: FakePairingHostLink
+        val connector = FakeConnector { _, _ ->
+            FakePairingHostLink(hostId, payload, now).also { link = it }
+        }
+        val controller = controller(
+            trust = trust,
+            connector = connector,
+            listener = { states.add(it) },
+            videoCapture = capture,
+        )
+        controller.pairFromQr(payload.encode())
+        controller.confirmSas()
+
+        val failed = controller.state as CompanionState.Failed
+        assertTrue(failed.message.contains("trust store write failed"))
+        assertTrue(link.closed)
+        assertTrue(trust.list().isEmpty())
+        assertEquals(0, capture.starts)
+        assertFalse(states.any { it is CompanionState.Connected })
+    }
+
+    @Test
     fun tamperedHostResponseFailsAndStoresNothing() {
         val trust = InMemoryTrustStore()
         lateinit var link: FakePairingHostLink
@@ -641,6 +696,46 @@ class CompanionControllerTest {
         controller.autoReconnect()
         assertEquals(1, connector.connectCount)
         assertTrue(controller.state is CompanionState.Pairing)
+    }
+
+    @Test
+    fun malformedTrustRevokeFailsHonestlyAndKeepsTrust() {
+        val identityStore = MemoryIdentityStore()
+        val companionId = IdentityManager(identityStore).loadOrCreate()
+        val hostTrust = InMemoryTrustStore().apply {
+            add(TrustedPeer(companionId.public, "Phone", null, now))
+        }
+        val trust = InMemoryTrustStore().apply {
+            add(TrustedPeer(hostId.public, "Office Desktop", Endpoint("127.0.0.1", 5000), now))
+        }
+        val capture = RecordingCapture()
+        val injector = RecordingInjector()
+        val links = mutableListOf<FakeSessionHostLink>()
+        val connector = FakeConnector { _, _ ->
+            FakeSessionHostLink(hostId, hostTrust).also { links.add(it) }
+        }
+        val controller = controller(
+            trust = trust,
+            identityStore = identityStore,
+            connector = connector,
+            videoCapture = capture,
+            controlInjector = injector,
+        )
+        controller.reconnect(trust.list().single())
+        assertTrue(controller.state is CompanionState.Connected)
+        val link = links.single()
+        val cancelsBefore = injector.cancels
+        link.injectRawFrame(link.sealHostFrame(FrameKind.TRUST_REVOKE, byteArrayOf(2)))
+        awaitUntil { controller.state is CompanionState.Failed }
+        Thread.sleep(60)
+
+        val failed = controller.state as CompanionState.Failed
+        assertTrue(failed.message.contains("unsupported protocol version"))
+        assertEquals(1, trust.list().size)
+        assertEquals(hostId.public, trust.list().single().publicKey)
+        assertTrue(link.closed)
+        assertEquals(1, capture.stops)
+        assertTrue(injector.cancels > cancelsBefore)
     }
 
     @Test
@@ -1683,7 +1778,8 @@ class CompanionControllerTest {
 
     @Test
     fun forgetTrustRemovesPersistedPinnedKeyAndEndpointAndPreventsAutoReconnect() {
-        val file = java.nio.file.Files.createTempFile("openmirror-trust", ".json").toFile()
+        val dir = java.nio.file.Files.createTempDirectory("openmirror-trust").toFile()
+        val file = java.io.File(dir, "trust.json")
         try {
             val store = FileTrustStore(file)
             store.add(
@@ -1719,7 +1815,7 @@ class CompanionControllerTest {
             assertEquals(1, connector.connectCount)
             assertTrue(controller.state is CompanionState.Pairing)
         } finally {
-            file.delete()
+            dir.deleteRecursively()
         }
     }
 

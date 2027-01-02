@@ -281,4 +281,31 @@ mod tests {
         assert!(FileTrustStore::open(&path).unwrap().list().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn file_store_rejects_malformed_and_unsupported_files_without_overwriting() {
+        let dir = std::env::temp_dir().join(format!(
+            "openmirror-trust-corrupt-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("trust.json");
+        for content in [
+            "{not json}",
+            r#"{"version":2,"peers":[]}"#,
+            r#"{"version":1,"peers":[{"public_key":"bad"}]}"#,
+        ] {
+            std::fs::write(&path, content).unwrap();
+            assert!(
+                FileTrustStore::open(&path).is_err(),
+                "must reject {content}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

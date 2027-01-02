@@ -337,6 +337,7 @@ class CompanionController(
             return
         }
         try {
+            pendingPairing.payload?.validate(nowUnix())
             connection.send(
                 Frame(FrameKind.PAIRING, encodePairingMessage(pendingPairing.companion.confirmSas())),
             )

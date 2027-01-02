@@ -115,6 +115,7 @@ class MainActivity : ComponentActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val mainExecutor = Executor { command -> mainHandler.post(command) }
 
+    private var startupBlocked = false
     private var scannerVisible = false
     private var scannerHandled = false
     private var cameraProvider: ProcessCameraProvider? = null
@@ -172,7 +173,21 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val identityManager = IdentityManager(KeystoreIdentityStore(this))
-        val trustStore = FileTrustStore(File(filesDir, "trust.json"))
+        val trustStore = try {
+            FileTrustStore(File(filesDir, "trust.json"))
+        } catch (e: Exception) {
+            startupBlocked = true
+            val view = TextView(this).apply {
+                text = "Could not read saved Trust: ${e.message ?: e.javaClass.simpleName}\n" +
+                    "Fix or remove files/trust.json, then reopen OpenMirror."
+                textSize = 16f
+                setTextColor(INK)
+                setPadding(48, 48, 48, 48)
+                gravity = Gravity.CENTER
+            }
+            setContentView(view)
+            return
+        }
         controller = CompanionController(
             identityManager = identityManager,
             trustStore = trustStore,
@@ -214,6 +229,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (startupBlocked) return
         setIntent(intent)
         handleUsbIntent(intent)
         handleAdbIntent(intent)
@@ -290,6 +306,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (startupBlocked) return
         discovery.start { endpoint, identity ->
             runOnController { controller.onDiscoveredEndpoint(endpoint, identity) }
         }
@@ -302,12 +319,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (startupBlocked) return
         ControlAccessibilityBridge.retryPendingRestore()
         if (!scannerVisible) render(controller.state)
     }
 
     override fun onStop() {
         super.onStop()
+        if (startupBlocked) return
         discovery.stop()
         unregisterNetworkCallback()
         if (scannerVisible) {
@@ -318,6 +337,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (startupBlocked) {
+            executor.shutdownNow()
+            return
+        }
         closeScanner()
         runCatching { unregisterReceiver(usbReceiver) }
         usbLink?.close()

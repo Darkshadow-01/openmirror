@@ -259,6 +259,195 @@ fn fixture_pairing_payload_and_deterministic_pairing_handshake() {
 }
 
 #[test]
+fn fixture_pairing_rejects_tamper_expiry_and_failed_flows_pin_no_trust() {
+    let v = fixture();
+    let pp = &v["pairing_payload"];
+    let p = &v["pairing"];
+    let host_id = keypair(&pp["host_identity_private_hex"]);
+    let companion_id = keypair(&p["companion_identity_private_hex"]);
+    let payload = PairingPayload::decode(pp["json"].as_str().unwrap()).unwrap();
+    let now = p["now_unix"].as_u64().unwrap();
+
+    // Expired payloads are rejected before either side can trust the peer.
+    assert!(matches!(
+        PairingCompanion::new(companion_id.clone(), payload.clone(), payload.expires_at),
+        Err(ProtocolError::PairingExpired)
+    ));
+    let mut host = PairingHost::new(host_id.clone(), payload.clone()).unwrap();
+    let mut companion = PairingCompanion::new(companion_id.clone(), payload.clone(), now).unwrap();
+    let hello = companion.hello();
+    assert!(matches!(
+        host.handle_hello(&hello, payload.expires_at),
+        Err(ProtocolError::PairingExpired)
+    ));
+    assert!(host.trusted_peer().is_none());
+
+    // Tampered token proof is rejected and pins nothing.
+    let mut bad_hello = hello.clone();
+    bad_hello.token_proof.as_mut().unwrap()[0] ^= 1;
+    assert!(matches!(
+        host.handle_hello(&bad_hello, now),
+        Err(ProtocolError::InvalidTokenProof)
+    ));
+    let store = InMemoryTrustStore::new();
+    assert!(store.list().is_empty());
+    assert!(host.trusted_peer().is_none());
+    assert!(companion.trusted_peer().is_none());
+
+    // Tampered SAS confirm MAC is rejected; neither side completes or pins Trust.
+    let response = host.handle_hello(&hello, now).unwrap();
+    companion.handle_response(&response).unwrap();
+    let confirm = companion.confirm_sas().unwrap();
+    let mut bad_confirm = confirm.clone();
+    bad_confirm.confirm_mac[0] ^= 1;
+    assert!(matches!(
+        host.handle_confirm(&bad_confirm),
+        Err(ProtocolError::KeyConfirmationFailed)
+    ));
+    assert!(!host.is_complete());
+    assert!(host.trusted_peer().is_none());
+}
+
+#[test]
+fn fixture_device_name_is_bound_to_confirm_mac_in_pairing_and_reconnect() {
+    let v = fixture();
+    let pp = &v["pairing_payload"];
+    let p = &v["pairing"];
+    let s = &v["session"];
+    let d = &v["device_name_binding"];
+    let name = d["device_name"].as_str().unwrap();
+    let host_id = keypair(&pp["host_identity_private_hex"]);
+    let companion_id = keypair(&p["companion_identity_private_hex"]);
+    let payload = PairingPayload::decode(pp["json"].as_str().unwrap()).unwrap();
+    let now = p["now_unix"].as_u64().unwrap();
+
+    let mut pairing_host = PairingHost::new_with_ephemeral(
+        host_id.clone(),
+        payload.clone(),
+        keypair(&p["host_ephemeral_private_hex"]),
+    )
+    .unwrap();
+    let mut pairing_companion = PairingCompanion::new_with_ephemeral(
+        companion_id.clone(),
+        payload.clone(),
+        now,
+        keypair(&p["companion_ephemeral_private_hex"]),
+    )
+    .unwrap()
+    .with_device_name(name);
+    let hello = pairing_companion.hello();
+    assert_eq!(
+        String::from_utf8(encode_pairing_message(&PairingMessage::Hello(hello.clone())).unwrap())
+            .unwrap(),
+        d["pairing_hello_json"].as_str().unwrap()
+    );
+    let response = pairing_host.handle_hello(&hello, now).unwrap();
+    pairing_companion.handle_response(&response).unwrap();
+    let companion_confirm = pairing_companion.confirm_sas().unwrap();
+    assert_eq!(
+        hex_encode(&companion_confirm.confirm_mac),
+        d["pairing_confirm_mac_companion_hex"].as_str().unwrap()
+    );
+    pairing_host.handle_confirm(&companion_confirm).unwrap();
+    let host_confirm = pairing_host.confirm_sas().unwrap();
+    assert_eq!(
+        hex_encode(&host_confirm.confirm_mac),
+        d["pairing_confirm_mac_host_hex"].as_str().unwrap()
+    );
+    pairing_companion.handle_confirm(&host_confirm).unwrap();
+    assert!(pairing_host.is_complete() && pairing_companion.is_complete());
+
+    // Changing the name in transit fails confirm MAC verification.
+    let mut tampered_companion = PairingCompanion::new_with_ephemeral(
+        companion_id.clone(),
+        payload.clone(),
+        now,
+        keypair(&p["companion_ephemeral_private_hex"]),
+    )
+    .unwrap()
+    .with_device_name(name);
+    let mut tampered_hello = tampered_companion.hello();
+    tampered_hello.device_name = Some("Spoofed Phone".into());
+    let mut tampered_host = PairingHost::new_with_ephemeral(
+        host_id.clone(),
+        payload,
+        keypair(&p["host_ephemeral_private_hex"]),
+    )
+    .unwrap();
+    let response = tampered_host.handle_hello(&tampered_hello, now).unwrap();
+    tampered_companion.handle_response(&response).unwrap();
+    assert!(matches!(
+        tampered_host.handle_confirm(&tampered_companion.confirm_sas().unwrap()),
+        Err(ProtocolError::KeyConfirmationFailed)
+    ));
+    assert!(!tampered_host.is_complete());
+    assert!(tampered_host.trusted_peer().is_none());
+
+    let mut host_store = InMemoryTrustStore::new();
+    host_store
+        .add(TrustedPeer {
+            public_key: companion_id.public(),
+            name: name.into(),
+            endpoint: None,
+            paired_at: now,
+        })
+        .unwrap();
+    let mut initiator = SessionInitiator::new_with_ephemeral(
+        companion_id.clone(),
+        Role::Companion,
+        host_id.public(),
+        keypair(&s["companion_ephemeral_private_hex"]),
+    )
+    .with_device_name(name);
+    let mut responder = SessionResponder::new_with_ephemeral(
+        host_id.clone(),
+        Role::Host,
+        keypair(&s["host_ephemeral_private_hex"]),
+    );
+    let hello = initiator.hello();
+    assert_eq!(
+        String::from_utf8(
+            encode_session_handshake(&SessionHandshakeMessage::Hello(hello.clone())).unwrap()
+        )
+        .unwrap(),
+        d["session_hello_json"].as_str().unwrap()
+    );
+    let response = responder.handle_hello(&hello, &host_store).unwrap();
+    initiator.handle_response(&response).unwrap();
+    let companion_confirm = initiator.confirm().unwrap();
+    assert_eq!(
+        hex_encode(&companion_confirm.key_confirmation),
+        d["session_confirm_mac_companion_hex"].as_str().unwrap()
+    );
+    responder.handle_confirm(&companion_confirm).unwrap();
+    let host_confirm = responder.confirm().unwrap();
+    assert_eq!(
+        hex_encode(&host_confirm.key_confirmation),
+        d["session_confirm_mac_host_hex"].as_str().unwrap()
+    );
+    initiator.handle_confirm(&host_confirm).unwrap();
+    assert!(initiator.is_complete() && responder.is_complete());
+
+    let mut tampered_initiator =
+        SessionInitiator::new(companion_id, Role::Companion, host_id.public())
+            .with_device_name(name);
+    let mut tampered_hello = tampered_initiator.hello();
+    tampered_hello.device_name = Some("Spoofed Phone".into());
+    let mut tampered_responder = SessionResponder::new(host_id, Role::Host);
+    let response = tampered_responder
+        .handle_hello(&tampered_hello, &host_store)
+        .unwrap();
+    tampered_initiator.handle_response(&response).unwrap();
+    let confirm = tampered_initiator.confirm().unwrap();
+    let _host_confirm = tampered_responder.confirm().unwrap();
+    assert!(matches!(
+        tampered_responder.handle_confirm(&confirm),
+        Err(ProtocolError::KeyConfirmationFailed)
+    ));
+    assert!(!tampered_responder.is_complete());
+}
+
+#[test]
 fn fixture_deterministic_session_reconnect_and_encrypted_envelopes() {
     let v = fixture();
     let p = &v["pairing"];
@@ -448,7 +637,14 @@ fn fixture_deterministic_session_reconnect_and_encrypted_envelopes() {
     }
 
     // Replay, rollback, tamper, wrong kind, and wrong direction are rejected.
-    assert!(companion_session.open(&sealed_control).is_err());
+    // Tampered ciphertext must not advance the replay guard before the genuine frame.
+    assert!(matches!(
+        companion_session.open(&sealed_control),
+        Err(ProtocolError::ReplayDetected)
+    ));
+    let mut tampered_second = sealed_second.clone();
+    tampered_second.payload[8] ^= 1;
+    assert!(companion_session.open(&tampered_second).is_err());
     assert_eq!(
         companion_session.open(&sealed_second).unwrap().payload,
         hex_decode(envelopes[2]["plaintext_hex"].as_str().unwrap())

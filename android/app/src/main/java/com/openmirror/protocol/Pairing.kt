@@ -50,6 +50,7 @@ internal fun transcriptHash(
     hostEphemeral: PublicKey,
     companionIdentity: PublicKey,
     companionEphemeral: PublicKey,
+    deviceName: String? = null,
 ): ByteArray {
     val out = ArrayList<Byte>()
     out.addAll(domain.toByteArray(Charsets.UTF_8).toList())
@@ -57,6 +58,7 @@ internal fun transcriptHash(
     out.addAll(hostEphemeral.bytes.toList())
     out.addAll(companionIdentity.bytes.toList())
     out.addAll(companionEphemeral.bytes.toList())
+    (deviceName ?: "").toByteArray(Charsets.UTF_8).let { out.addAll(it.toList()) }
     return sha256(out.toByteArray())
 }
 
@@ -480,6 +482,7 @@ class PairingHost(
             hostEphemeral,
             hello.identityPublicKey,
             hello.ephemeralPublicKey,
+            hello.deviceName,
         )
         val proof = payload?.let { tokenProof(it.token, Role.HOST, hostPublic, hostEphemeral) }
 
@@ -636,6 +639,7 @@ class PairingCompanion(
             response.ephemeralPublicKey,
             companionPublic,
             companionEphemeral,
+            deviceName,
         )
         hostIdentity = response.identityPublicKey
         hostEphemeral = response.ephemeralPublicKey

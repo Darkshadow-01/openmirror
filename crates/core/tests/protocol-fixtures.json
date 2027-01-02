@@ -74,6 +74,15 @@
     }
   ],
   "default_pairing_ttl_secs": 120,
+  "device_name_binding": {
+    "device_name": "Pixel 9",
+    "pairing_confirm_mac_companion_hex": "47df2924a580a3cea304d5147c9f579a42d5dbb4e39713c1c064e39ccfefe619",
+    "pairing_confirm_mac_host_hex": "43b23f70d94e301a6274d33b2ab20714a2e908302b624fc6874dc25b43db4b73",
+    "pairing_hello_json": "{\"type\":\"hello\",\"version\":1,\"role\":\"companion\",\"identity_public_key\":\"zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk\",\"ephemeral_public_key\":\"rAGyIJ6GNU-4UyN7XeD0-rE8f8v0M6YcAZNpYX_s8Qs\",\"token_proof\":\"VwfXiICi9X8hRGN-MVxtYsAO_fo3xT3w8v1HExgjRIc\",\"device_name\":\"Pixel 9\"}",
+    "session_confirm_mac_companion_hex": "ebd27d1b2361e61459b10eab31c5bfaf65247dfc8197036584fa92baaa9ee09b",
+    "session_confirm_mac_host_hex": "9e044600536a6c77630a4207266e49a69a721374078d9c4132036e89a9565e73",
+    "session_hello_json": "{\"type\":\"hello\",\"version\":1,\"role\":\"companion\",\"identity_public_key\":\"zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk\",\"ephemeral_public_key\":\"9bLW5g-Ud-MQwpgtqqbJE2wQihd3xZR-RI-jfWgXRVc\",\"device_name\":\"Pixel 9\"}"
+  },
   "directions": {
     "companion_to_host": 2,
     "host_to_companion": 1
