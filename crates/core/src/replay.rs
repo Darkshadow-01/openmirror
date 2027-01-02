@@ -13,6 +13,9 @@ impl ReplayGuard {
     }
 
     pub fn check(&mut self, seq: u64, stream_id: u32, epoch: u32) -> bool {
+        if seq == 0 {
+            return false;
+        }
         let key = (epoch, stream_id);
         match self.last_seq.get(&key) {
             Some(&last) if seq <= last => false,
@@ -37,12 +40,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_replay_and_rollback() {
+    fn rejects_replay_rollback_and_fresh_zero() {
         let mut guard = ReplayGuard::new();
+        assert!(!guard.check(0, 1, 0));
+        assert_eq!(guard.last_seq(1, 0), 0);
         assert!(guard.check(1, 1, 0));
         assert!(!guard.check(1, 1, 0));
         assert!(!guard.check(0, 1, 0));
         assert!(guard.check(2, 1, 0));
         assert!(guard.check(1, 2, 0));
+        guard.reset();
+        assert!(!guard.check(0, 1, 0));
+        assert!(guard.check(1, 1, 0));
     }
 }

@@ -82,6 +82,9 @@ Key material:
   Session keys: `derive_session_keys(ephemeral_shared)` as above.
 - Static identity shared secret: `X25519(own identity private, peer identity public)`.
   Used only as the HMAC key for confirmation.
+- Any all-zero X25519 shared secret (a low-order peer public key) is rejected during key
+  agreement; both ephemeral and static agreement fail closed and derive no session keys or
+  confirmation MAC.
 - Transcript hash (SHA-256, 32 bytes), host keys first:
 
 ```
@@ -231,14 +234,15 @@ The outer payload is:
 [8B seq LE][ciphertext data][16B Poly1305 tag]
 ```
 
-- `seq` starts at 1 and increments by 1 for each sent frame in that direction.
+- `seq` starts at 1 and increments by 1 for each sent frame in that direction. `seq = 0` is never
+  valid and is rejected even on a fresh session.
 - Nonce (12B) = `Nonce::from_seq_and_stream(seq, direction_stream_id)`:
   `seq.to_be_bytes()[8] || stream_id.to_be_bytes()[4]`.
 - Key = `d2s` for Companion->Host, `s2d` for Host->Companion.
 - AAD = `"openmirror-v1-frame" || frame_kind_byte || direction_code || seq.to_le_bytes()[8]`.
 - Receiver decrypts with the incoming direction, then applies the monotonic replay guard keyed
-  by `(epoch=0, stream_id=direction)`. Replayed/rolled-back frames are rejected. Only update the
-  guard after authenticated decryption succeeds.
+  by `(epoch=0, stream_id=direction)`. `seq = 0`, duplicates, and any `seq` at or below the last
+  accepted value are rejected. Only update the guard after authenticated decryption succeeds.
 - Plaintext max size = `16 MiB - 8 - 16` bytes; shorter than `8 + 16` is malformed.
 
 ## Reconnect handshake (JSON in `Handshake` frames)
@@ -364,6 +368,24 @@ revocation/invalid-payload rejection, and Pairing retry. Kotlin JVM tests cover 
 backoff/reset/stop, link-loss capture/injection teardown, fresh-key/replay reset on reconnect,
 LAN-over-USB policy and USB->LAN fallback, Forget revoke/receipt/no auto-reconnect, rotation
 decisions, and Pairing retry.
+
+Transport security audit coverage (protocol-v1 and ADR 0002):
+
+- Confirmed defects fixed without new crypto primitives: both replay guards accepted `seq = 0`
+  on a fresh stream, the Companion control loop skipped unopened non-Control frame kinds instead
+  of authenticating every session frame first, and X25519 agreement accepted all-zero low-order
+  shared secrets.
+- Shared fixtures (`protocol-fixtures.json`, `crypto-vectors.json`) are checked by both Rust
+  and Kotlin for tamper, wrong frame kind/AAD, wrong direction, replay/rollback, an authenticated
+  `seq = 0` envelope rejected on a fresh session, and an all-zero X25519 shared secret rejected.
+- Session and loopback tests cover pairing and reconnect handshake boundaries, low-order X25519
+  peer keys, full encrypted Video/Control/VideoFeedback/TrustRevoke round trips, fresh keys on
+  reconnect, and rejection of tampered or replayed frames.
+- Host Link tests record encoded wire bytes across LAN, AOA, and ADB paths and assert that
+  Control, Video, and Capability plaintext never appears; real TCP loopback covers pairing plus
+  encrypted Control, Video, and VideoFeedback traffic.
+- Physical LAN/AOA/ADB transport behavior remains a manual smoke check on hardware; CI exercises
+  loopback and in-memory Link seams only.
 
 Manual smoke steps (physical Android phone + desktop):
 

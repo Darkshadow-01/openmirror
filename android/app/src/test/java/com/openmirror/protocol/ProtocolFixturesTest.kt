@@ -296,7 +296,68 @@ class ProtocolFixturesTest {
             Fixtures.hexToBytes(envelopes[1].jsonObject.str("plaintext_hex")),
             hostSession.open(sealedHeartbeat).payload,
         )
+
+        // Envelopes never carry their plaintext payload verbatim.
+        for ((index, sealed) in listOf(sealedControl, sealedHeartbeat, sealedSecond).withIndex()) {
+            val plaintext = Fixtures.hexToBytes(envelopes[index].jsonObject.str("plaintext_hex"))
+            assertFalse(
+                "plaintext leaked into encrypted envelope ${envelopes[index].jsonObject.str("name")}",
+                sealed.payload.containsSubarray(plaintext),
+            )
+        }
+
+        // Replay, rollback, tamper, wrong kind, and wrong direction are rejected.
+        expectFailure { companionSession.open(sealedControl) }
+        assertArrayEquals(
+            Fixtures.hexToBytes(envelopes[2].jsonObject.str("plaintext_hex")),
+            companionSession.open(sealedSecond).payload,
+        )
+        expectFailure { companionSession.open(sealedSecond) }
+        expectFailure { companionSession.open(sealedControl) }
+
+        val tampered = Frame(
+            sealedControl.kind,
+            sealedControl.payload.copyOf().also { it[10] = (it[10].toInt() xor 1).toByte() },
+        )
+        expectFailure { EncryptedSession(companionKeys, Role.COMPANION).open(tampered) }
+        expectFailure {
+            EncryptedSession(companionKeys, Role.COMPANION).open(
+                Frame(FrameKind.VIDEO, sealedControl.payload),
+            )
+        }
+        expectFailure {
+            EncryptedSession(companionKeys, Role.COMPANION).open(sealedHeartbeat)
+        }
+        expectFailure {
+            EncryptedSession(hostKeys, Role.HOST).open(sealedControl)
+        }
+
+        // A validly encrypted seq=0 envelope is rejected even on a fresh session.
+        for (element in fixture.arr("encrypted_frame_rejections")) {
+            val rejection = element.jsonObject
+            val plaintext = Fixtures.hexToBytes(rejection.str("plaintext_hex"))
+            val envelope = Fixtures.hexToBytes(rejection.str("envelope_hex"))
+            assertFalse(
+                "plaintext leaked into rejected envelope ${rejection.str("name")}",
+                envelope.containsSubarray(plaintext),
+            )
+            val frame = Frame(FrameKind.fromCode(rejection.int("kind")), envelope)
+            val (keys, role) = when (rejection.str("direction")) {
+                "host_to_companion" -> companionKeys to Role.COMPANION
+                "companion_to_host" -> hostKeys to Role.HOST
+                else -> throw AssertionError(
+                    "unknown fixture direction: ${rejection.str("direction")}",
+                )
+            }
+            expectFailure { EncryptedSession(keys, role).open(frame) }
+        }
     }
+
+    private fun ByteArray.containsSubarray(needle: ByteArray): Boolean =
+        needle.isNotEmpty() && indices.any { start ->
+            start + needle.size <= size &&
+                needle.indices.all { i -> this[start + i] == needle[i] }
+        }
 
     @Test
     fun frameCodecAndControlPayloadsMatchRustFixture() {

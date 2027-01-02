@@ -33,5 +33,8 @@ pub fn compute_shared_secret(
     their_public: &PublicKey,
 ) -> Result<SharedSecret, CryptoError> {
     let shared = x25519(our_private.0, their_public.0);
+    if shared.iter().all(|&byte| byte == 0) {
+        return Err(CryptoError::KeyDerivationFailed);
+    }
     Ok(SharedSecret(shared))
 }

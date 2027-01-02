@@ -720,6 +720,40 @@ mod tests {
     }
 
     #[test]
+    fn fresh_session_rejects_authenticated_seq_zero_envelope() {
+        let keys = keys();
+        let direction = Direction::HostToCompanion;
+        let plaintext = encode_control(&ControlEvent::Nav(NavAction::Back)).unwrap();
+        let nonce = Nonce::from_seq_and_stream(0, direction.stream_id());
+        let aad = frame_aad(FrameKind::Control, direction, 0);
+        let ciphertext =
+            encrypt(keys.key_for_direction(direction), &nonce, &aad, &plaintext).unwrap();
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&0u64.to_le_bytes());
+        payload.extend_from_slice(&ciphertext.data);
+        payload.extend_from_slice(&ciphertext.tag);
+        let seq_zero = Frame {
+            kind: FrameKind::Control,
+            payload,
+        };
+
+        let mut receiver = EncryptedSession::new(keys.clone(), Role::Companion);
+        assert!(matches!(
+            receiver.open(&seq_zero),
+            Err(ProtocolError::ReplayDetected)
+        ));
+
+        let mut sender = EncryptedSession::new(keys, Role::Host);
+        let first = sender
+            .seal(&Frame {
+                kind: FrameKind::Control,
+                payload: plaintext,
+            })
+            .unwrap();
+        assert_eq!(receiver.open(&first).unwrap().kind, FrameKind::Control);
+    }
+
+    #[test]
     fn handshake_message_json_is_flat_internally_tagged() {
         let key = KeyPair::generate().public();
         let message = SessionHandshakeMessage::Hello(SessionHello {

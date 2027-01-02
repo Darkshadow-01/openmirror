@@ -20,7 +20,9 @@ use openmirror_core::video::{
     decode_video_capability, decode_video_feedback, encode_video_packet, VideoPacket,
     VideoPacketType,
 };
-use openmirror_core::wire::{ControlEvent, Frame, FrameKind, NavAction};
+use openmirror_core::wire::{
+    decode_control, encode_control, encode_frame, ControlEvent, Frame, FrameKind, NavAction,
+};
 use openmirror_desktop::host::{HostSession, HostStatus, Link, LinkKind};
 use rusty_h264::{Encoder, EncoderConfig, YuvFrame};
 
@@ -95,6 +97,49 @@ impl Link for FakeLink {
             return Err(ProtocolError::Io("peer closed link".into()));
         }
         Ok(None)
+    }
+}
+
+#[derive(Clone, Default)]
+struct WireRecord(Arc<Mutex<Vec<Vec<u8>>>>);
+
+impl WireRecord {
+    fn record(&self, frame: &Frame) {
+        self.0.lock().unwrap().push(encode_frame(frame).unwrap());
+    }
+
+    fn contains(&self, needle: &[u8]) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|bytes| bytes.windows(needle.len()).any(|window| window == needle))
+    }
+
+    fn frames(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+}
+
+/// Records the encoded wire bytes of every frame crossing a Host Link in either direction.
+struct RecordingLink {
+    inner: FakeLink,
+    record: WireRecord,
+}
+
+impl Link for RecordingLink {
+    fn send_frame(&mut self, frame: &Frame) -> Result<(), ProtocolError> {
+        self.inner.send_frame(frame)?;
+        self.record.record(frame);
+        Ok(())
+    }
+
+    fn recv_frame(&mut self, timeout: Duration) -> Result<Option<Frame>, ProtocolError> {
+        let frame = self.inner.recv_frame(timeout)?;
+        if let Some(frame) = &frame {
+            self.record.record(frame);
+        }
+        Ok(frame)
     }
 }
 
@@ -1537,6 +1582,134 @@ fn host_manual_reconnect_accepts_only_selected_trusted_peer() {
         session.snapshot().peer_name.as_deref(),
         Some("Selected Phone")
     );
+}
+
+#[test]
+fn lan_aoa_and_adb_links_carry_only_encrypted_control_and_video_and_reject_tamper_replay() {
+    for kind in [LinkKind::Lan, LinkKind::UsbAoa, LinkKind::UsbAdb] {
+        let host_identity = KeyPair::generate();
+        let companion_id = KeyPair::generate();
+        let mut store = InMemoryTrustStore::new();
+        store
+            .add(TrustedPeer {
+                public_key: companion_id.public(),
+                name: "Phone".into(),
+                endpoint: Some(endpoint()),
+                paired_at: NOW,
+            })
+            .unwrap();
+        let mut session =
+            HostSession::new(host_identity.clone(), Box::new(store), endpoint(), NOW).unwrap();
+        let (peer, link) = FakePeer::pair();
+        let record = WireRecord::default();
+        let wrapped = RecordingLink {
+            inner: link,
+            record: record.clone(),
+        };
+        match kind {
+            LinkKind::Lan => session.attach_link(Box::new(wrapped)),
+            LinkKind::UsbAoa => session.attach_usb_link(Box::new(wrapped)),
+            LinkKind::UsbAdb => session.attach_adb_link(Box::new(wrapped)),
+        }
+        assert_eq!(session.snapshot().link_kind, Some(kind));
+
+        let mut companion_session = run_session_handshake(
+            &mut session,
+            &peer,
+            &companion_id,
+            host_identity.public(),
+            NOW + 1,
+            true,
+        );
+        assert_eq!(session.snapshot().status, HostStatus::Connected);
+
+        // Host -> Companion: encrypted Control.
+        let control_event = ControlEvent::Nav(NavAction::Home);
+        session
+            .send_control(control_event.clone(), NOW + 2)
+            .unwrap();
+        let control_frame = peer.recv().expect("host control frame");
+        assert_eq!(control_frame.kind, FrameKind::Control);
+        assert_eq!(
+            decode_control(&companion_session.open(&control_frame).unwrap().payload).unwrap(),
+            control_event
+        );
+
+        // Companion -> Host: encrypted Video packet.
+        let (config_bytes, frames) = h264_config_and_frames(1);
+        peer.send(sealed_video(
+            &mut companion_session,
+            &video_config_packet(config_bytes),
+        ));
+        session.poll(NOW + 2, Duration::ZERO);
+        let frame_packet = video_frame_packet(1, frames[0].clone());
+        let sealed_frame = sealed_video(&mut companion_session, &frame_packet);
+        peer.send(sealed_frame.clone());
+        session.poll(NOW + 2, Duration::ZERO);
+        assert!(session.video_frame().is_some());
+
+        // No plaintext control, video packet, or capability JSON appears in raw wire bytes.
+        assert!(
+            !record.contains(&encode_control(&control_event).unwrap()),
+            "control plaintext leaked on {kind:?}"
+        );
+        assert!(
+            !record.contains(&encode_video_packet(&frame_packet).unwrap()),
+            "video plaintext leaked on {kind:?}"
+        );
+        assert!(
+            !record.contains(b"video_capability"),
+            "capability plaintext leaked on {kind:?}"
+        );
+        assert!(record.frames() >= 5, "expected recorded wire frames");
+
+        // Tampered ciphertext tears down the encrypted session on every Link path.
+        let mut tampered = sealed_video(
+            &mut companion_session,
+            &video_frame_packet(2, frames[0].clone()),
+        );
+        tampered.payload[10] ^= 0x80;
+        peer.send(tampered);
+        session.poll(NOW + 3, Duration::ZERO);
+        assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+        assert_eq!(session.snapshot().link_kind, None);
+
+        // Fresh handshake on the same Link kind: a replayed frame is rejected.
+        let (peer2, link2) = FakePeer::pair();
+        let record2 = WireRecord::default();
+        let wrapped2 = RecordingLink {
+            inner: link2,
+            record: record2.clone(),
+        };
+        match kind {
+            LinkKind::Lan => session.attach_link(Box::new(wrapped2)),
+            LinkKind::UsbAoa => session.attach_usb_link(Box::new(wrapped2)),
+            LinkKind::UsbAdb => session.attach_adb_link(Box::new(wrapped2)),
+        }
+        let mut companion_session2 = run_session_handshake(
+            &mut session,
+            &peer2,
+            &companion_id,
+            host_identity.public(),
+            NOW + 4,
+            false,
+        );
+        assert_eq!(session.snapshot().status, HostStatus::Connected);
+        let replay_frame = sealed_video(
+            &mut companion_session2,
+            &video_frame_packet(3, frames[0].clone()),
+        );
+        peer2.send(replay_frame.clone());
+        session.poll(NOW + 4, Duration::ZERO);
+        assert_eq!(session.snapshot().status, HostStatus::Connected);
+        peer2.send(replay_frame);
+        session.poll(NOW + 5, Duration::ZERO);
+        assert_eq!(
+            session.snapshot().status,
+            HostStatus::Reconnecting,
+            "replayed frame must be rejected on {kind:?}"
+        );
+    }
 }
 
 #[test]

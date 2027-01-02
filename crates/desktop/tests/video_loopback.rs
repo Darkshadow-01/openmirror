@@ -10,7 +10,9 @@ use openmirror_core::trust::{Endpoint, InMemoryTrustStore};
 use openmirror_core::video::{
     decode_video_feedback, encode_video_packet, VideoPacket, VideoPacketType,
 };
-use openmirror_core::wire::{Frame, FrameKind};
+use openmirror_core::wire::{
+    decode_control, encode_control, ControlEvent, Frame, FrameKind, NavAction,
+};
 use openmirror_desktop::host::{HostSession, HostStatus, Link};
 use openmirror_desktop::link::TcpLink;
 use rusty_h264::{Encoder, EncoderConfig, YuvFrame};
@@ -179,6 +181,28 @@ fn tcp_loopback_video_decodes_ordered_recovers_loss_and_rotates_geometry() {
     assert_eq!(host_trusted.len(), 1);
     assert_eq!(host_trusted[0].public_key, companion_public);
     assert_eq!(host_trusted[0].paired_at, NOW);
+
+    // Host -> Companion control crosses the loopback encrypted, never as plaintext.
+    let control_event = ControlEvent::Nav(NavAction::Home);
+    let control_plaintext = encode_control(&control_event).unwrap();
+    session.send_control(control_event.clone(), NOW).unwrap();
+    let control_frame = client_link
+        .recv_frame(Duration::from_millis(500))
+        .unwrap()
+        .expect("host control frame");
+    assert_eq!(control_frame.kind, FrameKind::Control);
+    assert!(
+        !control_frame
+            .payload
+            .windows(control_plaintext.len())
+            .any(|window| window == control_plaintext.as_slice()),
+        "control plaintext leaked onto TCP loopback"
+    );
+    let opened_control = encrypted.open(&control_frame).unwrap();
+    assert_eq!(
+        decode_control(&opened_control.payload).unwrap(),
+        control_event
+    );
 
     let (config_bytes, frames) = h264_config_and_frames(4);
     let config = video_packet(VideoPacketType::Config, false, 0, config_bytes.clone());

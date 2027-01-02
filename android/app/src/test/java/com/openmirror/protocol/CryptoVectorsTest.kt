@@ -50,6 +50,20 @@ class CryptoVectorsTest {
     }
 
     @Test
+    fun lowOrderX25519PublicKeyIsRejected() {
+        val alice = fixedKeyPair("alice_private_hex")
+        val lowOrder = PublicKey(
+            Fixtures.b64StdDecode(vectors["low_order_public_key_base64"]!!.jsonPrimitive.content),
+        )
+        try {
+            computeSharedSecret(alice.privateBytes(), lowOrder)
+            fail("all-zero X25519 shared secret must be rejected")
+        } catch (_: ProtocolException) {
+            // expected
+        }
+    }
+
+    @Test
     fun fingerprintSasAndAeadMatchSharedVectors() {
         val alice = fixedKeyPair("alice_private_hex")
         val bob = fixedKeyPair("bob_private_hex")

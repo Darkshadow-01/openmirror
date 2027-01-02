@@ -5,6 +5,7 @@ class ReplayGuard {
     private val lastSeq = HashMap<Pair<Int, Int>, ULong>()
 
     fun check(seq: ULong, streamId: Int, epoch: Int): Boolean {
+        if (seq == 0uL) return false
         val key = epoch to streamId
         val last = lastSeq[key]
         if (last != null && seq <= last) return false

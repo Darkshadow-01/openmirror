@@ -78,6 +78,16 @@
     "companion_to_host": 2,
     "host_to_companion": 1
   },
+  "encrypted_frame_rejections": [
+    {
+      "direction": "host_to_companion",
+      "envelope_hex": "0000000000000000ac88444da57274f4b93bf69f6d8edef81fc6e7d9d1e03660c0627f3d0fd7d963302319d3",
+      "kind": 3,
+      "name": "host_to_companion_control_seq0_rejected",
+      "plaintext_hex": "0000000000000000000000000000003f0000803e",
+      "seq": 0
+    }
+  ],
   "encrypted_frames": [
     {
       "direction": "host_to_companion",
