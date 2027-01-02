@@ -69,6 +69,9 @@ the Rust and Kotlin suites pass.
   Host `identity` TXT property and clearing seen state on `onServiceLost` so rediscovery emits
   again; generic TXT-less ads are only used when one LAN-paired trusted Host exists.
 - `QrAnalyzer.kt` / `LuminanceRotation.kt`: CameraX analysis + ZXing core QR decoding.
+- `ScannerOverlayLayout.kt`: pure JVM-tested viewfinder placement (centered square clear of the
+  guidance panel for the current viewport); `MainActivity` draws the dimmed viewfinder with
+  white corner brackets and alignment guidance around the unchanged `QrAnalyzer` decode path.
 - `MainActivity.kt`: minimal single-screen Companion with prominent Pairing actions (QR scan/USB)
   or Connected state, collapsible secondary sections collapsed by default (**Permissions & setup**
   for Control access, Rotation control, and Notification access; **Trusted desktops** with
@@ -178,6 +181,15 @@ Requires a desktop Host and an Android phone on the same LAN with a built APK.
     title, and text. Confirm updates/removals, the Companion's own foreground notification,
     ongoing notifications, group-summary duplicates, and pre-existing notifications on connect
     are not forwarded; disconnect and post another notification and confirm nothing is sent.
+11. QR presentation and camera scan: on the Host Pairing card confirm the QR renders with a sharp
+    module grid at OS scaling, a white four-module quiet zone, clean centered framing, and a
+    countdown that warns near expiry; tap Refresh to confirm a fresh QR renders immediately, and
+    trigger pairing failure/expiry to confirm the error state and Try again recover without
+    pinning Trust. On the Companion tap **Scan QR code** and confirm the dimmed viewfinder is
+    centered clear of the bottom guidance panel with white corner brackets and alignment
+    guidance; verify scanning works at several distances, angles, and bright/glare conditions.
+    Tap Cancel to return to Pairing, and deny camera permission to confirm Camera unavailable
+    with Retry/Back. Camera scan reliability and visual clarity require this manual check.
 
 ### Latency and hardware verification (measured status)
 

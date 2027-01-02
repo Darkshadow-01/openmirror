@@ -16,6 +16,7 @@ import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -1148,12 +1149,12 @@ class MainActivity : ComponentActivity() {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(18), dp(16), dp(18), dp(14))
-            background = roundedBg(Color.parseColor("#CC0B1120"), 18)
+            setPadding(dp(20), dp(16), dp(20), dp(14))
+            background = roundedBg(Color.parseColor("#D90B1120"), 20)
         }
         panel.addView(
             TextView(this).apply {
-                text = "Scan the QR on your desktop"
+                text = "Scan the QR code on your desktop"
                 textSize = 17f
                 setTextColor(Color.WHITE)
                 gravity = Gravity.CENTER
@@ -1162,10 +1163,11 @@ class MainActivity : ComponentActivity() {
         )
         panel.addView(
             TextView(this).apply {
-                text = "Point your camera at the QR code shown in the OpenMirror Host window."
+                text = "Align the QR inside the frame and hold steady. It scans automatically."
                 textSize = 12f
                 setTextColor(Color.parseColor("#CBD5E1"))
                 gravity = Gravity.CENTER
+                setLineSpacing(0f, 1.15f)
                 layoutParams = matchTop(6)
             },
         )
@@ -1177,12 +1179,21 @@ class MainActivity : ComponentActivity() {
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 gravity = Gravity.CENTER
                 isClickable = true
-                setPadding(dp(20), dp(10), dp(20), dp(4))
+                isFocusable = true
+                background = RippleDrawable(
+                    ColorStateList.valueOf(0x33FFFFFF),
+                    roundedBg(Color.parseColor("#1FFFFFFF"), 12),
+                    null,
+                )
+                setPadding(dp(28), dp(10), dp(28), dp(10))
                 setOnClickListener {
                     closeScanner()
                     render(controller.state)
                 }
-                layoutParams = matchTop(10)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(12) }
             },
         )
         root.addView(
@@ -1191,7 +1202,7 @@ class MainActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM,
-            ).apply { setMargins(dp(20), 0, dp(20), dp(28)) },
+            ).apply { setMargins(dp(20), 0, dp(20), dp(24)) },
         )
         setContentView(root)
     }
@@ -1487,36 +1498,72 @@ class MainActivity : ComponentActivity() {
         (value * resources.displayMetrics.density + 0.5f).toInt()
 
     private inner class ScannerOverlay(context: Context) : View(context) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val scrimPath = Path()
+        private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0xA6000000.toInt()
+        }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = 0x66FFFFFF
+            strokeWidth = dp(1).toFloat()
+        }
+        private val cornerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.WHITE
+            strokeWidth = dp(3).toFloat()
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
 
         override fun onDraw(canvas: Canvas) {
             val w = width.toFloat()
             val h = height.toFloat()
             if (w <= 0f || h <= 0f) return
-            val size = minOf(w, h) * 0.62f
-            val left = (w - size) / 2f
-            val top = ((h - size) / 2f - dp(30)).coerceAtLeast(dp(64).toFloat())
-            val right = left + size
-            val bottom = top + size
-            paint.style = Paint.Style.FILL
-            paint.color = 0x99000000.toInt()
-            canvas.drawRect(0f, 0f, w, top, paint)
-            canvas.drawRect(0f, bottom, w, h, paint)
-            canvas.drawRect(0f, top, left, bottom, paint)
-            canvas.drawRect(right, top, w, bottom, paint)
-            paint.style = Paint.Style.STROKE
-            paint.color = Color.WHITE
-            paint.strokeWidth = dp(3).toFloat()
-            paint.strokeCap = Paint.Cap.ROUND
-            val c = dp(26).toFloat()
-            canvas.drawLine(left, top + c, left, top, paint)
-            canvas.drawLine(left, top, left + c, top, paint)
-            canvas.drawLine(right - c, top, right, top, paint)
-            canvas.drawLine(right, top, right, top + c, paint)
-            canvas.drawLine(left, bottom - c, left, bottom, paint)
-            canvas.drawLine(left, bottom, left + c, bottom, paint)
-            canvas.drawLine(right - c, bottom, right, bottom, paint)
-            canvas.drawLine(right, bottom, right, bottom - c, paint)
+            val frame = ScannerOverlayLayout.viewfinder(
+                w,
+                h,
+                resources.displayMetrics.density,
+            )
+            scrimPath.reset()
+            scrimPath.fillType = Path.FillType.EVEN_ODD
+            scrimPath.addRect(0f, 0f, w, h, Path.Direction.CW)
+            scrimPath.addRect(
+                frame.left,
+                frame.top,
+                frame.right,
+                frame.bottom,
+                Path.Direction.CCW,
+            )
+            canvas.drawPath(scrimPath, scrimPaint)
+            canvas.drawRect(frame.left, frame.top, frame.right, frame.bottom, borderPaint)
+            val c = minOf(dp(28).toFloat(), frame.width * 0.18f)
+            canvas.drawLine(frame.left, frame.top + c, frame.left, frame.top, cornerPaint)
+            canvas.drawLine(frame.left, frame.top, frame.left + c, frame.top, cornerPaint)
+            canvas.drawLine(frame.right - c, frame.top, frame.right, frame.top, cornerPaint)
+            canvas.drawLine(frame.right, frame.top, frame.right, frame.top + c, cornerPaint)
+            canvas.drawLine(
+                frame.left,
+                frame.bottom - c,
+                frame.left,
+                frame.bottom,
+                cornerPaint,
+            )
+            canvas.drawLine(frame.left, frame.bottom, frame.left + c, frame.bottom, cornerPaint)
+            canvas.drawLine(
+                frame.right - c,
+                frame.bottom,
+                frame.right,
+                frame.bottom,
+                cornerPaint,
+            )
+            canvas.drawLine(
+                frame.right,
+                frame.bottom,
+                frame.right,
+                frame.bottom - c,
+                cornerPaint,
+            )
         }
     }
 }

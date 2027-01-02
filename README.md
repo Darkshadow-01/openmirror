@@ -221,6 +221,15 @@ Honest Android limitations:
     as Back. Resize the window through portrait and landscape and confirm the capsule stays
     anchored to the rendered phone rect and never overlaps top-right Mirror Notification banners
     (even with several banners stacked).
+11. QR presentation and scanner: on the Host Pairing card confirm the QR has a sharp module grid
+    at OS scaling, a clear white four-module quiet zone, clean centered framing, and a countdown
+    that warns near expiry; tap Refresh and confirm a fresh QR renders immediately, and trigger a
+    pairing failure/expiry and confirm the error state and Try again recover without pinning
+    Trust. On the Companion tap **Scan QR code** and confirm the dimmed viewfinder sits clear of
+    the guidance panel with white corner brackets and alignment guidance, Cancel returns to
+    Pairing, and scanning succeeds at several distances, angles, and lighting/glare conditions;
+    deny camera permission and confirm Camera unavailable with Retry/Back. Camera scan
+    reliability and visual clarity are verified manually, not in CI.
 
 ### Latency and hardware verification (measured status)
 

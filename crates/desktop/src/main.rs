@@ -11,7 +11,7 @@ use openmirror_desktop::input::{
     keyboard_actions, map_mirror_point, map_mirror_point_clamped, scroll_event, shortcut_for,
     touch_event, KeyboardAction,
 };
-use openmirror_desktop::qr::QrMatrix;
+use openmirror_desktop::qr::{format_qr_countdown, QrExpiryState, QrLayout, QrMatrix};
 use openmirror_desktop::runtime::{HostRuntime, VideoUpdate};
 use openmirror_desktop::video::{
     capsule_rect, desired_window_size, max_window_size, min_window_size, overflow_rect,
@@ -28,6 +28,11 @@ const CAPSULE: Color32 = Color32::from_rgb(15, 23, 42);
 const CAPSULE_TEXT: Color32 = Color32::from_rgb(203, 213, 225);
 const CAPSULE_TEXT_BRIGHT: Color32 = Color32::from_rgb(248, 250, 252);
 const DANGER: Color32 = Color32::from_rgb(185, 28, 28);
+const WARN: Color32 = Color32::from_rgb(180, 83, 9);
+const ACCENT: Color32 = Color32::from_rgb(37, 99, 235);
+const ACCENT_SOFT: Color32 = Color32::from_rgb(239, 246, 255);
+const DANGER_SOFT: Color32 = Color32::from_rgb(254, 242, 242);
+const DANGER_LINE: Color32 = Color32::from_rgb(254, 202, 202);
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
@@ -353,27 +358,30 @@ impl App {
     }
 
     fn pair_card(&mut self, ui: &mut egui::Ui, snapshot: &HostSnapshot) {
-        ui.add_space(ui.available_height() * 0.18);
+        ui.add_space((ui.available_height() * 0.12).min(96.0));
         let mut refresh_clicked = false;
         let mut forget_key = None;
         let mut reconnect_key = None;
         let qr_matrix = self.qr_cache.as_ref().map(|(_, matrix)| matrix.clone());
         let qr_error = self.qr_error.clone();
         let runtime = self.runtime.as_ref();
+        let now = now_unix();
         card(ui, |ui| {
             if let Some(matrix) = qr_matrix {
-                let (qr_rect, _) = ui.allocate_exact_size(Vec2::splat(168.0), egui::Sense::hover());
-                paint_qr(ui, qr_rect, &matrix);
+                let layout = QrLayout::fit(232.0, matrix.width, ui.ctx().pixels_per_point());
+                let (qr_rect, _) =
+                    ui.allocate_exact_size(Vec2::splat(layout.tile_size), egui::Sense::hover());
+                paint_qr(ui, qr_rect, &matrix, layout);
             } else {
                 let (placeholder, _) =
-                    ui.allocate_exact_size(Vec2::splat(168.0), egui::Sense::hover());
+                    ui.allocate_exact_size(Vec2::splat(232.0), egui::Sense::hover());
                 ui.painter().rect_filled(
                     placeholder,
-                    CornerRadius::same(8),
+                    CornerRadius::same(14),
                     Color32::from_rgb(241, 245, 249),
                 );
             }
-            ui.add_space(12.0);
+            ui.add_space(14.0);
             ui.label(
                 RichText::new("Pair with your phone")
                     .size(16.0)
@@ -386,50 +394,48 @@ impl App {
                     .size(11.0)
                     .color(MUTED),
             );
-            if let Some(err) = &qr_error {
-                ui.add_space(6.0);
-                ui.label(RichText::new(err).size(10.5).color(DANGER));
-            }
-            if let Some(err) = &snapshot.error {
-                ui.add_space(8.0);
-                ui.label(RichText::new(err).size(10.5).color(DANGER));
-                ui.add_space(4.0);
-                let retry =
-                    egui::Button::new(RichText::new("Try again").size(11.0).strong().color(INK))
-                        .fill(Color32::WHITE)
-                        .stroke(Stroke::new(1.0_f32, LINE))
-                        .corner_radius(CornerRadius::same(8));
-                if ui.add(retry).clicked() {
+            if let Some(err) = qr_error.as_deref().or(snapshot.error.as_deref()) {
+                if error_panel(ui, err) {
                     refresh_clicked = true;
                 }
             }
             if let Some(expires_at) = snapshot.qr_expires_at {
-                ui.add_space(8.0);
-                let remaining = expires_at.saturating_sub(now_unix());
-                ui.horizontal(|ui| {
-                    ui.add_space(18.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "New QR code in {}:{:02}",
-                            remaining / 60,
-                            remaining % 60
-                        ))
-                        .size(10.5)
-                        .color(MUTED),
-                    );
-                    let refresh = egui::Button::new(
-                        RichText::new("Refresh")
-                            .size(10.5)
-                            .strong()
-                            .color(Color32::from_rgb(37, 99, 235)),
-                    )
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::NONE)
-                    .corner_radius(CornerRadius::same(6));
-                    if ui.add(refresh).clicked() {
-                        refresh_clicked = true;
-                    }
-                });
+                let expiry = QrExpiryState::from(expires_at, now);
+                let color = match expiry {
+                    QrExpiryState::Active {
+                        expiring_soon: false,
+                        ..
+                    } => MUTED,
+                    QrExpiryState::Active {
+                        expiring_soon: true,
+                        ..
+                    } => WARN,
+                    QrExpiryState::Expired => DANGER,
+                };
+                ui.add_space(12.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(232.0, 28.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.label(
+                            RichText::new(format_qr_countdown(expiry))
+                                .size(11.0)
+                                .color(color),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let refresh = egui::Button::new(
+                                RichText::new("Refresh").size(10.5).strong().color(ACCENT),
+                            )
+                            .fill(ACCENT_SOFT)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(10))
+                            .min_size(Vec2::new(64.0, 24.0));
+                            if ui.add(refresh).clicked() {
+                                refresh_clicked = true;
+                            }
+                        });
+                    },
+                );
             }
             ui.add_space(10.0);
             let usb = egui::Button::new(
@@ -1201,28 +1207,61 @@ fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
         });
 }
 
-fn paint_qr(ui: &egui::Ui, rect: egui::Rect, matrix: &QrMatrix) {
+fn error_panel(ui: &mut egui::Ui, message: &str) -> bool {
+    let mut retry_clicked = false;
+    ui.add_space(10.0);
+    Frame::new()
+        .fill(DANGER_SOFT)
+        .corner_radius(CornerRadius::same(10))
+        .stroke(Stroke::new(1.0_f32, DANGER_LINE))
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(228.0);
+            ui.label(RichText::new(message).size(10.5).color(DANGER));
+            ui.add_space(6.0);
+            let retry =
+                egui::Button::new(RichText::new("Try again").size(10.5).strong().color(DANGER))
+                    .fill(Color32::WHITE)
+                    .stroke(Stroke::new(1.0_f32, DANGER_LINE))
+                    .corner_radius(CornerRadius::same(8))
+                    .min_size(Vec2::new(ui.available_width(), 28.0));
+            if ui.add(retry).clicked() {
+                retry_clicked = true;
+            }
+        });
+    retry_clicked
+}
+
+fn paint_qr(ui: &egui::Ui, rect: egui::Rect, matrix: &QrMatrix, layout: QrLayout) {
+    let ppp = ui.ctx().pixels_per_point();
+    let tile_min = egui::pos2(
+        (rect.min.x * ppp).round() / ppp,
+        (rect.min.y * ppp).round() / ppp,
+    );
+    let tile = egui::Rect::from_min_size(tile_min, Vec2::splat(layout.tile_size));
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(8), Color32::WHITE);
+    painter.rect_filled(
+        tile.translate(Vec2::new(0.0, 2.0)),
+        CornerRadius::same(14),
+        Color32::from_rgba_unmultiplied(15, 23, 42, 18),
+    );
+    painter.rect_filled(tile, CornerRadius::same(14), Color32::WHITE);
     painter.rect_stroke(
-        rect,
-        CornerRadius::same(8),
+        tile,
+        CornerRadius::same(14),
         Stroke::new(1.0_f32, LINE),
         egui::StrokeKind::Inside,
     );
-    let inner = rect.shrink(10.0);
-    let cell = inner.width() / matrix.width as f32;
+    let origin = tile_min + Vec2::splat(layout.symbol_offset);
+    let cell = layout.module_size;
     for y in 0..matrix.width {
         for x in 0..matrix.width {
             if matrix.is_dark(x, y) {
                 let cell_rect = egui::Rect::from_min_size(
-                    egui::pos2(
-                        inner.left() + x as f32 * cell,
-                        inner.top() + y as f32 * cell,
-                    ),
-                    Vec2::new(cell + 0.25, cell + 0.25),
+                    egui::pos2(origin.x + x as f32 * cell, origin.y + y as f32 * cell),
+                    Vec2::splat(cell),
                 );
-                painter.rect_filled(cell_rect, CornerRadius::ZERO, INK);
+                painter.rect_filled(cell_rect, CornerRadius::ZERO, Color32::BLACK);
             }
         }
     }
