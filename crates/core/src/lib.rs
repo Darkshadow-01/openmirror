@@ -1,6 +1,7 @@
 mod codec;
 pub mod crypto;
 pub mod error;
+pub mod notification;
 pub mod pairing;
 pub mod replay;
 pub mod session;

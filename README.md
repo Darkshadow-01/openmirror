@@ -176,6 +176,13 @@ Honest Android limitations:
 8. While mirroring a moving screen (video or fling a list), also throttle or briefly interrupt the
    network: confirm motion stays free of torn/smeared frames, and after loss/rotation the Host
    clears the stale frame and resumes only on the fresh keyframe requested via `VideoFeedback`.
+9. Mirror Notification banners: while connected, send two Mirror Notifications from a protocol
+   test Companion (Android notification forwarding is tracked separately). Confirm both appear
+   stacked in the top-right of the Mirror View, remain clear of the Floating Capsule, auto-dismiss
+   after about five seconds, and can be clicked Dismiss without sending a touch to the phone.
+   Confirm the existing More -> Notifications control (or Ctrl+Alt+N) still opens the phone's
+   notification shade, banners are display-only with no OS-native notification, and notification
+   text never appears in Host logs, Trust files, or the OS notification center.
 
 ### Latency and hardware verification (measured status)
 

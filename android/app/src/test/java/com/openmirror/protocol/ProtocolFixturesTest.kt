@@ -659,6 +659,45 @@ class ProtocolFixturesTest {
     }
 
     @Test
+    fun notificationsMatchRustFixtureAndRejectMalformedOrUnknownVersions() {
+        val notifications = fixture.obj("notifications")
+        assertEquals(NOTIFICATION_VERSION, notifications.int("version"))
+        assertEquals(FrameKind.NOTIFICATION, FrameKind.fromCode(0x0A))
+
+        val valid = notifications.obj("valid")
+        val expected = NotificationPayload(
+            version = NOTIFICATION_VERSION,
+            appLabel = valid.str("app_label"),
+            title = valid.str("title"),
+            text = valid.str("text"),
+        )
+        val payloadHex = valid.str("payload_hex")
+        assertEquals(payloadHex, Fixtures.bytesToHex(encodeNotification(expected)))
+        assertEquals(valid.str("json"), String(encodeNotification(expected), Charsets.UTF_8))
+        assertEquals(expected, decodeNotification(Fixtures.hexToBytes(payloadHex)))
+
+        for (element in notifications.arr("malformed")) {
+            val entry = element.jsonObject
+            expectFailure {
+                decodeNotification(Fixtures.hexToBytes(entry.str("payload_hex")))
+            }
+        }
+        for (element in notifications.arr("unsupported_versions")) {
+            val entry = element.jsonObject
+            val version = entry.int("version")
+            try {
+                decodeNotification(Fixtures.hexToBytes(entry.str("payload_hex")))
+                fail("expected unsupported version rejection")
+            } catch (e: ProtocolException) {
+                assertTrue(
+                    "unexpected message: ${e.message}",
+                    e.message?.contains("unsupported protocol version: $version") == true,
+                )
+            }
+        }
+    }
+
+    @Test
     fun pairingAndSessionMessageJsonRoundTrip() {
         val p = fixture.obj("pairing")
         for (field in listOf("hello_json", "response_json", "confirm_host_json", "confirm_companion_json")) {

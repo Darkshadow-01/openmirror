@@ -3,6 +3,9 @@ use std::collections::BTreeMap;
 use openmirror_core::crypto::keypair::KeyPair;
 use openmirror_core::crypto::sas::WORDLIST;
 use openmirror_core::error::ProtocolError;
+use openmirror_core::notification::{
+    decode_notification, encode_notification, NotificationPayload, NOTIFICATION_VERSION,
+};
 use openmirror_core::pairing::{
     decode_pairing_message, encode_pairing_message, PairingCompanion, PairingHost, PairingMessage,
     PairingPayload, Role, DEFAULT_PAIRING_TTL_SECS, MAX_PAIRING_TTL_SECS,
@@ -769,6 +772,56 @@ fn fixture_video_packets_and_capability_match_kotlin() {
         assert_eq!(
             decode_video_packet(&hex_decode(entry["packet_hex"].as_str().unwrap())).unwrap(),
             packet
+        );
+    }
+}
+
+#[test]
+fn fixture_notifications_match_rust_and_reject_malformed_or_unknown_versions() {
+    let v = fixture();
+    let notifications = &v["notifications"];
+    assert_eq!(notifications["version"], NOTIFICATION_VERSION as u64);
+    assert_eq!(FrameKind::try_from(0x0A).unwrap(), FrameKind::Notification);
+
+    let valid = &notifications["valid"];
+    let expected = NotificationPayload {
+        version: NOTIFICATION_VERSION,
+        app_label: valid["app_label"].as_str().unwrap().to_string(),
+        title: valid["title"].as_str().unwrap().to_string(),
+        text: valid["text"].as_str().unwrap().to_string(),
+    };
+    let payload_hex = valid["payload_hex"].as_str().unwrap();
+    let payload_bytes = encode_notification(&expected).unwrap();
+    assert_eq!(hex_encode(&payload_bytes), payload_hex);
+    assert_eq!(
+        String::from_utf8(payload_bytes.clone()).unwrap(),
+        valid["json"].as_str().unwrap()
+    );
+    assert_eq!(
+        decode_notification(&hex_decode(payload_hex)).unwrap(),
+        expected
+    );
+
+    for rejection in notifications["malformed"].as_array().unwrap() {
+        let bytes = hex_decode(rejection["payload_hex"].as_str().unwrap());
+        assert!(
+            matches!(
+                decode_notification(&bytes),
+                Err(ProtocolError::MalformedFrame(_))
+            ),
+            "malformed notification {} must be rejected",
+            rejection["name"].as_str().unwrap()
+        );
+    }
+    for rejection in notifications["unsupported_versions"].as_array().unwrap() {
+        let version = rejection["version"].as_u64().unwrap() as u8;
+        let bytes = hex_decode(rejection["payload_hex"].as_str().unwrap());
+        assert!(
+            matches!(
+                decode_notification(&bytes),
+                Err(ProtocolError::UnsupportedVersion(actual)) if actual == version
+            ),
+            "notification version {version} must be rejected"
         );
     }
 }

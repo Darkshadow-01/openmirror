@@ -20,7 +20,7 @@ Existing `wire.rs` framing stays the outer byte stream:
 
 `FrameKind`: `Pairing=0x01`, `Video=0x02`, `Control=0x03`, `ControlAck=0x04`,
 `Heartbeat=0x05`, `Handshake=0x06`, `Capability=0x07`, `VideoFeedback=0x08`,
-`TrustRevoke=0x09`.
+`TrustRevoke=0x09`, `Notification=0x0A`.
 
 - `Pairing` frames carry unencrypted `PairingMessage` JSON during initial pairing.
 - `Handshake` frames carry unencrypted `SessionHandshakeMessage` JSON on reconnect.
@@ -119,7 +119,7 @@ expires while the SAS screen is open fails without pinning Trust.
 
 USB Link uses Android Open Accessory (AOA) mode and carries the **same** length-prefixed wire
 frames as LAN TCP: `Pairing`, `Handshake`, `Capability`, encrypted `Video`, `Control`,
-`ControlAck`, `Heartbeat`, `VideoFeedback`, and `TrustRevoke`. Only the byte stream changes (AOA
+`ControlAck`, `Heartbeat`, `VideoFeedback`, `TrustRevoke`, and `Notification`. Only the byte stream changes (AOA
 accessory bulk IN/OUT
 endpoints). When AOA is unavailable, the ADB fallback carries the exact same wire frames over a
 TCP loopback connection reached through `adb reverse` (see ADB Link below). There is no separate
@@ -402,11 +402,12 @@ Transport security audit coverage (protocol-v1 and ADR 0002):
   and Kotlin for tamper, wrong frame kind/AAD, wrong direction, replay/rollback, an authenticated
   `seq = 0` envelope rejected on a fresh session, and an all-zero X25519 shared secret rejected.
 - Session and loopback tests cover pairing and reconnect handshake boundaries, low-order X25519
-  peer keys, full encrypted Video/Control/VideoFeedback/TrustRevoke round trips, fresh keys on
-  reconnect, and rejection of tampered or replayed frames.
+  peer keys, full encrypted Video/Control/VideoFeedback/TrustRevoke/Notification round trips,
+  Notification validation/replay/tamper/expiry/dismissal, fresh keys on reconnect, and rejection
+  of tampered or replayed frames.
 - Host Link tests record encoded wire bytes across LAN, AOA, and ADB paths and assert that
   Control, Video, and Capability plaintext never appears; real TCP loopback covers pairing plus
-  encrypted Control, Video, and VideoFeedback traffic.
+  encrypted Control, Video, VideoFeedback, and Notification traffic.
 - Physical LAN/AOA/ADB transport behavior remains a manual smoke check on hardware; CI exercises
   loopback and in-memory Link seams only.
 
@@ -434,6 +435,11 @@ Manual smoke steps (physical Android phone + desktop):
    the offline side as well.
 6. Let a QR expire or reject/tamper a Pairing confirm: confirm no Trust file entry is written and
    the UI offers retry; retry with the fresh QR/valid confirm succeeds and pins once.
+7. Send two Mirror Notifications while connected (using the Companion forwarding once available or
+   a protocol test peer): confirm both appear stacked in the top-right of the Mirror View, stay
+   clear of the Floating Capsule, auto-dismiss after about 5 seconds, and can be dismissed manually
+   without sending a touch to the phone. Confirm no OS notification appears, no notification text
+   is logged or persisted, and More -> Notifications still opens the phone's notification shade.
 
 ## Video capability handshake
 
@@ -576,6 +582,30 @@ Shared cross-language fixtures for the capability JSON, Config/Frame packets, an
 `video.feedback_packet` live in `crates/core/tests/protocol-fixtures.json` under `video`, checked
 by both `crates/core/tests/protocol_fixtures.rs` and Kotlin `ProtocolFixturesTest`.
 
+## Mirror Notifications
+
+`FrameKind::Notification` (`0x0A`) is an encrypted **Companion -> Host** frame carried on the
+active session envelope with the normal replay guard. Its plaintext payload is a versioned JSON
+UTF-8 object carrying only the app label, title, and text:
+
+```json
+{"version":1,"app_label":"Messages","title":"Alex","text":"Dinner at 7?"}
+```
+
+- `version` must be `1` (`NOTIFICATION_VERSION = 1`).
+- `app_label`, `title`, and `text` are required strings; no other JSON fields are allowed.
+- No IDs, actions, icons, timestamps, updates, backfill, or history are carried.
+- A malformed payload or unsupported version is rejected as a protocol failure. The Host ignores
+  the invalid Notification without tearing down an otherwise healthy Mirror Session: later frames
+  and control continue on the same encrypted session.
+- The Host displays valid Notifications as transient in-window banners in the top-right of the
+  Mirror View, in a stack, auto-dismissing after about 5 seconds (`5000` ms) and manually
+  dismissible. Banners are display-only, never use OS notifications, and keep content only in
+  memory: never written to disk, logs, or crash reports. The separate existing
+  `Nav.Notifications` control that opens the phone notification shade is unchanged.
+- Shared fixtures for the valid payload, malformed payloads, and unsupported versions live in
+  `crates/core/tests/protocol-fixtures.json` under `notifications`, checked byte-for-byte by both
+  `crates/core/tests/protocol_fixtures.rs` and Kotlin `ProtocolFixturesTest`.
 
 ## Control frames
 

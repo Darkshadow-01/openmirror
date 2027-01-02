@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use openmirror_core::crypto::keypair::{KeyPair, PublicKey};
 use openmirror_core::error::ProtocolError;
+use openmirror_core::notification::{encode_notification, NotificationPayload};
 use openmirror_core::pairing::{
     decode_pairing_message, encode_pairing_message, PairingCompanion, PairingMessage,
     PairingPayload, Role, PAIRING_TOKEN_LEN,
@@ -23,7 +24,9 @@ use openmirror_core::video::{
 use openmirror_core::wire::{
     decode_control, encode_control, encode_frame, ControlEvent, Frame, FrameKind, NavAction,
 };
-use openmirror_desktop::host::{HostSession, HostStatus, Link, LinkKind};
+use openmirror_desktop::host::{
+    HostSession, HostStatus, Link, LinkKind, NOTIFICATION_BANNER_DURATION_MS,
+};
 use rusty_h264::{Encoder, EncoderConfig, YuvFrame};
 
 const NOW: u64 = 1_700_000_000;
@@ -2312,6 +2315,232 @@ fn host_rejects_sas_drops_link_rotates_qr_without_trust_and_retries() {
     let _ = pair_host(&mut session, &peer2, &companion_id, NOW + 3);
     assert_eq!(session.snapshot().status, HostStatus::Connected);
     assert_eq!(session.trusted_peers().len(), 1);
+}
+
+#[test]
+fn valid_notifications_stack_expire_and_dismiss_while_session_stays_healthy() {
+    let (mut session, _identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let (_companion, mut encrypted) = pair_host(&mut session, &peer, &companion_id, NOW + 1);
+
+    let first = NotificationPayload {
+        version: 1,
+        app_label: "Messages".into(),
+        title: "Alex".into(),
+        text: "Dinner at 7?".into(),
+    };
+    let first_received_ms = (NOW + 2) * 1000;
+    peer.send(
+        encrypted
+            .seal(&Frame {
+                kind: FrameKind::Notification,
+                payload: encode_notification(&first).unwrap(),
+            })
+            .unwrap(),
+    );
+    session.poll_ms(first_received_ms, Duration::ZERO);
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.status, HostStatus::Connected);
+    assert_eq!(snapshot.notifications.len(), 1);
+    let first_banner = &snapshot.notifications[0];
+    assert_eq!(first_banner.app_label, "Messages");
+    assert_eq!(first_banner.title, "Alex");
+    assert_eq!(first_banner.text, "Dinner at 7?");
+    assert_eq!(
+        first_banner.expires_at_ms,
+        first_received_ms + NOTIFICATION_BANNER_DURATION_MS
+    );
+
+    let second = NotificationPayload {
+        version: 1,
+        app_label: "Calendar".into(),
+        title: "Standup".into(),
+        text: "Starts in 10 minutes".into(),
+    };
+    let second_received_ms = first_received_ms + 1000;
+    peer.send(
+        encrypted
+            .seal(&Frame {
+                kind: FrameKind::Notification,
+                payload: encode_notification(&second).unwrap(),
+            })
+            .unwrap(),
+    );
+    session.poll_ms(second_received_ms, Duration::ZERO);
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.notifications.len(), 2);
+    assert_eq!(snapshot.notifications[1].app_label, "Calendar");
+
+    // The existing Notifications control remains separate and functional.
+    session
+        .send_control_ms(
+            ControlEvent::Nav(NavAction::Notifications),
+            second_received_ms,
+        )
+        .unwrap();
+    let sealed_control = peer.recv().expect("encrypted Notifications control");
+    assert_eq!(sealed_control.kind, FrameKind::Control);
+    assert_eq!(
+        decode_control(&encrypted.open(&sealed_control).unwrap().payload).unwrap(),
+        ControlEvent::Nav(NavAction::Notifications)
+    );
+
+    // Manual dismiss removes only the requested banner.
+    let first_id = snapshot.notifications[0].id;
+    assert!(session.dismiss_notification(first_id));
+    assert!(!session.dismiss_notification(first_id));
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.notifications.len(), 1);
+    assert_eq!(snapshot.notifications[0].app_label, "Calendar");
+    assert_eq!(snapshot.status, HostStatus::Connected);
+
+    // The remaining banner auto-dismisses after five seconds.
+    let expires_at_ms = snapshot.notifications[0].expires_at_ms;
+    session.tick_ms(expires_at_ms - 1);
+    assert_eq!(session.snapshot().notifications.len(), 1);
+    session.tick_ms(expires_at_ms);
+    assert!(session.snapshot().notifications.is_empty());
+    assert_eq!(session.snapshot().status, HostStatus::Connected);
+
+    // Ending the session clears any banner immediately and keeps Trust.
+    peer.send(
+        encrypted
+            .seal(&Frame {
+                kind: FrameKind::Notification,
+                payload: encode_notification(&first).unwrap(),
+            })
+            .unwrap(),
+    );
+    session.poll_ms(expires_at_ms + 1, Duration::ZERO);
+    assert_eq!(session.snapshot().notifications.len(), 1);
+    session.end_session_ms(expires_at_ms + 2);
+    assert!(session.snapshot().notifications.is_empty());
+    assert_eq!(session.trusted_peers().len(), 1);
+}
+
+#[test]
+fn malformed_and_unknown_version_notifications_are_rejected_without_dropping_session() {
+    let (mut session, _identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let (_companion, mut encrypted) = pair_host(&mut session, &peer, &companion_id, NOW + 1);
+
+    let bad_payloads: Vec<(&str, Vec<u8>)> = vec![
+        ("invalid json", b"{".to_vec()),
+        (
+            "missing text",
+            br#"{"version":1,"app_label":"Messages","title":"Alex"}"#.to_vec(),
+        ),
+        (
+            "wrong field type",
+            br#"{"version":1,"app_label":"Messages","title":"Alex","text":7}"#.to_vec(),
+        ),
+        (
+            "extra field",
+            br#"{"version":1,"app_label":"Messages","title":"Alex","text":"Hi","icon":"x"}"#
+                .to_vec(),
+        ),
+        (
+            "unsupported version",
+            br#"{"version":2,"app_label":"Messages","title":"Alex","text":"Hi"}"#.to_vec(),
+        ),
+    ];
+    for (index, (name, payload)) in bad_payloads.into_iter().enumerate() {
+        peer.send(
+            encrypted
+                .seal(&Frame {
+                    kind: FrameKind::Notification,
+                    payload,
+                })
+                .unwrap(),
+        );
+        let now_ms = (NOW + 2) * 1000 + index as u64;
+        session.poll_ms(now_ms, Duration::ZERO);
+        let snapshot = session.snapshot();
+        assert_eq!(snapshot.status, HostStatus::Connected, "{name}");
+        assert!(snapshot.notifications.is_empty(), "{name}");
+        assert!(snapshot.can_send_control, "{name}");
+        assert!(snapshot.error.is_none(), "{name}");
+        assert!(!peer.is_dropped(), "{name}");
+    }
+
+    // The healthy session keeps accepting valid Notifications and control afterward.
+    let valid = NotificationPayload {
+        version: 1,
+        app_label: "Messages".into(),
+        title: "Alex".into(),
+        text: "Still connected".into(),
+    };
+    peer.send(
+        encrypted
+            .seal(&Frame {
+                kind: FrameKind::Notification,
+                payload: encode_notification(&valid).unwrap(),
+            })
+            .unwrap(),
+    );
+    session.poll_ms((NOW + 3) * 1000, Duration::ZERO);
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.status, HostStatus::Connected);
+    assert_eq!(snapshot.notifications.len(), 1);
+    assert_eq!(snapshot.notifications[0].text, "Still connected");
+    session
+        .send_control(ControlEvent::Nav(NavAction::Home), NOW + 4)
+        .unwrap();
+    assert_eq!(
+        peer.recv().expect("control after valid notification").kind,
+        FrameKind::Control
+    );
+}
+
+#[test]
+fn replayed_or_tampered_notifications_are_rejected_without_showing_banners() {
+    // Replaying a previously accepted Notification envelope fails closed.
+    let (mut session, _identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let (_companion, mut encrypted) = pair_host(&mut session, &peer, &companion_id, NOW + 1);
+    let valid = NotificationPayload {
+        version: 1,
+        app_label: "Messages".into(),
+        title: "Alex".into(),
+        text: "Hi".into(),
+    };
+    let sealed = encrypted
+        .seal(&Frame {
+            kind: FrameKind::Notification,
+            payload: encode_notification(&valid).unwrap(),
+        })
+        .unwrap();
+    peer.send(sealed.clone());
+    session.poll_ms((NOW + 2) * 1000, Duration::ZERO);
+    assert_eq!(session.snapshot().notifications.len(), 1);
+    peer.send(sealed);
+    session.poll_ms((NOW + 3) * 1000, Duration::ZERO);
+    assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+    assert!(session.snapshot().notifications.is_empty());
+
+    // Tampering with the encrypted Notification payload never reaches a banner.
+    let (mut session, _identity) = session_with_memory(NOW);
+    let companion_id = KeyPair::generate();
+    let (peer, link) = FakePeer::pair();
+    session.attach_link(Box::new(link));
+    let (_companion, mut encrypted) = pair_host(&mut session, &peer, &companion_id, NOW + 1);
+    let mut tampered = encrypted
+        .seal(&Frame {
+            kind: FrameKind::Notification,
+            payload: encode_notification(&valid).unwrap(),
+        })
+        .unwrap();
+    tampered.payload[10] ^= 0x80;
+    peer.send(tampered);
+    session.poll_ms((NOW + 2) * 1000, Duration::ZERO);
+    assert_eq!(session.snapshot().status, HostStatus::Reconnecting);
+    assert!(session.snapshot().notifications.is_empty());
 }
 
 #[test]
